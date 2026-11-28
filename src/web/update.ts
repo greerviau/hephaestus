@@ -1,6 +1,7 @@
 import { UpdateRunningError } from "../self-update.js";
 import {
   escapeHtml,
+  icon,
   callout,
   keyValues,
   layout,
@@ -36,6 +37,8 @@ export function updateRoutes(factory: FactoryPages): Route[] {
     const version = factory.version?.();
     const run = updater.status();
     const behind = version?.behind ?? 0;
+    // Only a check that succeeded can say nothing is newer; an unknown result leaves the button on.
+    const upToDate = version?.behind === 0;
     const versionSection =
       version === undefined
         ? ""
@@ -97,10 +100,16 @@ export function updateRoutes(factory: FactoryPages): Route[] {
         "Update",
         `${pageHead({
           title: "Update",
-          lede: "Pulls origin/main, builds, and restarts the service. A failed build rolls back.",
+          lede: "Keep Hephaestus on the latest origin/main.",
           ...(run.running
             ? {}
-            : { actions: postButton(PATH, "Update now", { variant: "primary" }) }),
+            : {
+                actions: `${
+                  upToDate
+                    ? `<span class="st t-done">${icon("ok")}Up to date at <code>${escapeHtml(version.commit.slice(0, 7))}</code></span>`
+                    : ""
+                }${postButton(PATH, "Update now", { variant: "primary", disabled: upToDate })}`,
+              }),
         })}${refusal}${state}${versionSection}${log}`,
         {
           shell: context.shell,
