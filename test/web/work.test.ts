@@ -23,6 +23,8 @@ afterEach(async () => {
 });
 
 const SHA2 = "2222222222222222222222222222222222222222";
+/** A policy whose project turned review off. */
+const NO_REVIEW = { ...PRESETS.standard, requireReview: false };
 const MERGE = "3333333333333333333333333333333333333333";
 
 /** A task whose PR 6 was reviewed and sits at the merge gate. */
@@ -1074,7 +1076,7 @@ describe("Task page", () => {
     h.tasks.transition(task, "Queued", "the lead queued the work");
     h.tasks.transition(task, "Implementing", "work started", {
       workerEnv: "w1",
-      policy: PRESETS.yolo,
+      policy: NO_REVIEW,
     });
     h.tasks.transition(task, "Merging", `PR #6 at ${SHA2}; the policy needs no review`, {
       prNumber: 6,
@@ -1125,7 +1127,7 @@ describe("Task page", () => {
   it("leaves Reviewing out of a task in progress whose policy merges with no review", async () => {
     dashboard = await startDashboard();
     const task = runningTask(dashboard.h);
-    dashboard.h.tasks.update(task, { policy: PRESETS.yolo });
+    dashboard.h.tasks.update(task, { policy: NO_REVIEW });
 
     const { html } = await dashboard.get(`/work/${String(task)}`);
 
@@ -1139,7 +1141,7 @@ describe("Task page", () => {
     h.tasks.transition(task, "Queued", "the lead queued the work");
     h.tasks.transition(task, "Implementing", "work started", {
       workerEnv: "w1",
-      policy: PRESETS.yolo,
+      policy: NO_REVIEW,
     });
     h.tasks.transition(task, "Merging", `PR #6 at ${SHA2}`, { prNumber: 6, headSha: SHA2 });
     h.tasks.transition(task, "Implementing", MERGE_CONFLICT_DETAIL, { rounds: 1 });
