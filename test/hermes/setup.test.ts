@@ -19,6 +19,7 @@ import {
   syncFactoryHermes,
 } from "../../src/hermes/setup.js";
 import { setMeta } from "../../src/meta.js";
+import { roleToolsDigest } from "../../src/factory/mcp.js";
 import { withProfileMoveLock } from "../../src/legacy-planner.js";
 import { resolvePaths, type Paths } from "../../src/paths.js";
 import type { GatewayControl } from "../../src/legacy-planner.js";
@@ -112,6 +113,12 @@ describe("syncFactoryHermes", () => {
     expect(readFileSync(join(plugin, "plugin.yaml"), "utf8")).toContain("name: hephaestus");
     expect(readFileSync(join(plugin, "__init__.py"), "utf8")).toContain(
       'register_cli_command(\n        "hephaestus"',
+    );
+    // Chat turns load plugins from the chat profile's own home, so the channel metadata hook goes there too.
+    expect(hermes.lines()).toContain("-p communicator plugins enable hephaestus");
+    const chatPlugin = join(paths.hermes, "profiles", "communicator", "plugins", "hephaestus");
+    expect(readFileSync(join(chatPlugin, "__init__.py"), "utf8")).toContain(
+      'register_hook("pre_llm_call"',
     );
     expect(service.units).toHaveLength(1);
     expect(service.units[0]).toContain(`HERMES_HOME=${paths.hermes}`);
@@ -280,6 +287,18 @@ describe("syncFactoryHermes when the factory's MCP tools change", () => {
     expect(gateway.restarts).toBe(0);
     setMeta(options.db, "hermes_gateway_tools", "an older build's tools");
 
+    await syncFactoryHermes(options);
+    expect(gateway.restarts).toBe(1);
+    close();
+  });
+
+  it("restarts a running gateway that loaded an older build's plugin, once", async () => {
+    const { options, gateway, close } = setup(false);
+    await syncFactoryHermes(options);
+    // A build from before the plugin counted recorded only the tools, so its gateway lacks the plugin's hooks.
+    setMeta(options.db, "hermes_gateway_tools", roleToolsDigest());
+
+    await syncFactoryHermes(options);
     await syncFactoryHermes(options);
     expect(gateway.restarts).toBe(1);
     close();

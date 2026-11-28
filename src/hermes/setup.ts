@@ -8,7 +8,7 @@ import type { ServiceManager } from "../service.js";
 import { FactoryBoard } from "./board.js";
 import type { HermesRun } from "./cli.js";
 import { gatewayUnitFile } from "./gateway.js";
-import { installModelPlugin } from "./plugin.js";
+import { installModelPlugin, pluginDigest } from "./plugin.js";
 import { FactoryProfiles, shippedInstructionsChanged } from "./profiles.js";
 
 import { ROLE_NAMES, type RoleName } from "../config/document.js";
@@ -20,23 +20,31 @@ import {
   type GatewayControl,
 } from "../legacy-planner.js";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 
 /** Each factory profile's bearer token for Hephaestus's MCP server. */
 export function mcpTokenSecret(role: RoleName): string {
   return `hermes-mcp-token-${role}`;
 }
 const MCP_TOKEN_ENV = "HEPHAESTUS_MCP_TOKEN";
-/** The factory MCP tools the gateway was last started or restarted with, as {@link roleToolsDigest} names them. */
+/** The factory MCP tools and Hermes plugin the gateway was last started or restarted with. */
 const GATEWAY_TOOLS_KEY = "hermes_gateway_tools";
+/** The chat profile, whose turns run the plugin's channel metadata hook. */
+const CHAT_ROLE: RoleName = "communicator";
 
-/** Whether this build offers the roles MCP tools the running factory gateway has not loaded. */
-export function gatewayToolsChanged(db: Database): boolean {
-  return getMeta(db, GATEWAY_TOOLS_KEY) !== roleToolsDigest();
+/** What the gateway loads only when it starts: the roles' MCP tools and the plugin's hooks. */
+function gatewayLoads(): string {
+  return createHash("sha256").update(`${roleToolsDigest()}\0${pluginDigest()}`).digest("hex");
 }
 
-/** Records that the factory gateway has loaded this build's MCP tools. */
+/** Whether this build offers the roles MCP tools or a plugin the running factory gateway has not loaded. */
+export function gatewayToolsChanged(db: Database): boolean {
+  return getMeta(db, GATEWAY_TOOLS_KEY) !== gatewayLoads();
+}
+
+/** Records that the factory gateway has loaded this build's MCP tools and plugin. */
 export function recordGatewayTools(db: Database): void {
-  setMeta(db, GATEWAY_TOOLS_KEY, roleToolsDigest());
+  setMeta(db, GATEWAY_TOOLS_KEY, gatewayLoads());
 }
 
 export interface SyncOptions {
@@ -92,6 +100,8 @@ export async function syncFactoryHermes(options: SyncOptions): Promise<void> {
     tokenEnv: MCP_TOKEN_ENV,
     token: tokenFor(role),
   }));
+  // After the profile sync, which can replace the profile's files.
+  await installModelPlugin(hermes, CHAT_ROLE);
 
   // Not while another caller has the gateway down to move the planner's profile.
   await withProfileMoveLock(paths.hermes, () => {

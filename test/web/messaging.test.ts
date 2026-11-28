@@ -112,6 +112,15 @@ describe("Chat page", () => {
     expect(steps).toMatch(/bot scopes [^<]*\bfiles:write\b/);
   });
 
+  it("asks for the channels:read and groups:read scopes on Slack, so the bot can read a channel's topic and purpose", async () => {
+    dashboard = await withMessaging();
+    const { html } = await dashboard.get("/chat/connect/slack");
+    const steps = html.match(/<ol class="steps">.*?<\/ol>/s)?.[0] ?? "";
+    // conversations.info needs channels:read for public channels and groups:read for private ones.
+    expect(steps).toMatch(/bot scopes [^<]*\bchannels:read\b/);
+    expect(steps).toMatch(/bot scopes [^<]*\bgroups:read\b/);
+  });
+
   it("gives Discord no request channel, and one choice between listed channels and every channel", async () => {
     dashboard = await withMessaging();
     const { status, html } = await dashboard.get("/chat/connect/discord");
