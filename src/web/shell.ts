@@ -2,9 +2,10 @@ import { here, read, type FactoryPages } from "./factory.js";
 import { PROJECT_FILTER_PATH, backTo, type Shell } from "./html.js";
 import { cookie, readBody, redirect, type Route, type ShellSource } from "./http.js";
 import { ownerCount, ownerItems, ownerSources } from "./needs-owner.js";
+import { THEME_COOKIE, THEME_PATH, parseTheme, themeOf } from "./theme.js";
 
 export const PROJECT_COOKIE = "hephaestus_project";
-/** A year: the picker is a standing preference, and a stale one is ignored anyway. */
+/** A year: the pickers are standing preferences, and a stale one is ignored anyway. */
 const PROJECT_COOKIE_SECONDS = 365 * 24 * 60 * 60;
 const MAX_FORM_BYTES = 4096;
 
@@ -53,6 +54,7 @@ export function shellSource(factory: FactoryPages): ShellSource {
       proposals: needs.proposals.length,
       projects,
       project,
+      theme: themeOf(request),
       ...(version === undefined
         ? {}
         : {
@@ -71,7 +73,11 @@ export function shellSource(factory: FactoryPages): ShellSource {
   };
 }
 
-/** The sidebar's project picker: sets or clears the project cookie, then returns to the page. */
+/**
+ * The sidebar's project and theme pickers: each sets or clears its cookie,
+ * then returns to the page. System clears the theme cookie, since no cookie
+ * already means System.
+ */
 export function shellRoutes(factory: Pick<FactoryPages, "store">): Route[] {
   return [
     {
@@ -86,6 +92,21 @@ export function shellRoutes(factory: Pick<FactoryPages, "store">): Route[] {
           known
             ? `${PROJECT_COOKIE}=${encodeURIComponent(repo)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${String(PROJECT_COOKIE_SECONDS)}`
             : `${PROJECT_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
+        );
+        redirect(response, backTo(fields.get("back"), "/"));
+      },
+    },
+    {
+      method: "POST",
+      path: new RegExp(`^${THEME_PATH}$`),
+      handle: async ({ request, response }) => {
+        const fields = new URLSearchParams((await readBody(request, MAX_FORM_BYTES)) ?? "");
+        const theme = parseTheme(fields.get("theme"));
+        response.setHeader(
+          "set-cookie",
+          theme === "system"
+            ? `${THEME_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`
+            : `${THEME_COOKIE}=${theme}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${String(PROJECT_COOKIE_SECONDS)}`,
         );
         redirect(response, backTo(fields.get("back"), "/"));
       },

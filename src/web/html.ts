@@ -3,6 +3,7 @@ import type { DeployStatus } from "./deploys.js";
 import { LIVE_SCRIPT_PATH } from "./live.js";
 import { PENDING_SCRIPT_TAG } from "./pending.js";
 import { PROJECT_FILTER_SCRIPT_TAG } from "./project-filter.js";
+import { THEMES, THEME_PATH, type Theme } from "./theme.js";
 
 const ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -39,16 +40,18 @@ function refreshTags(seconds: number, url: string | undefined): string {
  * HTML. `refreshSeconds` keeps the page current: a script fetches it again
  * and swaps in the regions that changed, and a meta refresh reloads it for a
  * browser that runs no scripts. `refreshUrl` is the local path both load;
- * without it they load the current address again.
+ * without it they load the current address again. A Light or Dark `theme`
+ * marks the root, so the stylesheet forces it over the browser's setting.
  */
 export function page(
   title: string,
   body: string,
   refreshSeconds?: number,
   refreshUrl?: string,
+  theme: Theme = "system",
 ): string {
   return `<!doctype html>
-<html lang="en">
+<html lang="en"${theme === "system" ? "" : ` data-theme="${theme}"`}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -110,6 +113,8 @@ export interface Shell {
   projects: readonly string[];
   /** The project the picker is set to. Undefined means all projects. */
   project: string | undefined;
+  /** The theme the owner chose. Absent means System. */
+  theme?: Theme;
   /** The commit the service runs, how far origin/main is ahead of it, and the command that updates it. */
   version?: {
     commit: string;
@@ -179,7 +184,18 @@ function projectPicker(shell: Shell, back: string): string {
       return `<option value="${escapeHtml(repo)}"${repo === shell.project ? " selected" : ""}>${escapeHtml(unique ? short(repo) : repo)}</option>`;
     })
     .join("");
-  return `<form class="scope" method="post" action="${PROJECT_FILTER_PATH}">${hiddenFields({ back })}<label class="nav-label" for="shell-project">Project</label><select id="shell-project" name="project" data-submit-on-change><option value="">All projects</option>${options}</select><noscript><button type="submit">Apply</button></noscript></form>${PROJECT_FILTER_SCRIPT_TAG}`;
+  return `<form class="scope" method="post" action="${PROJECT_FILTER_PATH}">${hiddenFields({ back })}<label class="nav-label" for="shell-project">Project</label><select id="shell-project" name="project" data-submit-on-change><option value="">All projects</option>${options}</select><noscript><button type="submit">Apply</button></noscript></form>`;
+}
+
+const THEME_LABELS: Record<Theme, string> = { system: "System", light: "Light", dark: "Dark" };
+
+function themePicker(shell: Shell, back: string): string {
+  const current = shell.theme ?? "system";
+  const options = THEMES.map(
+    (theme) =>
+      `<option value="${theme}"${theme === current ? " selected" : ""}>${THEME_LABELS[theme]}</option>`,
+  ).join("");
+  return `<form class="theme-pick" method="post" action="${THEME_PATH}">${hiddenFields({ back })}<label class="nav-label" for="shell-theme">Theme</label><select id="shell-theme" name="theme" data-submit-on-change>${options}</select><noscript><button type="submit">Apply</button></noscript></form>`;
 }
 
 const PAUSE_DIALOG = "pause-dialog";
@@ -331,8 +347,8 @@ ${shell === undefined ? "" : projectPicker(shell, back)}
 <nav class="side-nav" aria-label="Pages">
 ${groups}
 </nav>
-<div class="side-foot">${pause === undefined ? "" : `<div class="row-line">${pause.line}</div>`}${shell?.version === undefined ? "" : versionLines(shell.version)}${shell?.deploys === undefined ? "" : deployLines(shell.deploys)}<div class="row-line"><form method="post" action="/logout"><button type="submit" class="link">Sign out</button></form></div></div>
-</aside>
+<div class="side-foot">${pause === undefined ? "" : `<div class="row-line">${pause.line}</div>`}${shell?.version === undefined ? "" : versionLines(shell.version)}${shell?.deploys === undefined ? "" : deployLines(shell.deploys)}${shell === undefined ? "" : themePicker(shell, back)}<div class="row-line"><form method="post" action="/logout"><button type="submit" class="link">Sign out</button></form></div></div>
+</aside>${shell === undefined ? "" : PROJECT_FILTER_SCRIPT_TAG}
 <main id="main" tabindex="-1"><div class="page">
 ${options.updateNotice === false || shell?.version === undefined ? "" : updateNotice(shell.version)}${crumbs}${body}
 </div></main>
@@ -344,6 +360,7 @@ ${pause?.dialog ?? ""}`,
         ? undefined
         : DEPLOY_REFRESH_SECONDS),
     shell?.back,
+    shell?.theme,
   );
 }
 

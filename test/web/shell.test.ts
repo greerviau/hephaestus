@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { WorkerView } from "../../src/workers/manager.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
+import { THEME_COOKIE } from "../../src/web/theme.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { escalatedTask, externalIssue, startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -299,5 +300,73 @@ describe("the project filter", () => {
     dashboard = await startDashboard();
 
     expect(await picked(dashboard, `${PROJECT_COOKIE}=%E0%A4%A`)).toBeUndefined();
+  });
+});
+
+describe("the theme picker", () => {
+  it.each(["light", "dark"])(
+    "remembers %s in a cookie for a year and returns to the page",
+    async (theme) => {
+      dashboard = await startDashboard();
+
+      const response = await dashboard.post("/theme", { theme, back: "/work?tab=finished" });
+
+      expect(response.status).toBe(303);
+      expect(response.headers.get("location")).toBe("/work?tab=finished");
+      expect(response.headers.get("set-cookie")).toBe(
+        `${THEME_COOKIE}=${theme}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`,
+      );
+    },
+  );
+
+  it.each(["system", "", "blue"])("clears the cookie for %s", async (theme) => {
+    dashboard = await startDashboard();
+
+    const response = await dashboard.post("/theme", { theme, back: "/activity" });
+
+    expect(response.headers.get("location")).toBe("/activity");
+    expect(response.headers.get("set-cookie")).toBe(
+      `${THEME_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
+    );
+  });
+
+  it("returns to Home instead of another site", async () => {
+    dashboard = await startDashboard();
+
+    const response = await dashboard.post("/theme", { theme: "dark", back: "//evil.example" });
+
+    expect(response.headers.get("location")).toBe("/");
+  });
+
+  it("renders every page in the theme the cookie names, and System for anything else", async () => {
+    dashboard = await startDashboard();
+    const running = dashboard;
+
+    async function root(path: string, value?: string): Promise<string> {
+      const response = await fetch(`${running.base}${path}`, {
+        headers: {
+          cookie:
+            value === undefined ? running.cookie : `${running.cookie}; ${THEME_COOKIE}=${value}`,
+        },
+      });
+      return /<html[^>]*>/.exec(await response.text())?.[0] ?? "";
+    }
+
+    for (const path of ["/", "/work", "/analytics", "/config"]) {
+      expect(await root(path, "dark")).toBe('<html lang="en" data-theme="dark">');
+      expect(await root(path, "light")).toBe('<html lang="en" data-theme="light">');
+      expect(await root(path)).toBe('<html lang="en">');
+      expect(await root(path, "nope")).toBe('<html lang="en">');
+    }
+  });
+
+  it("renders the sign-in page in the chosen theme", async () => {
+    dashboard = await startDashboard();
+
+    const response = await fetch(`${dashboard.base}/login`, {
+      headers: { cookie: `${THEME_COOKIE}=dark` },
+    });
+
+    expect(await response.text()).toContain('<html lang="en" data-theme="dark">');
   });
 });

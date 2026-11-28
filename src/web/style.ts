@@ -1,6 +1,22 @@
 /**
+ * The dark colors. The browser's dark setting applies them unless the owner
+ * forced Light, and forced Dark applies them whatever the browser says, so
+ * both read the same list.
+ */
+const DARK = `    color-scheme: dark;
+    --bg: #0c0d0d; --panel: #121313; --sunk: #181919;
+    --ink: #e8e7e2; --ink-2: #bdbcb5; --muted: #94938c;
+    --line: rgba(232,231,226,0.12); --ctl: #7d7c76;
+    --accent: #6da7ec; --accent-ink: #0b0b0b; --wash: rgba(109,167,236,0.10);
+    --good: #4fc16a; --warn: #e5b045; --crit: #f07a7a; --crit-ink: #0b0b0b;
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-muted: #8a8984;
+    --grid: #232423; --axis: #3a3b39;
+    --add: #12301a; --del: #3a1717;
+    --shadow: 0 16px 48px rgba(0,0,0,0.6);`;
+
+/**
  * The dashboard stylesheet. The theme follows the browser's light or dark
- * preference.
+ * preference, unless the root's data-theme forces Light or Dark.
  */
 export const STYLESHEET = `:root {
   color-scheme: light;
@@ -17,18 +33,12 @@ export const STYLESHEET = `:root {
   --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #0c0d0d; --panel: #121313; --sunk: #181919;
-    --ink: #e8e7e2; --ink-2: #bdbcb5; --muted: #94938c;
-    --line: rgba(232,231,226,0.12); --ctl: #7d7c76;
-    --accent: #6da7ec; --accent-ink: #0b0b0b; --wash: rgba(109,167,236,0.10);
-    --good: #4fc16a; --warn: #e5b045; --crit: #f07a7a; --crit-ink: #0b0b0b;
-    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-muted: #8a8984;
-    --grid: #232423; --axis: #3a3b39;
-    --add: #12301a; --del: #3a1717;
-    --shadow: 0 16px 48px rgba(0,0,0,0.6);
+  :root:not([data-theme="light"]) {
+${DARK}
   }
+}
+:root[data-theme="dark"] {
+${DARK}
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -78,6 +88,9 @@ aside.side::backdrop { display: none; }
 .side-foot form { margin: 0; }
 /* The update hint is a bare paragraph, not a row-line, so it needs the same inset to line up with the lines around it. */
 .side-foot .side-update { padding: 0 8px; }
+.side-foot .theme-pick { display: grid; gap: 4px; padding: 0 8px; }
+.theme-pick .nav-label { padding: 0; }
+.theme-pick select { width: 100%; min-width: 0; }
 .top { display: none; }
 .shell > main { min-width: 0; border-left: 1px solid var(--line); min-height: 100vh; }
 main:focus { outline: none; }
