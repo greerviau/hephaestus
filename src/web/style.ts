@@ -69,8 +69,9 @@ aside.side { position: sticky; inset: 0 auto auto auto; width: auto; height: aut
 aside.side::backdrop { display: none; }
 .side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .side-close { display: none; }
-.brand { display: flex; align-items: center; gap: 8px; color: var(--ink); font-weight: 700; font-size: 14px; padding: 0 8px; }
-.brand img { width: 24px; height: 24px; border-radius: 4px; }
+/* The logo sits on the wordmark's text-bottom line, which the font puts at the bottom of its descenders, so the anvil lines up with the "p" in any font. */
+.brand { display: block; white-space: nowrap; color: var(--ink); font-weight: 700; font-size: 14px; padding: 0 8px; }
+.brand img { width: 24px; height: 24px; border-radius: 4px; vertical-align: text-bottom; margin-right: 4px; }
 .side-nav { display: grid; gap: 24px; }
 .nav-group { display: grid; gap: 2px; }
 .scope { display: grid; gap: 4px; padding: 0 8px; margin: 0; }
