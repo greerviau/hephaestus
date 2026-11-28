@@ -12,6 +12,7 @@ interface Field {
   checked: boolean;
   defaultChecked: boolean;
   disabled: boolean;
+  required?: boolean;
   options?: { value: string; selected: boolean; defaultSelected: boolean }[];
 }
 
@@ -183,6 +184,20 @@ describe("the script that turns a save button off until something changes", () =
   it("leaves alone a button that is not marked", () => {
     const { button } = boot([text("limits.threads", "4")], { marked: false });
 
+    expect(button.disabled).toBe(false);
+  });
+
+  it("keeps the button off while a required field is blank, even once it differs", () => {
+    const branch = { ...text("branch", "main"), required: true };
+    const { form, button } = boot([branch]);
+
+    branch.value = "   ";
+    form.fire("input");
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("title")).toMatch(/required/);
+
+    branch.value = "try-fix";
+    form.fire("input");
     expect(button.disabled).toBe(false);
   });
 });

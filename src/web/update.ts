@@ -10,17 +10,26 @@ import {
   section,
   statusText,
   empty,
+  input,
 } from "./html.js";
+import { readForm } from "./config-page.js";
+import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import type { FactoryPages } from "./factory.js";
 import { sendHtml, redirect, type Route, type RouteContext } from "./http.js";
 
 const PATH = "/update";
+const BRANCH_PATH = "/update/branch";
 /** How often the page reloads while an update runs. */
 const RELOAD_SECONDS = 3;
 
 /** The update page: start `update` on the Hermes host, and follow its log. */
 export function updateRoutes(factory: FactoryPages): Route[] {
-  function show(context: RouteContext, status: number, refused?: string): void {
+  function show(
+    context: RouteContext,
+    status: number,
+    refused?: string,
+    branchError?: { value: string; error: string },
+  ): void {
     const { updater } = factory;
     if (updater === undefined) {
       sendHtml(
@@ -36,9 +45,15 @@ export function updateRoutes(factory: FactoryPages): Route[] {
     }
     const version = factory.version?.();
     const run = updater.status();
+    const branch = factory.updateBranch?.current() ?? version?.branch ?? "main";
+    const upstream = `origin/${branch}`;
     const behind = version?.behind ?? 0;
     // Only a check that succeeded can say nothing is newer; an unknown result leaves the button on.
-    const upToDate = version?.behind === 0;
+    const upToDate =
+      version !== undefined &&
+      version.missing !== true &&
+      (version.upToDate ?? version.behind === 0) &&
+      version.behind !== undefined;
     const versionSection =
       version === undefined
         ? ""
@@ -47,17 +62,46 @@ export function updateRoutes(factory: FactoryPages): Route[] {
             body: `<div class="sec-body">${keyValues([
               ["Running", `<code>${escapeHtml(version.commit.slice(0, 7))}</code>`],
               [
-                "origin/main",
-                // Unset both before the first fetch and after a failed one.
-                version.behind === undefined
-                  ? "Unknown"
-                  : behind === 0
-                    ? "Nothing newer at the last check"
-                    : behind === 1
-                      ? "1 new commit"
-                      : `${String(behind)} new commits`,
+                escapeHtml(upstream),
+                version.missing === true
+                  ? "No such branch on origin"
+                  : // Unset both before the first fetch and after a failed one.
+                    version.behind === undefined
+                    ? "Unknown"
+                    : upToDate
+                      ? "Nothing newer at the last check"
+                      : behind === 0
+                        ? "The service runs another branch"
+                        : behind === 1
+                          ? "1 new commit"
+                          : `${String(behind)} new commits`,
               ],
             ])}<p class="hint">If the dashboard does not come back after an update, run <code>${escapeHtml(version.command)}</code> on the Hermes host.</p></div>`,
+          });
+    const missing =
+      version?.missing === true
+        ? callout(
+            "err",
+            `origin has no branch named ${escapeHtml(branch)}`,
+            "Update refuses to run until the branch below names one that origin has.",
+          )
+        : "";
+    const branchSection =
+      factory.updateBranch === undefined
+        ? ""
+        : section({
+            title: "Branch",
+            body: `<div class="sec-body"><form class="branch-form" method="post" action="${BRANCH_PATH}">${input(
+              "branch",
+              "Branch on origin to update to",
+              {
+                value: branchError?.value ?? branch,
+                maxlength: 200,
+                autocomplete: "off",
+                hint: "Update pulls and builds this branch. The default is main.",
+                ...(branchError === undefined ? {} : { error: branchError.error }),
+              },
+            )}<button type="submit" class="primary" data-unchanged="Nothing to save: update already uses this branch.">Save branch</button></form></div>${UNCHANGED_SCRIPT_TAG}`,
           });
     // A finished run needs no callout: the status beside the log says so.
     const state = run.running
@@ -100,7 +144,7 @@ export function updateRoutes(factory: FactoryPages): Route[] {
         "Update",
         `${pageHead({
           title: "Update",
-          lede: "Keep Hephaestus on the latest origin/main.",
+          lede: `Keep Hephaestus on the latest ${escapeHtml(upstream)}.`,
           ...(run.running
             ? {}
             : {
@@ -110,7 +154,7 @@ export function updateRoutes(factory: FactoryPages): Route[] {
                     : ""
                 }${postButton(PATH, "Update now", { variant: "primary", disabled: upToDate })}`,
               }),
-        })}${refusal}${state}${versionSection}${log}`,
+        })}${refusal}${missing}${state}${versionSection}${branchSection}${log}`,
         {
           shell: context.shell,
           updateNotice: false,
@@ -146,6 +190,30 @@ export function updateRoutes(factory: FactoryPages): Route[] {
             error instanceof UpdateRunningError ? 409 : 503,
             error instanceof Error ? error.message : String(error),
           );
+          return;
+        }
+        redirect(context.response, PATH);
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/update\/branch$/,
+      handle: async (context) => {
+        const setting = factory.updateBranch;
+        if (factory.updater === undefined || setting === undefined) {
+          show(context, 404);
+          return;
+        }
+        const form = await readForm(context, 4096, {
+          reason: "The branch name is too long.",
+          back: PATH,
+          backLabel: "Back to Update",
+        });
+        if (form === undefined) return;
+        const value = form.get("branch") ?? "";
+        const refused = await setting.save(value);
+        if (refused !== undefined) {
+          show(context, 400, undefined, { value: value.trim(), error: refused });
           return;
         }
         redirect(context.response, PATH);

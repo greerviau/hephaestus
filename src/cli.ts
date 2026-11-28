@@ -10,6 +10,7 @@ import {
   updateLocked,
 } from "./update.js";
 import { VersionCheck, gitIn } from "./version-check.js";
+import { UpdateBranchSetting, updateBranchOf } from "./update-branch.js";
 import { offerStarterSkills } from "./config/starter-skills.js";
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { networkInterfaces } from "node:os";
@@ -90,7 +91,8 @@ const USAGE = `Usage:
                                        ~/.hephaestus, then report baseline changes. Stops without
                                        removing anything if a worker cannot be cleaned up, unless
                                        --skip-workers is given.
-  hephaestus update                    Bring the checkout the service runs from up to origin/main: fast-forward,
+  hephaestus update                    Bring the checkout the service runs from up to the update branch on
+                                       origin (main unless the Update page names another): fast-forward,
                                        npm ci, npm run build, a Hermes sync when needed, and a restart.
                                        Refuses when the checkout has uncommitted changes or cannot
                                        fast-forward, and does not restart when the build fails.
@@ -500,6 +502,13 @@ async function main(argv: string[]): Promise<number> {
         throw new Error(`${unitPath} has no ExecStart that Hephaestus wrote.`);
       const root = checkoutOf(program.cli);
       const git = config.gitPath ?? "git";
+      const stateDb = openStore(paths.state);
+      let branch: string;
+      try {
+        branch = updateBranchOf(stateDb);
+      } finally {
+        stateDb.close();
+      }
       const env = pathWith(program.node);
       let release: () => void;
       try {
@@ -511,6 +520,7 @@ async function main(argv: string[]): Promise<number> {
       try {
         return await update({
           root,
+          branch,
           git,
           npm: npmFor(program.node),
           node: program.node,
@@ -610,11 +620,18 @@ async function main(argv: string[]): Promise<number> {
       };
       applyShipped();
       offerStarters();
-      // The commit this service runs, and whether origin/main has more, for the sidebar.
+      // The commit this service runs, and whether the update branch has more, for the sidebar.
       const cliPath = realpathSync(fileURLToPath(import.meta.url));
       const updateCommand = shellCommand([process.execPath, cliPath, "update"]);
+      const checkoutGit = gitIn(checkoutOf(cliPath), config.gitPath ?? "git");
       const versionCheck = new VersionCheck({
-        exec: gitIn(checkoutOf(cliPath), config.gitPath ?? "git"),
+        exec: checkoutGit,
+        branch: () => updateBranchOf(db),
+      });
+      const updateBranch = new UpdateBranchSetting({
+        db,
+        exec: checkoutGit,
+        changed: () => versionCheck.refresh(),
       });
       const checkVersion = (): void => {
         void versionCheck.refresh();
@@ -724,6 +741,7 @@ async function main(argv: string[]): Promise<number> {
           path: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
         }),
         updating: () => updateLocked(paths.updateLock),
+        updateBranch,
         version: () => {
           const state = versionCheck.state();
           return state === undefined ? undefined : { ...state, command: updateCommand };

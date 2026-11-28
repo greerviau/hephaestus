@@ -115,13 +115,15 @@ export interface Shell {
   project: string | undefined;
   /** The theme the owner chose. Absent means System. */
   theme?: Theme;
-  /** The commit the service runs, how far origin/main is ahead of it, and the command that updates it. */
+  /** The commit the service runs, how far the update branch is ahead of it, and the command that updates it. */
   version?: {
     commit: string;
+    /** The update branch on origin; main when absent. */
+    branch?: string;
     behind?: number;
     command: string;
     updatable?: boolean;
-    /** Whether an update runs now. Read only while origin/main is ahead. */
+    /** Whether an update runs now. Read only while the update branch is ahead. */
     updating?: boolean;
   };
   /** Config deploys under way or just ended; absent when nothing deploys here. */
@@ -208,13 +210,13 @@ function runningLine(count: number | undefined): string {
     : `The ${String(count)} running threads finish.`;
 }
 
-/** The commit the service runs, linked to the Update page, and how to update it when origin/main is ahead. */
+/** The commit the service runs, linked to the Update page, and how to update it when the update branch is ahead. */
 function versionLines(version: NonNullable<Shell["version"]>): string {
   const behind = version.behind ?? 0;
   const ahead =
     behind === 0
       ? ""
-      : `<p class="hint side-update">${behind === 1 ? "1 new commit" : `${String(behind)} new commits`} on origin/main. ${
+      : `<p class="hint side-update">${behind === 1 ? "1 new commit" : `${String(behind)} new commits`} on origin/${escapeHtml(version.branch ?? "main")}. ${
           version.updatable === true
             ? '<a href="/update">Update</a>'
             : `To update, run <code>${escapeHtml(version.command)}</code> on the Hermes host.`
@@ -229,11 +231,11 @@ function versionLines(version: NonNullable<Shell["version"]>): string {
   return `<div class="row-line"><span class="muted">${line}</span></div>${ahead}`;
 }
 
-/** The notice at the top of every page while origin/main has commits the service lacks. */
+/** The notice at the top of every page while the update branch has commits the service lacks. */
 function updateNotice(version: NonNullable<Shell["version"]>): string {
   const behind = version.behind ?? 0;
   if (behind === 0) return "";
-  const commits = `${behind === 1 ? "1 new commit" : `${String(behind)} new commits`} on origin/main.`;
+  const commits = `${behind === 1 ? "1 new commit" : `${String(behind)} new commits`} on origin/${escapeHtml(version.branch ?? "main")}.`;
   const box = (title: string, html: string, actions?: string): string =>
     callout("info", title, html, actions).replace(
       'class="box info"',

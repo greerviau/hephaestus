@@ -62,7 +62,7 @@ Each project's policy starts from a preset, and you can change any setting:
 node dist/cli.js update
 ```
 
-Update pulls `origin/main`, rebuilds, and restarts the service. It rolls back if the build fails. The dashboard also shows an **Update now** button when a new version is available.
+Update pulls the update branch from `origin`, `main` unless the Update page names another, rebuilds, and restarts the service. It rolls back if the build fails. The dashboard also shows an **Update now** button when a new version is available.
 
 ```sh
 node dist/cli.js uninstall

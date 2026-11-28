@@ -1,35 +1,111 @@
 import { describe, expect, it } from "vitest";
 import { VersionCheck, type GitExec } from "../src/version-check.js";
 
-function check(answers: { fetch: boolean; behind?: string }) {
+const RUNNING = "abcdef1234567890";
+
+/** A checkout on `running` at RUNNING, and an origin whose branches are listed in `tips`. */
+function check(answers: {
+  fetch: boolean;
+  behind?: string;
+  branch?: string;
+  running?: string;
+  tips?: Record<string, string>;
+}) {
   const fetches: string[] = [];
   const exec: GitExec = (args) => {
-    if (args[0] === "rev-parse") return Promise.resolve("abcdef1234567890\n");
+    const line = args.join(" ");
+    const tips = answers.tips ?? { [answers.branch ?? "main"]: "f".repeat(16) };
+    if (line === "rev-parse HEAD") return Promise.resolve(`${RUNNING}\n`);
+    if (line === "symbolic-ref --quiet --short HEAD") {
+      return Promise.resolve(`${answers.running ?? "main"}\n`);
+    }
     if (args[0] === "fetch") {
-      fetches.push(args.join(" "));
-      return answers.fetch ? Promise.resolve("") : Promise.reject(new Error("offline"));
+      fetches.push(line);
+      const name = /^\+refs\/heads\/(.+):/.exec(args[3] ?? "")?.[1] ?? "";
+      return answers.fetch && name in tips
+        ? Promise.resolve("")
+        : Promise.reject(new Error("offline"));
     }
     if (args[0] === "rev-list") return Promise.resolve(answers.behind ?? "0\n");
-    return Promise.reject(new Error(`unexpected ${args.join(" ")}`));
+    if (args[0] === "rev-parse") {
+      const name = (args[1] ?? "").replace("refs/remotes/origin/", "");
+      return Promise.resolve(`${tips[name] ?? ""}\n`);
+    }
+    if (args[0] === "ls-remote") {
+      if (!answers.fetch) return Promise.reject(new Error("offline"));
+      const name = (args[3] ?? "").replace("refs/heads/", "");
+      return Promise.resolve(name in tips ? `x\trefs/heads/${name}\n` : "");
+    }
+    return Promise.reject(new Error(`unexpected ${line}`));
   };
-  return { version: new VersionCheck({ exec }), fetches, answers };
+  const version = new VersionCheck({ exec, branch: () => answers.branch ?? "main" });
+  return { version, fetches, answers };
 }
 
 describe("VersionCheck", () => {
   it("knows the running commit and fetches origin/main on every check, so a new commit shows within one check", async () => {
     const t = check({ fetch: true, behind: "3\n" });
     await t.version.refresh();
-    expect(t.version.state()).toEqual({ commit: "abcdef1234567890", behind: 3 });
+    expect(t.version.state()).toEqual({
+      commit: RUNNING,
+      branch: "main",
+      behind: 3,
+      upToDate: false,
+    });
+    expect(t.fetches).toEqual(["fetch --quiet origin +refs/heads/main:refs/remotes/origin/main"]);
 
     t.answers.behind = "5\n";
     await t.version.refresh();
     expect(t.fetches).toHaveLength(2);
-    expect(t.version.state()).toEqual({ commit: "abcdef1234567890", behind: 5 });
+    expect(t.version.state()).toMatchObject({ behind: 5 });
   });
 
-  it("shows nothing about origin/main when the fetch fails", async () => {
+  it("says nothing about the branch when the fetch fails", async () => {
     const t = check({ fetch: false, behind: "3\n" });
     await t.version.refresh();
-    expect(t.version.state()).toEqual({ commit: "abcdef1234567890" });
+    expect(t.version.state()).toEqual({ commit: RUNNING, branch: "main" });
+  });
+
+  it("compares against the configured branch, and drops the old branch's answer when it changes", async () => {
+    const t = check({
+      fetch: true,
+      behind: "0\n",
+      tips: { main: RUNNING, "try-fix": "c".repeat(16) },
+    });
+    await t.version.refresh();
+    expect(t.version.state()).toMatchObject({ branch: "main", behind: 0, upToDate: true });
+
+    t.answers.branch = "try-fix";
+    // Until a check of the new branch ends, main's answer does not stand in for it.
+    expect(t.version.state()).toEqual({ commit: RUNNING, branch: "try-fix" });
+    t.answers.behind = "2\n";
+    await t.version.refresh();
+    expect(t.fetches.at(-1)).toBe(
+      "fetch --quiet origin +refs/heads/try-fix:refs/remotes/origin/try-fix",
+    );
+    expect(t.version.state()).toEqual({
+      commit: RUNNING,
+      branch: "try-fix",
+      behind: 2,
+      upToDate: false,
+    });
+  });
+
+  it("is not up to date on another branch with nothing newer, since update would switch", async () => {
+    const t = check({
+      fetch: true,
+      behind: "0\n",
+      branch: "older",
+      running: "main",
+      tips: { older: "c".repeat(16) },
+    });
+    await t.version.refresh();
+    expect(t.version.state()).toMatchObject({ branch: "older", behind: 0, upToDate: false });
+  });
+
+  it("says when origin has no branch by the configured name", async () => {
+    const t = check({ fetch: true, branch: "gone", tips: { main: RUNNING } });
+    await t.version.refresh();
+    expect(t.version.state()).toEqual({ commit: RUNNING, branch: "gone", missing: true });
   });
 });

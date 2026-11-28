@@ -1,3 +1,4 @@
+import { branchProblem } from "./update-branch.js";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -13,6 +14,8 @@ export type UpdateRun = (command: string, args: string[]) => UpdateResult;
 export interface UpdateOptions {
   /** The checkout the service runs from. */
   root: string;
+  /** The branch on origin to update to. */
+  branch: string;
   git: string;
   /** How to run npm 11: npm itself, or an older npm running npm 11. */
   npm: string[];
@@ -40,53 +43,96 @@ export function shellCommand(args: string[]): string {
 }
 
 /**
- * Brings the checkout the service runs from up to origin/main: fast-forward,
- * `npm ci`, `npm run build`, a Hermes sync when what it installs changed, and
- * a restart. It refuses, changing nothing, when the checkout has uncommitted
- * changes, is not on main, cannot fetch, or cannot fast-forward. When the
- * install or the build fails, or the new build does not start, it resets the
- * checkout to the old commit and rebuilds it, so the service keeps, or gets
+ * Brings the checkout the service runs from up to the update branch on origin:
+ * a fast-forward when the checkout is on that branch, or a switch to it when it
+ * is on another, then `npm ci`, `npm run build`, a Hermes sync when what it
+ * installs changed, and a restart. It refuses, changing nothing, when the
+ * branch name is not valid, origin has no such branch, the checkout has
+ * uncommitted changes, is not on a branch, cannot fetch, cannot fast-forward,
+ * or, to switch, has commits no origin branch has. When the install or the
+ * build fails, or the new build does not start, it puts the checkout back on
+ * the old branch and commit and rebuilds it, so the service keeps, or gets
  * back, the build it had, and a later run tries again. Returns the exit code.
  */
 export async function update(options: UpdateOptions): Promise<number> {
-  const { git, run, log, root } = options;
+  const { git, run, log, root, branch } = options;
   const gitOut = (...args: string[]): UpdateResult => run(git, args);
   const refuse = (why: string): number => {
     log(`Not updated: ${why}`);
     return 1;
   };
 
+  const problem = branchProblem(branch);
+  if (problem !== undefined) return refuse(`the update branch is not usable. ${problem}`);
+  const remote = `refs/remotes/origin/${branch}`;
+  const upstream = `origin/${branch}`;
   if (gitOut("status", "--porcelain", "--untracked-files=no").stdout.trim() !== "") {
     return refuse(
       `${root} has uncommitted changes. Commit or discard them, then run update again.`,
     );
   }
-  const branch = gitOut("symbolic-ref", "--short", "HEAD");
-  if (branch.status !== 0) return refuse(`${root} is not on a branch.`);
-  if (branch.stdout.trim() !== "main") {
-    return refuse(`${root} is on branch ${branch.stdout.trim()}, not main.`);
+  const head = gitOut("symbolic-ref", "--short", "HEAD");
+  if (head.status !== 0) return refuse(`${root} is not on a branch.`);
+  const current = head.stdout.trim();
+  const listed = gitOut("ls-remote", "--heads", "origin", `refs/heads/${branch}`);
+  if (listed.status !== 0) {
+    const cause = listed.stderr?.trim() ?? "";
+    return refuse(`could not reach origin${cause === "" ? "." : `: ${cause}`}`);
   }
-  const fetched = gitOut("fetch", "--quiet", "origin", "main");
+  if (listed.stdout.trim() === "") {
+    return refuse(
+      `origin has no branch named ${branch}. Choose another branch on the Update page.`,
+    );
+  }
+  const fetched = gitOut("fetch", "--quiet", "origin", `+refs/heads/${branch}:${remote}`);
   if (fetched.status !== 0) {
     const cause = fetched.stderr?.trim() ?? "";
-    return refuse(`could not fetch main from origin${cause === "" ? "." : `: ${cause}`}`);
+    return refuse(`could not fetch ${branch} from origin${cause === "" ? "." : `: ${cause}`}`);
   }
   const old = gitOut("rev-parse", "HEAD").stdout.trim();
-  const target = gitOut("rev-parse", "origin/main").stdout.trim();
-  if (old === target) {
-    log(`Already up to date at ${short(old)}.`);
+  const target = gitOut("rev-parse", remote).stdout.trim();
+  const switching = current !== branch;
+  if (switching) {
+    // Only commits some origin branch has are left behind, so a switch never strands local work.
+    const local = gitOut("rev-list", "--count", "HEAD", "--not", "--remotes=origin");
+    if (local.status !== 0 || local.stdout.trim() !== "0") {
+      return refuse(
+        `${root} is on branch ${current}, which has commits no origin branch has, so it does not switch to ${branch}.`,
+      );
+    }
+    const kept = gitOut("rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
+    if (
+      kept.status === 0 &&
+      gitOut("merge-base", "--is-ancestor", `refs/heads/${branch}`, remote).status !== 0
+    ) {
+      return refuse(
+        `${root} has a branch ${branch} with commits ${upstream} does not, so it does not switch to it.`,
+      );
+    }
+  } else if (old === target) {
+    log(`Already up to date at ${short(old)} on ${branch}.`);
     return 0;
-  }
-  if (gitOut("merge-base", "--is-ancestor", "HEAD", "origin/main").status !== 0) {
+  } else if (gitOut("merge-base", "--is-ancestor", "HEAD", remote).status !== 0) {
     return refuse(
-      `${root} cannot fast-forward to origin/main: it has commits origin/main does not.`,
+      `${root} cannot fast-forward to ${upstream}: it has commits ${upstream} does not.`,
     );
   }
   const commits = gitOut("rev-list", "--count", `${old}..${target}`).stdout.trim();
-  if (gitOut("merge", "--ff-only", "origin/main").status !== 0) {
-    return refuse("the fast-forward to origin/main failed.");
+  if (switching) {
+    if (gitOut("checkout", "--quiet", "-B", branch, remote).status !== 0) {
+      return refuse(`the switch from ${current} to ${upstream} failed.`);
+    }
+    log(`Switched from ${current} at ${short(old)} to ${branch} at ${short(target)}.`);
+    if (old === target) {
+      log(`Already up to date at ${short(old)} on ${branch}.`);
+      return 0;
+    }
+  } else {
+    if (gitOut("merge", "--ff-only", remote).status !== 0) {
+      return refuse(`the fast-forward to ${upstream} failed.`);
+    }
+    log(`Fast-forwarded ${short(old)} to ${short(target)} (${commits} commits).`);
   }
-  log(`Fast-forwarded ${short(old)} to ${short(target)} (${commits} commits).`);
 
   const [npm = "npm", ...npmArgs] = options.npm;
   const build = (): string | undefined => {
@@ -100,7 +146,10 @@ export async function update(options: UpdateOptions): Promise<number> {
   /** Puts the old commit back and rebuilds it; says whether that worked. */
   const rollBack = (): boolean => {
     log(`Rolling back to ${short(old)}.`);
-    if (gitOut("reset", "--quiet", "--hard", old).status !== 0 || build() !== undefined) {
+    const back = switching
+      ? gitOut("checkout", "--quiet", "--force", "-B", current, old)
+      : gitOut("reset", "--quiet", "--hard", old);
+    if (back.status !== 0 || build() !== undefined) {
       log(
         `Hephaestus could not rebuild ${short(old)} either. The running service is unaffected until it restarts. Run update again once the problem is fixed, or rebuild by hand with \`cd ${shellCommand([root])} && npm ci && npm run build\`.`,
       );

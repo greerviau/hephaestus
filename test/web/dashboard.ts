@@ -74,6 +74,7 @@ export interface DashboardOptions {
   updater?: FactoryPages["updater"];
   updating?: FactoryPages["updating"];
   version?: FactoryPages["version"];
+  updateBranch?: FactoryPages["updateBranch"];
   evidence?: FactoryPages["evidence"];
 }
 
@@ -119,6 +120,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     ...(options.updater === undefined ? {} : { updater: options.updater }),
     ...(options.updating === undefined ? {} : { updating: options.updating }),
     ...(options.version === undefined ? {} : { version: options.version }),
+    ...(options.updateBranch === undefined ? {} : { updateBranch: options.updateBranch }),
     ...(options.evidence === undefined ? {} : { evidence: options.evidence }),
     hermesModel: () => options.hermesModel,
     now: () => NOW,

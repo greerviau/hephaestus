@@ -35,11 +35,24 @@ import type { BackgroundDeploys } from "./deploys.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { ADMIT_WAIT_MS, admissionsFor, type AdmissionState } from "./admissions.js";
 import type { HandoffState } from "./handoffs.js";
+import type { UpdateBranchSetting } from "../update-branch.js";
 
 /** What the factory pages read and act on. */
 export interface FactoryPages {
   /** The commit the service runs and the command that updates it, when the checkout can be read. */
-  version?: () => { commit: string; behind?: number; command: string } | undefined;
+  version?: () =>
+    | {
+        commit: string;
+        /** The update branch on origin; main when absent. */
+        branch?: string;
+        behind?: number;
+        upToDate?: boolean;
+        missing?: boolean;
+        command: string;
+      }
+    | undefined;
+  /** The branch the update page checks and updates to, and how to change it. */
+  updateBranch?: Pick<UpdateBranchSetting, "current" | "save">;
   /** Runs `update` for the update page; absent in tests that leave the page out. */
   updater?: Pick<SelfUpdate, "start" | "status">;
   /** Whether an update holds the update lock now. Cheap enough to ask on every page. */

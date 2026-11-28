@@ -12,6 +12,7 @@ export const UNCHANGED_SCRIPT_TAG = `<script src="${UNCHANGED_SCRIPT_PATH}" defe
  * values in the page's HTML rather than the ones the browser shows at load, so
  * a form the browser refilled after a reload still counts as changed. Without
  * scripts the button stays on, and the server answers an unchanged save.
+ * A required field left blank, or holding only spaces, keeps it off too.
  */
 export const UNCHANGED_SCRIPT = `(function () {
   function fieldState(field, rendered) {
@@ -49,10 +50,20 @@ export const UNCHANGED_SCRIPT = `(function () {
     var ownTitle = button.getAttribute("title");
     var rendered = formState(form, ignored, true);
 
+    function blank() {
+      for (var i = 0; i < form.elements.length; i++) {
+        var field = form.elements[i];
+        if (field.required && !field.disabled && typeof field.value === "string" && field.value.trim() === "") return true;
+      }
+      return false;
+    }
+
     function check() {
       var same = formState(form, ignored, false) === rendered;
-      button.disabled = same;
+      var empty = !same && blank();
+      button.disabled = same || empty;
       if (same) button.setAttribute("title", why);
+      else if (empty) button.setAttribute("title", "Fill in the required fields first.");
       else if (ownTitle === null) button.removeAttribute("title");
       else button.setAttribute("title", ownTitle);
     }

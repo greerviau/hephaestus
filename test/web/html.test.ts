@@ -99,6 +99,25 @@ describe("layout", () => {
     expect(html).toContain('<a href="/update" aria-label="Version abcdef1, check for updates">');
   });
 
+  it("names the configured update branch in the notice and the sidebar", () => {
+    const html = layout("Home", "<h1>Home</h1>", {
+      shell: {
+        ...SHELL,
+        version: {
+          commit: "abcdef1234567890",
+          branch: "try-fix",
+          behind: 1,
+          command: "update",
+          updatable: true,
+        },
+      },
+    });
+    const notice = /<div class="box info update-notice".*?<\/div><\/div>/s.exec(html)?.[0] ?? "";
+    expect(notice).toContain("1 new commit on origin/try-fix.");
+    expect(html).toContain('<p class="hint side-update">1 new commit on origin/try-fix.');
+    expect(html).not.toContain("origin/main");
+  });
+
   it("does not link the version when the service cannot update itself", () => {
     // The Update page answers Not found then, so a link would lead nowhere.
     const html = layout("Home", "<h1>Home</h1>", {
