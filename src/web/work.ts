@@ -1167,7 +1167,9 @@ export function workRoutes(factory: FactoryPages): Route[] {
           );
         } else if (tab === "active") {
           const running = read("running threads", () => factory.pipeline.runningThreads());
-          const blocked = read("the thread caps", () => factory.pipeline.blockedBecause(undefined));
+          const blocked = read("the pause and start limits", () =>
+            factory.pipeline.startsHaltedBecause(),
+          );
           const limits = read(
             "the deployed config",
             () =>

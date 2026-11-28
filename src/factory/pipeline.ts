@@ -462,6 +462,25 @@ export class Pipeline {
   }
 
   /**
+   * Why no new factory thread may start now, leaving out the running-thread
+   * limits. Running at those limits is the factory's normal state, so the
+   * dashboard shows only these reasons.
+   */
+  startsHaltedBecause(): string | undefined {
+    return this.haltedBecause(true);
+  }
+
+  private haltedBecause(newStart: boolean): string | undefined {
+    if (this.paused()) return "The factory is paused.";
+    const limits = this.options.config()?.document.factory.limits;
+    if (limits === undefined) return "No config version is deployed.";
+    if (newStart && this.startsToday() >= limits.startsPerDay) {
+      return `The limit of ${String(limits.startsPerDay)} factory thread starts per day is reached.`;
+    }
+    return undefined;
+  }
+
+  /**
    * Why no factory thread may start now on `environmentId`, or undefined
    * when one may. A resume passes its own thread as `resuming`: it needs no
    * new slot, and it is not a new start. Tasks that hold a slot with no
@@ -473,14 +492,12 @@ export class Pipeline {
     resuming?: string,
     request?: string,
   ): string | undefined {
-    if (this.paused()) return "The factory is paused.";
-    const limits = this.options.config()?.document.factory.limits;
-    if (limits === undefined) return "No config version is deployed.";
     // A replay of a launch whose reply was lost already holds its start for the day.
     const replaying = request !== undefined && this.pendingLaunch(request) !== undefined;
-    if (resuming === undefined && !replaying && this.startsToday() >= limits.startsPerDay) {
-      return `The limit of ${String(limits.startsPerDay)} factory thread starts per day is reached.`;
-    }
+    const halted = this.haltedBecause(resuming === undefined && !replaying);
+    if (halted !== undefined) return halted;
+    const limits = this.options.config()?.document.factory.limits;
+    if (limits === undefined) return "No config version is deployed.";
     const held = resuming === undefined ? this.heldTasks() : NONE_HELD;
     if (this.runningThreads(undefined, resuming, request) + held.total >= limits.threads) {
       return `The limit of ${String(limits.threads)} running factory threads is reached${heldNote(held)}.`;

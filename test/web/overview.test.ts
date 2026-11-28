@@ -4,6 +4,7 @@ import { MERGE, SHA, implementResult, pr, reviewResult } from "../factory/harnes
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { sampleConfig } from "../config/fixtures.js";
 import {
+  atOneThreadLimit,
   escalatedTask,
   externalIssue,
   linked,
@@ -316,6 +317,18 @@ describe("Home", () => {
     expect((await dashboard.get("/")).html).toContain(
       '<meta http-equiv="refresh" content="10;url=/">',
     );
+  });
+
+  it("shows no notice when the running-thread limit is reached", async () => {
+    dashboard = await startDashboard();
+    atOneThreadLimit(dashboard);
+    runningTask(dashboard.h);
+    expect(dashboard.h.pipeline.blockedBecause(undefined)).toMatch(/running factory threads/);
+
+    const { html } = await dashboard.get("/");
+
+    expect(html).not.toContain("No factory thread starts now");
+    expect(html).not.toContain("running factory threads is reached");
   });
 
   it("says the factory is paused and offers to resume it", async () => {
