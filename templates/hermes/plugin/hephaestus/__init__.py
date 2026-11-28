@@ -765,15 +765,23 @@ def _discord_thread(match, *_):
         if channel.get("message_count") == 0 and not message_id:
             return [], None
         messages, starter, more = _discord_history(token, channel_id)
+        gap = None
         if message_id == channel_id and any(m.get("id") == channel_id for m in messages):
             # A forum post's first message is in its own thread, with the thread's ID.
             head = []
         elif message_id == channel_id:
             head = [_discord_starter(token, {**channel, "id": channel_id}, starter)]
+        elif starter is not None:
+            try:
+                head = [_discord_starter(token, {**channel, "id": channel_id}, starter)]
+            except LinkFailed as error:
+                # The replies still make a thread; the context names the missing first message.
+                head, gap = [], f"its first message could not be read: {error}"
         else:
-            # A deleted starter leaves only its replies, which still make a thread.
-            head = [(starter or {}).get("referenced_message")]
+            head = []
         messages, more = _discord_capped([*head, *messages], more)
+        notes = [note for note in (CUT_SHORT if more else None, gap) if note]
+        return [_discord_row(message) for message in messages], "; ".join(notes) or None
     elif message_id:
         message = _discord_get(token, f"channels/{channel_id}/messages/{message_id}")
         thread = message.get("thread") or {}

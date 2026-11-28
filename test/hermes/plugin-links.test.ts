@@ -407,6 +407,41 @@ describe.skipIf(PYTHON === undefined)("the linked threads the chat agent gets", 
     expect(line).toMatch(/Read Message History/);
   });
 
+  it("reads a bare Discord thread link's starter from the parent channel when its stand-in does not carry it", () => {
+    const link = "https://discord.com/channels/900/500";
+    const run = (parentAnswer: { status?: number; body: unknown }) =>
+      contextOf(
+        send(
+          link,
+          {
+            [`${DISCORD_API}500`]: {
+              body: { id: "500", type: 11, guild_id: "900", parent_id: "200" },
+            },
+            [history("500")]: {
+              body: [
+                { id: "501", type: 21, author: author("Bot"), content: "" },
+                { id: "502", type: 0, author: author("Bo"), content: "A reply", timestamp: "" },
+              ],
+            },
+            [`${DISCORD_API}200/messages/500`]: parentAnswer,
+          },
+          { session: DISCORD_SESSION },
+        ),
+      );
+
+    const read = run({
+      body: { id: "500", type: 0, author: author("Ana"), content: "The starter", timestamp: "" },
+    });
+    expect(read).toContain("2 messages");
+    expect(read.indexOf('"A reply"')).toBeGreaterThan(read.indexOf('"The starter"'));
+    expect(read.indexOf('"The starter"')).toBeGreaterThan(-1);
+
+    // The replies still make a thread, and the context says its first message is missing.
+    const gone = run({ status: 404, body: { message: "Unknown Message", code: 10008 } });
+    expect(gone).toContain('"A reply"');
+    expect(gone).toMatch(/first message could not be read[^\n]*deleted/);
+  });
+
   it("checks the starter message of a Discord thread linked as /thread/thread, and reports it when it is gone", () => {
     // A thread started from a message has that message's ID, so a link to the starter repeats the ID.
     const link = "https://discord.com/channels/900/500/500";
