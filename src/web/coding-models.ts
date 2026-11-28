@@ -79,7 +79,7 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
       show(context, [STALE]);
       return;
     }
-    const applied = applyCodingModels(base.document, form);
+    const applied = applyCodingModels(base.document, form, unavailable());
     const errors =
       applied.errors.length > 0
         ? applied.errors

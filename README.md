@@ -24,7 +24,7 @@ On the host that runs Hephaestus:
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent)
 - The GitHub CLI (`gh`), signed in
 
-On each worker: T3 Code, Claude Code or the Codex CLI (or both), `git`, `python3`, and `gh` signed in to an account that can read your repos. The factory runs on one provider alone when Implement and Review both use it.
+On each worker: T3 Code, Claude Code or the Codex CLI (or both), `git`, `python3`, and `gh` signed in to an account that can read your repos. One provider is enough: on a worker with only Claude or only Codex signed in, Implement and Review both run on it.
 
 ## Install
 
@@ -39,9 +39,9 @@ node dist/cli.js install
 Install asks for a dashboard password of 12 or more characters, then starts the service. Open `http://<host>:7700` (the default port), sign in, and finish setup on the dashboard:
 
 1. **Config**: name a private repo to store config versions, such as `you/hephaestus-config`. Hephaestus creates it if needed.
-2. **Workers**: click **Use as a worker** on each machine that should run tasks. Then sign in its factory agents as the page shows. A worker is ready when its checks pass.
+2. **Workers**: click **Use as a worker** on each machine that should run tasks. Then sign in Factory Claude, Factory Codex, or both, as the page shows. A worker is ready when its checks pass.
 3. **Projects**: add each repo and pick a policy preset.
-4. **Config > Models**: choose the provider and model for each job. Implement and Review may use the same provider.
+4. **Config > Models** (optional): choose the provider and model for each job. Implement and Review may use the same provider. Left unchanged, they run on Claude and Codex where both are signed in, and on the one provider a worker has otherwise.
 5. **Chat** (optional): connect a Discord, Telegram, or Slack bot.
 
 ## Use it

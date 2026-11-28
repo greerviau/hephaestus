@@ -1,7 +1,13 @@
-import { providersInUse } from "../config/jobs.js";
+import { PROVIDERS } from "../config/effort.js";
+import { namedProviders } from "../config/jobs.js";
 import type { InstanceState, Provider, WorkerView } from "../workers/manager.js";
 import { read, type FactoryPages } from "./factory.js";
 import { buttonLink, escapeHtml } from "./html.js";
+
+const INSTANCE_NAMES: Record<Provider, string> = {
+  claude: "Factory Claude",
+  codex: "Factory Codex",
+};
 
 interface Step {
   title: string;
@@ -33,15 +39,20 @@ function setupSteps(factory: FactoryPages, workers: WorkerView[]): Step[] | unde
   const projects = Object.keys(version.value?.document.projects ?? {}).length;
   const enabled = workers.filter((worker) => worker.enabled);
   // Signed in is about the factory instances the coding jobs use, not readiness, which a routine
-  // redeploy interrupts. A factory that runs on one provider needs only that one.
-  const needed: Provider[] =
-    version.value === undefined
-      ? ["claude", "codex"]
-      : providersInUse(version.value.document.factory);
+  // redeploy interrupts. A job left on its default follows the one provider a worker has signed
+  // in, so a worker with any one provider working is signed in.
+  const needed = (worker: WorkerView): Provider[] =>
+    PROVIDERS.filter((provider) => Object.values(worker.jobs).includes(provider));
   const done = (worker: WorkerView): boolean =>
-    needed.every((provider) => counted(worker[provider]));
+    PROVIDERS.some((provider) => counted(worker[provider])) &&
+    needed(worker).every((provider) => counted(worker[provider]));
   const signedIn = enabled.filter(done);
   const waiting = enabled.find((worker) => !done(worker));
+  const missing =
+    waiting === undefined ? [] : needed(waiting).filter((provider) => !counted(waiting[provider]));
+  const named = version.value === undefined ? [] : namedProviders(version.value.document.factory);
+  // With nothing signed in and no job tied to a provider, either one is enough.
+  const either = missing.length > 1 && named.length === 0;
   const model = factory.hermesModel?.();
   return [
     {
@@ -63,7 +74,7 @@ function setupSteps(factory: FactoryPages, workers: WorkerView[]): Step[] | unde
       done: signedIn.length > 0,
       next:
         waiting?.blocker === undefined
-          ? `Sign in ${needed.map((provider) => (provider === "claude" ? "Factory Claude" : "Factory Codex")).join(" and ")}.`
+          ? `Sign in ${missing.map((provider) => INSTANCE_NAMES[provider]).join(either ? " or " : " and ")}.`
           : `${waiting.label}: ${waiting.blocker}`,
       href: "/workers",
       link: "Open workers",

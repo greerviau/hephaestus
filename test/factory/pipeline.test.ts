@@ -200,6 +200,35 @@ describe("Pipeline", () => {
     },
   );
 
+  it.each([
+    ["Claude", "claude", FACTORY_CLAUDE, "claude-sonnet-5-5"],
+    ["Codex", "codex", FACTORY_CODEX, "gpt-6.2-sol"],
+  ] as const)(
+    "runs both jobs left on their defaults on a worker with %s alone",
+    async (_name, provider, instance, model) => {
+      const h = harness();
+      // The worker manager reports both jobs on the one provider the worker signed in.
+      const [worker] = h.ready;
+      if (worker === undefined) throw new Error("no worker");
+      worker.jobs = { implement: provider, review: provider };
+      const id = admitted(h);
+
+      await h.pipeline.queue(id, "Add the flag to the CLI.");
+      // The job whose slot names that provider chose the model it runs there.
+      expect(h.t3.launches[0]).toMatchObject({ providerInstanceId: instance, model });
+      expect(h.tasks.get(id).implementer).toBe(provider);
+      h.github.prs.set(5, pr(5, SHA));
+      h.finish("t1", implementResult(5, SHA));
+      await h.pipeline.tick();
+      expect(h.t3.launches[1]).toMatchObject({ providerInstanceId: instance, model });
+
+      h.finish("t2", reviewResult("approve", SHA));
+      await h.pipeline.tick();
+      expect(h.tasks.approvedAt(id, SHA)).toBe(true);
+      expect(h.github.merged).toEqual([5]);
+    },
+  );
+
   it("starts a new task on the provider Implement uses now, and keeps a started one on its own", async () => {
     let document: FactoryConfig | undefined;
     const h = harness((config) => {

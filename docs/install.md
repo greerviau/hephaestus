@@ -16,6 +16,8 @@ node dist/cli.js install --port 7700 --skill ~/skills/review
 
 The dashboard listens on all interfaces on the chosen port, so other devices on the LAN can reach it. It uses plain HTTP, so the password and session cookie cross the LAN unencrypted. Sessions last 7 days. A client that sends 10 wrong passwords in 15 minutes is locked out for the rest of that window. The dashboard refuses any POST whose `Origin` is not the dashboard itself, so a page served from another port on the same host cannot act with the owner's session.
 
+Once the service runs, finish setup on the dashboard as the README describes. A worker needs only one provider signed in, Factory Claude or Factory Codex: with one, Implement and Review both run on it, and no change in Config > Models is needed (see [Workers](workers.md)).
+
 ## Update
 
 ```sh

@@ -1,5 +1,6 @@
 import type { Database } from "better-sqlite3";
 import type { FactoryConfig } from "../../src/config/document.js";
+import { jobProvider, type FactoryJob } from "../../src/config/jobs.js";
 import { TaskStore } from "../../src/factory/tasks.js";
 import {
   AlreadyMergedError,
@@ -18,7 +19,7 @@ import type { LaunchOptions, T3Adapter } from "../../src/t3/adapter.js";
 import { T3ToolError } from "../../src/t3/connection.js";
 import { ThreadEvents } from "../../src/t3/events.js";
 import { FactoryThreads } from "../../src/t3/threads.js";
-import type { WorkerManager } from "../../src/workers/manager.js";
+import type { Provider, WorkerManager } from "../../src/workers/manager.js";
 import { sampleConfig } from "../config/fixtures.js";
 
 export const SHA = "1".repeat(40);
@@ -271,7 +272,13 @@ export interface Harness {
   intake: Intake;
   pipeline: Pipeline;
   config: FactoryConfig;
-  ready: { environmentId: string; label: string; home: string | null }[];
+  ready: {
+    environmentId: string;
+    label: string;
+    home: string | null;
+    /** The provider each coding job runs on the worker, as its sign-ins set it. */
+    jobs?: Record<FactoryJob, Provider>;
+  }[];
   /** Each board change the pipeline mirrors, in order, for tasks with a Hermes task id. */
   board: string[];
   /** The Hermes board as the lead and Hermes leave it, which the pipeline reads. */
@@ -308,9 +315,18 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
   const config = sampleConfig();
   config.factory.triageAlertMinutes = 0;
   configure(config);
-  const ready = [{ environmentId: "w1", label: "w1", home: "/home/w" }];
+  const ready: Harness["ready"] = [{ environmentId: "w1", label: "w1", home: "/home/w" }];
   const workers = {
-    readyWorkers: () => ready,
+    // A worker without jobs of its own runs each job where the config says, as one with both
+    // providers signed in does.
+    readyWorkers: () =>
+      ready.map((worker) => ({
+        jobs: {
+          implement: jobProvider(config.factory, "implement"),
+          review: jobProvider(config.factory, "review"),
+        },
+        ...worker,
+      })),
     worker: (environmentId: string) =>
       ready.find((worker) => worker.environmentId === environmentId),
   } as unknown as Pick<WorkerManager, "readyWorkers" | "worker">;

@@ -112,6 +112,7 @@ function worker(): WorkerView {
     tasks: {},
     claude: "signed-in",
     codex: "signed-in",
+    jobs: { implement: "claude", review: "codex" },
     ready: true,
     blocker: undefined,
     ownerStep: false,

@@ -22,12 +22,21 @@ export function jobChoice(factory: Pick<FactorySettings, "models">, job: Factory
   return choice;
 }
 
-/** The provider a job runs on: the one its choice names, else the one its slot is named after. */
+/**
+ * The provider a job runs on. A choice that names its provider runs there. One that names none
+ * runs on the provider its slot is named after, unless `signedIn`, the providers a worker can
+ * run, holds only the other one: a factory with one provider signed in runs both jobs on it.
+ */
 export function jobProvider(
   factory: Pick<FactorySettings, "models">,
   job: FactoryJob,
+  signedIn?: readonly EffortProvider[],
 ): EffortProvider {
-  return factory.models[JOB_SLOTS[job]].provider ?? JOB_SLOTS[job];
+  const slot = JOB_SLOTS[job];
+  const named = factory.models[slot].provider;
+  if (named !== undefined) return named;
+  const [only, ...rest] = signedIn ?? [];
+  return only !== undefined && rest.length === 0 ? only : slot;
 }
 
 /** The providers the coding jobs use, in the order the Models page lists providers. */
@@ -36,10 +45,17 @@ export function providersInUse(factory: Pick<FactorySettings, "models">): Effort
   return PROVIDERS.filter((provider) => used.has(provider));
 }
 
+/** The providers the owner chose for a job by name, which no sign-in changes. */
+export function namedProviders(factory: Pick<FactorySettings, "models">): EffortProvider[] {
+  const named = new Set(Object.values(JOB_SLOTS).map((slot) => factory.models[slot].provider));
+  return PROVIDERS.filter((provider) => named.has(provider));
+}
+
 /**
- * The model a thread of `job` runs on `provider`. That is the job's own choice while the job
- * uses that provider. A task that began on a provider the job no longer uses keeps running there,
- * so it takes the choice of the other job on that provider, or the provider's default model.
+ * The model a thread of `job` runs on `provider`. That is the job's own choice while its config
+ * names that provider. A job that runs elsewhere, because only one provider is signed in or
+ * because its task began on a provider the job no longer uses, takes the choice of the other job
+ * on that provider, or the provider's default model, since its own is another provider's model.
  */
 export function modelFor(
   factory: Pick<FactorySettings, "models">,

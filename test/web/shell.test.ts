@@ -58,6 +58,7 @@ function ownerStepWorker(): WorkerView {
     tasks: {},
     claude: "unknown",
     codex: "unknown",
+    jobs: { implement: "claude", review: "codex" },
     ready: false,
     blocker: "Sign in Factory Claude.",
     ownerStep: true,

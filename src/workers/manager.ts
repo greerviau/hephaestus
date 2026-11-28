@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "better-sqlite3";
-import type { FactoryConfig, ModelChoice } from "../config/document.js";
-import { launchModel, providerOfInstance } from "../config/effort.js";
-import { modelFor, providersInUse } from "../config/jobs.js";
+import { DEFAULT_FACTORY, type FactoryConfig, type ModelChoice } from "../config/document.js";
+import { PROVIDERS, launchModel, providerOfInstance } from "../config/effort.js";
+import { jobProvider, modelFor, namedProviders, type FactoryJob } from "../config/jobs.js";
 import type { ConfigStore } from "../config/store.js";
 import { getMeta, setMeta } from "../meta.js";
 import type { T3Adapter } from "../t3/adapter.js";
@@ -104,6 +104,8 @@ export interface WorkerView extends Worker {
   tasks: Partial<Record<TaskKind, WorkerTask>>;
   claude: InstanceState;
   codex: InstanceState;
+  /** The provider each coding job runs on this worker. */
+  jobs: Record<FactoryJob, Provider>;
   ready: boolean;
   /** Why the worker is not ready, as the next thing to do. */
   blocker: string | undefined;
@@ -348,38 +350,14 @@ export class WorkerManager {
 
   view(worker: Worker): WorkerView {
     const id = worker.environmentId;
-    const tasks: Partial<Record<TaskKind, WorkerTask>> = {};
-    for (const kind of Object.keys(KIND_TITLES) as TaskKind[]) {
-      const task = this.latestTask(id, kind);
-      if (task !== undefined) tasks[kind] = task;
-    }
-    // A test proves a sign-in only if it started after the deploy and the sign-in now in place.
-    const deployed = this.latestTask(id, "deploy", "succeeded");
-    const state = (provider: Provider): InstanceState => {
-      const [signIn, test]: [TaskKind, TaskKind] =
-        provider === "claude" ? ["claude-sign-in", "test-claude"] : ["codex-sign-in", "test-codex"];
-      const check = worker.instances[provider];
-      if (check?.exists === false) return "missing";
-      if (check?.enabled === false) return "disabled";
-      if (tasks[signIn]?.status === "running" || tasks[test]?.status === "running") {
-        return "checking";
-      }
-      const signedIn = this.latestTask(id, signIn, "succeeded");
-      const result = tasks[test];
-      if (result === undefined) return "unknown";
-      if (!certifies(result, [deployed, signedIn])) return "unknown";
-      if (result.status !== "succeeded") {
-        return result.detail.limited === true ? "limited" : "signed-out";
-      }
-      // T3 saying the instance lost its sign-in after the test outranks the test.
-      if (check?.authenticated === false && check.seq > (result.doneSeq ?? 0)) return "signed-out";
-      return "signed-in";
-    };
-    const claude = state("claude");
-    const codex = state("codex");
-    const states: Record<Provider, InstanceState> = { claude, codex };
-    // Only the providers the coding jobs use hold a worker back; the factory runs on one alone.
-    const needed = this.providersInUse();
+    const tasks = this.latestTasks(id);
+    const states = this.instanceStates(worker, tasks);
+    const { claude, codex } = states;
+    const runnable = this.runnableProviders(id, states);
+    const jobs = this.jobProviders(runnable);
+    // Only the providers the coding jobs use hold a worker back. A job the owner left on its
+    // default follows the one provider a worker runs, so the factory runs on one alone.
+    const needed = PROVIDERS.filter((provider) => Object.values(jobs).includes(provider));
     // Each problem as the owner reads it, and as it reads while Hephaestus repairs it.
     const faults = needed.flatMap((provider) => {
       const check = worker.instances[provider];
@@ -435,7 +413,17 @@ export class WorkerManager {
         const name = INSTANCE_NAMES[unsigned];
         automatic =
           states[unsigned] === "checking" && tasks[`${unsigned}-sign-in`]?.status !== "running";
-        blocker = automatic ? `Checking ${name}'s sign-in.` : `Sign in ${name}.`;
+        // With nothing signed in, no sign-in under way, and no job tied to a provider, either
+        // provider makes the worker ready.
+        const either =
+          runnable.length === 0 &&
+          this.namedProviders().length === 0 &&
+          !PROVIDERS.some((provider) => tasks[`${provider}-sign-in`]?.status === "running");
+        blocker = automatic
+          ? `Checking ${name}'s sign-in.`
+          : either
+            ? "Sign in Factory Claude or Factory Codex. The factory needs at least one provider."
+            : `Sign in ${name}.`;
       } else if (limited !== undefined) {
         const task = tasks[`test-${limited}`];
         const when = task === undefined ? "soon" : `at ${utcMinute(limitRecheckAt(task))}`;
@@ -447,7 +435,57 @@ export class WorkerManager {
     // A sign-in waiting on the owner's token or device code is theirs even while it runs.
     const signingIn = needed.some((provider) => tasks[`${provider}-sign-in`]?.status === "running");
     const ownerStep = worker.enabled && (signingIn || (blocker !== undefined && !automatic));
-    return { ...worker, tasks, claude, codex, ready: blocker === undefined, blocker, ownerStep };
+    return {
+      ...worker,
+      tasks,
+      claude,
+      codex,
+      jobs,
+      ready: blocker === undefined,
+      blocker,
+      ownerStep,
+    };
+  }
+
+  /** The latest task of each kind on a worker. */
+  private latestTasks(environmentId: string): Partial<Record<TaskKind, WorkerTask>> {
+    const tasks: Partial<Record<TaskKind, WorkerTask>> = {};
+    for (const kind of Object.keys(KIND_TITLES) as TaskKind[]) {
+      const task = this.latestTask(environmentId, kind);
+      if (task !== undefined) tasks[kind] = task;
+    }
+    return tasks;
+  }
+
+  /** What each factory instance on a worker is known to be. */
+  private instanceStates(
+    worker: Worker,
+    tasks: Partial<Record<TaskKind, WorkerTask>>,
+  ): Record<Provider, InstanceState> {
+    const id = worker.environmentId;
+    // A test proves a sign-in only if it started after the deploy and the sign-in now in place.
+    const deployed = this.latestTask(id, "deploy", "succeeded");
+    const state = (provider: Provider): InstanceState => {
+      const [signIn, test]: [TaskKind, TaskKind] =
+        provider === "claude" ? ["claude-sign-in", "test-claude"] : ["codex-sign-in", "test-codex"];
+      const check = worker.instances[provider];
+      if (check?.exists === false) return "missing";
+      if (check?.enabled === false) return "disabled";
+      if (tasks[signIn]?.status === "running" || tasks[test]?.status === "running") {
+        return "checking";
+      }
+      const signedIn = this.latestTask(id, signIn, "succeeded");
+      const result = tasks[test];
+      if (result === undefined) return "unknown";
+      if (!certifies(result, [deployed, signedIn])) return "unknown";
+      if (result.status !== "succeeded") {
+        return result.detail.limited === true ? "limited" : "signed-out";
+      }
+      // T3 saying the instance lost its sign-in after the test outranks the test.
+      if (check?.authenticated === false && check.seq > (result.doneSeq ?? 0)) return "signed-out";
+      return "signed-in";
+    };
+    return { claude: state("claude"), codex: state("codex") };
   }
 
   /** Workers that may take a new factory thread. */
@@ -646,7 +684,7 @@ export class WorkerManager {
         last?.status === "succeeded" &&
         age < REDEPLOY_MS &&
         !this.clonedSinceDeploy(environmentId) &&
-        !this.repairDue(worker, this.providersInUse())
+        !this.repairDue(worker, this.neededProviders(worker))
       ) {
         continue;
       }
@@ -783,20 +821,62 @@ export class WorkerManager {
   }
 
   /**
-   * The providers the deployed config's coding jobs use. Only those must be signed in for a
-   * worker to be ready. Before any config exists, both are.
+   * The provider each coding job runs on a worker that runs `runnable`, as the deployed config
+   * sets it. Before any config exists, the jobs keep their defaults.
    */
-  private providersInUse(): Provider[] {
-    const version =
+  private jobProviders(runnable: readonly Provider[]): Record<FactoryJob, Provider> {
+    const factory = this.deployedOrCurrent()?.document.factory ?? DEFAULT_FACTORY;
+    return {
+      implement: jobProvider(factory, "implement", runnable),
+      review: jobProvider(factory, "review", runnable),
+    };
+  }
+
+  /** The providers whose instances must work for a worker to be ready. */
+  private neededProviders(worker: Worker): Provider[] {
+    const tasks = this.latestTasks(worker.environmentId);
+    const runnable = this.runnableProviders(
+      worker.environmentId,
+      this.instanceStates(worker, tasks),
+    );
+    const jobs = this.jobProviders(runnable);
+    return PROVIDERS.filter((provider) => Object.values(jobs).includes(provider));
+  }
+
+  /**
+   * The providers a worker runs, which the coding jobs left on their defaults follow: those
+   * signed in now, counting a check stopped by a usage limit, and those ever signed in there. A
+   * provider that was signed in and lost it is still one the owner uses, so the worker asks for
+   * it again instead of moving its jobs to the other provider.
+   */
+  private runnableProviders(
+    environmentId: string,
+    states: Record<Provider, InstanceState>,
+  ): Provider[] {
+    return PROVIDERS.filter(
+      (provider) =>
+        states[provider] === "signed-in" ||
+        states[provider] === "limited" ||
+        this.latestTask(environmentId, `${provider}-sign-in`, "succeeded") !== undefined ||
+        this.latestTask(environmentId, `test-${provider}`, "succeeded") !== undefined,
+    );
+  }
+
+  /** The providers the config ties a job to by name. */
+  private namedProviders(): Provider[] {
+    const version = this.deployedOrCurrent();
+    return version === undefined ? [] : namedProviders(version.document.factory);
+  }
+
+  private deployedOrCurrent(): ReturnType<ConfigStore["current"]> {
+    return (
       this.options.store.list().find((candidate) => candidate.state === "deployed") ??
-      this.options.store.current();
-    return version === undefined ? ["claude", "codex"] : providersInUse(version.document.factory);
+      this.options.store.current()
+    );
   }
 
   private config(): FactoryConfig {
-    const version =
-      this.options.store.list().find((candidate) => candidate.state === "deployed") ??
-      this.options.store.current();
+    const version = this.deployedOrCurrent();
     if (version === undefined) throw new Error("There is no config version.");
     return version.document;
   }
