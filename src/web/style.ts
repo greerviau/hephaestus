@@ -433,6 +433,13 @@ ol.setup .subline { display: block; color: var(--muted); font-size: 13px; }
   .chart-scroll { overflow-x: auto; }
 }
 @media (max-width: 600px) {
+  /* Dividers sit on the left of the second column and the top of later rows, so each cell keeps its borders. */
+  .bar .grp:has(> .seg-grid) { width: 100%; }
+  .seg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .seg-grid a { justify-content: center; white-space: nowrap; }
+  .seg-grid a + a { border-left: 0; }
+  .seg-grid a:nth-child(even) { border-left: 1px solid var(--ctl); }
+  .seg-grid a:nth-child(n+3) { border-top: 1px solid var(--ctl); }
   .row, .row.kinded { grid-template-columns: minmax(0, 1fr); }
   .row .kind { padding: 0; }
   .row .aside { justify-content: flex-start; }

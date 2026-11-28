@@ -484,6 +484,17 @@ describe("page building blocks", () => {
     );
   });
 
+  it("lays a segmented control out as an even grid on a phone when asked", () => {
+    expect(segmented("Kind", [{ href: "/a", label: "A" }], { grid: true })).toBe(
+      '<div class="seg seg-grid" role="group" aria-label="Kind"><a href="/a">A</a></div>',
+    );
+    const phone = STYLESHEET.slice(STYLESHEET.indexOf("@media (max-width: 600px)"));
+    expect(phone).toContain(
+      ".seg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));",
+    );
+    expect(phone).toContain(".seg-grid a { justify-content: center; white-space: nowrap;");
+  });
+
   it("folds content under a summary", () => {
     expect(fold("The <brief>", "<pre>x</pre>")).toBe(
       '<details class="fold"><summary>The &lt;brief&gt;</summary><div class="fold-body"><pre>x</pre></div></details>',
