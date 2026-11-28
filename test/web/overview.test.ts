@@ -558,6 +558,13 @@ describe("Home", () => {
     expect(html).not.toContain("Sign in Factory Claude");
   });
 
+  it("asks for either provider before any worker is added", async () => {
+    dashboard = await startDashboard({ workers: [] });
+    const html = (await dashboard.get("/")).html;
+    expect(html).toContain("Sign in Factory Claude or Factory Codex.");
+    expect(html).not.toContain("Sign in .");
+  });
+
   it("asks for either provider before any is signed in", async () => {
     dashboard = await startDashboard({ workers: [{ ...signInWorker(), blocker: undefined }] });
     const html = (await dashboard.get("/")).html;

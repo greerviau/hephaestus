@@ -74,7 +74,10 @@ function setupSteps(factory: FactoryPages, workers: WorkerView[]): Step[] | unde
       done: signedIn.length > 0,
       next:
         waiting?.blocker === undefined
-          ? `Sign in ${missing.map((provider) => INSTANCE_NAMES[provider]).join(either ? " or " : " and ")}.`
+          ? missing.length === 0
+            ? // No worker yet, so nothing is missing on one: either provider will do.
+              "Sign in Factory Claude or Factory Codex."
+            : `Sign in ${missing.map((provider) => INSTANCE_NAMES[provider]).join(either ? " or " : " and ")}.`
           : `${waiting.label}: ${waiting.blocker}`,
       href: "/workers",
       link: "Open workers",

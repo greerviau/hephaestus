@@ -1158,6 +1158,26 @@ describe("Models tab providers", () => {
     }
   });
 
+  it("keeps a provider a job names when the row saves unchanged", async () => {
+    const document = sampleConfig();
+    document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
+    await start();
+    const named = deployVersion(document);
+    const response = await dashboard.post("/config/models", {
+      ...MODEL_FIELDS,
+      parentId: String(named),
+      "claude.provider": "claude",
+      "codex.provider": "codex",
+      "setup.provider": "claude",
+      // An unrelated change: Implement's effort.
+      "claude.effort": "low",
+    });
+    expect(response.status).toBe(303);
+    const saved = dashboard.store.list()[0]?.document;
+    expect(saved?.factory.models.codex).toEqual({ model: "gpt-6.2-sol", provider: "codex" });
+    expect(saved?.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
+  });
+
   it("keeps every provider open until a worker has signed one in", async () => {
     const worker = {
       environmentId: "w1",
