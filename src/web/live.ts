@@ -6,7 +6,10 @@ export const LIVE_SCRIPT_PATH = "/assets/live.js";
  * of the sidebar, open menus, and a field being typed in survive. The page's
  * script tag names the address to fetch and the delay; each fetched page
  * names them again, and a page without the tag ends the polling. Without
- * scripts the page falls back to a meta refresh.
+ * scripts the page falls back to a meta refresh. A region counts as changed
+ * when the server sends something new for it, and after a swap the document
+ * gets a "hephaestus:live-swap" event so script-filled sections can restore
+ * themselves.
  */
 export const LIVE_SCRIPT = `(function () {
   var SELECTOR = "script[data-live-seconds]";
@@ -15,6 +18,13 @@ export const LIVE_SCRIPT = `(function () {
   if (!tag) return;
   var delay = 0;
   var target = "";
+  // What the server last sent for each region. Scripts such as the lazy one fill
+  // parts of a region after it lands, so the region's own HTML would always differ.
+  var served = {};
+  for (var r = 0; r < REGIONS.length; r++) {
+    var at = document.getElementById(REGIONS[r]);
+    if (at) served[REGIONS[r]] = at.innerHTML;
+  }
 
   function read(from) {
     delay = Math.max(1, Number(from.getAttribute("data-live-seconds")) || 5) * 1000;
@@ -48,11 +58,18 @@ export const LIVE_SCRIPT = `(function () {
   function show(doc) {
     var x = window.scrollX;
     var y = window.scrollY;
+    var swapped = false;
     for (var i = 0; i < REGIONS.length; i++) {
       var region = document.getElementById(REGIONS[i]);
       var next = doc.getElementById(REGIONS[i]);
-      if (region && next && region.innerHTML !== next.innerHTML) swap(region, next);
+      if (region && next && served[REGIONS[i]] !== next.innerHTML) {
+        swap(region, next);
+        served[REGIONS[i]] = next.innerHTML;
+        swapped = true;
+      }
     }
+    // Lets a section a script filled put itself back where the server sent its placeholder.
+    if (swapped) document.dispatchEvent(new Event("hephaestus:live-swap"));
     window.scrollTo(x, y);
   }
 

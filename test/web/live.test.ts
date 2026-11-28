@@ -66,6 +66,8 @@ interface Harness {
   scrolls: [number, number][];
   fetches: string[];
   replaced: string[];
+  /** Events the script sent to the document, by type. */
+  events: string[];
 }
 
 function boot(options: Options): Harness {
@@ -77,6 +79,7 @@ function boot(options: Options): Harness {
     scrolls: [],
     fetches: [],
     replaced: [],
+    events: [],
   };
   const regions = {
     main: region(harness, "main"),
@@ -98,6 +101,10 @@ function boot(options: Options): Harness {
         return selector.startsWith("script") ? tag : null;
       },
       getElementById: (id: "main" | "side") => regions[id],
+      dispatchEvent: (event: { type: string }) => harness.events.push(event.type),
+    },
+    Event: class {
+      constructor(readonly type: string) {}
     },
     window: {
       scrollX: 0,
@@ -296,5 +303,38 @@ describe("the live script", () => {
     }
     expect(harness.main.innerHTML).toBe("<p>loading</p>");
     expect(harness.side.innerHTML).toBe("<a>nav</a>");
+  });
+
+  it("tells the page after it swaps a region in, so sections loaded by script can fill it", async () => {
+    const harness = boot({
+      responses: [
+        answer({ main: "<p>ready</p>", live: LIVE }),
+        answer({ main: "<p>ready</p>", live: LIVE }),
+      ],
+    });
+
+    await tick(harness);
+    expect(harness.events).toEqual(["hephaestus:live-swap"]);
+
+    await tick(harness);
+    expect(harness.events).toEqual(["hephaestus:live-swap"]);
+  });
+
+  it("compares the fetched page with the one it last swapped in, not with what scripts filled in since", async () => {
+    const harness = boot({
+      responses: [
+        answer({ main: "<p>ready</p>", live: LIVE }),
+        answer({ main: "<p>ready</p>", live: LIVE }),
+      ],
+    });
+    await tick(harness);
+    // The lazy script fills the Evidence section after the swap.
+    harness.main.innerHTML = "<p>ready</p><img alt=shot>";
+    harness.main.scrollTop = 40;
+
+    await tick(harness);
+
+    expect(harness.main.innerHTML).toBe("<p>ready</p><img alt=shot>");
+    expect(harness.main.scrollTop).toBe(40);
   });
 });
