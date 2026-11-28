@@ -379,6 +379,128 @@ describe.skipIf(PYTHON === undefined)("the linked threads the chat agent gets", 
     expect(line).toMatch(/Read Message History/);
   });
 
+  it("checks the starter message of a Discord thread linked as /thread/thread, and reports it when it is gone", () => {
+    // A thread started from a message has that message's ID, so a link to the starter repeats the ID.
+    const link = "https://discord.com/channels/900/500/500";
+    const thread = { id: "500", type: 11, guild_id: "900", parent_id: "200", message_count: 1 };
+    const reply = {
+      id: "502",
+      type: 0,
+      author: author("Bo"),
+      content: "A reply that is still there",
+      timestamp: "",
+    };
+    const starter = {
+      id: "500",
+      type: 0,
+      author: author("Ana"),
+      content: "The starter",
+      timestamp: "",
+    };
+    const run = (standIn: Record<string, unknown>, extra: Scenario["responses"] = {}) =>
+      send(
+        link,
+        {
+          [`${DISCORD_API}500`]: { body: thread },
+          [history("500")]: {
+            body: [{ id: "501", type: 21, author: author("Bot"), content: "", ...standIn }, reply],
+          },
+          ...extra,
+        },
+        { session: DISCORD_SESSION },
+      );
+
+    // Discord gives a null referenced_message for a deleted starter.
+    const deleted = contextOf(run({ referenced_message: null }));
+    expect(failure(deleted, link)).toMatch(/not found[^.]*deleted/);
+    expect(deleted).not.toContain('"A reply that is still there"');
+
+    // Without the field, the starter is read from the thread's parent channel.
+    const unknown = run(
+      {},
+      {
+        [`${DISCORD_API}200/messages/500`]: {
+          status: 404,
+          body: { message: "Unknown Message", code: 10008 },
+        },
+      },
+    );
+    expect(failure(contextOf(unknown), link)).toMatch(/not found[^.]*deleted/);
+    const hidden = run(
+      {},
+      {
+        [`${DISCORD_API}200/messages/500`]: {
+          status: 403,
+          body: { message: "Missing Access", code: 50001 },
+        },
+      },
+    );
+    expect(failure(contextOf(hidden), link)).toMatch(/Read Message History/);
+    const fetched = contextOf(run({}, { [`${DISCORD_API}200/messages/500`]: { body: starter } }));
+    expect(fetched.indexOf('"The starter"')).toBeGreaterThan(-1);
+    expect(fetched.indexOf('"A reply that is still there"')).toBeGreaterThan(
+      fetched.indexOf('"The starter"'),
+    );
+
+    // A starter the stand-in carries is read once, before its replies.
+    const carried = contextOf(run({ referenced_message: starter }));
+    expect(carried.match(/"The starter"/g)).toHaveLength(1);
+    expect(carried).toContain("2 messages");
+  });
+
+  it("says a linked Discord message's thread was cut short whenever a reply is left out", () => {
+    const link = "https://discord.com/channels/900/200/600";
+    const parent = {
+      id: "600",
+      type: 0,
+      author: author("Ana"),
+      content: "The parent",
+      timestamp: "",
+      thread: { id: "600" },
+    };
+    const run = (count: number) => {
+      const thread = Array.from({ length: Math.min(count, 31) }, (_, i) => ({
+        id: String(601 + i),
+        type: 0,
+        author: author("Bo"),
+        content: `reply ${String(i + 1)}`,
+        timestamp: "",
+      }));
+      return contextOf(
+        send(
+          link,
+          {
+            [`${DISCORD_API}200`]: { body: { id: "200", type: 0, guild_id: "900" } },
+            [`${DISCORD_API}200/messages/600`]: {
+              body: { ...parent, thread: { id: "600", message_count: count } },
+            },
+            [history("600")]: { body: thread },
+          },
+          { session: DISCORD_SESSION },
+        ),
+      );
+    };
+
+    // The parent and 29 replies fit in 30 messages.
+    const fits = run(29);
+    expect(fits).toContain("30 messages");
+    expect(fits).toContain('"reply 29"');
+    expect(fits).not.toMatch(/longer thread/);
+
+    for (const count of [30, 31]) {
+      const cut = run(count);
+      expect(cut).toContain("30 messages");
+      expect(cut).toContain('"reply 29"');
+      expect(cut).not.toContain('"reply 30"');
+      expect(cut).toMatch(/only the first 30 messages of a longer thread/);
+    }
+
+    // A thread with no replies yet gives only the parent.
+    const alone = run(0);
+    expect(alone).toContain("1 message,");
+    expect(alone).toContain('"The parent"');
+  });
+
   it("does not read a Discord link whose server is not the channel's server", () => {
     const link = "https://discord.com/channels/901/200/600";
     const outcome = send(

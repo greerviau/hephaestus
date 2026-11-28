@@ -705,18 +705,37 @@ NO_DISCORD_HISTORY = ("Discord gave no messages for that thread: the bot likely 
 
 
 def _discord_history(token, channel_id):
-    messages = _discord_get(token, f"channels/{urllib.parse.quote(channel_id, safe='')}/messages"
-                                   f"?after=0&limit={MAX_THREAD_MESSAGES + 1}")
-    more = len(messages or []) > MAX_THREAD_MESSAGES
-    # A thread started from a message holds a stand-in for it that carries the message itself.
+    """A thread's messages, oldest first, as (messages, starter stand-in or None, whether Discord has more)."""
+    fetched = _discord_get(token, f"channels/{urllib.parse.quote(channel_id, safe='')}/messages"
+                                  f"?after=0&limit={MAX_THREAD_MESSAGES + 1}") or []
+    if not fetched:
+        raise LinkFailed(NO_DISCORD_HISTORY)
+    # A thread started from a message holds a stand-in for it, which carries the message itself.
+    starter = next((m for m in fetched if m.get("type") == DISCORD_THREAD_STARTER), None)
+    messages = [m for m in fetched if m.get("type") != DISCORD_THREAD_STARTER]
+    return messages, starter, len(fetched) > MAX_THREAD_MESSAGES
+
+
+def _discord_starter(token, channel, starter):
+    """The message a thread was started from, which a link repeating the thread's ID points to."""
+    if starter is not None and "referenced_message" in starter:
+        # Discord sets the field to null when the message was deleted.
+        if not starter["referenced_message"]:
+            raise LinkFailed("the message was not found, so it may have been deleted")
+        return starter["referenced_message"]
+    if not channel.get("parent_id"):
+        raise LinkFailed("the message was not found, so it may have been deleted")
+    return _discord_get(token, f"channels/{channel['parent_id']}/messages/{channel['id']}")
+
+
+def _discord_capped(messages, more):
+    """At most MAX_THREAD_MESSAGES, each once, oldest first; cut short when Discord had more or any is left out."""
     found = {}
-    for message in messages or []:
-        if message.get("type") == DISCORD_THREAD_STARTER:
-            message = message.get("referenced_message") or {}
-        if message.get("id"):
+    for message in messages:
+        if message and message.get("id") and message["id"] not in found:
             found[message["id"]] = message
     ordered = sorted(found.values(), key=lambda m: int(m["id"]))
-    return ordered[:MAX_THREAD_MESSAGES], more
+    return ordered[:MAX_THREAD_MESSAGES], more or len(ordered) > MAX_THREAD_MESSAGES
 
 
 def _discord_thread(match, *_):
@@ -730,20 +749,25 @@ def _discord_thread(match, *_):
         raise LinkFailed("the link is to another Discord server than the channel's")
     message_id = match.group("message")
     if channel.get("type") in DISCORD_THREADS:
-        # The rest of the thread can outlive the linked message; a deleted one must fail, not stand in.
-        # A thread started from a message has that message's ID, and the message lives in the parent channel.
         if message_id and message_id != channel_id:
+            # The rest of the thread can outlive the linked message; a deleted one must fail, not stand in.
             _discord_get(token, f"channels/{channel_id}/messages/{message_id}")
-        messages, more = _discord_history(token, channel_id)
-        if not messages and channel.get("message_count") != 0:
-            raise LinkFailed(NO_DISCORD_HISTORY)
+        if channel.get("message_count") == 0 and not message_id:
+            return [], False
+        messages, starter, more = _discord_history(token, channel_id)
+        if message_id == channel_id:
+            head = [_discord_starter(token, {**channel, "id": channel_id}, starter)]
+        else:
+            # A deleted starter leaves only its replies, which still make a thread.
+            head = [(starter or {}).get("referenced_message")]
+        messages, more = _discord_capped([*head, *messages], more)
     elif message_id:
         message = _discord_get(token, f"channels/{channel_id}/messages/{message_id}")
         thread = message.get("thread") or {}
-        messages, more = _discord_history(token, str(thread["id"])) if thread.get("id") else ([], False)
-        if thread.get("id") and not messages and thread.get("message_count") != 0:
-            raise LinkFailed(NO_DISCORD_HISTORY)
-        messages = [message, *(m for m in messages if m.get("id") != message.get("id"))][:MAX_THREAD_MESSAGES]
+        replies, more = [], False
+        if thread.get("id") and thread.get("message_count") != 0:
+            replies, _, more = _discord_history(token, str(thread["id"]))
+        messages, more = _discord_capped([message, *replies], more)
     else:
         # A link to a whole channel is neither a message nor a thread.
         return None
@@ -779,7 +803,7 @@ def _linked_threads(message):
         if read is None:
             continue
         rows, more = read
-        lines = [f"[Linked thread] {url}, {len(rows)} messages, oldest first"
+        lines = [f"[Linked thread] {url}, {len(rows)} message{'' if len(rows) == 1 else 's'}, oldest first"
                  + (f" (only the first {MAX_THREAD_MESSAGES} messages of a longer thread)" if more else "") + ":"]
         lines += [f"- {_quoted(who)}{f' at {when}' if when else ''}: {_quoted(text)}" for who, when, text in rows]
         sections.append("\n".join(lines))
