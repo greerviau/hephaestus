@@ -69,6 +69,55 @@ describe("Update", () => {
     expect(fake.started).toHaveLength(1);
   });
 
+  it("says when the service is up to date and disables Update now", async () => {
+    const fake = fakeUpdater({ running: false });
+    dashboard = await startDashboard({
+      updater: fake.updater,
+      version: () => ({ ...version(), behind: 0 }),
+    });
+
+    const page = await dashboard.get("/update");
+    const head = /<div class="head">[^]*?<\/div><\/div>/.exec(page.html)?.[0];
+    expect(head).toContain("Up to date at <code>abcdef1</code>");
+    expect(head).toMatch(/<button type="submit" class="primary" disabled>Update now<\/button>/);
+  });
+
+  it("shows Update now enabled and no up-to-date mark when an update is available", async () => {
+    dashboard = await startDashboard({ updater: fakeUpdater({ running: false }).updater, version });
+
+    const page = await dashboard.get("/update");
+    const head = /<div class="head">[^]*?<\/div><\/div>/.exec(page.html)?.[0];
+    expect(head).not.toContain("Up to date");
+    expect(head).toMatch(/<button type="submit" class="primary">Update now<\/button>/);
+    expect(sectionNamed(page.html, "Version")).toContain(
+      "<dt>origin/main</dt><dd>2 new commits</dd>",
+    );
+  });
+
+  it("does not claim to be up to date when the last check failed", async () => {
+    dashboard = await startDashboard({
+      updater: fakeUpdater({ running: false }).updater,
+      version: () => ({
+        commit: "abcdef1234567890",
+        command: "node /srv/hephaestus/dist/cli.js update",
+      }),
+    });
+
+    const page = await dashboard.get("/update");
+    expect(page.html).not.toContain("Up to date");
+    expect(page.html).toMatch(/<button type="submit" class="primary">Update now<\/button>/);
+  });
+
+  it("keeps the subheading to one short sentence that does not explain updating", async () => {
+    dashboard = await startDashboard({ updater: fakeUpdater({ running: false }).updater, version });
+
+    const page = await dashboard.get("/update");
+    const lede = /<p class="sub">([^]*?)<\/p>/.exec(page.html)?.[1] ?? "";
+    expect(lede).not.toBe("");
+    expect(lede.split(/[.!?](\s|$)/).filter((part) => part.trim() !== "")).toHaveLength(1);
+    expect(lede).not.toMatch(/pull|build|restart|roll/i);
+  });
+
   it("shows an update notice with an Update now button on every page once origin/main is ahead", async () => {
     const fake = fakeUpdater({ running: false });
     let calls = 0;
