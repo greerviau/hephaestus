@@ -4,12 +4,14 @@ Hephaestus turns your repos into a software factory. You ask for work, AI agents
 
 ## Key Features
 
+- Fully configurable, you decide per-project how much freedom the factory has.
 - Ask for work in chat (Discord, Telegram, or Slack), or by opening a GitHub issues.
 - Coding agents implement each task in a [T3 Code](https://github.com/pingdotgg/t3code) thread using your t3 environments.
-- Separate agents review each PR.
+- Agents provide evidence of their work, screenshots, logs, etc, and show you in chat threads.
+- Separate agents to review each PR and validate the evidence.
 - A merge policy decides what merges on its own and what waits for you.
 - When a merge breaks something, it reverts automatically.
-- The nightly self-improvement loop proposes improvements for you to approve.
+- A self-improvement loop proposes factory optimizations for you to approve.
 - A dashboard to show you what needs you, what is running, history, and analytics.
 
 ## Requirements
