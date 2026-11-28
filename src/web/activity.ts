@@ -137,6 +137,8 @@ export function activityRoutes(factory: FactoryPages): Route[] {
             label,
             current: value === show,
           })),
+          // Four labels do not fit one row on a phone, and a free wrap strands the last one.
+          { grid: true },
         );
         const roles =
           show === "calls"

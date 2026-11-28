@@ -570,12 +570,16 @@ export function tabs(items: readonly Tab[], label = "Views"): string {
     .join("")}</nav>`;
 }
 
-/** A segmented control of links, for a filter with few choices. `label` names the group. */
+/**
+ * A segmented control of links, for a filter with few choices. `label` names the group.
+ * `grid` lays the choices out as an even two-column grid on a phone.
+ */
 export function segmented(
   label: string,
   items: readonly { href: string; label: string; current?: boolean }[],
+  options: { grid?: boolean } = {},
 ): string {
-  return `<div class="seg" role="group" aria-label="${escapeHtml(label)}">${items
+  return `<div class="seg${options.grid === true ? " seg-grid" : ""}" role="group" aria-label="${escapeHtml(label)}">${items
     .map(
       (item) =>
         `<a href="${escapeHtml(item.href)}"${item.current === true ? ' aria-current="true"' : ""}>${escapeHtml(item.label)}</a>`,

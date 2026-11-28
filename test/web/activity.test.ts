@@ -95,7 +95,7 @@ describe("Activity", () => {
 
     const page = main((await dashboard.get("/activity?show=tasks")).html);
 
-    expect(page).toContain('<div class="seg" role="group" aria-label="Kind">');
+    expect(page).toContain('<div class="seg seg-grid" role="group" aria-label="Kind">');
     expect(page).toContain('<a href="/activity">Everything</a>');
     expect(page).toContain('<a href="/activity?show=tasks" aria-current="true">Tasks</a>');
     expect(page).toContain('<a href="/activity?show=calls">Agent calls</a>');
