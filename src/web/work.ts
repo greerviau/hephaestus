@@ -306,6 +306,19 @@ function queueSections(items: Task[], places: Map<number, number>, now: number):
   );
 }
 
+/**
+ * The task ID briefs and deferral notes call "task N", for a task titled by
+ * its issue number. A task with no issue already shows it in its title.
+ */
+function taskId(item: Task): string {
+  return item.issueNumber === null ? "" : `Task ${String(item.id)}`;
+}
+
+/** Parts of a row's second line, as safe HTML, without the empty ones. */
+function subline(...parts: string[]): string {
+  return parts.filter((part) => part !== "").join(DOT);
+}
+
 function gridRows(items: Task[], why: (item: Task) => string, now: number): string {
   return gridRowList(
     [
@@ -321,7 +334,7 @@ function gridRows(items: Task[], why: (item: Task) => string, now: number): stri
         cells: [
           rowTitle(
             taskLabel(item),
-            `${escapeHtml(item.repo)}${reason === "" ? "" : `${DOT}${escapeHtml(reason)}`}`,
+            subline(escapeHtml(taskId(item)), escapeHtml(item.repo), escapeHtml(reason)),
           ),
           stagePill(item),
           item.prNumber === null ? "-" : `#${String(item.prNumber)}`,
@@ -347,7 +360,7 @@ function board(items: Task[], lines: Map<number, string>): string {
           item.waiting ??
           (lines.get(item.id) ||
             (item.stage === "Escalated" ? (item.reason ?? item.repo) : item.repo));
-        return `<li><a class="tile" href="/work/${String(item.id)}"><span class="title">${escapeHtml(taskLabel(item))}</span><span class="subline">${escapeHtml(sub)}</span>${stagePill(item)}</a></li>`;
+        return `<li><a class="tile" href="/work/${String(item.id)}"><span class="title">${escapeHtml(taskLabel(item))}</span><span class="subline">${subline(escapeHtml(taskId(item)), escapeHtml(sub))}</span>${stagePill(item)}</a></li>`;
       })
       .join("");
     const content = tiles === "" ? '<p class="empty muted">No tasks</p>' : `<ul>${tiles}</ul>`;
