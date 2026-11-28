@@ -726,17 +726,40 @@ describe("Pipeline", () => {
     });
   });
 
-  it("merges without review under yolo", async () => {
+  it("reviews under yolo, then merges with no owner, whatever the deploy requirements", async () => {
     const h = harness((config) => {
       config.projects["octo/app"] = { policy: { preset: "yolo", overrides: {} } };
     });
     const id = admitted(h);
     await h.pipeline.queue(id, "brief");
-    h.github.prs.set(5, pr(5, SHA));
+    const body = "Closes #5.\n\n## Deploy requirements\n\n- New env var `FLAG_URL`\n";
+    h.github.prs.set(5, pr(5, SHA, { body, files: [".github/workflows/ci.yml"] }));
     h.finish("t1", implementResult(5, SHA));
     await h.pipeline.tick();
-    expect(h.t3.launches).toHaveLength(1);
+
+    expect(h.t3.launches).toHaveLength(2);
+    expect(h.tasks.get(id).stage).toBe("Reviewing");
+    expect(h.github.merged).toEqual([]);
+
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
     expect(h.github.merged).toEqual([5]);
+  });
+
+  it("merges without review when a project turns review off, under any preset", async () => {
+    for (const preset of ["standard", "yolo"] as const) {
+      const h = harness((config) => {
+        config.projects["octo/app"] = { policy: { preset, overrides: { requireReview: false } } };
+      });
+      const id = admitted(h);
+      await h.pipeline.queue(id, "brief");
+      h.github.prs.set(5, pr(5, SHA));
+      h.finish("t1", implementResult(5, SHA));
+      await h.pipeline.tick();
+      expect(h.t3.launches).toHaveLength(1);
+      expect(h.tasks.events(id).some((event) => event.kind === "stage:Reviewing")).toBe(false);
+      expect(h.github.merged).toEqual([5]);
+    }
   });
 
   it("waits for running checks and escalates failing ones", async () => {
@@ -828,7 +851,7 @@ describe("Pipeline", () => {
   it("sends a revert PR that touches an escalation path to the owner", async () => {
     const h = harness((config) => {
       config.projects["octo/app"] = {
-        policy: { preset: "yolo", overrides: { escalationPaths: ["ci/**"] } },
+        policy: { preset: "yolo", overrides: { requireReview: false, escalationPaths: ["ci/**"] } },
       };
     });
     const id = admitted(h);
@@ -857,7 +880,9 @@ describe("Pipeline", () => {
   it("sends a conflicting revert PR to the owner, whether GitHub refuses it or reports it first", async () => {
     for (const refused of [true, false]) {
       const h = harness((config) => {
-        config.projects["octo/app"] = { policy: { preset: "yolo", overrides: {} } };
+        config.projects["octo/app"] = {
+          policy: { preset: "yolo", overrides: { requireReview: false } },
+        };
       });
       const id = admitted(h);
       await h.pipeline.queue(id, "brief");
@@ -890,7 +915,9 @@ describe("Pipeline", () => {
 
   it("sends a revert PR GitHub keeps refusing to the owner as a revert merge", async () => {
     const h = harness((config) => {
-      config.projects["octo/app"] = { policy: { preset: "yolo", overrides: {} } };
+      config.projects["octo/app"] = {
+        policy: { preset: "yolo", overrides: { requireReview: false } },
+      };
     });
     const id = admitted(h);
     await h.pipeline.queue(id, "brief");
@@ -938,7 +965,7 @@ describe("Pipeline", () => {
   it("counts a revert PR the owner merged by hand", async () => {
     const h = harness((config) => {
       config.projects["octo/app"] = {
-        policy: { preset: "yolo", overrides: { escalationPaths: ["ci/**"] } },
+        policy: { preset: "yolo", overrides: { requireReview: false, escalationPaths: ["ci/**"] } },
       };
     });
     const id = admitted(h);
@@ -1012,7 +1039,7 @@ describe("Pipeline", () => {
   it("finishes a revert the owner merged by hand while the checks API is down", async () => {
     const h = harness((config) => {
       config.projects["octo/app"] = {
-        policy: { preset: "yolo", overrides: { escalationPaths: ["ci/**"] } },
+        policy: { preset: "yolo", overrides: { requireReview: false, escalationPaths: ["ci/**"] } },
       };
     });
     const id = admitted(h);
