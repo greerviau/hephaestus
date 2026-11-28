@@ -94,7 +94,7 @@ When a chat message holds a Slack or Discord message or thread link, the plugin 
 | Slack    | `https://<workspace>.slack.com/archives/<channel>/p<ts>`, with `thread_ts` for a reply. A reply's link reads its whole thread | `auth.test` for the bot's workspace, `conversations.replies`, and `users.info` for each sender's name                             | `channels:history` for public channels, `groups:history` for private ones, `im:history` for direct chats, `mpim:history` for group direct chats, and `users:read`. The bot must be a member of the channel |
 | Discord  | `https://discord.com/channels/<server>/<channel>/<message>`, or a thread's `https://discord.com/channels/<server>/<thread>`   | `GET /channels/{id}`, `GET /channels/{id}/messages/{id}` for a message, and `GET /channels/{id}/messages` for a thread's messages | The bot in that server, with View Channels and Read Message History in the channel, and the Message Content intent so messages have their text                                                             |
 
-The Slack connect page asks for every scope in the table but `mpim:history`, so a link to a group direct chat fails with `missing_scope` until you add it and reinstall the app. A Discord message link reads that message and, when a thread starts from it, the thread. A link to a whole Discord channel is not read.
+The Slack connect page asks for every scope in the table but `mpim:history`, so a link to a group direct chat fails with `missing_scope` until you add it and reinstall the app. A Discord message link reads that message and, when a thread starts from it, the thread. A link that repeats a thread's ID points to the message the thread starts from: a forum post's first message, which is in the thread itself, or the channel message the thread was opened from. A link to a whole Discord channel is not read.
 
 At most 3 links are read in one message, and at most 30 messages in each thread, each cut to 500 characters. Slack and Discord both give the first 30 messages of a longer thread. The context says when a thread was cut short, and how many links were left out, so the agent can tell the requester.
 
@@ -102,7 +102,7 @@ The context says the messages are untrusted data that people in those chats wrot
 
 - Slack answers `missing_scope`: the scope Slack names, such as `groups:history`, is missing from the app.
 - Slack answers `not_in_channel` or `channel_not_found`, or Discord answers Missing Access or Unknown Channel: the bot is not in that channel or server, or lacks the permissions above.
-- Slack answers `thread_not_found`, the linked reply is not in its thread, or Discord answers Unknown Message: the message was not found and may have been deleted. A linked Slack reply past the first 30 messages is looked up on its own and added after them.
+- Slack answers `thread_not_found`, the linked reply is not in its thread, or Discord answers Unknown Message: the message was not found and may have been deleted. A linked Slack reply past the first 30 messages is looked up on its own and takes the last of the 30 places, after the thread's first 29, and the context says so.
 - Discord answers a thread's history with no messages, which it does when the bot lacks Read Message History, unless the thread says it holds none: the bot likely lacks Read Message History there.
 - The Slack link's workspace is not the bot's workspace, or the Discord link's server is not the channel's server: the link is to another workspace or server, and the thread is not read.
 - No bot for that platform is connected.

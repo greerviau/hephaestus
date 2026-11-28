@@ -643,6 +643,9 @@ def _slack_sender(token, message, names):
     return names[user]
 
 
+CUT_SHORT = f"only the first {MAX_THREAD_MESSAGES} messages of a longer thread"
+
+
 def _slack_thread(match, workspaces, names):
     token = _token("SLACK_BOT_TOKEN")
     if not token:
@@ -658,6 +661,7 @@ def _slack_thread(match, workspaces, names):
     body = _slack_call(token, "conversations.replies",
                        {"channel": match.group("channel"), "ts": parent, "limit": MAX_THREAD_MESSAGES})
     messages = list(body.get("messages") or [])[:MAX_THREAD_MESSAGES]
+    note = CUT_SHORT if body.get("has_more") else None
     if not any(message.get("ts") == linked for message in messages):
         if body.get("has_more"):
             # The linked reply is past the page read; Slack gives the parent with it, so only the reply counts.
@@ -665,12 +669,18 @@ def _slack_thread(match, workspaces, names):
                 "channel": match.group("channel"), "ts": parent,
                 "oldest": linked, "latest": linked, "inclusive": "true", "limit": 2,
             })
-            messages += [message for message in around.get("messages") or [] if message.get("ts") == linked]
+            reply = [message for message in around.get("messages") or [] if message.get("ts") == linked][:1]
+            if reply:
+                # The linked reply takes the last place, so the cap holds and the gap before it is named.
+                messages = messages[:MAX_THREAD_MESSAGES - 1]
+                note = (f"the first {len(messages)} message{'' if len(messages) == 1 else 's'} of a longer "
+                        "thread, then the linked message, which comes later in it")
+                messages += reply
         if not any(message.get("ts") == linked for message in messages):
             raise LinkFailed("the message was not found, so it may have been deleted")
     rows = [(_slack_sender(token, message, names), _when(message.get("ts")), message.get("text") or "")
             for message in messages]
-    return rows, bool(body.get("has_more"))
+    return rows, note
 
 
 def _discord_get(token, path):
@@ -753,9 +763,12 @@ def _discord_thread(match, *_):
             # The rest of the thread can outlive the linked message; a deleted one must fail, not stand in.
             _discord_get(token, f"channels/{channel_id}/messages/{message_id}")
         if channel.get("message_count") == 0 and not message_id:
-            return [], False
+            return [], None
         messages, starter, more = _discord_history(token, channel_id)
-        if message_id == channel_id:
+        if message_id == channel_id and any(m.get("id") == channel_id for m in messages):
+            # A forum post's first message is in its own thread, with the thread's ID.
+            head = []
+        elif message_id == channel_id:
             head = [_discord_starter(token, {**channel, "id": channel_id}, starter)]
         else:
             # A deleted starter leaves only its replies, which still make a thread.
@@ -771,7 +784,7 @@ def _discord_thread(match, *_):
     else:
         # A link to a whole channel is neither a message nor a thread.
         return None
-    return [_discord_row(message) for message in messages], more
+    return [_discord_row(message) for message in messages], CUT_SHORT if more else None
 
 
 LINK_READERS = {"slack": _slack_thread, "discord": _discord_thread}
@@ -802,9 +815,9 @@ def _linked_threads(message):
             continue
         if read is None:
             continue
-        rows, more = read
+        rows, note = read
         lines = [f"[Linked thread] {url}, {len(rows)} message{'' if len(rows) == 1 else 's'}, oldest first"
-                 + (f" (only the first {MAX_THREAD_MESSAGES} messages of a longer thread)" if more else "") + ":"]
+                 + (f" ({note})" if note else "") + ":"]
         lines += [f"- {_quoted(who)}{f' at {when}' if when else ''}: {_quoted(text)}" for who, when, text in rows]
         sections.append("\n".join(lines))
     left = len(links) - MAX_LINKS
