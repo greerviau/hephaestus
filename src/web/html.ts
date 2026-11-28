@@ -208,7 +208,7 @@ function runningLine(count: number | undefined): string {
     : `The ${String(count)} running threads finish.`;
 }
 
-/** The commit the service runs, and how to update it when origin/main is ahead. */
+/** The commit the service runs, linked to the Update page, and how to update it when origin/main is ahead. */
 function versionLines(version: NonNullable<Shell["version"]>): string {
   const behind = version.behind ?? 0;
   const ahead =
@@ -219,7 +219,14 @@ function versionLines(version: NonNullable<Shell["version"]>): string {
             ? '<a href="/update">Update</a>'
             : `To update, run <code>${escapeHtml(version.command)}</code> on the Hermes host.`
         }</p>`;
-  return `<div class="row-line"><span class="muted">Version <code>${escapeHtml(version.commit.slice(0, 7))}</code></span></div>${ahead}`;
+  const short = escapeHtml(version.commit.slice(0, 7));
+  const label = `Version <code>${short}</code>`;
+  // The Update page answers Not found when the service cannot update itself, so only link it when it can.
+  const line =
+    version.updatable === true
+      ? `<a href="/update" aria-label="Version ${short}, check for updates">${label}</a>`
+      : label;
+  return `<div class="row-line"><span class="muted">${line}</span></div>${ahead}`;
 }
 
 /** The notice at the top of every page while origin/main has commits the service lacks. */
