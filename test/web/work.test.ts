@@ -23,6 +23,8 @@ afterEach(async () => {
 });
 
 const SHA2 = "2222222222222222222222222222222222222222";
+/** A policy whose project turned review off. */
+const NO_REVIEW = { ...PRESETS.standard, requireReview: false };
 const MERGE = "3333333333333333333333333333333333333333";
 
 /** A task whose PR 6 was reviewed and sits at the merge gate. */
@@ -1065,6 +1067,90 @@ describe("Task page", () => {
     expect(html).not.toContain(`action="/work/${String(task)}/`);
     expect(html).not.toContain("/abandon");
     expect(html).not.toContain("Evidence");
+  });
+
+  it("leaves Reviewing out of a done task that merged with no review", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    const task = h.tasks.create({ repo: "octo/app", issueNumber: 13, title: "No review" }).id;
+    h.tasks.transition(task, "Queued", "the lead queued the work");
+    h.tasks.transition(task, "Implementing", "work started", {
+      workerEnv: "w1",
+      policy: NO_REVIEW,
+    });
+    h.tasks.transition(task, "Merging", `PR #6 at ${SHA2}; the policy needs no review`, {
+      prNumber: 6,
+      headSha: SHA2,
+    });
+    h.tasks.transition(task, "Validating", `merged PR #6 as ${MERGE}`, { mergeSha: MERGE });
+    h.tasks.transition(task, "Done", `checks passed on ${MERGE}`);
+
+    const { html } = await dashboard.get(`/work/${String(task)}`);
+
+    expect(steps(html)).toEqual([
+      "past:Admitted",
+      "past:Queued",
+      "past:Implementing",
+      "past:Testing",
+      "past:Merging",
+      "past:Verifying",
+      "done:Done",
+    ]);
+    expect(html.match(/Complete: /g)).toHaveLength(7);
+  });
+
+  it("leaves Reviewing out of a done task with no recorded policy that never reviewed", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    const task = h.tasks.create({ repo: "octo/app", issueNumber: 14, title: "Older task" }).id;
+    h.tasks.transition(task, "Queued", "the lead queued the work");
+    h.tasks.transition(task, "Implementing", "work started", { workerEnv: "w1" });
+    h.tasks.transition(task, "Merging", `PR #6 at ${SHA2}`, { prNumber: 6, headSha: SHA2 });
+    h.tasks.transition(task, "Done", `merged PR #6 as ${MERGE}`, { mergeSha: MERGE });
+
+    const { html } = await dashboard.get(`/work/${String(task)}`);
+
+    expect(steps(html)).not.toContain("past:Reviewing");
+    expect(steps(html).map((step) => step.split(":")[1])).not.toContain("Reviewing");
+  });
+
+  it("shows Reviewing as upcoming for a task in progress whose policy reviews", async () => {
+    dashboard = await startDashboard();
+    const task = runningTask(dashboard.h);
+    dashboard.h.tasks.update(task, { policy: PRESETS.standard });
+
+    const { html } = await dashboard.get(`/work/${String(task)}`);
+
+    expect(steps(html).slice(2, 4)).toEqual(["now:Implementing", ":Reviewing"]);
+  });
+
+  it("leaves Reviewing out of a task in progress whose policy merges with no review", async () => {
+    dashboard = await startDashboard();
+    const task = runningTask(dashboard.h);
+    dashboard.h.tasks.update(task, { policy: NO_REVIEW });
+
+    const { html } = await dashboard.get(`/work/${String(task)}`);
+
+    expect(steps(html).slice(2, 4)).toEqual(["now:Implementing", ":Testing"]);
+  });
+
+  it("marks a send-back on the step after Implementing when there is no review", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    const task = h.tasks.create({ repo: "octo/app", issueNumber: 15, title: "Conflict" }).id;
+    h.tasks.transition(task, "Queued", "the lead queued the work");
+    h.tasks.transition(task, "Implementing", "work started", {
+      workerEnv: "w1",
+      policy: NO_REVIEW,
+    });
+    h.tasks.transition(task, "Merging", `PR #6 at ${SHA2}`, { prNumber: 6, headSha: SHA2 });
+    h.tasks.transition(task, "Implementing", MERGE_CONFLICT_DETAIL, { rounds: 1 });
+
+    const { html } = await dashboard.get(`/work/${String(task)}`);
+
+    expect(html).toMatch(
+      /<li class=""><span class="link loop" title="Sent back to Implementing 1 time">(?:(?!<li ).)*<span class="name">Testing<\/span>/s,
+    );
   });
 
   it("says a merge made outside Hephaestus was not checked", async () => {
