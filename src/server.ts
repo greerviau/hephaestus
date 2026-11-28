@@ -31,6 +31,7 @@ import { UNCHANGED_SCRIPT, UNCHANGED_SCRIPT_PATH } from "./web/unchanged.js";
 import { PROJECT_FILTER_SCRIPT, PROJECT_FILTER_SCRIPT_PATH } from "./web/project-filter.js";
 import { PROVIDER_CHOICE_SCRIPT, PROVIDER_CHOICE_SCRIPT_PATH } from "./web/provider-choice.js";
 import { STYLESHEET } from "./web/style.js";
+import { themeOf, type Theme } from "./web/theme.js";
 import { LOGO_PATH, brandFile } from "./web/brand.js";
 
 export const SESSION_COOKIE = "hephaestus_session";
@@ -137,7 +138,7 @@ export function createDashboardServer({
       return;
     }
     if (path === "/login" && method === "GET") {
-      send(response, 200, HTML, loginPage(returnTo(url)));
+      send(response, 200, HTML, loginPage(themeOf(request), returnTo(url)));
       return;
     }
     if (path === "/login" && method === "POST") {
@@ -153,7 +154,7 @@ export function createDashboardServer({
       // The store holds the sessions too. Access stays closed, and the page says why.
       console.error("Reading the session store failed", error);
       if (path.startsWith("/api/")) sendJson(response, 503, { error: "store unavailable" });
-      else send(response, 503, HTML, storeDownPage());
+      else send(response, 503, HTML, storeDownPage(themeOf(request)));
       return;
     }
     if (token === undefined || !valid) {
@@ -212,11 +213,21 @@ export function createDashboardServer({
     const client = request.socket.remoteAddress ?? "unknown";
     // Reserve a check before any await, so concurrent requests cannot all pass the limits.
     if (isLockedOut(client)) {
-      send(response, 429, HTML, loginPage(next, "Too many wrong passwords. Try again later."));
+      send(
+        response,
+        429,
+        HTML,
+        loginPage(themeOf(request), next, "Too many wrong passwords. Try again later."),
+      );
       return;
     }
     if (loginsInFlight >= MAX_CONCURRENT_LOGINS) {
-      send(response, 429, HTML, loginPage(next, "The server is busy. Try again."));
+      send(
+        response,
+        429,
+        HTML,
+        loginPage(themeOf(request), next, "The server is busy. Try again."),
+      );
       return;
     }
     loginsInFlight += 1;
@@ -236,7 +247,7 @@ export function createDashboardServer({
         // An outage is not a wrong password, so the reserved attempt is given back.
         console.error("Reading the password from the store failed", error);
         releaseAttempt(client, reserved);
-        send(response, 503, HTML, storeDownPage());
+        send(response, 503, HTML, storeDownPage(themeOf(request)));
         return;
       }
       valid = stored !== undefined && (await verifyPassword(password, stored));
@@ -246,7 +257,7 @@ export function createDashboardServer({
       if (valid) failures.delete(client);
     }
     if (!valid) {
-      send(response, 401, HTML, loginPage(next, "Wrong password."));
+      send(response, 401, HTML, loginPage(themeOf(request), next, "Wrong password."));
       return;
     }
     const token = sessions.create();
@@ -302,10 +313,13 @@ function sameOrigin(request: IncomingMessage): boolean {
 const LOGIN_TOP = `<div class="login-head"><img src="${LOGO_PATH}" alt="" width="36" height="36"><h1>Hephaestus</h1></div>`;
 
 /** Shown when the store cannot be read: no session can be checked, so no control is offered. */
-function storeDownPage(): string {
+function storeDownPage(theme: Theme): string {
   return page(
     "Unavailable",
     `<main class="login" id="main">${LOGIN_TOP}${callout("err", "Hephaestus cannot read its store", "Nothing can be shown or changed until it can. The service log has the error. Reload to try again.")}</main>`,
+    undefined,
+    undefined,
+    theme,
   );
 }
 
@@ -326,7 +340,7 @@ function loginPath(next: string): string {
   return next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`;
 }
 
-function loginPage(next: string, error?: string): string {
+function loginPage(theme: Theme, next: string, error?: string): string {
   const password = field(
     "password",
     "Dashboard password",
@@ -336,6 +350,9 @@ function loginPage(next: string, error?: string): string {
   return page(
     "Sign in",
     `<main class="login" id="main">${LOGIN_TOP}<form class="form" method="post" action="${escapeHtml(loginPath(next))}">${password}<button type="submit" class="primary">Sign in</button></form></main>`,
+    undefined,
+    undefined,
+    theme,
   );
 }
 
