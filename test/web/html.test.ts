@@ -70,6 +70,44 @@ describe("layout", () => {
     expect(STYLESHEET).toContain(".side-foot .side-update { padding: 0 8px; }");
   });
 
+  it("links the sidebar version to the Update page even when no update is available", () => {
+    // Issue 177: the Update page was reachable only from the notice shown while origin/main is ahead.
+    const html = layout("Home", "<h1>Home</h1>", {
+      shell: {
+        ...SHELL,
+        version: { commit: "abcdef1234567890", behind: 0, command: "update", updatable: true },
+      },
+    });
+    const foot = /<div class="side-foot">.*?<\/aside>/s.exec(html)?.[0] ?? "";
+    expect(foot).toContain(
+      '<a href="/update" aria-label="Version abcdef1, check for updates">Version <code>abcdef1</code></a>',
+    );
+    expect(html).not.toContain("update-notice");
+    expect(html).not.toContain("new commit");
+  });
+
+  it("keeps the update notice, linking to the same page, when an update is available", () => {
+    const html = layout("Home", "<h1>Home</h1>", {
+      shell: {
+        ...SHELL,
+        version: { commit: "abcdef1234567890", behind: 2, command: "update", updatable: true },
+      },
+    });
+    const notice = /<div class="box info update-notice".*?<\/div><\/div>/s.exec(html)?.[0] ?? "";
+    expect(notice).toContain("2 new commits on origin/main.");
+    expect(notice).toContain('<a href="/update">Details</a>');
+    expect(html).toContain('<a href="/update" aria-label="Version abcdef1, check for updates">');
+  });
+
+  it("does not link the version when the service cannot update itself", () => {
+    // The Update page answers Not found then, so a link would lead nowhere.
+    const html = layout("Home", "<h1>Home</h1>", {
+      shell: { ...SHELL, version: { commit: "abcdef1234567890", behind: 0, command: "update" } },
+    });
+    expect(html).toContain("Version <code>abcdef1</code>");
+    expect(html).not.toContain('href="/update"');
+  });
+
   it("groups the pages under Factory and Setup, at the new paths", () => {
     const html = layout("Work", "<h1>Work</h1>", { section: "/work", shell: SHELL });
 
