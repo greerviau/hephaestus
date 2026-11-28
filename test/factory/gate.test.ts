@@ -75,7 +75,8 @@ function input(preset: PresetName, overrides: Partial<GateInput> = {}): GateInpu
 describe("decideMerge under each preset", () => {
   it.each<[PresetName, Partial<GateInput>, string]>([
     ["yolo", {}, "merge"],
-    ["yolo", { approvedAtHead: false }, "merge"],
+    ["yolo", { approvedAtHead: false }, "escalate:lead"],
+    ["yolo", { approvedAtHead: false, policy: { ...PRESETS.yolo, requireReview: false } }, "merge"],
     ["yolo", { files: [".github/workflows/ci.yml"] }, "merge"],
     ["yolo", { checks: "pending" }, "wait"],
     ["yolo", { checks: "failure", failedChecks: ["test"] }, "escalate:lead"],

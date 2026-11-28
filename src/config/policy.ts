@@ -71,7 +71,7 @@ export const PRESETS: Record<PresetName, PolicySettings> = {
   yolo: {
     ...COMMON,
     autoMerge: true,
-    requireReview: false,
+    requireReview: true,
     ownerApprovesEveryMerge: false,
     escalationPaths: [],
     escalateDeployRequirements: false,

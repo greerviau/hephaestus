@@ -161,6 +161,16 @@ describe("Projects", () => {
     expect(dashboard.store.list()).toHaveLength(1);
   });
 
+  it("describes yolo as reviewed, with a liberal merge policy", async () => {
+    dashboard = await startDashboard({ github });
+    const { html } = await dashboard.get("/projects/octo/app");
+
+    expect(html).toContain(
+      "Merges on green checks and a review, without you, whatever the PR changes or declares.",
+    );
+    expect(html).not.toContain("no review");
+  });
+
   it("edits a project's policy and removes a project", async () => {
     dashboard = await startDashboard({ github, deploy: markDeployed });
     const base = dashboard.store.current()?.id ?? 0;

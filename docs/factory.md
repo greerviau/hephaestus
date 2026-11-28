@@ -45,7 +45,7 @@ Hephaestus keeps what each upload returned (path, commit, size, sha256) with the
 Hephaestus merges a PR itself, squashing it, only when the project's policy allows it:
 
 - Every check on the head commit passed, at least one ran unless the policy sets `allowNoChecks`, and every check named in the policy's `requiredChecks` ran and passed. Hephaestus reads every check run and status through `gh`'s paginated API, so the gate works without branch protection. It waits three minutes after a new head so slow checks can register, and a head still waiting for checks after an hour goes to the owner.
-- Unless the policy is `yolo`, the review thread approved exactly that head commit. The review counts whichever provider ran it, so Implement and Review may use the same provider.
+- The review thread approved exactly that head commit. Every preset requires this; a project that sets `requireReview` off gets no review thread, and its PR goes straight from Implementing to Merging. The review counts whichever provider ran it, so Implement and Review may use the same provider.
 - No changed file, including the old name of a renamed one, matches an escalation path, unless the owner approved that head on the dashboard.
 - When the policy sets `escalateDeployRequirements`, as `standard` does, the PR body's "Deploy requirements" section says `none`, unless the owner approved that head on the dashboard. `yolo` ignores the section, and `strict` has the owner approve every merge anyway.
 - The policy allows auto-merge and does not have the owner approve every merge.

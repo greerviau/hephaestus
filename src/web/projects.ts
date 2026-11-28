@@ -105,7 +105,7 @@ const PRESET_TEXT: Record<PresetName, string> = {
   strict: "Every merge waits for you, after checks and a review.",
   standard:
     "Merges on green checks and a review. Workflow changes and declared deploy requirements wait for you.",
-  yolo: "Merges on green checks with no review, whatever the deploy requirements.",
+  yolo: "Merges on green checks and a review, without you, whatever the PR changes or declares.",
 };
 
 /** The presets in the order the form offers them, each with what it does. */

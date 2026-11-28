@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { PRESET_NAMES, PRESETS, resolvePolicy } from "../../src/config/policy.js";
 
 describe("policy presets", () => {
-  it("yolo auto-merges on green checks with no review and no escalation paths", () => {
+  it("yolo auto-merges on green checks and a review, with no escalation paths", () => {
     expect(resolvePolicy({ preset: "yolo", overrides: {} })).toEqual({
       autoMerge: true,
-      requireReview: false,
+      requireReview: true,
       ownerApprovesEveryMerge: false,
       escalationPaths: [],
       escalateDeployRequirements: false,
@@ -39,6 +39,16 @@ describe("policy presets", () => {
     expect(strict.autoMerge).toBe(false);
     expect(strict.autoRevert).toBe(true);
     expect(strict.escalateDeployRequirements).toBe(false);
+  });
+
+  it.each(PRESET_NAMES)("%s requires a review by default", (preset) => {
+    expect(resolvePolicy({ preset, overrides: {} }).requireReview).toBe(true);
+  });
+
+  it.each(PRESET_NAMES)("%s lets a project turn review off", (preset) => {
+    expect(resolvePolicy({ preset, overrides: { requireReview: false } }).requireReview).toBe(
+      false,
+    );
   });
 
   it("applies a project override to its own setting only", () => {
