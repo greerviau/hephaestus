@@ -44,10 +44,24 @@ export function updateBranchOf(db: Database): string {
   return saved !== undefined && branchProblem(saved) === undefined ? saved : DEFAULT_UPDATE_BRANCH;
 }
 
+/** The ls-remote arguments that list `branch` on origin. */
+export function lsRemoteArgs(branch: string): string[] {
+  return ["ls-remote", "--heads", "origin", `refs/heads/${branch}`];
+}
+
+/**
+ * Whether ls-remote output lists `branch` itself. ls-remote matches its pattern
+ * against the end of each ref, so refs/heads/gone also lists a branch named
+ * refs/heads/gone, whose full ref is refs/heads/refs/heads/gone.
+ */
+export function listsBranch(output: string, branch: string): boolean {
+  const ref = `refs/heads/${branch}`;
+  return output.split("\n").some((line) => line.split("\t")[1]?.trim() === ref);
+}
+
 /** Whether origin has `branch`. Throws when origin cannot be asked. */
 export async function originHasBranch(exec: GitExec, branch: string): Promise<boolean> {
-  const out = await exec(["ls-remote", "--heads", "origin", `refs/heads/${branch}`]);
-  return out.trim() !== "";
+  return listsBranch(await exec(lsRemoteArgs(branch)), branch);
 }
 
 /** The update branch setting the Update page shows and saves. */

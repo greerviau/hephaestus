@@ -22,6 +22,8 @@ export function gitIn(root: string, git: string): GitExec {
     });
 }
 
+class MissingBranch extends Error {}
+
 /** What the last check found, for the branch it checked. */
 export interface VersionState {
   commit: string;
@@ -66,6 +68,8 @@ export class VersionCheck {
     const remote = `refs/remotes/origin/${branch}`;
     let found: Omit<VersionState, "commit">;
     try {
+      // fetch, like ls-remote, also takes a ref that only ends in the branch's name, so ask first.
+      if (!(await originHasBranch(exec, branch))) throw new MissingBranch();
       await exec(["fetch", "--quiet", "origin", `+refs/heads/${branch}:${remote}`]);
       const count = (await exec(["rev-list", "--count", `${commit}..${remote}`])).trim();
       const tip = (await exec(["rev-parse", remote])).trim();
@@ -77,12 +81,8 @@ export class VersionCheck {
             upToDate: this.running === branch ? Number(count) === 0 : tip === commit,
           }
         : { branch };
-    } catch {
-      const missing = await originHasBranch(exec, branch).then(
-        (has) => !has,
-        () => false,
-      );
-      found = missing ? { branch, missing } : { branch };
+    } catch (error) {
+      found = error instanceof MissingBranch ? { branch, missing: true } : { branch };
     }
     // A check of a branch the owner has since changed away from says nothing about the new one.
     if (this.options.branch() === branch) this.found = found;

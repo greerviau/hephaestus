@@ -1,4 +1,4 @@
-import { branchProblem } from "./update-branch.js";
+import { branchProblem, listsBranch, lsRemoteArgs } from "./update-branch.js";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -74,12 +74,12 @@ export async function update(options: UpdateOptions): Promise<number> {
   const head = gitOut("symbolic-ref", "--short", "HEAD");
   if (head.status !== 0) return refuse(`${root} is not on a branch.`);
   const current = head.stdout.trim();
-  const listed = gitOut("ls-remote", "--heads", "origin", `refs/heads/${branch}`);
+  const listed = gitOut(...lsRemoteArgs(branch));
   if (listed.status !== 0) {
     const cause = listed.stderr?.trim() ?? "";
     return refuse(`could not reach origin${cause === "" ? "." : `: ${cause}`}`);
   }
-  if (listed.stdout.trim() === "") {
+  if (!listsBranch(listed.stdout, branch)) {
     return refuse(
       `origin has no branch named ${branch}. Choose another branch on the Update page.`,
     );
