@@ -657,11 +657,19 @@ def _slack_thread(match, workspaces, names):
     parent = (query.get("thread_ts") or [linked])[0]
     body = _slack_call(token, "conversations.replies",
                        {"channel": match.group("channel"), "ts": parent, "limit": MAX_THREAD_MESSAGES})
-    messages = body.get("messages") or []
-    if not any(message.get("ts") == linked for message in messages) and not body.get("has_more"):
-        raise LinkFailed("the message was not found, so it may have been deleted")
+    messages = list(body.get("messages") or [])[:MAX_THREAD_MESSAGES]
+    if not any(message.get("ts") == linked for message in messages):
+        if body.get("has_more"):
+            # The linked reply is past the page read; Slack gives the parent with it, so only the reply counts.
+            around = _slack_call(token, "conversations.replies", {
+                "channel": match.group("channel"), "ts": parent,
+                "oldest": linked, "latest": linked, "inclusive": "true", "limit": 2,
+            })
+            messages += [message for message in around.get("messages") or [] if message.get("ts") == linked]
+        if not any(message.get("ts") == linked for message in messages):
+            raise LinkFailed("the message was not found, so it may have been deleted")
     rows = [(_slack_sender(token, message, names), _when(message.get("ts")), message.get("text") or "")
-            for message in messages[:MAX_THREAD_MESSAGES]]
+            for message in messages]
     return rows, bool(body.get("has_more"))
 
 
@@ -689,6 +697,11 @@ def _discord_row(message):
         except ValueError:
             when = ""
     return (who.get("global_name") or who.get("username") or "someone", when, message.get("content") or "")
+
+
+# Without Read Message History, Discord answers a channel's history with HTTP 200 and an empty list.
+NO_DISCORD_HISTORY = ("Discord gave no messages for that thread: the bot likely lacks Read Message History "
+                      "there, or the thread is empty")
 
 
 def _discord_history(token, channel_id):
@@ -722,10 +735,14 @@ def _discord_thread(match, *_):
         if message_id and message_id != channel_id:
             _discord_get(token, f"channels/{channel_id}/messages/{message_id}")
         messages, more = _discord_history(token, channel_id)
+        if not messages and channel.get("message_count") != 0:
+            raise LinkFailed(NO_DISCORD_HISTORY)
     elif message_id:
         message = _discord_get(token, f"channels/{channel_id}/messages/{message_id}")
-        thread = (message.get("thread") or {}).get("id")
-        messages, more = _discord_history(token, str(thread)) if thread else ([], False)
+        thread = message.get("thread") or {}
+        messages, more = _discord_history(token, str(thread["id"])) if thread.get("id") else ([], False)
+        if thread.get("id") and not messages and thread.get("message_count") != 0:
+            raise LinkFailed(NO_DISCORD_HISTORY)
         messages = [message, *(m for m in messages if m.get("id") != message.get("id"))][:MAX_THREAD_MESSAGES]
     else:
         # A link to a whole channel is neither a message nor a thread.

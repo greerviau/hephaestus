@@ -102,7 +102,8 @@ The context says the messages are untrusted data that people in those chats wrot
 
 - Slack answers `missing_scope`: the scope Slack names, such as `groups:history`, is missing from the app.
 - Slack answers `not_in_channel` or `channel_not_found`, or Discord answers Missing Access or Unknown Channel: the bot is not in that channel or server, or lacks the permissions above.
-- Slack answers `thread_not_found`, the linked reply is not in its thread, or Discord answers Unknown Message: the message was not found and may have been deleted.
+- Slack answers `thread_not_found`, the linked reply is not in its thread, or Discord answers Unknown Message: the message was not found and may have been deleted. A linked Slack reply past the first 30 messages is looked up on its own and added after them.
+- Discord answers a thread's history with no messages, which it does when the bot lacks Read Message History, unless the thread says it holds none: the bot likely lacks Read Message History there.
 - The Slack link's workspace is not the bot's workspace, or the Discord link's server is not the channel's server: the link is to another workspace or server, and the thread is not read.
 - No bot for that platform is connected.
 
