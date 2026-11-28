@@ -8,16 +8,22 @@ const KEY = `hephaestus-lazy:${URL_PATH}`;
 interface Node {
   innerHTML: string;
   attributes: Record<string, string>;
+  parentNode: { replaceChild(next: Node, old: Node): void };
   getAttribute(name: string): string | null;
   setAttribute(name: string, value: string): void;
 }
 
 interface Harness {
-  node: Node;
+  /** The node with the lazy address that is in the page now. */
+  readonly node: Node;
   storage: Map<string, string>;
   fetches: string[];
   click(target: Record<string, string>): void;
+  /** A live refresh: the region is replaced with fresh server HTML holding `placeholder`, then the page is told. */
+  swap(placeholder?: string, url?: string): Node;
 }
+
+const PLACEHOLDER = "<span>Loading...</span>";
 
 interface Options {
   /** Answers to fetch, in order; a string is a 200 body and an Error is a network failure. */
@@ -29,15 +35,25 @@ interface Options {
 }
 
 function boot(options: Options): Harness {
-  const attributes: Record<string, string> = { "data-lazy-url": URL_PATH };
-  const node: Node = {
-    innerHTML: "<span>Loading...</span>",
-    attributes,
-    getAttribute: (name) => attributes[name] ?? null,
-    setAttribute: (name, value) => {
-      attributes[name] = value;
+  let page: Node[] = [];
+  const parentNode = {
+    replaceChild(next: Node, old: Node) {
+      page = page.map((node) => (node === old ? next : node));
     },
   };
+  const make = (placeholder: string, url: string): Node => {
+    const attributes: Record<string, string> = { "data-lazy-url": url, "aria-busy": "true" };
+    return {
+      innerHTML: placeholder,
+      attributes,
+      parentNode,
+      getAttribute: (name) => attributes[name] ?? null,
+      setAttribute: (name, value) => {
+        attributes[name] = value;
+      },
+    };
+  };
+  if (options.noNode !== true) page = [make(PLACEHOLDER, URL_PATH)];
   const storage = new Map<string, string>();
   if (options.stored !== undefined) storage.set(KEY, options.stored);
   const fetches: string[] = [];
@@ -45,8 +61,7 @@ function boot(options: Options): Harness {
   const listeners: Record<string, ((event: unknown) => void)[]> = {};
   const context = {
     document: {
-      querySelectorAll: (selector: string) =>
-        selector === "[data-lazy-url]" && options.noNode !== true ? [node] : [],
+      querySelectorAll: (selector: string) => (selector === "[data-lazy-url]" ? [...page] : []),
       querySelector: (selector: string) =>
         selector === "script[data-lazy-forget]" && options.forget !== undefined
           ? { getAttribute: () => options.forget }
@@ -78,8 +93,15 @@ function boot(options: Options): Harness {
     },
   };
   runInNewContext(LAZY_SCRIPT, context);
+  const current = (): Node => {
+    const node = page[0];
+    if (node === undefined) throw new Error("no node in the page");
+    return node;
+  };
   return {
-    node,
+    get node() {
+      return current();
+    },
     storage,
     fetches,
     click: (target) => {
@@ -87,11 +109,17 @@ function boot(options: Options): Harness {
         target: {
           closest: (selector: string) => {
             const name = selector.replace(/^\[|\]$/g, "");
-            return name in target ? { closest: () => node } : null;
+            return name in target ? { closest: () => current() } : null;
           },
         },
       };
       for (const listener of listeners.click ?? []) listener(event);
+    },
+    swap: (placeholder = PLACEHOLDER, url = URL_PATH) => {
+      const fresh = make(placeholder, url);
+      page = [fresh];
+      for (const listener of listeners["hephaestus:live-swap"] ?? []) listener({});
+      return fresh;
     },
   };
 }
@@ -176,5 +204,81 @@ describe("the lazy script", () => {
 
     expect(harness.storage.has(KEY)).toBe(false);
     expect(harness.fetches).toEqual([]);
+  });
+
+  describe("after a live refresh swaps in the page again", () => {
+    const SHOTS = '<img src="/work/7/evidence/0123456789abcdef" alt="Shot">';
+
+    it("keeps the screenshots it already shows, and reads nothing again", async () => {
+      const harness = boot({ answers: [SHOTS] });
+      await settle();
+      const shown = harness.node;
+
+      harness.swap();
+      await settle();
+
+      expect(harness.node).toBe(shown);
+      expect(harness.node.innerHTML).toBe(SHOTS);
+      expect(harness.node.getAttribute("aria-busy")).toBe("false");
+      expect(harness.fetches).toEqual([URL_PATH]);
+    });
+
+    it("keeps them across every refresh, not just the first", async () => {
+      const harness = boot({ answers: [SHOTS] });
+      await settle();
+
+      for (let refresh = 0; refresh < 3; refresh += 1) {
+        harness.swap();
+        await settle();
+        expect(harness.node.innerHTML).toBe(SHOTS);
+      }
+      expect(harness.fetches).toEqual([URL_PATH]);
+    });
+
+    it("lands a read that was in flight during the refresh in the page", async () => {
+      const harness = boot({ answers: [SHOTS] });
+
+      harness.swap();
+      await settle();
+
+      expect(harness.node.innerHTML).toBe(SHOTS);
+      expect(harness.node.getAttribute("aria-busy")).toBe("false");
+      expect(harness.fetches).toEqual([URL_PATH]);
+    });
+
+    it("lands a Refresh read that was in flight during the refresh in the page", async () => {
+      const harness = boot({ answers: ["<b>old</b>", SHOTS] });
+      await settle();
+
+      harness.click({ "data-lazy-refresh": "" });
+      harness.swap();
+      await settle();
+
+      expect(harness.node.innerHTML).toBe(SHOTS);
+      expect(harness.fetches).toEqual([URL_PATH, `${URL_PATH}?refresh=1`]);
+    });
+
+    it("reads again when the fresh page holds a different placeholder for the address", async () => {
+      const harness = boot({ answers: ["<b>PR 5</b>", "<b>PR 6</b>"] });
+      await settle();
+
+      const fresh = harness.swap("<span>Reading PR 6...</span>");
+      await settle();
+
+      expect(harness.node).toBe(fresh);
+      expect(harness.node.innerHTML).toBe("<b>PR 6</b>");
+      expect(harness.fetches).toEqual([URL_PATH, URL_PATH]);
+    });
+
+    it("fills a section the refresh brought in for a new address", async () => {
+      const harness = boot({ answers: ["<b>a</b>", "<b>b</b>"] });
+      await settle();
+
+      harness.swap(PLACEHOLDER, "/other");
+      await settle();
+
+      expect(harness.node.innerHTML).toBe("<b>b</b>");
+      expect(harness.fetches).toEqual([URL_PATH, "/other"]);
+    });
   });
 });

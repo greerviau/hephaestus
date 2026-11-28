@@ -12,7 +12,10 @@ export const LAZY_SCRIPT_TAG = `<script src="${LAZY_SCRIPT_PATH}" defer></script
  * section with a Retry button, and leaves a kept fragment in place. A button
  * with `data-lazy-refresh` asks the server to read again. A script tag with
  * `data-lazy-forget` drops the kept fragment for that address, for a page that
- * saves what the fragment shows. Without storage or scripts the page still works.
+ * saves what the fragment shows. When the live refresh swaps in the page again,
+ * a section whose placeholder is unchanged keeps the node it had, so what it
+ * shows and a read in flight survive, and a new or changed section loads.
+ * Without storage or scripts the page still works.
  */
 export const LAZY_SCRIPT = `(function () {
   var PREFIX = "hephaestus-lazy:";
@@ -55,7 +58,8 @@ export const LAZY_SCRIPT = `(function () {
   var forgetTag = document.querySelector("script[data-lazy-forget]");
   if (forgetTag) forget(forgetTag.getAttribute("data-lazy-forget"));
 
-  var nodes = document.querySelectorAll("[data-lazy-url]");
+  // The node that holds each address, with the placeholder the server sent in it.
+  var held = {};
 
   function load(node, refresh) {
     var url = node.getAttribute("data-lazy-url");
@@ -81,15 +85,36 @@ export const LAZY_SCRIPT = `(function () {
       });
   }
 
-  for (var i = 0; i < nodes.length; i++) {
-    var node = nodes[i];
-    var old = kept(node.getAttribute("data-lazy-url"));
+  function start(node) {
+    var url = node.getAttribute("data-lazy-url");
+    held[url] = { node: node, placeholder: node.innerHTML };
+    var old = kept(url);
     if (old !== null) {
       node.innerHTML = old;
       node.setAttribute("data-lazy-state", "shown");
     }
     load(node, false);
   }
+
+  function scan() {
+    var nodes = document.querySelectorAll("[data-lazy-url]");
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var was = held[node.getAttribute("data-lazy-url")];
+      if (was && was.node === node) continue;
+      // A live refresh replaced the section with the server's placeholder again. The
+      // section that was here, filled or still reading, goes back in its place, so the
+      // owner keeps what was shown and a read in flight lands in the page.
+      if (was && was.placeholder === node.innerHTML && node.parentNode) {
+        node.parentNode.replaceChild(was.node, node);
+        continue;
+      }
+      start(node);
+    }
+  }
+
+  scan();
+  document.addEventListener("hephaestus:live-swap", scan);
 
   document.addEventListener("click", function (event) {
     var target = event.target;
