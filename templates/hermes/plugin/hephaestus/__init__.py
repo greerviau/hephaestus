@@ -717,6 +717,10 @@ def _discord_thread(match, *_):
         raise LinkFailed("the link is to another Discord server than the channel's")
     message_id = match.group("message")
     if channel.get("type") in DISCORD_THREADS:
+        # The rest of the thread can outlive the linked message; a deleted one must fail, not stand in.
+        # A thread started from a message has that message's ID, and the message lives in the parent channel.
+        if message_id and message_id != channel_id:
+            _discord_get(token, f"channels/{channel_id}/messages/{message_id}")
         messages, more = _discord_history(token, channel_id)
     elif message_id:
         message = _discord_get(token, f"channels/{channel_id}/messages/{message_id}")

@@ -313,6 +313,28 @@ describe.skipIf(PYTHON === undefined)("the linked threads the chat agent gets", 
       { session: DISCORD_SESSION },
     );
     expect(failure(contextOf(outcome), link)).toMatch(/not found[^.]*deleted/);
+
+    // A deleted message inside a thread fails too, though the rest of the thread is still there.
+    const inThread = "https://discord.com/channels/900/500/999";
+    const thread = send(
+      inThread,
+      {
+        [`${DISCORD_API}500`]: { body: { id: "500", type: 11, guild_id: "900", name: "a bug" } },
+        [`${DISCORD_API}500/messages/999`]: {
+          status: 404,
+          body: { message: "Unknown Message", code: 10008 },
+        },
+        [history("500")]: {
+          body: [
+            { id: "501", type: 0, author: author("Ana"), content: "Still here", timestamp: "" },
+          ],
+        },
+      },
+      { session: DISCORD_SESSION },
+    );
+    const text = contextOf(thread);
+    expect(failure(text, inThread)).toMatch(/not found[^.]*deleted/);
+    expect(text).not.toContain('"Still here"');
   });
 
   it("does not read a Discord link whose server is not the channel's server", () => {
