@@ -74,6 +74,9 @@ function doneTask(h: Harness): number {
   return id;
 }
 
+/** The separator the Work list puts between parts of a row's second line. */
+const DOT = ' <span aria-hidden="true">&middot;</span> ';
+
 const MERGE2 = "4444444444444444444444444444444444444444";
 
 /** A task whose merge of PR 6 as MERGE is being checked on the default branch. */
@@ -453,6 +456,57 @@ describe("Work", () => {
     const all = (await dashboard.get("/work?tab=all")).html;
     expect(all).toContain("Under test");
     expect(all).toContain("Add a cache");
+  });
+
+  it("shows each task's ID on its row, apart from its issue and PR numbers", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    h.pipeline.setPaused(true);
+    // Issue numbers run ahead of task IDs, as they do when not every issue becomes a task.
+    const fillers = Array.from({ length: 59 }, (_, n) =>
+      h.tasks.create({ repo: "octo/app", issueNumber: 100 + n, title: `Filler ${String(n)}` }),
+    );
+    for (const filler of fillers) h.tasks.transition(filler.id, "Abandoned", "not needed");
+    const update = h.tasks.create({ repo: "octo/app", issueNumber: 176, title: "Update page" }).id;
+    expect(update).toBe(60);
+    const deferred = h.tasks.create({ repo: "octo/app", issueNumber: 178, title: "Branch" }).id;
+    await h.pipeline.defer(deferred, "changes the same page", update);
+    const escalated = escalatedTask(h);
+    const parked = h.tasks.create({ repo: "octo/app", issueNumber: 190, title: "Parked one" }).id;
+    h.tasks.transition(parked, "Escalated", "stuck", { escalatedTo: "owner", reason: "Stuck" });
+    h.tasks.transition(parked, "Parked", "the owner parked it");
+    const noIssue = h.tasks.create({ repo: "octo/app", issueNumber: null, title: "No issue" }).id;
+
+    const all = main((await dashboard.get("/work?tab=all")).html);
+    const rows = [...all.matchAll(/<a class="grid-row" href="\/work\/(\d+)">(.*?)<\/a>/gs)];
+    expect(rows.length).toBe(h.tasks.list().length);
+    for (const [, id, row] of rows) {
+      // Exactly one task ID per row, and it is the row's own.
+      expect([...(row ?? "").matchAll(/\bTask (\d+)\b/g)].map((m) => m[1])).toEqual([id]);
+    }
+    const row = (id: number): string =>
+      rows.find((match) => match[1] === String(id))?.[2] ?? "missing";
+    expect(row(update)).toContain('<span class="title">#176 Update page</span>');
+    expect(row(update)).toContain(`<span class="subline">Task 60${DOT}octo/app</span>`);
+    expect(row(deferred)).toContain(`Task ${String(deferred)}${DOT}octo/app`);
+    expect(row(escalated)).toContain("#7 Fix &lt;the&gt; parser");
+    expect(row(escalated)).toContain(`Task ${String(escalated)}${DOT}octo/app`);
+    expect(row(escalated)).toContain(">#5<");
+    expect(row(parked)).toContain(`Task ${String(parked)}${DOT}octo/app`);
+    expect(row(noIssue)).toContain(`Task ${String(noIssue)} No issue`);
+
+    // A deferral note's "task N" names the task ID on exactly one row of the queue.
+    const queue = main((await dashboard.get("/work?tab=queue")).html);
+    expect(queue).toContain("Until task 60 is finished");
+    expect(queue.match(/\bTask 60\b/g)).toHaveLength(1);
+
+    // The board's tiles carry the ID too.
+    h.tasks.transition(update, "Queued", "the lead queued the work");
+    h.tasks.transition(update, "Implementing", "work started", { workerEnv: "w1" });
+    const board = main((await dashboard.get("/work?view=board")).html);
+    expect(board).toMatch(
+      /#176 Update page<\/span><span class="subline">Task 60 <span aria-hidden="true">&middot;<\/span> /,
+    );
   });
 
   it("shows only the project the sidebar picker is set to", async () => {
