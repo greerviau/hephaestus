@@ -195,6 +195,22 @@ export function escalatedTask(h: Harness): number {
 }
 
 /** A task implementing on w1 with a running implement thread. */
+/** Sets the running-thread limit to one, in the deployed config and in the factory's own. */
+export function atOneThreadLimit(dashboard: Dashboard): void {
+  const document = sampleConfig();
+  document.factory.limits.threads = 1;
+  const parentId = dashboard.store.list().find((v) => v.state === "deployed")?.id;
+  const version = dashboard.store.createVersion({
+    document,
+    author: "t",
+    message: "one thread",
+    ...(parentId === undefined ? {} : { parentId }),
+  });
+  dashboard.store.approve(version.id);
+  dashboard.store.markDeployed(version.id);
+  dashboard.h.config.factory.limits.threads = 1;
+}
+
 export function runningTask(h: Harness): number {
   const id = h.tasks.create({ repo: "octo/app", issueNumber: 8, title: "Add a cache" }).id;
   h.tasks.transition(id, "Queued", "the lead queued the work");

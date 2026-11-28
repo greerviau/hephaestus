@@ -89,7 +89,9 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         const { tasks, issues, proposals, notifications, workers } = sources;
         const owner = ownerItems(sources, project);
         const paused = read("the pause switch", () => factory.pipeline.paused());
-        const blocked = read("the thread caps", () => factory.pipeline.blockedBecause(undefined));
+        const blocked = read("the pause and start limits", () =>
+          factory.pipeline.startsHaltedBecause(),
+        );
         const labels = new Map(
           (workers.ok ? workers.value : []).map((view) => [view.environmentId, view.label]),
         );

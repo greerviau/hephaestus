@@ -8,6 +8,7 @@ import { MERGE_STEP_REASONS, checksPassedAtGate } from "../../src/factory/pipeli
 import type { WorkerView } from "../../src/workers/manager.js";
 import { SHA, pr, type Harness } from "../factory/harness.js";
 import {
+  atOneThreadLimit,
   escalatedTask,
   externalIssue,
   runningTask,
@@ -192,6 +193,19 @@ describe("Work", () => {
 
     expect(html).toContain("1 of 4 threads running");
     expect(html).not.toContain("No thread starts now");
+  });
+
+  it("shows no notice when the running-thread limit is reached, and still counts the threads", async () => {
+    dashboard = await startDashboard();
+    atOneThreadLimit(dashboard);
+    runningTask(dashboard.h);
+
+    for (const path of ["/work", "/work?view=board"]) {
+      const { html } = await dashboard.get(path);
+      expect(html).toContain("1 of 1 threads running");
+      expect(html).not.toContain("No thread starts now");
+      expect(html).not.toContain("running factory threads is reached");
+    }
   });
 
   it("says why no thread starts when the factory is paused", async () => {

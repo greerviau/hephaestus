@@ -55,7 +55,7 @@ export interface FactoryPages {
     | "park"
     | "unpark"
     | "abandon"
-    | "blockedBecause"
+    | "startsHaltedBecause"
     | "runningThreads"
   >;
   events: ThreadEvents;
