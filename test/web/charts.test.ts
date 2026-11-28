@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { columns, line } from "../../src/web/charts.js";
+import { STYLESHEET } from "../../src/web/style.js";
 
 /** Each hover target's tip text, in order, as written in the attribute. */
 function tips(svg: string): string[] {
@@ -16,16 +17,21 @@ describe("columns", () => {
         { name: "Reverted", values: [1, 0], color: "blue", hatch: true },
       ],
       aria: "a",
-      region: "r",
     });
 
-    expect(tips(svg)).toEqual(["Nov 1\nMerged 2\nReverted 1", "Nov 2\nMerged 0\nReverted 0"]);
+    // The wide and the narrow drawing each have one target per day.
+    expect(tips(svg)).toEqual([
+      "Nov 1\nMerged 2\nReverted 1",
+      "Nov 2\nMerged 0\nReverted 0",
+      "Nov 1\nMerged 2\nReverted 1",
+      "Nov 2\nMerged 0\nReverted 0",
+    ]);
     // The target spans the whole band, so an empty day can be hovered too.
-    expect(svg.match(/<g class="hit"/g)).toHaveLength(2);
+    expect(svg.match(/<g class="hit"/g)).toHaveLength(4);
   });
 
   it("draws no hover targets when there are no days", () => {
-    const svg = columns({ id: "c", labels: [], series: [], aria: "a", region: "r" });
+    const svg = columns({ id: "c", labels: [], series: [], aria: "a" });
 
     expect(svg).not.toContain("data-tip");
     expect(svg).toContain("<svg");
@@ -37,11 +43,43 @@ describe("columns", () => {
       labels: ['<b>"x"'],
       series: [{ name: "A&B", values: [1], color: "red" }],
       aria: "a",
-      region: "r",
     });
 
     expect(svg).not.toContain("<b>");
-    expect(tips(svg)).toEqual(["&lt;b&gt;&quot;x&quot;\nA&amp;B 1"]);
+    expect(tips(svg)).toEqual([
+      "&lt;b&gt;&quot;x&quot;\nA&amp;B 1",
+      "&lt;b&gt;&quot;x&quot;\nA&amp;B 1",
+    ]);
+  });
+
+  it("fits a narrow screen with a drawing in screen pixels instead of a region that scrolls", () => {
+    const labels = Array.from({ length: 30 }, (_, index) => `Nov ${String(index + 1)}`);
+    const svg = columns({
+      id: "c",
+      labels,
+      series: [{ name: "Merged", values: labels.map(() => 1), color: "red", hatch: true }],
+      aria: "a",
+    });
+    const narrow = svg.slice(svg.indexOf('<svg class="narrow"'));
+
+    expect(svg).not.toContain("chart-scroll");
+    expect(svg).toContain('<svg class="wide" viewBox="0 0 860 220"');
+    // No viewBox, so the drawing is as wide as its box and its text stays at its own size.
+    expect(narrow).toMatch(/^<svg class="narrow" height="220" role="img" aria-label="a">/);
+    expect(narrow).not.toContain("viewBox");
+    expect(narrow).toContain('<rect x="0.667%" y="');
+    expect(narrow).toContain('<pattern id="hatch-c-narrow"');
+    expect(narrow).toContain('fill="url(#hatch-c-narrow)"');
+    // Few enough day labels that they do not collide at a phone's width, always the last.
+    expect(narrow.match(/<text [^>]*text-anchor="(?:middle|end)">Nov/g)).toHaveLength(5);
+    expect(narrow).toContain(">Nov 30</text>");
+    // Only one drawing shows at a time; the narrow one below the sidebar's breakpoint.
+    expect(STYLESHEET).toContain(".chart svg.narrow { display: none;");
+    expect(STYLESHEET).toMatch(
+      /@media \(max-width: 860px\) \{[^@]*\.chart svg\.wide \{ display: none; \}[^@]*\.chart svg\.narrow \{ display: block; \}/,
+    );
+    expect(STYLESHEET).not.toContain("min-width: 860px");
+    expect(STYLESHEET).not.toContain(".chart-scroll");
   });
 });
 

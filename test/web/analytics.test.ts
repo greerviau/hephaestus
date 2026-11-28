@@ -55,7 +55,8 @@ describe("Analytics", () => {
     expect(page).toContain("<h3>PRs at the merge gate</h3>");
     expect(page).toContain("<h3>Escalations</h3>");
     expect(page).toContain("<h3>Median cycle time, hours</h3>");
-    expect(page.match(/role="img"/g)).toHaveLength(4);
+    // The finished-tasks chart has a wide and a narrow drawing, and only one shows.
+    expect(page.match(/role="img"/g)).toHaveLength(5);
     expect(page).toContain("Nov 23");
   });
 
@@ -72,14 +73,13 @@ describe("Analytics", () => {
     expect(page).toContain('data-tip="Nov 23\nEscalations 0"');
     expect(page).toContain('data-tip="Nov 23\nMedian cycle time 4.0 h"');
     expect(page).toContain('data-tip="Nov 24\nMedian cycle time: no reading"');
-    // Seven days in each of four charts.
-    expect(page.match(/<g class="hit"/g)).toHaveLength(28);
+    // Seven days in each of four charts, twice in the one with a narrow drawing.
+    expect(page.match(/<g class="hit"/g)).toHaveLength(35);
     // The browser's own title tips would show beside ours.
     expect(page).not.toContain("<title>");
     expect(page).toContain('<pattern id="hatch-finished"');
-    expect(page).toContain(
-      '<div class="chart-scroll" tabindex="0" role="region" aria-label="Finished tasks per day chart">',
-    );
+    // The chart fits a phone's width, so there is no region to scroll.
+    expect(page).not.toContain("chart-scroll");
   });
 
   it("serves the script that shows the hover tips", async () => {
