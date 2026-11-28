@@ -402,29 +402,52 @@ function pastChecks(item: Task, events: TaskEvent[]): boolean {
     : checksPassedAtGate(item.waiting);
 }
 
-function stepIndex(item: Task, held: Stage, events: TaskEvent[]): number {
+type Step = (typeof STEPS)[number];
+
+function heldStep(item: Task, held: Stage, events: TaskEvent[]): Step {
   switch (held) {
     case "Admitted":
-      return 0;
     case "Queued":
-      return 1;
     case "Implementing":
-      return 2;
     case "Reviewing":
-      return 3;
-    case "Merging":
-      return pastChecks(item, events) ? 5 : 4;
     case "Done":
-      return 7;
+      return held;
+    case "Merging":
+      return pastChecks(item, events) ? "Merging" : "Testing";
     default:
       // Validating, and Reverting, which undoes a merge that failed validation.
-      return 6;
+      return "Verifying";
   }
 }
 
+/** Stages a task reaches only after review, or after skipping it. */
+const AFTER_REVIEW: readonly Stage[] = ["Merging", "Validating", "Reverting", "Done"];
+
+/**
+ * Whether the tracker shows Reviewing: when a review ran, or when one may
+ * still run. A task past the review point that never entered Reviewing, or
+ * whose policy merges without one, skipped it, and a check there would claim
+ * a review that did not happen. Unreadable history keeps the step unless the
+ * policy rules review out.
+ */
+function showsReview(item: Task, held: Stage, events: TaskEvent[] | undefined): boolean {
+  if (held === "Reviewing" || item.reviewThread !== null) return true;
+  if (events === undefined) return item.policy?.requireReview !== false;
+  if (events.some((event) => event.kind === "stage:Reviewing")) return true;
+  return !AFTER_REVIEW.includes(held) && item.policy?.requireReview !== false;
+}
+
 /** The one-line stage tracker, and the name of the step the task is at. */
-function tracker(item: Task, held: Stage, events: TaskEvent[]): { html: string; step: string } {
-  const current = stepIndex(item, held, events);
+function tracker(
+  item: Task,
+  held: Stage,
+  events: TaskEvent[] | undefined,
+): { html: string; step: string } {
+  const history = events ?? [];
+  const shown = STEPS.filter((name) => name !== "Reviewing" || showsReview(item, held, events));
+  const current = shown.indexOf(heldStep(item, held, history));
+  // A send-back returns to Implementing, so its mark sits on the step after it.
+  const afterImplementing = shown.indexOf("Implementing") + 1;
   const finished = item.stage === "Done";
   const stopped = item.stage === "Abandoned";
   const holding =
@@ -433,34 +456,36 @@ function tracker(item: Task, held: Stage, events: TaskEvent[]): { html: string; 
     item.stage === "Reverting" ||
     item.waiting !== null ||
     (item.stage === "Admitted" && item.deferReason !== null);
-  const steps = STEPS.map((name, index) => {
-    const done = finished && index === current;
-    const state = done
-      ? "done"
-      : index < current
-        ? "past"
-        : index === current
-          ? `now${stopped ? " stop" : holding ? " hold" : ""}`
-          : "";
-    const link =
-      index === 0
-        ? ""
-        : index === 3 && item.rounds > 0
-          ? `<span class="link loop" title="Sent back to Implementing ${times(item.rounds)}"><i></i>${icon("loop")}${String(item.rounds)}x<span class="sr-only"> sent back</span><i></i></span>`
-          : '<span class="link"><i></i></span>';
-    const mark =
-      done || index < current
-        ? `${icon("tick")}<span class="sr-only">Complete: </span>`
-        : index === current
-          ? stopped
-            ? icon("x")
-            : ""
-          : '<span class="pip"></span>';
-    return `<li class="${state}"${index === current && !done ? ' aria-current="step"' : ""}>${link}<span class="lbl">${mark}<span class="name">${name}</span></span></li>`;
-  }).join("");
+  const steps = shown
+    .map((name, index) => {
+      const done = finished && index === current;
+      const state = done
+        ? "done"
+        : index < current
+          ? "past"
+          : index === current
+            ? `now${stopped ? " stop" : holding ? " hold" : ""}`
+            : "";
+      const link =
+        index === 0
+          ? ""
+          : index === afterImplementing && item.rounds > 0
+            ? `<span class="link loop" title="Sent back to Implementing ${times(item.rounds)}"><i></i>${icon("loop")}${String(item.rounds)}x<span class="sr-only"> sent back</span><i></i></span>`
+            : '<span class="link"><i></i></span>';
+      const mark =
+        done || index < current
+          ? `${icon("tick")}<span class="sr-only">Complete: </span>`
+          : index === current
+            ? stopped
+              ? icon("x")
+              : ""
+            : '<span class="pip"></span>';
+      return `<li class="${state}"${index === current && !done ? ' aria-current="step"' : ""}>${link}<span class="lbl">${mark}<span class="name">${name}</span></span></li>`;
+    })
+    .join("");
   return {
     html: `<ol class="track" aria-label="Stage">${steps}</ol>`,
-    step: STEPS[current] ?? "",
+    step: shown[current] ?? "",
   };
 }
 
@@ -1561,7 +1586,9 @@ export function workRoutes(factory: FactoryPages): Route[] {
         const place = places?.ok === true ? places.value.get(id) : undefined;
         const held = heldStage(item, events.ok ? events.value : undefined);
         const track =
-          held === undefined ? undefined : tracker(item, held, events.ok ? events.value : []);
+          held === undefined
+            ? undefined
+            : tracker(item, held, events.ok ? events.value : undefined);
         const actions = taskActions(item);
         const handoffs = handoffsFor(factory.pipeline);
 
