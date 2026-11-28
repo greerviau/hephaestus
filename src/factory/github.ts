@@ -133,6 +133,8 @@ export interface PullRequest {
   failedChecks: string[];
   /** Names of every check on the head commit, which the merge commit is expected to run too. */
   checkNames: string[];
+  /** The PR's description as its author wrote it, in Markdown. */
+  body: string;
 }
 
 interface RollupEntry {
@@ -623,6 +625,7 @@ export class GitHub {
       isCrossRepository: boolean;
       mergeCommit: { oid: string } | null;
       mergeable?: PullRequest["mergeable"];
+      body?: string;
     }>([
       "pr",
       "view",
@@ -630,7 +633,7 @@ export class GitHub {
       "-R",
       repo,
       "--json",
-      "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergeable",
+      "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergeable,body",
     ]);
     const listed = await this.gh([
       "api",
@@ -657,6 +660,7 @@ export class GitHub {
       checks: checks.state,
       failedChecks: checks.failed,
       checkNames: checks.names,
+      body: pr.body ?? "",
     };
   }
 

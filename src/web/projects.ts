@@ -66,6 +66,11 @@ const SETTINGS: { name: SettingName; label: string; help: string }[] = [
     help: "One glob per line.",
   },
   {
+    name: "escalateDeployRequirements",
+    label: "Deploy requirements need you",
+    help: "A PR whose Deploy requirements section lists an item, or is missing, waits for you.",
+  },
+  {
     name: "requiredChecks",
     label: "Checks that must pass",
     help: "On top of every check that ran. One name per line.",
@@ -98,8 +103,9 @@ const NUMBER_SETTINGS = new Set<SettingName>(["maxReviewRounds", "openIssueCap"]
 /** What each preset does, as the form describes it. */
 const PRESET_TEXT: Record<PresetName, string> = {
   strict: "Every merge waits for you, after checks and a review.",
-  standard: "Merges on green checks and a review. Workflow changes wait for you.",
-  yolo: "Merges on green checks with no review.",
+  standard:
+    "Merges on green checks and a review. Workflow changes and declared deploy requirements wait for you.",
+  yolo: "Merges on green checks with no review, whatever the deploy requirements.",
 };
 
 /** The presets in the order the form offers them, each with what it does. */
@@ -648,6 +654,7 @@ function summary(settings: PolicySettings): string {
   ];
   if (settings.escalationPaths.length > 0)
     parts.push(`except ${settings.escalationPaths.join(", ")}`);
+  if (settings.escalateDeployRequirements) parts.push("that declare no deploy requirements");
   return parts.join(", ");
 }
 

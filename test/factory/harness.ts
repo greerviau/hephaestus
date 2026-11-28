@@ -175,6 +175,7 @@ export function pr(
     checks: "success",
     failedChecks: [],
     checkNames: ["ci"],
+    body: "Closes #5.\n\n## Deploy requirements\n\nnone\n",
     ...fields,
   };
 }

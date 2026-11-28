@@ -18,7 +18,8 @@ Review the change at the head commit you were given, prove what you find, and gi
    - Break the behavior each new test claims to cover in a scratch worktree of the head, and rerun the test: it must fail. A test that still passes proves nothing.
    - Look for unseeded randomness, real clocks, order dependence, and real network calls in new tests.
    - Judge each new test's worth. A test is a finding when it is redundant with another test, asserts nothing that would catch a broken behavior, mirrors the implementation instead of checking the outcome, or is mostly mocks. When an end-to-end test through the real entry point (the CLI, the endpoint, the public function) would cover a behavior and the PR adds only unit tests for it, that is a finding too.
-5. Scope and design. Check each acceptance criterion against the diff and the tests. Flag requirements the PR misses, changes the issue did not ask for, code the change made dead but left in, and a new mechanism next to an existing one that does the same job. A test harness the change needed, dead code it removed, and docs the repository requires are part of the work, not extra scope.
+5. Deploy requirements. Compare the diff against the PR body's "Deploy requirements" section, which is `none` or a list of what production needs besides the code. Look for a new environment variable or config key the code reads, a migration or backfill, and a new external service or infrastructure the code depends on. A missing section, or one that says `none` while the diff shows one of these, is a blocking finding that names each signal with its file:line.
+6. Scope and design. Check each acceptance criterion against the diff and the tests. Flag requirements the PR misses, changes the issue did not ask for, code the change made dead but left in, and a new mechanism next to an existing one that does the same job. A test harness the change needed, dead code it removed, and docs the repository requires are part of the work, not extra scope.
 
 ## Verdict
 
@@ -29,6 +30,7 @@ Ask for changes only for what must change before merge:
 - a behavior change without a test that fails without it,
 - tests so weak that the PR's behavior is effectively untested, or clearly redundant bulk,
 - a failing check the PR causes,
+- a Deploy requirements section that is missing, or says `none` while the diff shows a new environment variable or config key read, a migration, or a new external service,
 - scope the issue did not ask for.
 
 Style preferences and optional improvements do not block, and neither do preferences about how a test is written. Leave them out, since every round of changes costs a full implement run. A test-quality finding that leaves the behavior tested, such as one redundant test or a unit test where an end-to-end test would fit better, does not block on its own: list it after the blocking findings when you ask for changes, and leave it out when you approve. Approve when nothing blocks.

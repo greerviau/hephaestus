@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { WorkerView } from "../../src/workers/manager.js";
-import { MERGE, SHA, pr } from "../factory/harness.js";
+import { MERGE, SHA, implementResult, pr, reviewResult } from "../factory/harness.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { sampleConfig } from "../config/fixtures.js";
 import {
@@ -123,6 +123,38 @@ describe("Home", () => {
     for (const old of ["/environments", "/improvement", "/pipeline", "/settings", "/messaging"]) {
       expect(html).not.toContain(`href="${old}`);
     }
+  });
+
+  it("lists each deploy requirement a PR declares in its merge entry", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    h.github.issues.set(5, {
+      number: 5,
+      title: "Add a cache",
+      body: "",
+      author: "owner",
+      state: "OPEN",
+    });
+    const id = h.tasks.create({ repo: "octo/app", issueNumber: 5, title: "Add a cache" }).id;
+    await h.pipeline.queue(id, "brief");
+    h.github.prs.set(
+      5,
+      pr(5, SHA, {
+        body: "## Deploy requirements\n\n- Set the CACHE_URL secret\n- Start a Redis service\n",
+      }),
+    );
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+
+    const { html } = await dashboard.get("/");
+
+    expect(html).toContain('<span class="kind">merge</span>');
+    expect(html).toContain(
+      "the PR declares deploy requirements: Set the CACHE_URL secret; Start a Redis service",
+    );
+    expect(html).toContain(`action="/work/${String(id)}/approve-merge"`);
   });
 
   it("offers a task with no merge to approve its other actions", async () => {
