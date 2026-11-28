@@ -83,6 +83,87 @@ export function matchesGlob(pattern: string, path: string): boolean {
   return !pattern.includes("/") && expression.test(path.split("/").at(-1) ?? "");
 }
 
+export type DeployRequirements =
+  | { kind: "none" }
+  | { kind: "items"; items: string[] }
+  | { kind: "missing" }
+  | { kind: "unparseable"; why: string };
+
+/** A heading that opens the section, such as `## Deploy requirements`. */
+const SECTION_HEADING =
+  /^ {0,3}#{1,6}[ \t]+(?:\*\*|__)?deploy requirements:?(?:\*\*|__)?:?[ \t]*#*[ \t]*$/i;
+/** A label that opens it, with the content after it or on the lines below: `**Deploy requirements:** none`. */
+const SECTION_LABEL =
+  /^ {0,3}(?:(?:\*\*|__)deploy requirements:?(?:\*\*|__)|deploy requirements)[ \t]*:?[ \t]*(.*)$/i;
+const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const FENCE = /^ {0,3}(?:```|~~~)/;
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/;
+
+/**
+ * The text after the line that opens the section, or undefined when the line
+ * does not open it. A plain label needs its colon, so a sentence that starts
+ * with the words does not open the section.
+ */
+function sectionStart(line: string): string | undefined {
+  if (SECTION_HEADING.test(line)) return "";
+  const label = SECTION_LABEL.exec(line);
+  if (label === null) return undefined;
+  const marked = /^ {0,3}(?:\*\*|__)/.test(line) || /^ {0,3}deploy requirements[ \t]*:/i.test(line);
+  return marked ? (label[1] ?? "").trim() : undefined;
+}
+
+/** True for `none` as a PR body may write it: `None.`, `` `none` ``, `**none**`. */
+function saysNone(text: string): boolean {
+  return /^[`*_\s]*none[`*_\s]*\.?[`*_\s]*$/i.test(text);
+}
+
+/**
+ * The "Deploy requirements" section of a PR body: `none`, or a list of what
+ * the change needs outside the code. The section may sit anywhere in the body,
+ * outside code blocks, and runs to the next heading.
+ */
+export function parseDeployRequirements(body: string): DeployRequirements {
+  const lines = body.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/);
+  const sections: string[][] = [];
+  let current: string[] | undefined;
+  let fenced = false;
+  for (const line of lines) {
+    if (FENCE.test(line)) {
+      fenced = !fenced;
+      current?.push(line);
+      continue;
+    }
+    if (!fenced) {
+      const rest = sectionStart(line);
+      if (rest !== undefined) {
+        current = rest === "" ? [] : [rest];
+        sections.push(current);
+        continue;
+      }
+      if (HEADING.test(line)) {
+        current = undefined;
+        continue;
+      }
+    }
+    current?.push(line);
+  }
+  if (sections.length === 0) return { kind: "missing" };
+  if (sections.length > 1) return { kind: "unparseable", why: "the body has more than one" };
+  const content = (sections[0] ?? []).filter((line) => line.trim() !== "");
+  if (content.length === 0) return { kind: "unparseable", why: "it is empty" };
+  if (content.length === 1 && saysNone(content[0] ?? "")) return { kind: "none" };
+  const items: string[] = [];
+  for (const line of content) {
+    const item = LIST_ITEM.exec(line);
+    if (item !== null) items.push((item[1] ?? "").trim());
+    // A line that is not an item continues the one before it.
+    else if (items.length > 0) items[items.length - 1] = `${items.at(-1) ?? ""} ${line.trim()}`;
+    else return { kind: "unparseable", why: "it is neither none nor a list" };
+  }
+  const declared = items.filter((item) => item !== "" && !saysNone(item));
+  return declared.length === 0 ? { kind: "none" } : { kind: "items", items: declared };
+}
+
 export interface GateInput {
   policy: PolicySettings;
   checks: CheckState;
@@ -96,6 +177,8 @@ export interface GateInput {
   approvedAtHead: boolean;
   /** The owner approved this exact head commit on the dashboard. */
   ownerApprovedAtHead: boolean;
+  /** The PR's body, whose Deploy requirements section the policy may check; undefined skips it. */
+  body?: string;
 }
 
 export type GateDecision =
@@ -112,6 +195,9 @@ export type GateDecision =
 export const PAST_CHECKS = {
   noReview: "no approving review for the head commit",
   filesIncomplete: "the PR changes more files than GitHub lists",
+  deployRequirements: "the PR declares deploy requirements",
+  deployMissing: "the PR body has no Deploy requirements section",
+  deployUnparseable: "the PR's Deploy requirements section cannot be read",
   escalationPath: "the PR touches an escalation path",
   ownerApproves: "the policy has the owner approve every merge",
   noAutoMerge: "the policy does not allow auto-merge",
@@ -147,6 +233,18 @@ export function decideMerge(input: GateInput): GateDecision {
     };
   }
   if (input.ownerApprovedAtHead) return { action: "merge" };
+  if (policy.escalateDeployRequirements && input.body !== undefined) {
+    const declared = parseDeployRequirements(input.body);
+    const reason =
+      declared.kind === "missing"
+        ? PAST_CHECKS.deployMissing
+        : declared.kind === "unparseable"
+          ? `${PAST_CHECKS.deployUnparseable}: ${declared.why}`
+          : declared.kind === "items"
+            ? `${PAST_CHECKS.deployRequirements}: ${declared.items.join("; ")}`
+            : undefined;
+    if (reason !== undefined) return { action: "escalate", to: "owner", reason };
+  }
   if (input.filesComplete === false) {
     return {
       action: "escalate",

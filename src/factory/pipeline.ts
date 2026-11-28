@@ -1932,6 +1932,7 @@ export class Pipeline {
       checkIds: pr.checkNames,
       approvedAtHead: this.tasks.approvedAt(task.id, pr.headSha),
       ownerApprovedAtHead: task.ownerApprovedSha === pr.headSha,
+      body: pr.body,
     });
     if (decision.action === "wait") {
       if (
@@ -2903,6 +2904,7 @@ ${task.brief ?? "(none)"}
 1. Make the change with tests, following the repository's conventions.
 2. Commit, push \`${branch}\` to origin, and open a pull request from it against \`${base}\`${issue === undefined ? "" : ` whose body contains \`Closes #${String(issue.number)}\``}.
    ${branchRule(branch)}
+   The PR body must have a \`## Deploy requirements\` section that says what production needs besides the code. Write \`none\` when it needs nothing. Otherwise list one item per line, starting with \`- \`: a new environment variable or secret, a migration or backfill, new infrastructure or a service the code now depends on, an order the deploy must follow, or a breaking change to an interface other systems use. Name each specifically, such as the variable's name. A PR whose section lists an item, or has no section, waits for the owner before it merges.
 3. Do not merge it, and do not push to any other branch, except the evidence ref below. Hephaestus merges.
 4. If the change can be seen, such as a page, a command's output, or a generated file, show it: save screenshots, a short recording, or the output to files outside the repository, then push them where the owner's chat picks them up. Run this from the repository, with your file paths in place of the examples:
    \`\`\`sh
@@ -2933,6 +2935,9 @@ ${RESULT_FENCE}hephaestus-result
 ${RESULT_FENCE}`;
 }
 
+/** What a review thread checks the PR's Deploy requirements section against. */
+const DEPLOY_CHECK = `Compare the diff against the PR body's "Deploy requirements" section, which is \`none\` or a list of what production needs besides the code. Look in the diff for a new environment variable or config key the code reads, a migration or backfill, and a new external service or infrastructure the code depends on. When the section is missing, or says \`none\` while the diff shows one of these, ask for changes: name each signal you found with its file:line, and ask for the section to list it. An item the diff does not seem to need does not block: mention it after the other findings.`;
+
 function reviewMessage(
   task: Task,
   issue: IssueText | undefined,
@@ -2948,7 +2953,9 @@ function reviewMessage(
       : `It is for issue #${String(issue.number)}, "${issue.title}": https://github.com/${task.repo}/issues/${String(issue.number)}`;
   const check = revert
     ? "Check that it cleanly reverts that merge and changes nothing else, and that the tests pass with it. Do not push, comment on GitHub, approve, or merge."
-    : "Check that the change does what the issue asks, is correct, and is tested. Run the tests. Do not push, comment on GitHub, approve, or merge.";
+    : `Check that the change does what the issue asks, is correct, and is tested. Run the tests. Do not push, comment on GitHub, approve, or merge.
+
+${DEPLOY_CHECK}`;
   return `You are a factory reviewer. Review pull request #${String(pr.number)} in ${task.repo}: ${pr.url}
 ${subject}
 

@@ -48,11 +48,11 @@ Ask for work in chat, with **Request work** on the **Work** page, or by opening 
 
 Each project's policy starts from a preset, and you can change any setting:
 
-| Policy     | Merges on its own when                                                                                                             |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `strict`   | never: every merge waits for you                                                                                                   |
-| `standard` | checks pass and the reviewer approved the exact head commit, unless the PR touches an escalation path such as `.github/workflows/` |
-| `yolo`     | checks pass, with no review                                                                                                        |
+| Policy     | Merges on its own when                                                                                                                                                                                               |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `strict`   | never: every merge waits for you                                                                                                                                                                                     |
+| `standard` | checks pass and the reviewer approved the exact head commit, unless the PR touches an escalation path such as `.github/workflows/` or its "Deploy requirements" section lists a step outside the code, or is missing |
+| `yolo`     | checks pass, with no review, whatever the PR's deploy requirements                                                                                                                                                   |
 
 ## Update and uninstall
 

@@ -126,6 +126,7 @@ describe("Pipeline", () => {
     });
     expect(implement?.message).toContain("Please add --flag.");
     expect(implement?.message).toContain("Closes #5");
+    expect(implement?.message).toContain("## Deploy requirements");
     expect(implement?.message).toContain("Nobody watches this thread");
     expect(implement?.message).toContain("--force-with-lease");
     expect(implement?.message).toContain("Before this thread has opened a PR");
@@ -142,6 +143,8 @@ describe("Pipeline", () => {
     expect(review?.message).toContain(SHA);
     expect(review?.message).toContain("Nobody watches this thread");
     expect(review?.message).toContain("contribution rules");
+    expect(review?.message).toContain("Deploy requirements");
+    expect(review?.message).toMatch(/environment variable/);
     expect(review?.workspace).toMatchObject({ branch: "review/0123abcd-task-1-1" });
 
     h.finish("t2", reviewResult("approve", SHA));
@@ -677,6 +680,50 @@ describe("Pipeline", () => {
     await h.pipeline.approveMerge(id, SHA);
     await h.pipeline.tick();
     expect(h.github.merged).toEqual([5]);
+  });
+
+  it("holds a PR that declares deploy requirements for the owner under standard, naming each", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    const body =
+      "Closes #5.\n\n## Deploy requirements\n\n- New env var `FLAG_URL` in production\n- Run migration 0042 before deploy\n";
+    h.github.prs.set(5, pr(5, SHA, { body }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+
+    expect(h.github.merged).toEqual([]);
+    const reason =
+      "the PR declares deploy requirements: New env var `FLAG_URL` in production; Run migration 0042 before deploy";
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Escalated",
+      escalatedTo: "owner",
+      ownerAction: "merge",
+      reason,
+    });
+    expect(h.tasks.notifications()[0]?.text).toBe(
+      `Task ${String(id)} in octo/app needs you: ${reason}`,
+    );
+
+    await h.pipeline.approveMerge(id, SHA);
+    await h.pipeline.tick();
+    expect(h.github.merged).toEqual([5]);
+  });
+
+  it("holds a PR whose body has no Deploy requirements section for the owner", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { body: "Closes #5." }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+
+    expect(h.github.merged).toEqual([]);
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Escalated",
+      escalatedTo: "owner",
+      reason: "the PR body has no Deploy requirements section",
+    });
   });
 
   it("merges without review under yolo", async () => {

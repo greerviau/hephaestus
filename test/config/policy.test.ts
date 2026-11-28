@@ -8,6 +8,7 @@ describe("policy presets", () => {
       requireReview: false,
       ownerApprovesEveryMerge: false,
       escalationPaths: [],
+      escalateDeployRequirements: false,
       maxReviewRounds: 2,
       openIssueCap: 5,
       autoRevert: true,
@@ -22,6 +23,7 @@ describe("policy presets", () => {
       requireReview: true,
       ownerApprovesEveryMerge: false,
       escalationPaths: [".github/workflows/**"],
+      escalateDeployRequirements: true,
       maxReviewRounds: 2,
       openIssueCap: 5,
       autoRevert: true,
@@ -36,6 +38,7 @@ describe("policy presets", () => {
     expect(strict.ownerApprovesEveryMerge).toBe(true);
     expect(strict.autoMerge).toBe(false);
     expect(strict.autoRevert).toBe(true);
+    expect(strict.escalateDeployRequirements).toBe(false);
   });
 
   it("applies a project override to its own setting only", () => {

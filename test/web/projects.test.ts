@@ -46,7 +46,7 @@ describe("Projects", () => {
     expect(html).toContain('href="https://github.com/octo/app" target="_blank"');
     expect(html).toContain('<a class="title" href="/projects/octo/app">octo/app</a>');
     expect(html).toContain(
-      "Merges on its own: reviewed PRs with passing checks, except .github/workflows/**",
+      "Merges on its own: reviewed PRs with passing checks, except .github/workflows/**, that declare no deploy requirements",
     );
     expect(html).toContain('<option value="octo/lib"></option>');
     expect(html).not.toContain('<option value="octo/app"></option>');

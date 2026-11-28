@@ -3,6 +3,7 @@ import { PRESETS, type PresetName } from "../../src/config/policy.js";
 import {
   decideMerge,
   matchesGlob,
+  parseDeployRequirements,
   parseImplementResult,
   parseReviewResult,
   type GateInput,
@@ -121,5 +122,115 @@ describe("decideMerge under each preset", () => {
       input("standard", { policy: { ...PRESETS.standard, autoMerge: false } }),
     );
     expect(decision).toMatchObject({ action: "escalate", to: "owner" });
+  });
+});
+
+const NONE_BODY = "Closes #5.\n\n## Deploy requirements\n\nnone\n";
+
+describe("parseDeployRequirements", () => {
+  it.each([
+    ["## Deploy requirements\n\nnone", "none"],
+    ["## Deploy requirements\nNone.", "none"],
+    ["### Deploy Requirements\n\n`none`\n\n## Tests\n\n- npm test passes", "none"],
+    ["**Deploy requirements:** none", "none"],
+    ["Deploy requirements: None", "none"],
+    ["## Deploy requirements\n\n- none", "none"],
+    ["Summary.\n\n## Tests\n\n- ok\n\n## Deploy requirements\n\nnone\n", "none"],
+  ])("reads %j as none", (body, expected) => {
+    expect(parseDeployRequirements(body).kind).toBe(expected);
+  });
+
+  it("lists each declared item, wherever the section sits in the body", () => {
+    const body = [
+      "## Summary",
+      "",
+      "Adds a cache.",
+      "",
+      "## Deploy requirements",
+      "",
+      "- New env var `CACHE_URL`, set before deploy",
+      "* Run migration 0042",
+      "  before the new code starts",
+      "1. A Redis service the app connects to",
+      "",
+      "## Tests",
+      "",
+      "- unit tests",
+    ].join("\n");
+    expect(parseDeployRequirements(body)).toEqual({
+      kind: "items",
+      items: [
+        "New env var `CACHE_URL`, set before deploy",
+        "Run migration 0042 before the new code starts",
+        "A Redis service the app connects to",
+      ],
+    });
+  });
+
+  it("tells a missing section from one it cannot read", () => {
+    expect(parseDeployRequirements("Closes #5.\n\n## Tests\n\n- ok").kind).toBe("missing");
+    expect(parseDeployRequirements("")).toEqual({ kind: "missing" });
+    // A heading inside a code block is not the section.
+    expect(parseDeployRequirements("```\n## Deploy requirements\nnone\n```").kind).toBe("missing");
+    expect(parseDeployRequirements("## Deploy requirements\n\n## Tests\n- ok")).toEqual({
+      kind: "unparseable",
+      why: "it is empty",
+    });
+    expect(parseDeployRequirements("## Deploy requirements\n\nprobably nothing")).toEqual({
+      kind: "unparseable",
+      why: "it is neither none nor a list",
+    });
+    expect(
+      parseDeployRequirements("## Deploy requirements\nnone\n\n## Deploy requirements\n- a"),
+    ).toEqual({ kind: "unparseable", why: "the body has more than one" });
+  });
+});
+
+describe("decideMerge with deploy requirements", () => {
+  it("merges a PR that declares none under standard when nothing else holds it back", () => {
+    expect(decideMerge(input("standard", { body: NONE_BODY }))).toEqual({ action: "merge" });
+  });
+
+  it("sends a PR with declared requirements to the owner under standard, naming each", () => {
+    const body = "## Deploy requirements\n\n- Set the `CACHE_URL` secret\n- Run migration 0042\n";
+    expect(decideMerge(input("standard", { body }))).toEqual({
+      action: "escalate",
+      to: "owner",
+      reason: "the PR declares deploy requirements: Set the `CACHE_URL` secret; Run migration 0042",
+    });
+    // The owner approving that head lets it merge.
+    expect(decideMerge(input("standard", { body, ownerApprovedAtHead: true }))).toEqual({
+      action: "merge",
+    });
+  });
+
+  it("sends a PR without a readable section to the owner, saying why", () => {
+    expect(decideMerge(input("standard", { body: "Closes #5." }))).toEqual({
+      action: "escalate",
+      to: "owner",
+      reason: "the PR body has no Deploy requirements section",
+    });
+    expect(decideMerge(input("standard", { body: "## Deploy requirements\nmaybe" }))).toEqual({
+      action: "escalate",
+      to: "owner",
+      reason: "the PR's Deploy requirements section cannot be read: it is neither none nor a list",
+    });
+  });
+
+  it("keeps escalating on paths when the PR declares none", () => {
+    expect(
+      decideMerge(input("standard", { body: NONE_BODY, files: [".github/workflows/ci.yml"] })),
+    ).toEqual({
+      action: "escalate",
+      to: "owner",
+      reason: "the PR touches an escalation path: .github/workflows/ci.yml",
+    });
+  });
+
+  it("leaves yolo and strict as they were", () => {
+    const body = "## Deploy requirements\n\n- Run migration 0042";
+    expect(decideMerge(input("yolo", { body }))).toEqual({ action: "merge" });
+    expect(decideMerge(input("yolo", { body: "no section" }))).toEqual({ action: "merge" });
+    expect(decideMerge(input("strict", { body }))).toEqual(decideMerge(input("strict")));
   });
 });

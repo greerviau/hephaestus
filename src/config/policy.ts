@@ -11,6 +11,8 @@ export interface PolicySettings {
   ownerApprovesEveryMerge: boolean;
   /** A PR touching a matching path needs the owner before it merges. */
   escalationPaths: string[];
+  /** A PR whose Deploy requirements section lists an item, or is missing or unreadable, needs the owner. */
+  escalateDeployRequirements: boolean;
   maxReviewRounds: number;
   /** Open factory-filed issues awaiting work; more wait for the owner. */
   openIssueCap: number;
@@ -27,6 +29,7 @@ export const POLICY_SETTING_NAMES = [
   "requireReview",
   "ownerApprovesEveryMerge",
   "escalationPaths",
+  "escalateDeployRequirements",
   "maxReviewRounds",
   "openIssueCap",
   "autoRevert",
@@ -54,6 +57,8 @@ export const PRESETS: Record<PresetName, PolicySettings> = {
     requireReview: true,
     ownerApprovesEveryMerge: true,
     escalationPaths: [".github/workflows/**"],
+    // Every merge already waits for the owner.
+    escalateDeployRequirements: false,
   },
   standard: {
     ...COMMON,
@@ -61,6 +66,7 @@ export const PRESETS: Record<PresetName, PolicySettings> = {
     requireReview: true,
     ownerApprovesEveryMerge: false,
     escalationPaths: [".github/workflows/**"],
+    escalateDeployRequirements: true,
   },
   yolo: {
     ...COMMON,
@@ -68,6 +74,7 @@ export const PRESETS: Record<PresetName, PolicySettings> = {
     requireReview: false,
     ownerApprovesEveryMerge: false,
     escalationPaths: [],
+    escalateDeployRequirements: false,
   },
 };
 
