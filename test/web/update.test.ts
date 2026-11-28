@@ -251,3 +251,108 @@ describe("Update", () => {
     expect((await dashboard.get("/update")).status).toBe(404);
   });
 });
+
+/** An update branch setting over a fake origin that has the branches in `heads`. */
+function fakeBranch(heads: string[], start = "main") {
+  let current = start;
+  const saved: string[] = [];
+  return {
+    saved,
+    setting: {
+      current: () => current,
+      save: (raw: string) => {
+        const name = raw.trim();
+        if (name === "") return Promise.resolve("Enter a branch name.");
+        if (!heads.includes(name)) {
+          return Promise.resolve(`origin has no branch named ${name}. Nothing was changed.`);
+        }
+        current = name;
+        saved.push(name);
+        return Promise.resolve(undefined);
+      },
+    },
+  };
+}
+
+describe("the update branch", () => {
+  it("shows main by default, with a save button that waits for a change", async () => {
+    dashboard = await startDashboard({
+      updater: fakeUpdater({ running: false }).updater,
+      version,
+      updateBranch: fakeBranch(["main"]).setting,
+    });
+
+    const page = await dashboard.get("/update");
+    const branch = sectionNamed(page.html, "Branch");
+    expect(branch).toContain('action="/update/branch"');
+    expect(branch).toMatch(
+      /<input type="text" id="branch" name="branch" value="main"[^>]* required/,
+    );
+    expect(branch).toMatch(
+      /<button type="submit" class="primary" data-unchanged="[^"]+">Save branch/,
+    );
+    expect(page.html).toContain('<script src="/assets/unchanged.js" defer></script>');
+  });
+
+  it("saves another branch, and the page then checks against it", async () => {
+    const fake = fakeBranch(["main", "try-fix"]);
+    let behind = 2;
+    dashboard = await startDashboard({
+      updater: fakeUpdater({ running: false }).updater,
+      version: () => ({ ...version(), branch: fake.setting.current(), behind }),
+      updateBranch: fake.setting,
+    });
+
+    const response = await dashboard.post("/update/branch", { branch: " try-fix " });
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/update");
+    expect(fake.saved).toEqual(["try-fix"]);
+
+    behind = 0;
+    const page = await dashboard.get("/update");
+    expect(sectionNamed(page.html, "Branch")).toContain('value="try-fix"');
+    expect(sectionNamed(page.html, "Version")).toContain(
+      "<dt>origin/try-fix</dt><dd>Nothing newer at the last check</dd>",
+    );
+    expect(page.html).toContain("Up to date at <code>abcdef1</code>");
+
+    behind = 4;
+    const ahead = await dashboard.get("/update");
+    expect(sectionNamed(ahead.html, "Version")).toContain(
+      "<dt>origin/try-fix</dt><dd>4 new commits</dd>",
+    );
+    expect(ahead.html).not.toContain("Up to date at");
+  });
+
+  it("shows a clear error and saves nothing for a branch origin does not have", async () => {
+    const fake = fakeBranch(["main"]);
+    dashboard = await startDashboard({
+      updater: fakeUpdater({ running: false }).updater,
+      version,
+      updateBranch: fake.setting,
+    });
+
+    const response = await dashboard.post("/update/branch", { branch: "gone" });
+    expect(response.status).toBe(400);
+    const html = await response.text();
+    expect(html).toContain("origin has no branch named gone. Nothing was changed.");
+    expect(sectionNamed(html, "Branch")).toContain('value="gone"');
+    expect(fake.saved).toEqual([]);
+    expect(fake.setting.current()).toBe("main");
+  });
+
+  it("says when the saved branch is gone from origin", async () => {
+    dashboard = await startDashboard({
+      updater: fakeUpdater({ running: false }).updater,
+      version: () => ({ commit: "abcdef1234567890", branch: "gone", missing: true, command: "x" }),
+      updateBranch: fakeBranch(["main"], "gone").setting,
+    });
+
+    const page = await dashboard.get("/update");
+    expect(page.html).toContain("origin has no branch named gone");
+    expect(sectionNamed(page.html, "Version")).toContain(
+      "<dt>origin/gone</dt><dd>No such branch on origin</dd>",
+    );
+    expect(page.html).not.toContain("Up to date at");
+  });
+});
