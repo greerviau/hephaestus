@@ -70,6 +70,20 @@ describe("layout", () => {
     expect(STYLESHEET).toContain(".side-foot .side-update { padding: 0 8px; }");
   });
 
+  it("sets the sidebar logo on the wordmark's descender line, close to the wordmark", () => {
+    // Issue 185: the logo sat 8px from the wordmark and was centered on it, so its bottom edge did not line up with the bottom of the "p" descender.
+    const html = layout("Home", "<h1>Home</h1>", { shell: SHELL });
+    expect(html).toContain(
+      '<div class="side-head"><a class="brand" href="/"><img src="/assets/brand/logo-192.png" alt="" width="24" height="24">hephaestus</a>',
+    );
+    expect(STYLESHEET).toContain(
+      ".brand { display: block; white-space: nowrap; color: var(--ink); font-weight: 700; font-size: 14px; padding: 0 8px; }",
+    );
+    expect(STYLESHEET).toContain(
+      ".brand img { width: 24px; height: 24px; border-radius: 4px; vertical-align: text-bottom; margin-right: 4px; }",
+    );
+  });
+
   it("links the sidebar version to the Update page even when no update is available", () => {
     // Issue 177: the Update page was reachable only from the notice shown while origin/main is ahead.
     const html = layout("Home", "<h1>Home</h1>", {
