@@ -398,6 +398,20 @@ const MIGRATIONS: Migration[] = [
   // model ran at its own default.
   `ALTER TABLE factory_threads ADD COLUMN effort TEXT;
    ALTER TABLE factory_launches ADD COLUMN effort TEXT;`,
+  // Stats and chart reports the chat agent posts on a schedule. `request` and `schedule` are
+  // JSON; `next_run_at` is saved before a run posts, so a restart never repeats a run, though a
+  // run cut off while posting is lost.
+  `CREATE TABLE scheduled_reports (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     platform TEXT NOT NULL,
+     chat TEXT NOT NULL,
+     request TEXT NOT NULL,
+     schedule TEXT NOT NULL,
+     next_run_at TEXT NOT NULL,
+     last_run_at TEXT,
+     last_error TEXT,
+     created_at TEXT NOT NULL
+   );`,
   // The issue's title and body kept for the task, which its engineer gets, and the latest text
   // intake read from GitHub. A task admitted before has none until its next implement thread starts.
   `ALTER TABLE tasks ADD COLUMN issue_title TEXT;

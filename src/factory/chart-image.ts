@@ -1,3 +1,15 @@
+import { randomBytes } from "node:crypto";
+import {
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import type { ChartBar } from "./chart.js";
 
@@ -406,4 +418,33 @@ export function renderChart(spec: ChartSpec): Buffer {
     x: { kind: "category", labels: spec.bars.map((bar) => bar.label) },
     series: [{ name: "", points: spec.bars.map((bar, i) => ({ x: i, y: bar.value })) }],
   });
+}
+
+/** Where chart PNGs are written unless a caller names another folder. */
+export const CHART_DIR = join(tmpdir(), "hephaestus-charts");
+
+/** The newest chart files kept in the chart folder; older ones are removed when a new chart is written. */
+const MAX_CHARTS = 20;
+
+/**
+ * Writes a chart PNG into `dir`, first removing the oldest charts so the folder never holds more
+ * than `MAX_CHARTS`. The PNG gets its name only once it is whole, so a failed write leaves no image.
+ */
+export function writeChart(dir: string, metric: string, png: Buffer): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const charts = readdirSync(dir)
+    .filter((name) => name.endsWith(".png"))
+    .map((name) => ({ path: join(dir, name), at: statSync(join(dir, name)).mtimeMs }))
+    .sort((a, b) => b.at - a.at);
+  for (const old of charts.slice(MAX_CHARTS - 1)) unlinkSync(old.path);
+  const path = join(dir, `${metric}-${randomBytes(6).toString("hex")}.png`);
+  const partial = `${path}.part`;
+  try {
+    writeFileSync(partial, png, { mode: 0o600 });
+    renameSync(partial, path);
+  } catch (error) {
+    rmSync(partial, { force: true });
+    throw error;
+  }
+  return path;
 }
