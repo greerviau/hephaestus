@@ -240,6 +240,7 @@ describe("list_issues", () => {
     gh.add({ number: 1, title: "Login fails", labels: [{ name: "bug" }] });
     gh.add({ number: 2, title: "Login page redesign" });
     gh.add({ number: 3, title: "Login fix", pull: true, labels: [{ name: "bug" }] });
+    gh.add({ number: 4, title: "Dark mode" });
     const searched = await call("list_issues", { repo: "octo/app", search: "Login" });
     expect((searched.value.issues as { issue: number }[]).map((i) => i.issue)).toEqual([2, 1]);
     const labeled = await call("list_issues", { repo: "octo/app", labels: ["bug"] });
