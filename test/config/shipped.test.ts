@@ -205,8 +205,11 @@ describe("the communicator's shipped instructions", () => {
     expect(text).toContain("Talk like a coworker in a team chat. Lead with the answer.");
     expect(text).toContain("Most replies are one to three sentences");
     expect(text).toContain("Leave out greetings, preamble, recaps, and offers of more help.");
-    expect(text).toContain("Do not say which tools you called");
-    expect(text).toContain("Ask one question at a time");
+    expect(text).toContain("Do not narrate routine tool calls.");
+    expect(text).toContain("such as a diff to approve, a `tracking` line, or a notice");
+    expect(text).toContain(
+      "Ask one question at a time, and only when you cannot go on without the answer.",
+    );
     expect(text.indexOf("Talk like a coworker")).toBeLessThan(
       text.indexOf("Decide from each message what they want"),
     );
