@@ -26,6 +26,7 @@ import {
   tabs,
   textarea,
   type Shell,
+  when,
 } from "../../src/web/html.js";
 import { STYLESHEET } from "../../src/web/style.js";
 
@@ -643,5 +644,38 @@ describe("form fields", () => {
     expect(checkbox("alerts", "Alerts", { value: "on" })).toBe(
       '<label class="check"><input type="checkbox" name="alerts" value="on">Alerts</label>',
     );
+  });
+});
+
+describe("when", () => {
+  const NOW = Date.parse("2026-11-29T12:00:00Z");
+
+  it("labels a time from today with its zone, in the text and the hover title", () => {
+    expect(when("2026-11-29T02:32:15.000Z", NOW)).toBe(
+      '<time datetime="2026-11-29T02:32:15.000Z" title="2026-11-29 02:32:15 UTC">02:32 UTC</time>',
+    );
+  });
+
+  it("labels an earlier day with its date and zone", () => {
+    expect(when("2026-11-20T23:05:00.000Z", NOW)).toBe(
+      '<time datetime="2026-11-20T23:05:00.000Z" title="2026-11-20 23:05:00 UTC">Nov 20 23:05 UTC</time>',
+    );
+  });
+
+  it("shows a time written with an offset at its UTC clock time and day", () => {
+    expect(when("2026-11-28T21:32:00-05:00", NOW)).toBe(
+      '<time datetime="2026-11-29T02:32:00.000Z" title="2026-11-29 02:32:00 UTC">02:32 UTC</time>',
+    );
+  });
+
+  it("shows the same UTC time whatever zone the host is set to", () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "Asia/Kolkata";
+    try {
+      expect(when("2026-11-29T02:32:15.000Z", NOW)).toContain(">02:32 UTC</time>");
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
 });
