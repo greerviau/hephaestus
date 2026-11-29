@@ -16,6 +16,7 @@ import {
 } from "../config/agents.js";
 import { MAX_SKILL_FILE_BYTES } from "../config/defaults.js";
 import {
+  DELETION_RULES,
   DOCS_RULES,
   FRONTEND_EVIDENCE,
   SHIPPED_THREAD_TEXT,
@@ -151,7 +152,7 @@ function shippedPart(name: InstructionSetName, text: string): string {
           `${dropped === 1 ? "1 passage here repeats" : `${String(dropped)} passages here repeat`} instructions Hephaestus ships, so ${who} gets ${dropped === 1 ? "it" : "them"} only once. You can delete ${dropped === 1 ? "it" : "them"}.`,
         );
   const shipped = threads
-    ? `${THREAD_RULES}\n\nAn implement thread's first message also gives it the task, the lead's brief, the branch, how to open the PR, and the result block to end with:\n\n${branchRule("<branch>")}\n\n${FRONTEND_EVIDENCE}\n\n${DOCS_RULES}\n\nA review thread's first message gives it the PR, the head commit to review, how to judge a revert, the same evidence and docs rules, and its result block.`
+    ? `${THREAD_RULES}\n\nAn implement thread's first message also gives it the task, the lead's brief, the branch, how to open the PR, and the result block to end with:\n\n${branchRule("<branch>")}\n\n${FRONTEND_EVIDENCE}\n\n${DOCS_RULES}\n\n${DELETION_RULES}\n\nA review thread's first message gives it the PR, the head commit to review, how to judge a revert, the same evidence, docs, and deletion rules, and its result block.`
     : shippedInstructions(name);
   const order = threads
     ? "A summary of what each thread's first message says."

@@ -164,6 +164,42 @@ describe("Pipeline", () => {
     expect(message.trimEnd()).toMatch(/in the same block instead\.$/);
   });
 
+  it("tells the engineer to delete what the change makes dead and to add no compatibility code unasked", async () => {
+    const h = harness((config) => {
+      config.instructions.factory = "";
+    });
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    const message = h.t3.launches[0]?.message ?? "";
+    expect(message).toContain("# Deleting code");
+    expect(message).toContain(
+      "Delete the code, tests, config, and docs the change makes dead or redundant",
+    );
+    expect(message).toContain(
+      "Add no compatibility shim, deprecated alias, re-export, or fallback for the old behavior unless the issue, the brief, or the repository's rules ask for one.",
+    );
+    // Callers outside the repo are the exception, and a break of theirs reaches the owner.
+    expect(message).toContain(
+      "Keep an interface that other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, unless the issue asks to change it.",
+    );
+    expect(message).toContain("list the breaking change under Deploy requirements");
+    expect(message.indexOf("# Deleting code")).toBeLessThan(message.indexOf("1. Make the change"));
+  });
+
+  it("has the reviewer never ask for compatibility code the issue did not ask for", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    const review = h.t3.launches[1]?.message ?? "";
+    expect(review).toContain(
+      "Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue or the repository's rules do not ask for.",
+    );
+    expect(review).toContain(
+      "Code the change makes dead and leaves in, and compatibility code nobody asked for, are findings",
+    );
+  });
+
   it("has the engineer read the repo's standards and map each acceptance criterion before the PR", async () => {
     const h = harness();
     await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");

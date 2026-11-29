@@ -12,6 +12,8 @@ import type { FactoryThreads } from "../t3/threads.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX, type WorkerManager } from "../workers/manager.js";
 import { finalMessage } from "../workers/scripts.js";
 import {
+  DELETION_CHECK,
+  DELETION_RULES,
   DOCS_CHECK,
   DOCS_RULES,
   FRONTEND_EVIDENCE,
@@ -2977,6 +2979,8 @@ ${FRONTEND_EVIDENCE}
 
 ${DOCS_RULES}
 
+${DELETION_RULES}
+
 1. Make the change with tests, following the repository's conventions. Read its \`CONTRIBUTING.md\`, \`CODING-STANDARDS.md\`, and \`GLOSSARY.md\` first when they exist, and use the glossary's terms as written.
 2. Commit, push \`${branch}\` to origin, and open a pull request from it against \`${base}\`${issue === undefined ? "" : ` whose body contains \`Closes #${String(issue.number)}\``}.
    ${branchRule(branch)}
@@ -3037,6 +3041,8 @@ ${DEPLOY_CHECK}
 ${FRONTEND_EVIDENCE_CHECK}
 
 ${DOCS_CHECK}
+
+${DELETION_CHECK}
 
 When a skill you loaded disagrees with this message about what blocks, follow this message.`;
   return `You are a factory reviewer. Review pull request #${String(pr.number)} in ${task.repo}: ${pr.url}
