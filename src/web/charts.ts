@@ -65,18 +65,27 @@ function hatchFill(color: string): string {
 }
 
 export interface ColumnsOptions {
-  /** Unique on the page; names the hatch pattern. */
+  /** Unique on the page; names the hatch patterns. */
   id: string;
   labels: string[];
   /** Whole-number counts, stacked from the first series up. */
   series: Series[];
   /** What the chart shows, for screen readers. */
   aria: string;
-  /** Names the region that scrolls sideways on a narrow screen. */
-  region: string;
 }
 
-/** Stacked columns, one per label, in a region that scrolls sideways when the screen is narrow. */
+/** A percentage of the narrow drawing's width, fine enough that 90 bands meet without gaps. */
+function pct(value: number): string {
+  return `${value.toFixed(3)}%`;
+}
+
+/**
+ * Stacked columns, one per label. The page shows one of two drawings. The
+ * wide one scales with its viewBox. A phone shows the narrow one instead:
+ * it has no viewBox, so it is as wide as its box with no scroll, places
+ * columns by percentage, and keeps its text at the stylesheet's size. Its
+ * value labels sit in the box's left padding, outside the drawing.
+ */
 export function columns(options: ColumnsOptions): string {
   const width = 860;
   const height = 220;
@@ -89,48 +98,98 @@ export function columns(options: ColumnsOptions): string {
     options.series.reduce((sum, series) => sum + (series.values[index] ?? 0), 0),
   );
   const scale = axis(Math.max(0, ...totals), true);
-  const band = (width - left) / Math.max(1, count);
-  const barWidth = Math.min(32, band * 0.6);
-  const shown = labelIndexes(count, width - left, 56);
-  const hatchId = `hatch-${options.id}`;
   const hatched = options.series.find((series) => series.hatch === true);
-  const parts: string[] = [
+  const pattern = (id: string): string =>
     hatched === undefined
       ? ""
-      : `<defs><pattern id="${escapeHtml(hatchId)}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="${hatched.color}"/><rect width="2" height="6" fill="var(--bg)"/></pattern></defs>`,
+      : `<defs><pattern id="${escapeHtml(id)}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="${hatched.color}"/><rect width="2" height="6" fill="var(--bg)"/></pattern></defs>`;
+  const tip = (label: string, index: number): string[] => [
+    label,
+    ...options.series.map((series) => `${series.name} ${plain(series.values[index] ?? 0)}`),
   ];
-  for (let value = 0; value <= scale.max + 1e-9; value += scale.step) {
-    parts.push(gridline(left, width, top + plotHeight - (value / scale.max) * plotHeight, value));
-  }
+  /** Each column's segments as rectangles, given how to write a band's x and the bar's width. */
+  const stacks = (
+    hatchId: string,
+    at: (index: number) => { x: string; width: string },
+  ): string[] => {
+    const parts: string[] = [];
+    options.labels.forEach((_, index) => {
+      const { x, width: barWidth } = at(index);
+      let y = top + plotHeight;
+      for (const series of options.series) {
+        const barHeight = ((series.values[index] ?? 0) / scale.max) * plotHeight;
+        if (barHeight <= 0) continue;
+        y -= barHeight;
+        // A 1px gap keeps stacked segments apart without leaning on their colors.
+        parts.push(
+          `<rect x="${x}" y="${(y + 1).toFixed(1)}" width="${barWidth}" height="${Math.max(1, barHeight - 1).toFixed(1)}" rx="2" fill="${series.hatch === true ? `url(#${escapeHtml(hatchId)})` : series.color}"/>`,
+        );
+      }
+    });
+    return parts;
+  };
+  const ticks: number[] = [];
+  for (let value = 0; value <= scale.max + 1e-9; value += scale.step) ticks.push(value);
+
+  const band = (width - left) / Math.max(1, count);
+  const barWidth = Math.min(32, band * 0.6);
+  const barX = (index: number): number => left + band * index + (band - barWidth) / 2;
+  const shown = labelIndexes(count, width - left, 56);
+  const wideHatch = `hatch-${options.id}`;
+  const wide: string[] = [
+    pattern(wideHatch),
+    ...ticks.map((value) =>
+      gridline(left, width, top + plotHeight - (value / scale.max) * plotHeight, value),
+    ),
+    ...stacks(wideHatch, (index) => ({
+      x: barX(index).toFixed(1),
+      width: barWidth.toFixed(1),
+    })),
+  ];
   options.labels.forEach((label, index) => {
-    const x = left + band * index + (band - barWidth) / 2;
-    let y = top + plotHeight;
-    for (const series of options.series) {
-      const barHeight = ((series.values[index] ?? 0) / scale.max) * plotHeight;
-      if (barHeight <= 0) continue;
-      y -= barHeight;
-      // A 1px gap keeps stacked segments apart without leaning on their colors.
-      parts.push(
-        `<rect x="${x.toFixed(1)}" y="${(y + 1).toFixed(1)}" width="${barWidth.toFixed(1)}" height="${Math.max(1, barHeight - 1).toFixed(1)}" rx="2" fill="${series.hatch === true ? `url(#${escapeHtml(hatchId)})` : series.color}"/>`,
-      );
-    }
-    if (shown.has(index)) {
-      const last = index === count - 1 && count > 1;
-      parts.push(
-        `<text x="${(last ? x + barWidth : x + barWidth / 2).toFixed(1)}" y="${String(height - 6)}" text-anchor="${last ? "end" : "middle"}">${escapeHtml(label)}</text>`,
-      );
-    }
+    if (!shown.has(index)) return;
+    const last = index === count - 1 && count > 1;
+    const x = barX(index);
+    wide.push(
+      `<text x="${(last ? x + barWidth : x + barWidth / 2).toFixed(1)}" y="${String(height - 6)}" text-anchor="${last ? "end" : "middle"}">${escapeHtml(label)}</text>`,
+    );
   });
   // Drawn last so they sit above the bars and gridlines and take the pointer.
   options.labels.forEach((label, index) => {
-    parts.push(
-      hit({ x: left + band * index, y: top, width: band, height: plotHeight }, [
-        label,
-        ...options.series.map((series) => `${series.name} ${plain(series.values[index] ?? 0)}`),
-      ]),
+    wide.push(
+      hit({ x: left + band * index, y: top, width: band, height: plotHeight }, tip(label, index)),
     );
   });
-  return `<div class="chart-scroll" tabindex="0" role="region" aria-label="${escapeHtml(options.region)}"><div class="chart"><svg class="wide" viewBox="0 0 ${String(width)} ${String(height)}" role="img" aria-label="${escapeHtml(options.aria)}">${parts.join("")}</svg></div></div>`;
+
+  const share = 100 / Math.max(1, count);
+  const shareBar = share * 0.6;
+  const shareX = (index: number): number => share * index + (share - shareBar) / 2;
+  // Spaced for a plot a little narrower than a 375px screen gives it, so the labels do not collide on a phone.
+  const narrowShown = labelIndexes(count, 280, 56);
+  const narrowHatch = `hatch-${options.id}-narrow`;
+  const narrow: string[] = [
+    pattern(narrowHatch),
+    ...ticks.map((value) => {
+      const y = (top + plotHeight - (value / scale.max) * plotHeight).toFixed(1);
+      return `<line x1="0" x2="100%" y1="${y}" y2="${y}" stroke="${value === 0 ? "var(--axis)" : "var(--grid)"}"/><text x="-8" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end">${plain(Number(value.toFixed(2)))}</text>`;
+    }),
+    ...stacks(narrowHatch, (index) => ({ x: pct(shareX(index)), width: pct(shareBar) })),
+  ];
+  options.labels.forEach((label, index) => {
+    if (!narrowShown.has(index)) return;
+    const last = index === count - 1 && count > 1;
+    const x = shareX(index);
+    narrow.push(
+      `<text x="${pct(last ? x + shareBar : x + shareBar / 2)}" y="${String(height - 6)}" text-anchor="${last ? "end" : "middle"}">${escapeHtml(label)}</text>`,
+    );
+  });
+  options.labels.forEach((label, index) => {
+    narrow.push(
+      `<g class="hit" data-tip="${escapeHtml(tip(label, index).join("\n"))}"><rect x="${pct(share * index)}" y="${top.toFixed(1)}" width="${pct(share)}" height="${plotHeight.toFixed(1)}"/></g>`,
+    );
+  });
+
+  return `<div class="chart"><svg class="wide" viewBox="0 0 ${String(width)} ${String(height)}" role="img" aria-label="${escapeHtml(options.aria)}">${wide.join("")}</svg><svg class="narrow" height="${String(height)}" role="img" aria-label="${escapeHtml(options.aria)}">${narrow.join("")}</svg></div>`;
 }
 
 export interface LineOptions {

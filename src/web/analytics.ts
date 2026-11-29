@@ -82,7 +82,6 @@ function charts(data: Analytics): string {
         id: "finished",
         labels,
         series: finished,
-        region: "Finished tasks per day chart",
         aria: `Merged, reverted, and abandoned tasks per day: ${String(data.totals.merges)} merged, ${String(data.totals.reverts)} reverted, ${String(data.totals.abandoned)} abandoned.`,
       })}`,
     }),

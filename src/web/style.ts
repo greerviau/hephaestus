@@ -357,6 +357,8 @@ textarea.config { min-height: 420px; font-size: 13px; }
 .key { width: 12px; height: 12px; border-radius: 2px; flex: none; display: inline-block; }
 .chart { position: relative; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+/* The narrow drawing has no viewBox, so it gets its height here and its value labels the box's left padding. */
+.chart svg.narrow { display: none; width: calc(100% - 32px); height: 220px; margin-left: 32px; }
 .chart text { font-size: 12px; fill: var(--muted); font-family: var(--mono); }
 .chart .hit rect { fill: var(--ink); fill-opacity: 0; }
 .chart .hit:hover rect { fill-opacity: 0.06; }
@@ -427,10 +429,10 @@ ol.setup .subline { display: block; color: var(--muted); font-size: 13px; }
   .link, .seg a, .tabs a { min-height: 44px; }
   .tabs a { display: inline-flex; align-items: center; }
   select, input, textarea { font-size: 16px !important; }
-  /* The chart's own width, so its labels keep their size and the region scrolls instead. */
-  .chart svg.wide { min-width: 860px; }
+  /* A phone gets the drawing in screen pixels, which fits its width with the text at full size. */
+  .chart svg.wide { display: none; }
+  .chart svg.narrow { display: block; }
   .minis svg { max-width: 320px; }
-  .chart-scroll { overflow-x: auto; }
 }
 @media (max-width: 600px) {
   /* Dividers sit on the left of the second column and the top of later rows, so each cell keeps its borders. */
