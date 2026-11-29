@@ -58,7 +58,7 @@ With alerts on, Hephaestus posts each new notification, the items that appear un
 
 ### What you can ask
 
-The agent you talk to is a general communicator, not only an issue filer. It decides from your message what you want:
+The agent you talk to is a general communicator, not only an issue filer. It replies like a coworker in a team chat: the answer first, usually in one to three sentences, with no greeting, recap, or offer of more help, and one question at a time. It decides from your message what you want:
 
 - Conversation, such as "what do you think about adding a retry to the sync?": it gives a direct answer. It files nothing and does not ask whether to file.
 - A question about the factory or a stats request, such as "what is in review right now?" or "how many PRs merged this week?": it answers from the factory's record, which it reads through the status, task list, and thread tools. When the record does not say, it says so.
