@@ -1,4 +1,8 @@
-type Op = { kind: " " | "-" | "+"; text: string };
+/** One line of an edit script: kept, removed, or added. */
+export interface Op {
+  kind: " " | "-" | "+";
+  text: string;
+}
 
 /** Above this many cells the line-by-line comparison is skipped and the changed block is shown whole. */
 const MAX_CELLS = 4_000_000;
@@ -8,7 +12,7 @@ function lines(text: string): string[] {
 }
 
 /** Edit script between two line lists: common prefix and suffix first, then a longest common subsequence of what is left. */
-function edits(before: string[], after: string[]): Op[] {
+export function edits(before: string[], after: string[]): Op[] {
   let start = 0;
   while (start < before.length && start < after.length && before[start] === after[start]) start++;
   let endBefore = before.length;

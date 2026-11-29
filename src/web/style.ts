@@ -323,9 +323,10 @@ ol.log .n, ol.log .who { color: var(--muted); }
 ol.log .agent .who { color: var(--accent); }
 ol.log .what { overflow-wrap: anywhere; white-space: pre-wrap; }
 ol.log .tool .what { color: var(--ink-2); }
-.diff { border: 1px solid var(--line); border-radius: var(--r); overflow-x: auto; font-size: 13px; margin-top: 12px; }
-.diff .path { background: var(--sunk); color: var(--ink-2); padding: 4px 12px; border-bottom: 1px solid var(--line); }
-.diff .ln { white-space: pre; padding: 0 12px; min-width: max-content; }
+/* Long lines wrap instead of scrolling, so a phone shows the whole change; wrapped lines hang under the text, clear of the +/- mark. */
+.diff { border: 1px solid var(--line); border-radius: var(--r); font-size: 13px; margin-top: 12px; min-width: 0; }
+.diff .path { background: var(--sunk); color: var(--ink-2); padding: 4px 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.diff .ln { white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 12px 0 calc(12px + 2ch); text-indent: -2ch; }
 .diff .add { background: var(--add); } .diff .del { background: var(--del); }
 .diff .ctx { color: var(--muted); }
 p.desc { margin: 0; max-width: 72ch; white-space: pre-wrap; overflow-wrap: anywhere; }

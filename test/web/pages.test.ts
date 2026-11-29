@@ -259,7 +259,7 @@ function problems(html: string): string[] {
   }
 
   for (const [tag] of html.matchAll(
-    /<div class="(?:term|diff|board|table-region|chart-scroll)[" ][^>]*>/g,
+    /<div class="(?:term|board|table-region|chart-scroll)[" ][^>]*>/g,
   )) {
     if (
       attribute(tag, "tabindex") !== "0" ||

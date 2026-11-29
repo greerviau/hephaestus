@@ -17,7 +17,7 @@ import {
   when,
   type StatusTone,
 } from "./html.js";
-import { changeDiffs, description } from "./improvement.js";
+import { changeDiffs, description, diffBlocks } from "./improvement.js";
 import { redirect, sendHtml, sendJson, type Route, type RouteContext } from "./http.js";
 
 const STATES: Record<ConfigVersion["state"], readonly [StatusTone, string]> = {
@@ -241,7 +241,7 @@ export function versionRoutes(factory: FactoryPages): Route[] {
           ...(actions.length === 0 ? {} : { actions: actions.join("") }),
         })}${notes}${description(version)}${section({
           title: "Changes",
-          count: diff.length,
+          count: diffBlocks(diff).length,
           body: changeDiffs(diff),
         })}${fold(
           "Show the whole config",

@@ -100,9 +100,7 @@ describe("Proposals", () => {
     expect(html).toContain("Waiting for you");
     expect(html).toContain("built on v1");
     expect(html).toContain('<h2>Changes<span class="n">1</span></h2>');
-    expect(html).toContain(
-      '<div class="diff" tabindex="0" role="region" aria-label="Changes to roles.lead.persona"><div class="path">roles.lead.persona</div>',
-    );
+    expect(html).toContain('<div class="diff"><div class="path">roles.lead.persona</div>');
     expect(html).toContain(`<div class="ln del">- ${before.split("\n")[0] ?? ""}`);
     expect(html).toContain('<div class="ln add">+ Lead &lt;briefly&gt;.</div>');
     expect(html).toContain('<h2>Evidence threads<span class="n">1</span></h2>');
