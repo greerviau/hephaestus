@@ -134,18 +134,23 @@ When someone asks for a chart, graph, or plot, the chat agent calls `get_factory
 - `tasks_by_stage` counts the tasks that entered each stage in the window, from the recorded stage changes. A task that passed through several stages counts once in each.
 - `review_rounds` counts the tasks that reached Done in the window by their review rounds, with the average in the caption.
 
-`plot_factory_data` takes a `measure`, a `by` that groups it, and a `style` of `bar` (the default) or `line`. It reads the same records the stats and task tools report:
+`plot_factory_data` takes a description of the chart as data, never as code. It picks a `dataset` of recorded rows, read from the same records the stats and task tools report:
 
-| Measure            | What each value is                                                        | `by`                                                      |
-| ------------------ | ------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `merges`           | A recorded merge of a task's PR, at its `merged_at` time                  | `hour`, `day`, `week`, `project`                          |
-| `tasks_done`       | A task whose first Done falls in the window                               | `hour`, `day`, `week`, `project`                          |
-| `cycle_time_hours` | Hours from a Done task's first thread to Done; groups show the average    | `hour`, `day`, `week`, `project`, `task`                  |
-| `review_rounds`    | A Done task's review rounds; groups show the average                      | `hour`, `day`, `week`, `project`, `task`                  |
-| `cost_usd`         | The recorded cost of an engineer or reviewer thread started in the window | `hour`, `day`, `week`, `project`, `task`, `model`, `role` |
-| `tokens`           | The recorded input and output tokens of such a thread                     | `hour`, `day`, `week`, `project`, `task`, `model`, `role` |
-| `threads`          | An engineer or reviewer thread started in the window                      | `hour`, `day`, `week`, `project`, `task`, `model`, `role` |
+| Dataset         | One row is                                               | Fields                                                                                                                        |
+| --------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `tasks`         | A task whose first Done falls in the window              | `done_at`, `started_at`, `merged_at`, `task`, `project`, `cycle_time_hours`, `review_rounds`, `cost_usd`, `tokens`, `threads` |
+| `merges`        | A recorded merge of a task's PR, at its `merged_at` time | `merged_at`, `task`, `project`                                                                                                |
+| `threads`       | An engineer or reviewer thread started in the window     | `started_at`, `task`, `project`, `model`, `role`, `cost_usd`, `input_tokens`, `output_tokens`, `tokens`                       |
+| `stage_changes` | A task entering a stage in the window                    | `at`, `task`, `project`, `stage`                                                                                              |
 
-Hours, days, and weeks are UTC, and a week starts on Monday. Every period in the window gets a bar, including empty ones. A plot shows at most 400 periods, so an hourly plot covers at most about 16 days, and at most 60 tasks, projects, models, or roles, keeping the largest. The caption says what was left out, such as Done tasks with no recorded start or threads with no recorded cost. A grouping a measure has no data for, or a window with too many periods, is refused with a message that says what to ask for instead. `plot_factory_data` runs no code: the agent picks a measure and a grouping, and Hephaestus computes the values and draws them. When the PNG cannot be written, the tool returns an error that says no image was made, and no PNG is left behind.
+A task's `cost_usd`, `tokens`, and `threads` add up all of its engineer and reviewer threads. The rest of the description says how to draw the rows:
 
-When the window holds nothing recorded for the metric or measure, either tool returns `no_data` and a message, writes no image, and the agent says so. Charts are drawn by Hephaestus itself into a PNG with Node's zlib and a built-in pixel font, so the host needs no browser, display, native module, or font file. They are written to `hephaestus-charts` in the system's temp folder, and the newest 20 stay.
+- `x` is the field on the x axis. A time field is grouped with `x_bucket` (`hour`, `day`, `week`, or `month`, in UTC, with weeks starting on Monday), and every bucket in the window gets a place, including empty ones. A number field can be binned with `x_bins` (2 to 50 equal bins), which makes a histogram.
+- `y` is a number field, and `aggregate` says how the rows at one x combine: `count` (the default without `y`), `sum` (the default with `y`), `mean`, `median`, `min`, or `max`. `none` plots each row as a point on a number or time axis, as in a scatter of cost against cycle time.
+- `series` splits the chart by a category field, one color and legend entry each. Eight series at most keep their own color; the rest share `other`.
+- `filters` keep only the rows that match every filter (`eq`, `ne`, `gt`, `gte`, `lt`, or `lte`).
+- `mark` is `bar` (the default), `line`, or `point`, and `title` replaces the title made from the description.
+
+Values keep their recorded precision, so a cost of a fraction of a cent is drawn as such, and labels show three significant digits. A chart shows at most 400 buckets or values on its x axis, at most 60 tasks, projects, or other named values (the largest are kept), and at most 2,000 points. The caption says how many rows were plotted and what was left out, such as rows with no recorded value. A field the dataset does not have, a combination that does not fit, or a window with too many buckets is refused with a message that names what fits. When the PNG cannot be written, the tool returns an error that says no image was made, and no PNG is left behind.
+
+When the window holds nothing recorded for the request, either tool returns `no_data` and a message, writes no image, and the agent says so. Charts are drawn by Hephaestus itself into a PNG with Node's zlib and a built-in pixel font, so the host needs no browser, display, native module, or font file. They are written to `hephaestus-charts` in the system's temp folder, and the newest 20 stay.

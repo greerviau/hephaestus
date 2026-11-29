@@ -1,411 +1,512 @@
 import type { Database } from "better-sqlite3";
-import type { ChartBar } from "./chart.js";
+import { SERIES_COLORS, type PlotFigure, type PlotPoint } from "./chart-image.js";
 import { parseWindow, type StatsWindow } from "./stats.js";
 
-export const PLOT_MEASURES = [
-  "merges",
-  "tasks_done",
-  "cycle_time_hours",
-  "review_rounds",
-  "cost_usd",
-  "tokens",
-  "threads",
-] as const;
-export type PlotMeasure = (typeof PLOT_MEASURES)[number];
+export const PLOT_DATASETS = ["tasks", "merges", "threads", "stage_changes"] as const;
+export type PlotDataset = (typeof PLOT_DATASETS)[number];
+export const PLOT_MARKS = ["bar", "line", "point"] as const;
+export const PLOT_AGGREGATES = ["count", "sum", "mean", "median", "min", "max", "none"] as const;
+export type PlotAggregate = (typeof PLOT_AGGREGATES)[number];
+export const PLOT_BUCKETS = ["hour", "day", "week", "month"] as const;
+export type PlotBucket = (typeof PLOT_BUCKETS)[number];
+export const PLOT_FILTER_OPS = ["eq", "ne", "gt", "gte", "lt", "lte"] as const;
 
-export const PLOT_GROUPS = ["hour", "day", "week", "project", "task", "model", "role"] as const;
-export type PlotGroup = (typeof PLOT_GROUPS)[number];
+type FieldKind = "time" | "number" | "category";
+type Value = string | number | null;
+type Row = Record<string, Value>;
 
-export const PLOT_STYLES = ["bar", "line"] as const;
-export type PlotStyle = (typeof PLOT_STYLES)[number];
-
-/** The most bars or points one plot draws; more would not be readable at the chart's width. */
-export const MAX_PLOT_POINTS = 400;
-/** Tasks, projects, models, and roles beyond this many are left out, highest values kept. */
-const MAX_CATEGORIES = 60;
-
-export type PlotResult =
-  | {
-      kind: "chart";
-      measure: PlotMeasure;
-      style: PlotStyle;
-      title: string;
-      caption: string;
-      bars: ChartBar[];
-    }
-  /** The window holds nothing recorded for the measure, so there is nothing to draw. */
-  | { kind: "no-data"; measure: PlotMeasure; message: string };
-
-const TIME_GROUPS: readonly PlotGroup[] = ["hour", "day", "week"];
-const TASK_GROUPS: readonly PlotGroup[] = [...TIME_GROUPS, "project", "task"];
-const THREAD_GROUPS: readonly PlotGroup[] = [...TASK_GROUPS, "model", "role"];
-
-/** The groupings each measure has data for. */
-export const MEASURE_GROUPS: Record<PlotMeasure, readonly PlotGroup[]> = {
-  merges: [...TIME_GROUPS, "project"],
-  tasks_done: [...TIME_GROUPS, "project"],
-  cycle_time_hours: TASK_GROUPS,
-  review_rounds: TASK_GROUPS,
-  cost_usd: THREAD_GROUPS,
-  tokens: THREAD_GROUPS,
-  threads: THREAD_GROUPS,
+/** The fields of each dataset's rows, and what kind of value each holds. */
+export const PLOT_FIELDS: Record<PlotDataset, Record<string, FieldKind>> = {
+  tasks: {
+    done_at: "time",
+    started_at: "time",
+    merged_at: "time",
+    task: "category",
+    project: "category",
+    cycle_time_hours: "number",
+    review_rounds: "number",
+    cost_usd: "number",
+    tokens: "number",
+    threads: "number",
+  },
+  merges: { merged_at: "time", task: "category", project: "category" },
+  threads: {
+    started_at: "time",
+    task: "category",
+    project: "category",
+    model: "category",
+    role: "category",
+    cost_usd: "number",
+    input_tokens: "number",
+    output_tokens: "number",
+    tokens: "number",
+  },
+  stage_changes: { at: "time", task: "category", project: "category", stage: "category" },
 };
 
-/** One recorded value: when it happened, what it belongs to, and how much. */
-interface Point {
-  at: string;
-  project: string;
-  task: number | null;
-  model: string | null;
-  role: string | null;
-  value: number;
+/** What one row of each dataset is, and which time puts it in the window. */
+export const PLOT_DATASET_ROWS: Record<PlotDataset, string> = {
+  tasks: "a task that reached Done in the window, by its first Done",
+  merges: "a recorded merge of a task's PR in the window, at its merged_at time",
+  threads: "an engineer or reviewer thread started in the window",
+  stage_changes: "a task entering a stage in the window",
+};
+
+/** The most categories or time buckets on one axis, so labels stay readable. */
+export const MAX_PLOT_CATEGORIES = 400;
+/** The most tasks, projects, or other named values on one axis; the largest are kept. */
+const MAX_NAMED = 60;
+/** The most points a raw scatter or line draws. */
+const MAX_RAW_POINTS = 2000;
+
+export interface PlotSpec {
+  dataset: PlotDataset;
+  mark?: (typeof PLOT_MARKS)[number] | undefined;
+  x: string;
+  y?: string | undefined;
+  aggregate?: PlotAggregate | undefined;
+  x_bucket?: PlotBucket | undefined;
+  x_bins?: number | undefined;
+  series?: string | undefined;
+  filters?:
+    { field: string; op: (typeof PLOT_FILTER_OPS)[number]; value: string | number }[] | undefined;
+  title?: string | undefined;
+  window?: string | undefined;
+  repo?: string | undefined;
 }
 
-const NAMES: Record<PlotMeasure, { title: string; unit: string }> = {
-  merges: { title: "Merges", unit: "recorded merges" },
-  tasks_done: { title: "Tasks done", unit: "tasks that reached Done" },
-  cycle_time_hours: {
-    title: "Cycle time (hours)",
-    unit: "hours from first thread to Done of tasks that reached Done",
-  },
-  review_rounds: { title: "Review rounds", unit: "review rounds of tasks that reached Done" },
-  cost_usd: { title: "Cost (USD)", unit: "recorded cost of engineer and reviewer threads" },
-  tokens: {
-    title: "Tokens",
-    unit: "recorded input and output tokens of engineer and reviewer threads",
-  },
-  threads: { title: "Threads", unit: "engineer and reviewer threads started" },
-};
-
-/** Measures that are a property of each task, so a group's value is the mean of its tasks. */
-const AVERAGED: ReadonlySet<PlotMeasure> = new Set(["cycle_time_hours", "review_rounds"]);
+export type PlotResult =
+  | { kind: "chart"; figure: PlotFigure; rows: number }
+  /** Nothing recorded in the window fits the request, so there is nothing to draw. */
+  | { kind: "no-data"; message: string };
 
 const ROLE_LABELS: Record<string, string> = { implement: "engineer", review: "reviewer" };
 
 const plural = (n: number, one: string, many = `${one}s`): string =>
   `${String(n)} ${n === 1 ? one : many}`;
 
-function round(value: number): number {
-  return Math.round(value * 100) / 100;
-}
+const hoursBetween = (from: string | null, to: string | null): number | null => {
+  if (from === null || to === null) return null;
+  const hours = (Date.parse(to) - Date.parse(from)) / 3_600_000;
+  return Number.isFinite(hours) && hours >= 0 ? hours : null;
+};
 
-/** The recorded merges of task PRs, at the time each was recorded, as the task tools give it. */
-function merges(db: Database, window: StatsWindow, repo: string | null): Point[] {
-  return (
-    db
-      .prepare(
-        `SELECT m.at, c.repo, c.id AS task FROM tasks c
-         JOIN merges m ON m.repo = c.repo AND m.pr_number = c.pr_number
-         WHERE (@repo IS NULL OR c.repo = @repo) AND m.at >= @since AND m.at <= @until
-         ORDER BY m.at`,
-      )
-      .all({ repo, since: window.since, until: window.until }) as {
-      at: string;
-      repo: string;
-      task: number | null;
-    }[]
-  ).map((row) => ({
-    at: row.at,
-    project: row.repo,
-    task: row.task,
-    model: null,
-    role: null,
-    value: 1,
-  }));
-}
+const tokenSum = (input: number | null, output: number | null): number | null =>
+  input === null && output === null ? null : (input ?? 0) + (output ?? 0);
 
-/** The tasks whose first Done event falls in the window, with their start and rounds. */
-function done(
-  db: Database,
-  window: StatsWindow,
-  repo: string | null,
-): { id: number; repo: string; startedAt: string | null; rounds: number; doneAt: string }[] {
-  return db
-    .prepare(
-      `SELECT c.id, c.repo, c.started_at AS startedAt, c.rounds, MIN(e.at) AS doneAt
-       FROM tasks c JOIN task_events e ON e.task_id = c.id AND e.kind = 'stage:Done'
-       WHERE (@repo IS NULL OR c.repo = @repo)
-       GROUP BY c.id HAVING MIN(e.at) >= @since AND MIN(e.at) <= @until ORDER BY doneAt`,
-    )
-    .all({ repo, since: window.since, until: window.until }) as {
-    id: number;
-    repo: string;
-    startedAt: string | null;
-    rounds: number;
-    doneAt: string;
-  }[];
-}
-
-/** Engineer and reviewer threads started in the window, as the usage stats count them. */
-function threads(
-  db: Database,
-  window: StatsWindow,
-  repo: string | null,
-): {
-  at: string;
-  kind: string;
-  model: string;
-  task: number | null;
-  repo: string | null;
-  input: number | null;
-  output: number | null;
-  cost: number | null;
-}[] {
-  return db
-    .prepare(
-      `SELECT t.created_at AS at, t.kind, t.model, c.id AS task, c.repo,
-         t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost
-       FROM factory_threads t LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*'
-       WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until
-         AND (@repo IS NULL OR c.repo = @repo) ORDER BY t.created_at`,
-    )
-    .all({ repo, since: window.since, until: window.until }) as ReturnType<typeof threads>;
-}
-
-/** The recorded values of a measure in the window, and a note on what was left out. */
-function points(
-  db: Database,
-  measure: PlotMeasure,
-  window: StatsWindow,
-  repo: string | null,
-): { points: Point[]; leftOut: string } {
-  switch (measure) {
+function load(db: Database, dataset: PlotDataset, window: StatsWindow, repo: string | null): Row[] {
+  const params = { repo, since: window.since, until: window.until };
+  switch (dataset) {
+    case "tasks":
+      return (
+        db
+          .prepare(
+            `SELECT c.id, c.repo, c.started_at AS startedAt, c.rounds, d.doneAt, m.at AS mergedAt,
+               u.threads, u.cost, u.input, u.output
+             FROM (SELECT task_id, MIN(at) AS doneAt FROM task_events WHERE kind = 'stage:Done'
+                   GROUP BY task_id) d
+             JOIN tasks c ON c.id = d.task_id
+             LEFT JOIN merges m ON m.repo = c.repo AND m.pr_number = c.pr_number
+             LEFT JOIN (SELECT task_id, COUNT(*) AS threads, SUM(cost_usd) AS cost,
+                          SUM(input_tokens) AS input, SUM(output_tokens) AS output
+                        FROM factory_threads WHERE kind IN ('implement', 'review') GROUP BY task_id) u
+               ON u.task_id = CAST(c.id AS TEXT)
+             WHERE (@repo IS NULL OR c.repo = @repo) AND d.doneAt >= @since AND d.doneAt <= @until
+             ORDER BY d.doneAt`,
+          )
+          .all(params) as {
+          id: number;
+          repo: string;
+          startedAt: string | null;
+          rounds: number;
+          doneAt: string;
+          mergedAt: string | null;
+          threads: number | null;
+          cost: number | null;
+          input: number | null;
+          output: number | null;
+        }[]
+      ).map((row) => ({
+        done_at: row.doneAt,
+        started_at: row.startedAt,
+        merged_at: row.mergedAt,
+        task: `#${String(row.id)}`,
+        project: row.repo,
+        cycle_time_hours: hoursBetween(row.startedAt, row.doneAt),
+        review_rounds: row.rounds,
+        cost_usd: row.cost,
+        tokens: tokenSum(row.input, row.output),
+        threads: row.threads ?? 0,
+      }));
     case "merges":
-      return { points: merges(db, window, repo), leftOut: "" };
-    case "tasks_done":
-    case "review_rounds":
-      return {
-        points: done(db, window, repo).map((task) => ({
-          at: task.doneAt,
-          project: task.repo,
-          task: task.id,
-          model: null,
-          role: null,
-          value: measure === "tasks_done" ? 1 : task.rounds,
-        })),
-        leftOut: "",
-      };
-    case "cycle_time_hours": {
-      const tasks = done(db, window, repo);
-      const timed = tasks.flatMap((task) => {
-        const hours =
-          task.startedAt === null
-            ? NaN
-            : (Date.parse(task.doneAt) - Date.parse(task.startedAt)) / 3_600_000;
-        return Number.isFinite(hours) && hours >= 0
-          ? [
-              {
-                at: task.doneAt,
-                project: task.repo,
-                task: task.id,
-                model: null,
-                role: null,
-                value: hours,
-              },
-            ]
-          : [];
-      });
-      const missing = tasks.length - timed.length;
-      return {
-        points: timed,
-        leftOut:
-          missing === 0
-            ? ""
-            : ` ${plural(missing, "Done task")} left out because ${missing === 1 ? "it has" : "they have"} no recorded start.`,
-      };
-    }
-    case "cost_usd":
-    case "tokens":
-    case "threads": {
-      const rows = threads(db, window, repo);
-      const value = (row: (typeof rows)[number]): number | null => {
-        if (measure === "threads") return 1;
-        if (measure === "cost_usd") return row.cost;
-        return row.input === null && row.output === null
-          ? null
-          : (row.input ?? 0) + (row.output ?? 0);
-      };
-      const kept = rows.flatMap((row) => {
-        const v = value(row);
-        return v === null
-          ? []
-          : [
-              {
-                at: row.at,
-                project: row.repo ?? "no project",
-                task: row.task,
-                model: row.model,
-                role: ROLE_LABELS[row.kind] ?? row.kind,
-                value: v,
-              },
-            ];
-      });
-      const missing = rows.length - kept.length;
-      return {
-        points: kept,
-        leftOut:
-          missing === 0
-            ? ""
-            : ` ${plural(missing, "thread")} left out because ${missing === 1 ? "it has" : "they have"} no recorded ${measure === "cost_usd" ? "cost" : "token counts"}.`,
-      };
-    }
+      return (
+        db
+          .prepare(
+            `SELECT m.at, c.repo, c.id FROM tasks c
+             JOIN merges m ON m.repo = c.repo AND m.pr_number = c.pr_number
+             WHERE (@repo IS NULL OR c.repo = @repo) AND m.at >= @since AND m.at <= @until
+             ORDER BY m.at`,
+          )
+          .all(params) as { at: string; repo: string; id: number }[]
+      ).map((row) => ({ merged_at: row.at, task: `#${String(row.id)}`, project: row.repo }));
+    case "threads":
+      return (
+        db
+          .prepare(
+            `SELECT t.created_at AS at, t.kind, t.model, c.id, c.repo,
+               t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost
+             FROM factory_threads t
+             LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*'
+             WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until
+               AND (@repo IS NULL OR c.repo = @repo) ORDER BY t.created_at`,
+          )
+          .all(params) as {
+          at: string;
+          kind: string;
+          model: string;
+          id: number | null;
+          repo: string | null;
+          input: number | null;
+          output: number | null;
+          cost: number | null;
+        }[]
+      ).map((row) => ({
+        started_at: row.at,
+        task: row.id === null ? null : `#${String(row.id)}`,
+        project: row.repo,
+        model: row.model,
+        role: ROLE_LABELS[row.kind] ?? row.kind,
+        cost_usd: row.cost,
+        input_tokens: row.input,
+        output_tokens: row.output,
+        tokens: tokenSum(row.input, row.output),
+      }));
+    case "stage_changes":
+      return (
+        db
+          .prepare(
+            `SELECT e.at, SUBSTR(e.kind, 7) AS stage, c.id, c.repo
+             FROM task_events e JOIN tasks c ON c.id = e.task_id
+             WHERE e.kind LIKE 'stage:%' AND e.at >= @since AND e.at <= @until
+               AND (@repo IS NULL OR c.repo = @repo) ORDER BY e.id`,
+          )
+          .all(params) as { at: string; stage: string; id: number; repo: string }[]
+      ).map((row) => ({
+        at: row.at,
+        task: `#${String(row.id)}`,
+        project: row.repo,
+        stage: row.stage,
+      }));
   }
+}
+
+function fieldKind(dataset: PlotDataset, field: string, role: string): FieldKind {
+  const kind = PLOT_FIELDS[dataset][field];
+  if (kind === undefined) {
+    throw new Error(
+      `${dataset} has no field "${field}" for ${role}. Its fields are ${Object.keys(PLOT_FIELDS[dataset]).join(", ")}.`,
+    );
+  }
+  return kind;
 }
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-/** The start of the UTC hour, day, or Monday-starting week that holds `t`. */
-function bucketStart(t: number, by: "hour" | "day" | "week"): number {
+/** The start of the UTC hour, day, Monday-starting week, or month that holds `t`. */
+function bucketStart(t: number, by: PlotBucket): number {
   if (by === "hour") return Math.floor(t / HOUR) * HOUR;
   const day = Math.floor(t / DAY) * DAY;
   if (by === "day") return day;
-  // 1970-01-01 was a Thursday, so a Monday is 4 days after a multiple of 7.
-  return day - ((new Date(day).getUTCDay() + 6) % 7) * DAY;
+  const date = new Date(day);
+  if (by === "month") return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
+  return day - ((date.getUTCDay() + 6) % 7) * DAY;
 }
 
-function bucketLabel(t: number, by: "hour" | "day" | "week", spansDays: boolean): string {
-  const iso = new Date(t).toISOString();
-  if (by !== "hour") return iso.slice(5, 10);
-  return spansDays ? `${iso.slice(5, 10)} ${iso.slice(11, 13)}h` : `${iso.slice(11, 13)}h`;
+function nextBucket(t: number, by: PlotBucket): number {
+  if (by === "hour") return t + HOUR;
+  if (by === "day") return t + DAY;
+  if (by === "week") return t + 7 * DAY;
+  const date = new Date(t);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
 }
 
-function timeBars(
-  values: Point[],
-  window: StatsWindow,
-  by: "hour" | "day" | "week",
-  averaged: boolean,
-): ChartBar[] {
-  const step = by === "hour" ? HOUR : by === "day" ? DAY : 7 * DAY;
+/** Every bucket from the window's start to its end, with labels. */
+function timeBuckets(window: StatsWindow, by: PlotBucket): { keys: number[]; labels: string[] } {
   const first = bucketStart(Date.parse(window.since), by);
   const last = bucketStart(Date.parse(window.until), by);
-  const count = Math.round((last - first) / step) + 1;
-  if (count > MAX_PLOT_POINTS) {
-    throw new Error(
-      `A ${by}ly chart of the last ${window.label} would have ${String(count)} bars, more than the ${String(MAX_PLOT_POINTS)} a chart can show. Use a shorter window or group by a longer period.`,
-    );
+  const keys: number[] = [];
+  for (let t = first; t <= last; t = nextBucket(t, by)) {
+    keys.push(t);
+    if (keys.length > MAX_PLOT_CATEGORIES) {
+      throw new Error(
+        `Grouping the last ${window.label} by ${by} gives more than the ${String(MAX_PLOT_CATEGORIES)} bars a chart can show. Use a shorter window or a longer x_bucket.`,
+      );
+    }
   }
   const spansDays =
     new Date(first).toISOString().slice(0, 10) !== new Date(last).toISOString().slice(0, 10);
-  const sums = new Map<number, { total: number; n: number }>();
-  for (const point of values) {
-    const key = bucketStart(Date.parse(point.at), by);
-    const slot = sums.get(key) ?? { total: 0, n: 0 };
-    slot.total += point.value;
-    slot.n += 1;
-    sums.set(key, slot);
-  }
-  const bars: ChartBar[] = [];
-  for (let i = 0; i < count; i++) {
-    const key = first + i * step;
-    const slot = sums.get(key);
-    const value = slot === undefined ? 0 : averaged ? slot.total / slot.n : slot.total;
-    bars.push({ label: bucketLabel(key, by, spansDays), value: round(value) });
-  }
-  return bars;
+  const labels = keys.map((t) => {
+    const iso = new Date(t).toISOString();
+    if (by === "month") return iso.slice(0, 7);
+    if (by !== "hour") return iso.slice(5, 10);
+    return spansDays ? `${iso.slice(5, 10)} ${iso.slice(11, 13)}h` : `${iso.slice(11, 13)}h`;
+  });
+  return { keys, labels };
 }
 
-function categoryBars(
-  values: Point[],
-  by: "project" | "task" | "model" | "role",
-  averaged: boolean,
-): { bars: ChartBar[]; dropped: number } {
-  const sums = new Map<string, { total: number; n: number; order: number }>();
-  for (const point of values) {
-    const key =
-      by === "task"
-        ? point.task === null
-          ? null
-          : `#${String(point.task)}`
-        : by === "project"
-          ? point.project
-          : by === "model"
-            ? point.model
-            : point.role;
-    if (key === null) continue;
-    const slot = sums.get(key) ?? { total: 0, n: 0, order: point.task ?? 0 };
-    slot.total += point.value;
-    slot.n += 1;
-    sums.set(key, slot);
-  }
-  const all = [...sums].map(([label, slot]) => ({
-    label,
-    value: round(averaged ? slot.total / slot.n : slot.total),
-    order: slot.order,
-  }));
-  const kept = all.sort((a, b) => b.value - a.value).slice(0, MAX_CATEGORIES);
-  // Tasks read best in id order, other groups from the largest down.
-  if (by === "task") kept.sort((a, b) => a.order - b.order);
-  return {
-    bars: kept.map(({ label, value }) => ({ label, value })),
-    dropped: all.length - kept.length,
-  };
+function aggregateOf(values: number[], how: PlotAggregate): number | null {
+  if (how === "count") return values.length;
+  if (how === "sum") return values.reduce((a, b) => a + b, 0);
+  if (values.length === 0) return null;
+  if (how === "mean") return values.reduce((a, b) => a + b, 0) / values.length;
+  if (how === "min") return Math.min(...values);
+  if (how === "max") return Math.max(...values);
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? (sorted[mid] ?? 0)
+    : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
 }
+
+function matches(row: Row, filter: NonNullable<PlotSpec["filters"]>[number]): boolean {
+  const value = row[filter.field];
+  if (value === null || value === undefined) return false;
+  const want = filter.value;
+  if (filter.op === "eq") return String(value) === String(want);
+  if (filter.op === "ne") return String(value) !== String(want);
+  const numeric = typeof value === "number";
+  const a = value;
+  const b = numeric ? Number(want) : String(want);
+  if (filter.op === "gt") return a > b;
+  if (filter.op === "gte") return a >= b;
+  if (filter.op === "lt") return a < b;
+  return a <= b;
+}
+
+const asNumber = (value: Value, kind: FieldKind): number =>
+  kind === "time" ? Date.parse(String(value)) : Number(value);
 
 /**
- * A chart of any measure the factory records, grouped by time or by what it
- * belongs to, drawn only from recorded data. A window with nothing recorded
- * for the measure gives `no-data` and no bars. A grouping the measure has no
- * data for, or a time grouping with more bars than a chart can show, throws.
+ * Any chart of recorded factory data, described as data, never as code: a
+ * dataset of recorded rows, an x field, an optional y field with an aggregate,
+ * time buckets or numeric bins for x, a field to split into series, and
+ * filters. Rows come from the records the stats and task tools read. When
+ * nothing in the window fits, the result is `no-data` and no figure. A
+ * description that does not fit the dataset throws, saying what does.
  */
-export function plotData(
-  db: Database,
-  options: {
-    measure: PlotMeasure;
-    by: PlotGroup;
-    style?: PlotStyle | undefined;
-    repo?: string | undefined;
-    window?: string | undefined;
-    now?: Date;
-  },
-): PlotResult {
-  const { measure, by } = options;
-  if (!MEASURE_GROUPS[measure].includes(by)) {
+export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotResult {
+  const { dataset } = spec;
+  const mark = spec.mark ?? "bar";
+  const xKind = fieldKind(dataset, spec.x, "x");
+  const yKind = spec.y === undefined ? undefined : fieldKind(dataset, spec.y, "y");
+  if (yKind !== undefined && yKind !== "number") {
+    throw new Error(`y must be a number field; ${spec.y ?? ""} is a ${yKind}.`);
+  }
+  const seriesKind =
+    spec.series === undefined ? undefined : fieldKind(dataset, spec.series, "series");
+  if (seriesKind !== undefined && seriesKind !== "category") {
+    throw new Error(`series must be a category field; ${spec.series ?? ""} is a ${seriesKind}.`);
+  }
+  for (const filter of spec.filters ?? []) fieldKind(dataset, filter.field, "a filter");
+  const raw =
+    spec.x_bucket === undefined &&
+    spec.x_bins === undefined &&
+    xKind !== "category" &&
+    yKind !== undefined;
+  const aggregate =
+    spec.aggregate ?? (spec.y === undefined ? "count" : raw && mark === "point" ? "none" : "sum");
+  if (aggregate !== "count" && spec.y === undefined) {
+    throw new Error(`The ${aggregate} aggregate needs a y field.`);
+  }
+  if (spec.x_bucket !== undefined && xKind !== "time") {
+    throw new Error(`x_bucket groups a time field; ${spec.x} is a ${xKind}.`);
+  }
+  if (spec.x_bins !== undefined && xKind !== "number") {
+    throw new Error(`x_bins groups a number field; ${spec.x} is a ${xKind}.`);
+  }
+  if (aggregate === "none") {
+    if (xKind === "category" || spec.x_bucket !== undefined || spec.x_bins !== undefined) {
+      throw new Error(
+        "The none aggregate plots each row as a point, so x must be a number or time field with no x_bucket or x_bins.",
+      );
+    }
+    if (mark === "bar") throw new Error("Plot each row with the point or line mark, not bar.");
+  } else if (xKind === "time" && spec.x_bucket === undefined) {
     throw new Error(
-      `${measure} cannot be grouped by ${by}. Group it by ${MEASURE_GROUPS[measure].join(", ")}.`,
+      `Give x_bucket (hour, day, week, or month) to group ${spec.x}, or use the none aggregate to plot each row.`,
     );
   }
-  const window = parseWindow(options.window, options.now ?? new Date());
-  const repo = options.repo ?? null;
+
+  const window = parseWindow(spec.window, spec.now ?? new Date());
+  const repo = spec.repo ?? null;
   const where = repo ?? "all projects";
-  const { points: values, leftOut } = points(db, measure, window, repo);
-  const name = NAMES[measure];
-  if (values.length === 0) {
+  const all = load(db, dataset, window, repo).filter((row) =>
+    (spec.filters ?? []).every((filter) => matches(row, filter)),
+  );
+  const filtered = (spec.filters ?? []).length > 0 ? " that match the filters" : "";
+  if (all.length === 0) {
     return {
       kind: "no-data",
-      measure,
-      message: `No ${name.unit} in the last ${window.label} for ${where}.${leftOut}`,
+      message: `No ${dataset.replace("_", " ")}${filtered} are recorded in the last ${window.label} for ${where}.`,
     };
   }
-  const averaged = AVERAGED.has(measure);
-  let bars: ChartBar[];
-  let dropped = 0;
-  if (by === "hour" || by === "day" || by === "week") {
-    bars = timeBars(values, window, by, averaged);
-  } else {
-    ({ bars, dropped } = categoryBars(values, by, averaged));
-    if (bars.length === 0) {
-      return {
-        kind: "no-data",
-        measure,
-        message: `None of the ${name.unit} in the last ${window.label} for ${where} belong to a task.`,
-      };
-    }
+  const needed = [spec.x, ...(aggregate === "count" || spec.y === undefined ? [] : [spec.y])];
+  const rows = all.filter((row) => needed.every((field) => row[field] !== null));
+  const missing = all.length - rows.length;
+  const leftOut =
+    missing === 0
+      ? ""
+      : ` ${plural(missing, "row")} left out because ${missing === 1 ? "it has" : "they have"} no recorded ${needed.join(" or ")}.`;
+  if (rows.length === 0) {
+    return {
+      kind: "no-data",
+      message: `No ${dataset.replace("_", " ")}${filtered} in the last ${window.label} for ${where} have a recorded ${needed.join(" and ")}.`,
+    };
   }
-  const total = round(values.reduce((sum, point) => sum + point.value, 0));
-  const summary = averaged
-    ? `${plural(values.length, "task")}, average ${String(round(total / values.length))}` +
-      (by === "task" ? "" : `, each ${by} showing the average of its tasks`)
-    : `${String(total)} in all`;
-  const byWhat = TIME_GROUPS.includes(by) ? `UTC ${by}` : by;
+
+  // Series: the most frequent values keep their own color; the rest share "other".
+  const seriesOf = (row: Row): string =>
+    spec.series === undefined ? "" : String(row[spec.series] ?? "none");
+  const frequency = new Map<string, number>();
+  for (const row of rows) frequency.set(seriesOf(row), (frequency.get(seriesOf(row)) ?? 0) + 1);
+  const limit = SERIES_COLORS.length;
+  const ranked = [...frequency].sort((a, b) => b[1] - a[1]).map(([name]) => name);
+  const kept = new Set(ranked.length <= limit ? ranked : ranked.slice(0, limit - 1));
+  const names = [...kept].sort();
+  if (ranked.length > limit) names.push("other");
+  const seriesName = (row: Row): string => (kept.has(seriesOf(row)) ? seriesOf(row) : "other");
+
+  const yValue = (row: Row): number => (spec.y === undefined ? 1 : Number(row[spec.y]));
+  const notes: string[] = [];
+  let axis: PlotFigure["x"];
+  let series: { name: string; points: PlotPoint[] }[];
+
+  if (aggregate === "none") {
+    const values = rows.map((row) => asNumber(row[spec.x] ?? null, xKind));
+    if (rows.length > MAX_RAW_POINTS) {
+      throw new Error(
+        `That is ${String(rows.length)} points, more than the ${String(MAX_RAW_POINTS)} a chart can show. Use a shorter window, a filter, or an aggregate.`,
+      );
+    }
+    axis = {
+      kind: xKind === "time" ? "time" : "number",
+      min: Math.min(...values),
+      max: Math.max(...values),
+    };
+    series = names.map((name) => ({
+      name,
+      points: rows
+        .filter((row) => seriesName(row) === name)
+        .map((row) => ({ x: asNumber(row[spec.x] ?? null, xKind), y: yValue(row) })),
+    }));
+  } else {
+    // Each row goes to one category on the x axis.
+    let labels: string[];
+    let categoryOf: (row: Row) => number;
+    if (spec.x_bucket !== undefined) {
+      const by = spec.x_bucket;
+      const buckets = timeBuckets(window, by);
+      const index = new Map(buckets.keys.map((key, i) => [key, i]));
+      labels = buckets.labels;
+      categoryOf = (row) => index.get(bucketStart(Date.parse(String(row[spec.x])), by)) ?? -1;
+    } else if (spec.x_bins !== undefined) {
+      const values = rows.map((row) => Number(row[spec.x]));
+      const lo = Math.min(...values);
+      const hi = Math.max(...values);
+      const bins = spec.x_bins;
+      const width = hi === lo ? 1 : (hi - lo) / bins;
+      labels = Array.from({ length: bins }, (_, i) => {
+        const from = lo + i * width;
+        return `${formatBound(from)}-${formatBound(from + width)}`;
+      });
+      categoryOf = (row) => Math.min(bins - 1, Math.floor((Number(row[spec.x]) - lo) / width));
+    } else {
+      const distinct = [...new Set(rows.map((row) => String(row[spec.x])))];
+      if (xKind === "number") distinct.sort((a, b) => Number(a) - Number(b));
+      else if (spec.x === "task") distinct.sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+      const limitCategories = xKind === "number" ? MAX_PLOT_CATEGORIES : MAX_NAMED;
+      if (distinct.length > limitCategories) {
+        // Keep the categories with the largest values; rows of the rest are left out.
+        const totals = new Map<string, number>();
+        for (const row of rows) {
+          const key = String(row[spec.x]);
+          totals.set(key, (totals.get(key) ?? 0) + yValue(row));
+        }
+        const top = new Set(
+          [...distinct]
+            .sort((a, b) => (totals.get(b) ?? 0) - (totals.get(a) ?? 0))
+            .slice(0, limitCategories),
+        );
+        notes.push(
+          ` ${plural(distinct.length - top.size, `${spec.x} value`)} with the smallest totals left out.`,
+        );
+        labels = distinct.filter((key) => top.has(key));
+      } else labels = distinct;
+      if (xKind === "category" && spec.x !== "task" && spec.series === undefined) {
+        // One series of named values reads best from the largest down.
+        const order = new Map<string, number>();
+        for (const label of labels) {
+          const values = rows.filter((row) => String(row[spec.x]) === label).map(yValue);
+          order.set(label, aggregateOf(values, aggregate) ?? 0);
+        }
+        labels.sort((a, b) => (order.get(b) ?? 0) - (order.get(a) ?? 0) || a.localeCompare(b));
+      }
+      const index = new Map(labels.map((label, i) => [label, i]));
+      categoryOf = (row) => index.get(String(row[spec.x])) ?? -1;
+    }
+    series = names.map((name) => {
+      const groups: number[][] = labels.map(() => []);
+      for (const row of rows) {
+        if (seriesName(row) !== name) continue;
+        const at = categoryOf(row);
+        if (at >= 0) groups[at]?.push(yValue(row));
+      }
+      return {
+        name,
+        points: groups.map((values, i) => ({ x: i, y: aggregateOf(values, aggregate) })),
+      };
+    });
+    axis = { kind: "category", labels };
+  }
+
+  const yText =
+    aggregate === "count"
+      ? `count of ${dataset.replace("_", " ")}`
+      : aggregate === "none"
+        ? (spec.y ?? "")
+        : `${aggregate} of ${spec.y ?? ""}`;
+  const xText =
+    spec.x_bucket !== undefined
+      ? `${spec.x} by UTC ${spec.x_bucket}`
+      : spec.x_bins !== undefined
+        ? `${spec.x} in ${String(spec.x_bins)} bins`
+        : spec.x;
+  const title =
+    spec.title ??
+    `${yText[0]?.toUpperCase() ?? ""}${yText.slice(1)} by ${spec.x}, last ${window.label}${repo === null ? "" : `, ${repo}`}`;
+  const split =
+    spec.series === undefined
+      ? ""
+      : `, one ${mark === "bar" ? "bar" : "series"} per ${spec.series}`;
   return {
     kind: "chart",
-    measure,
-    style: options.style ?? "bar",
-    title: `${name.title} by ${by}, last ${window.label}${repo === null ? "" : `, ${repo}`}`,
-    caption:
-      `${name.unit[0]?.toUpperCase() ?? ""}${name.unit.slice(1)} for ${where}, by ${byWhat}: ${summary}.${leftOut}` +
-      (dropped === 0 ? "" : ` ${plural(dropped, by)} with the smallest values left out.`),
-    bars,
+    rows: rows.length,
+    figure: {
+      title,
+      caption:
+        `${plural(rows.length, "row")}${filtered} for ${where} in the last ${window.label}, each ${PLOT_DATASET_ROWS[dataset]}: ${yText} by ${xText}${split}.` +
+        leftOut +
+        notes.join(""),
+      mark,
+      x: axis,
+      series: series.map((s) => (spec.series === undefined ? { ...s, name: "" } : s)),
+      xLabel: xText,
+      yLabel: yText,
+    },
   };
+}
+
+function formatBound(value: number): string {
+  return String(Number(value.toPrecision(3)));
 }

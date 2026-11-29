@@ -1263,10 +1263,15 @@ describe("plot_factory_data", () => {
     const result = json(
       await c.callTool({
         name: "plot_factory_data",
-        arguments: { measure: "merges", by: "hour", window: "4h" },
+        arguments: { dataset: "merges", x: "merged_at", x_bucket: "hour", window: "4h" },
       }),
     );
-    const bars = result.bars as { label: string; value: number }[];
+    const axis = result.x as { labels: string[] };
+    const series = result.series as { points: { x: number; y: number }[] }[];
+    const bars = (series[0]?.points ?? []).map((point) => ({
+      label: axis.labels[point.x] ?? "",
+      value: point.y,
+    }));
     expect(bars.map((bar) => bar.label)).toEqual(["06h", "07h", "08h", "09h", "10h"]);
     for (const bar of bars) {
       const hour = `2026-11-27T${bar.label.slice(0, 2)}`;
@@ -1281,7 +1286,7 @@ describe("plot_factory_data", () => {
     await c.close();
   });
 
-  it("plots a measure with no built-in chart, cost per day", async () => {
+  it("plots data with no built-in chart, cost per day as a line", async () => {
     const { h, url } = await startWithCharts();
     const task = h.tasks.create({ repo: "octo/app", issueNumber: 1, title: "t" });
     h.setClock(Date.parse("2026-11-26T09:00:00Z"));
@@ -1300,15 +1305,73 @@ describe("plot_factory_data", () => {
     const result = json(
       await c.callTool({
         name: "plot_factory_data",
-        arguments: { measure: "cost_usd", by: "day", window: "2d", style: "line" },
+        arguments: {
+          dataset: "threads",
+          x: "started_at",
+          y: "cost_usd",
+          x_bucket: "day",
+          window: "2d",
+          mark: "line",
+        },
       }),
     );
-    expect(result.bars).toEqual([
-      { label: "11-25", value: 0 },
-      { label: "11-26", value: 1.5 },
-      { label: "11-27", value: 0 },
+    expect(result.x).toEqual({ kind: "category", labels: ["11-25", "11-26", "11-27"] });
+    expect((result.series as { points: { y: number }[] }[])[0]?.points.map((p) => p.y)).toEqual([
+      0, 1.5, 0,
     ]);
     expect(String(result.report)).toContain("MEDIA:");
+    await c.close();
+  });
+
+  it("draws charts outside any fixed set, a cycle-time histogram and a cost-against-cycle-time scatter", async () => {
+    const { h, url } = await startWithCharts();
+    for (const [n, hours, cost] of [
+      [1, 2, 0.5],
+      [2, 3, 0.75],
+      [3, 20, 4],
+    ] as const) {
+      h.setClock(Date.parse("2026-11-26T00:00:00Z"));
+      const task = h.tasks.create({ repo: "octo/app", issueNumber: n, title: "t" });
+      h.tasks.update(task.id, { startedAt: "2026-11-26T00:00:00.000Z" });
+      h.events.recordThread({
+        environmentId: "w1",
+        threadId: `t${String(n)}`,
+        title: "Implement",
+        providerInstanceId: "i",
+        model: "m1",
+        configVersion: 1,
+        taskId: String(task.id),
+        kind: "implement",
+      });
+      h.events.setUsage("w1", `t${String(n)}`, { costUsd: cost });
+      h.tasks.transition(task.id, "Queued", "the lead queued the work");
+      h.tasks.transition(task.id, "Implementing", "work started");
+      h.setClock(Date.parse("2026-11-26T00:00:00Z") + hours * 3_600_000);
+      h.tasks.transition(task.id, "Done", "merged");
+    }
+    const c = await client(url, TOKENS.communicator);
+    const histogram = json(
+      await c.callTool({
+        name: "plot_factory_data",
+        arguments: { dataset: "tasks", x: "cycle_time_hours", x_bins: 2 },
+      }),
+    );
+    expect(histogram.x).toEqual({ kind: "category", labels: ["2-11", "11-20"] });
+    expect((histogram.series as { points: { y: number }[] }[])[0]?.points.map((p) => p.y)).toEqual([
+      2, 1,
+    ]);
+    const scatter = json(
+      await c.callTool({
+        name: "plot_factory_data",
+        arguments: { dataset: "tasks", x: "cycle_time_hours", y: "cost_usd", mark: "point" },
+      }),
+    );
+    expect((scatter.series as { points: unknown[] }[])[0]?.points).toEqual([
+      { x: 2, y: 0.5 },
+      { x: 3, y: 0.75 },
+      { x: 20, y: 4 },
+    ]);
+    expect(String(scatter.report).split("\n").at(-1)).toBe(`MEDIA:${String(scatter.path)}`);
     await c.close();
   });
 
@@ -1319,13 +1382,13 @@ describe("plot_factory_data", () => {
     const result = json(
       await c.callTool({
         name: "plot_factory_data",
-        arguments: { measure: "merges", by: "hour", window: "24h" },
+        arguments: { dataset: "merges", x: "merged_at", x_bucket: "hour", window: "24h" },
       }),
     );
     expect(result).toEqual({
       no_data: true,
       report:
-        "No recorded merges in the last 24h for all projects. There is nothing to plot, so do not attach an image: tell the person this.",
+        "No merges are recorded in the last 24h for all projects. There is nothing to plot, so do not attach an image: tell the person this.",
     });
     expect(await readdir(dir).catch(() => [])).toEqual([]);
     await c.close();
@@ -1339,7 +1402,7 @@ describe("plot_factory_data", () => {
     const c = await client(url, TOKENS.communicator);
     const failed = await c.callTool({
       name: "plot_factory_data",
-      arguments: { measure: "merges", by: "hour", window: "4h" },
+      arguments: { dataset: "merges", x: "merged_at", x_bucket: "hour", window: "4h" },
     });
     expect(failed.isError).toBe(true);
     const error = String(json(failed).error);
@@ -1347,15 +1410,15 @@ describe("plot_factory_data", () => {
     expect(error).not.toContain("MEDIA:");
     const tooMany = await c.callTool({
       name: "plot_factory_data",
-      arguments: { measure: "merges", by: "hour", window: "30d" },
+      arguments: { dataset: "merges", x: "merged_at", x_bucket: "hour", window: "30d" },
     });
     expect(tooMany.isError).toBe(true);
     expect(String(json(tooMany).error)).toContain("Use a shorter window");
     const wrongGroup = await c.callTool({
       name: "plot_factory_data",
-      arguments: { measure: "merges", by: "model" },
+      arguments: { dataset: "merges", x: "model" },
     });
-    expect(String(json(wrongGroup).error)).toContain("merges cannot be grouped by model");
+    expect(String(json(wrongGroup).error)).toContain('merges has no field "model"');
     await c.close();
   });
 

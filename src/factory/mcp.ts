@@ -32,8 +32,17 @@ import {
   type ChangeTool,
 } from "./chat-change-tools.js";
 import { chartData, CHART_METRICS } from "./chart.js";
-import { renderChart } from "./chart-image.js";
-import { MEASURE_GROUPS, plotData, PLOT_GROUPS, PLOT_MEASURES, PLOT_STYLES } from "./plot.js";
+import { renderChart, renderPlot } from "./chart-image.js";
+import {
+  plotData,
+  PLOT_AGGREGATES,
+  PLOT_BUCKETS,
+  PLOT_DATASET_ROWS,
+  PLOT_DATASETS,
+  PLOT_FIELDS,
+  PLOT_FILTER_OPS,
+  PLOT_MARKS,
+} from "./plot.js";
 import { ChatChanges, type Deploy } from "./chat-changes.js";
 import type { Intake } from "./intake.js";
 import { DEFAULT_PARK_HOURS, MAX_PARK_HOURS, type Pipeline } from "./pipeline.js";
@@ -191,19 +200,59 @@ const TOOL_SHAPES = {
     repo: z.string().optional().describe("owner/repo to limit the chart to one project"),
   },
   plot_factory_data: {
-    measure: z
-      .enum(PLOT_MEASURES)
-      .describe(
-        "what to plot: merges, tasks_done, cycle_time_hours (first thread to Done, per task), review_rounds (per task), cost_usd, tokens, or threads (engineer and reviewer threads)",
-      ),
-    by: z.enum(PLOT_GROUPS).describe(
-      `how to group it: by time (hour, day, or week, in UTC) or by project, task, model, or role. ${Object.entries(
-        MEASURE_GROUPS,
-      )
-        .map(([measure, groups]) => `${measure}: ${groups.join(", ")}`)
-        .join("; ")}`,
+    dataset: z.enum(PLOT_DATASETS).describe(
+      `the recorded rows to plot. ${PLOT_DATASETS.map(
+        (dataset) =>
+          `${dataset}: one row is ${PLOT_DATASET_ROWS[dataset]}; fields ${Object.entries(
+            PLOT_FIELDS[dataset],
+          )
+            .map(([field, kind]) => `${field} (${kind})`)
+            .join(", ")}`,
+      ).join(". ")}`,
     ),
-    style: z.enum(PLOT_STYLES).optional().describe("bar or line; default bar"),
+    x: z.string().describe("the field on the x axis"),
+    y: z
+      .string()
+      .optional()
+      .describe("a number field to aggregate or plot; leave it out to count rows"),
+    aggregate: z
+      .enum(PLOT_AGGREGATES)
+      .optional()
+      .describe(
+        "how rows that share an x value combine: count (the default without y), sum (the default with y), mean, median, min, max, or none to plot each row as a point (a scatter, such as cost_usd against cycle_time_hours)",
+      ),
+    x_bucket: z
+      .enum(PLOT_BUCKETS)
+      .optional()
+      .describe("for a time x field: group rows by UTC hour, day, week, or month"),
+    x_bins: z
+      .number()
+      .int()
+      .min(2)
+      .max(50)
+      .optional()
+      .describe("for a number x field: group rows into this many equal bins, for a histogram"),
+    series: z
+      .string()
+      .optional()
+      .describe("a category field to split into series, one color each, such as project or model"),
+    filters: z
+      .array(
+        z.object({
+          field: z.string(),
+          op: z.enum(PLOT_FILTER_OPS),
+          value: z.union([z.string(), z.number()]),
+        }),
+      )
+      .max(10)
+      .optional()
+      .describe("keep only rows that match every filter"),
+    mark: z.enum(PLOT_MARKS).optional().describe("bar (the default), line, or point"),
+    title: z
+      .string()
+      .max(80)
+      .optional()
+      .describe("a title; leave it out for one made from the spec"),
     window: z.string().optional().describe("a time window such as 24h, 7d, or 30d; default 7d"),
     repo: z.string().optional().describe("owner/repo to limit the plot to one project"),
   },
@@ -810,28 +859,22 @@ export class FactoryMcp {
     );
     register(
       "plot_factory_data",
-      "Plot any measure the factory records as a PNG chart: merges, tasks_done, cycle_time_hours, review_rounds, cost_usd, tokens, or threads, grouped by hour, day, or week, or by project, task, model, or role, as bars or a line, for a time window and optionally one project. It draws only the recorded data that the stats and task tools report, and runs no code. Returns the PNG's path, the plotted values, and a caption; attach the PNG to the reply with the MEDIA line in the report. When nothing is recorded in the window it returns no_data and no image; when the chart cannot be drawn it returns an error and no image.",
-      ({ measure, by, style, window, repo }) => {
-        const plot = plotData(this.options.db, {
-          measure,
-          by,
-          style,
-          window,
-          repo,
-          now: this.now(),
-        });
+      "Draw any chart of recorded factory data as a PNG, described as data, not code: pick a dataset of recorded rows (tasks, merges, threads, or stage_changes), an x field, and optionally a y field with an aggregate, time buckets or numeric bins for x, a series field, filters, and a bar, line, or point mark. That covers trends (merges by hour), histograms (cycle time in bins), comparisons (cost by project), and scatter plots (cost against cycle time). The rows are the records the stats and task tools read. Returns the PNG's path and a caption; attach the PNG to the reply with the MEDIA line in the report. When nothing is recorded in the window it returns no_data and no image; when the chart cannot be drawn it returns an error and no image.",
+      (spec) => {
+        const plot = plotData(this.options.db, { ...spec, now: this.now() });
         if (plot.kind === "no-data") {
           return {
             no_data: true,
             report: `${plot.message} There is nothing to plot, so do not attach an image: tell the person this.`,
           };
         }
+        const { figure } = plot;
         let path: string;
         try {
           path = writeChart(
             this.options.chartDir ?? join(tmpdir(), "hephaestus-charts"),
-            `${measure}-by-${by}`,
-            renderChart(plot),
+            `plot-${spec.dataset}`,
+            renderPlot(figure),
           );
         } catch (error) {
           throw new Error(
@@ -841,10 +884,12 @@ export class FactoryMcp {
         }
         return {
           path,
-          title: plot.title,
-          caption: plot.caption,
-          bars: plot.bars,
-          report: `${plot.title}. ${plot.caption}\nMEDIA:${path}`,
+          title: figure.title,
+          caption: figure.caption,
+          rows: plot.rows,
+          x: figure.x,
+          series: figure.series,
+          report: `${figure.title}. ${figure.caption}\nMEDIA:${path}`,
         };
       },
     );

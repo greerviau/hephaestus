@@ -216,12 +216,19 @@ describe("the communicator's shipped instructions", () => {
     const text = collapse(shippedInstructions("communicator"));
 
     expect(text).toContain("`plot_factory_data`");
-    expect(text).toMatch(/For any other chart, such as merges per hour, cost per day/);
-    for (const measure of ["merges", "tasks_done", "cycle_time_hours", "cost_usd", "tokens"]) {
-      expect(text).toContain(`\`${measure}\``);
+    expect(text).toMatch(/For any other chart, such as merges per hour, cost per day, a histogram/);
+    for (const option of [
+      "dataset",
+      "x_bucket",
+      "x_bins",
+      "aggregate",
+      "series",
+      "filters",
+      "mark",
+    ]) {
+      expect(text).toContain(`\`${option}\``);
     }
-    for (const by of ["hour", "day", "week", "project", "task"])
-      expect(text).toContain(`\`${by}\``);
+    expect(text).toMatch(/it says which fields and options fit/);
     expect(text).toMatch(/on Slack, Discord, and Telegram alike/);
     expect(text).toMatch(/When it returns an error, attach nothing/);
     expect(brokenRules(text)).toEqual([]);
