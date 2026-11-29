@@ -352,8 +352,10 @@ export function renderPlot(figure: PlotFigure): Buffer {
 
   const count = figure.series.length;
   const groupWidth = Math.min(slot * 0.8, 64 * count);
-  // A 2px surface gap separates adjacent bars of a group.
-  const barWidth = Math.max(1, groupWidth / Math.max(1, count) - (count > 1 ? 2 : 0));
+  const per = groupWidth / Math.max(1, count);
+  // Up to a 2px surface gap separates a group's bars; it shrinks first, so the group stays in its bucket.
+  const gap = count > 1 ? Math.min(2, Math.max(0, per - 1)) : 0;
+  const barWidth = per - gap;
   const single = count === 1 && axis.kind === "category" && axis.labels.length <= 16;
   figure.series.forEach((series, s) => {
     const color = SERIES_COLORS[s] ?? INK;
@@ -370,8 +372,7 @@ export function renderPlot(figure: PlotFigure): Buffer {
       if (point.y === null) continue;
       if (figure.mark === "bar") {
         if (point.y <= 0) continue;
-        const barLeft =
-          left + point.x * slot + (slot - groupWidth) / 2 + s * (barWidth + (count > 1 ? 2 : 0));
+        const barLeft = left + point.x * slot + (slot - groupWidth) / 2 + s * per;
         canvas.rect(barLeft, y(point.y), barWidth, labelsBottom - y(point.y), color);
       } else {
         const size = figure.mark === "point" ? 8 : 6;

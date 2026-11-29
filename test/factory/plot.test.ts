@@ -1,6 +1,6 @@
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { renderPlot, type PlotFigure } from "../../src/factory/chart-image.js";
+import { renderPlot, SERIES_COLORS, type PlotFigure } from "../../src/factory/chart-image.js";
 import { MAX_PLOT_CATEGORIES, plotData, type PlotSpec } from "../../src/factory/plot.js";
 import { TaskStore } from "../../src/factory/tasks.js";
 import { openStore } from "../../src/store.js";
@@ -430,6 +430,39 @@ describe("renderPlot", () => {
       });
       expect(blue(png)).toBeGreaterThan(0);
     }
+  });
+
+  it("keeps every bar of a dense group inside its own bucket", () => {
+    // Seven days by hour with eight series: each bucket is under 5px wide.
+    const buckets = 169;
+    const png = renderPlot({
+      title: "t",
+      caption: "c",
+      mark: "bar",
+      x: { kind: "category", labels: Array.from({ length: buckets }, (_, i) => String(i)) },
+      series: Array.from({ length: 8 }, (_, s) => ({
+        name: `s${String(s)}`,
+        points: Array.from({ length: buckets }, (_, i) => ({ x: i, y: i === 0 ? 1 : 0 })),
+      })),
+    });
+    const { rows } = decode(png);
+    const colored = (row: Buffer, x: number): boolean =>
+      SERIES_COLORS.some(
+        (c) => row[x * 3] === c[0] && row[x * 3 + 1] === c[1] && row[x * 3 + 2] === c[2],
+      );
+    // The lowest row with a series color is the bars' base, below the legend's swatches.
+    const base = rows.findLastIndex((row) =>
+      Array.from({ length: row.length / 3 }, (_, x) => x).some((x) => colored(row, x)),
+    );
+    const row = rows[base] ?? Buffer.alloc(0);
+    const columns = Array.from({ length: row.length / 3 }, (_, x) => x).filter((x) =>
+      colored(row, x),
+    );
+    const bucketWidth = 800 / buckets;
+    expect(columns.length).toBeGreaterThan(0);
+    expect(Math.max(...columns) - Math.min(...columns) + 1).toBeLessThanOrEqual(
+      Math.ceil(bucketWidth),
+    );
   });
 
   it("draws a scatter on a numeric axis, with a second series in its own color", () => {
