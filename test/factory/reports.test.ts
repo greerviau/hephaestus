@@ -419,6 +419,27 @@ describe("nextRun", () => {
     ).toBe("2026-11-01T14:00:00.000Z");
   });
 
+  it("does the same around Europe's clock changes", () => {
+    const berlin = makeSchedule({ time: "02:30", timeZone: "Europe/Berlin" });
+    // 02:30 is skipped on 2026-03-29, so it runs at 03:30 CEST.
+    expect(new Date(nextRun(berlin, Date.parse("2026-03-28T23:00:00Z"))).toISOString()).toBe(
+      "2026-03-29T01:30:00.000Z",
+    );
+    // 02:30 comes twice on 2026-10-25; the first pass is 02:30 CEST.
+    expect(new Date(nextRun(berlin, Date.parse("2026-10-24T22:00:00Z"))).toISOString()).toBe(
+      "2026-10-25T00:30:00.000Z",
+    );
+    // After the first pass, the next run is the next day, not the second pass.
+    expect(new Date(nextRun(berlin, Date.parse("2026-10-25T00:30:00Z"))).toISOString()).toBe(
+      "2026-10-26T01:30:00.000Z",
+    );
+    const lordHowe = makeSchedule({ time: "02:15", timeZone: "Australia/Lord_Howe" });
+    // Lord Howe moves its clock half an hour on 2026-10-04, so 02:15 runs at 02:45.
+    expect(new Date(nextRun(lordHowe, Date.parse("2026-10-03T12:00:00Z"))).toISOString()).toBe(
+      "2026-10-03T15:45:00.000Z",
+    );
+  });
+
   it("names every day, weekends, and chosen days in words", async () => {
     const { call } = await start();
     const schedules = [

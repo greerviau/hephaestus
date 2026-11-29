@@ -152,7 +152,10 @@ function offset(ms: number, timeZone: string): number {
   return Date.UTC(wall.y, wall.m, wall.d, wall.h, wall.mi) - Math.floor(ms / 60_000) * 60_000;
 }
 
-/** The instant a zone's wall clock shows a date and time; a time a clock change skips runs that much later. */
+/**
+ * The instant a zone's wall clock shows a date and time. A time the clock shows twice is its
+ * first pass; a time a clock change skips runs that much later.
+ */
 function instantOf(
   y: number,
   m: number,
@@ -162,10 +165,15 @@ function instantOf(
   timeZone: string,
 ): number {
   const asUtc = Date.UTC(y, m, d, h, mi);
-  const before = asUtc - offset(asUtc, timeZone);
-  const after = asUtc - offset(before, timeZone);
-  const wall = wallClock(after, timeZone);
-  return wall.h === h && wall.mi === mi && wall.d === d ? after : before;
+  // No zone changes its offset twice within two days, so these are the offsets on either side.
+  const earlier = asUtc - offset(asUtc - 86_400_000, timeZone);
+  const later = asUtc - offset(asUtc + 86_400_000, timeZone);
+  const shows = (at: number): boolean => {
+    const wall = wallClock(at, timeZone);
+    return wall.y === y && wall.m === m && wall.d === d && wall.h === h && wall.mi === mi;
+  };
+  const matches = [earlier, later].filter(shows);
+  return matches.length > 0 ? Math.min(...matches) : earlier;
 }
 
 /** The first time after `afterMs` that a schedule runs. */
@@ -315,7 +323,7 @@ export class ScheduledReports {
     if (request.kind !== "chart" && request.metric !== undefined) {
       throw new Error("Only a chart report takes a metric.");
     }
-    // Reading the report's data checks its request, so a bad window or repo is refused now.
+    // Reading the report's data once checks its window now; a repo is not checked, as the stats tools do not check one.
     if (request.kind === "chart") {
       chartData(this.options.db, {
         ...request,
