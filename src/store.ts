@@ -398,6 +398,19 @@ const MIGRATIONS: Migration[] = [
   // model ran at its own default.
   `ALTER TABLE factory_threads ADD COLUMN effort TEXT;
    ALTER TABLE factory_launches ADD COLUMN effort TEXT;`,
+  // Stats and chart reports the chat agent posts on a schedule. `request` and `schedule` are
+  // JSON; `next_run_at` is kept so a restart neither repeats a run nor loses one.
+  `CREATE TABLE scheduled_reports (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     platform TEXT NOT NULL,
+     chat TEXT NOT NULL,
+     request TEXT NOT NULL,
+     schedule TEXT NOT NULL,
+     next_run_at TEXT NOT NULL,
+     last_run_at TEXT,
+     last_error TEXT,
+     created_at TEXT NOT NULL
+   );`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */

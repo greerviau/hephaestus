@@ -632,12 +632,14 @@ describe.skipIf(PYTHON === undefined)("the linked threads the chat agent gets", 
     expect(outcome.calls.filter((url) => url.includes("conversations.replies"))).toHaveLength(3);
   });
 
-  it("adds nothing for links to other services, and asks no API", () => {
+  it("adds no thread for links to other services, and asks no API", () => {
     const outcome = send(
       "see https://github.com/acme/app/issues/1 and https://example.com/slack.com/archives/C1/p1",
       {},
     );
-    expect(outcome.results).toEqual([null]);
+    expect(outcome.results).toEqual([
+      { context: "[This conversation's address, for the report tools: slack:C0999ZZZZ]" },
+    ]);
     expect(outcome.calls).toEqual([]);
     expect(outcome.warnings).toEqual([]);
   });

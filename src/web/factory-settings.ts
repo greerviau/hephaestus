@@ -1,3 +1,4 @@
+import { hostTimeZone } from "../factory/reports.js";
 import {
   ROLE_NAMES,
   type CronJob,
@@ -137,11 +138,6 @@ export function applyLimitsAndSchedules(
     for (const job of next.roles[role].cron ?? []) applyJob(role, job, form, errors);
   }
   return { config: next, errors };
-}
-
-/** The time zone Hermes reads a cron expression in: the host's own, as Hephaestus runs there. */
-function hostTimeZone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
 /** The time of day, as HH:MM, of a schedule that runs once a day at a fixed minute; else undefined. */

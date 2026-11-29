@@ -72,6 +72,7 @@ import { GitHub } from "./factory/github.js";
 import { PullRequestEvidence } from "./factory/pr-evidence.js";
 import { Intake } from "./factory/intake.js";
 import { FactoryMcp } from "./factory/mcp.js";
+import { ScheduledReports } from "./factory/reports.js";
 import { Pipeline } from "./factory/pipeline.js";
 import { FactoryBoard } from "./hermes/board.js";
 import { chatCacheDirs } from "./hermes/cache.js";
@@ -245,7 +246,14 @@ function factoryEngine(
   t3: T3Adapter,
   events: ThreadEvents,
   workers: WorkerManager,
-): { intake: Intake; pipeline: Pipeline; tasks: TaskStore; mcp: FactoryMcp; github: GitHub } {
+): {
+  intake: Intake;
+  pipeline: Pipeline;
+  tasks: TaskStore;
+  mcp: FactoryMcp;
+  github: GitHub;
+  reports: ScheduledReports;
+} {
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
   const github = new GitHub(ghPath);
   const tasks = new TaskStore(db);
@@ -282,6 +290,7 @@ function factoryEngine(
   });
   late.pipeline = pipeline;
   const secrets = new SecretsFile(paths.secrets);
+  const reports = new ScheduledReports({ db });
   const mcp = new FactoryMcp({
     db,
     tasks,
@@ -296,8 +305,9 @@ function factoryEngine(
     attachmentRoots: (role) => chatCacheDirs(join(paths.hermes, "profiles", role)),
     projectDocs: github,
     projectCode: github,
+    reports,
   });
-  return { intake, pipeline, tasks, mcp, github };
+  return { intake, pipeline, tasks, mcp, github, reports };
 }
 
 /** The worker manager the service and uninstall share. */
@@ -698,6 +708,16 @@ async function main(argv: string[]): Promise<number> {
               restartGateway: () => messaging.restart(),
               startLogin: spawnLogin(config.hermesPath, paths.hermes),
             });
+      if (messaging !== undefined) {
+        engine.reports.setSender((platform, chat, text, attachments) =>
+          messaging.sendTo(platform, chat, text, attachments),
+        );
+      }
+      const reporting = setInterval(() => {
+        engine.reports.tick().catch((error: unknown) => {
+          console.error("Posting scheduled reports failed", error);
+        });
+      }, 30_000);
       const alerting = setInterval(() => {
         messaging?.sendAlerts().catch((error: unknown) => {
           console.error("Sending alerts failed", error);
@@ -786,6 +806,7 @@ async function main(argv: string[]): Promise<number> {
       stopBackups();
       clearInterval(ticking);
       clearInterval(alerting);
+      clearInterval(reporting);
       clearInterval(threading);
       for (const timer of engineTicks) clearInterval(timer);
       await new Promise((resolve) => mcpServer.close(resolve));

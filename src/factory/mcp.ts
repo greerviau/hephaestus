@@ -1,8 +1,6 @@
 import { trackingLine } from "../request-threads.js";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { homedir } from "node:os";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -32,7 +30,7 @@ import {
   type ControlTool,
 } from "./chat-control-tools.js";
 import { chartData, CHART_METRICS } from "./chart.js";
-import { renderBarChart } from "./chart-image.js";
+import { CHART_DIR, renderBarChart, writeChart } from "./chart-image.js";
 import { ChatChanges, type Deploy } from "./chat-changes.js";
 import type { Intake } from "./intake.js";
 import { DEFAULT_PARK_HOURS, MAX_PARK_HOURS, type Pipeline } from "./pipeline.js";
@@ -46,6 +44,14 @@ import {
   type CodeRegister,
   type CodeTool,
 } from "./chat-code-tools.js";
+import {
+  REPORT_SHAPES,
+  REPORT_TOOLS,
+  registerReportTools,
+  type ReportRegister,
+  type ReportTool,
+} from "./chat-report-tools.js";
+import { ScheduledReports } from "./reports.js";
 
 export interface FactoryMcpOptions {
   db: Database;
@@ -69,6 +75,8 @@ export interface FactoryMcpOptions {
   projectDocs?: ProjectDocsSource;
   /** Reads each project's code from GitHub; without it, the code tools are unavailable. */
   projectCode?: ProjectCodeSource;
+  /** The chat's scheduled reports; defaults to ones kept in `db`, which nothing posts. */
+  reports?: ScheduledReports;
 }
 
 type Tool =
@@ -93,13 +101,15 @@ type Tool =
   | "get_factory_chart"
   | "get_host_health"
   | "get_project_context"
-  | CodeTool;
+  | CodeTool
+  | ReportTool;
 
 /** Each tool's argument schema, shared by its handler and the check at the request boundary. */
 const TOOL_SHAPES = {
   ...CHANGE_SHAPES,
   ...CONTROL_SHAPES,
   ...CODE_SHAPES,
+  ...REPORT_SHAPES,
   file_issue: {
     repo: z.string().describe("owner/repo of a factory project"),
     title: z.string().min(1),
@@ -254,6 +264,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     ...CODE_TOOLS,
     ...CHANGE_TOOLS,
     ...CONTROL_TOOLS,
+    ...REPORT_TOOLS,
   ],
   lead: [
     "queue_work",
@@ -289,22 +300,6 @@ export function roleToolsDigest(tools: Record<RoleName, readonly Tool[]> = ROLE_
     [...tools[role]].sort().map((tool) => [tool, Object.keys(TOOL_SHAPES[tool]).sort()]),
   ]);
   return createHash("sha256").update(JSON.stringify(surface)).digest("hex");
-}
-
-/** The newest chart files kept in the chart folder; older ones are removed when a new chart is written. */
-const MAX_CHARTS = 20;
-
-/** Writes a chart PNG into `dir`, first removing the oldest charts so the folder never holds more than `MAX_CHARTS`. */
-function writeChart(dir: string, metric: string, png: Buffer): string {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const charts = readdirSync(dir)
-    .filter((name) => name.endsWith(".png"))
-    .map((name) => ({ path: join(dir, name), at: statSync(join(dir, name)).mtimeMs }))
-    .sort((a, b) => b.at - a.at);
-  for (const old of charts.slice(MAX_CHARTS - 1)) unlinkSync(old.path);
-  const path = join(dir, `${metric}-${randomBytes(6).toString("hex")}.png`);
-  writeFileSync(path, png, { mode: 0o600 });
-  return path;
 }
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -369,11 +364,15 @@ export class FactoryMcp {
   private readonly projectContext: ProjectContext | undefined;
   private readonly confirmations: Confirmations;
   private readonly projectCode: ProjectCode | undefined;
+  private readonly reports: ScheduledReports;
 
   constructor(private readonly options: FactoryMcpOptions) {
     this.now = options.now ?? (() => new Date());
     this.changes = new ChatChanges({ ...options, now: this.now });
     this.confirmations = new Confirmations(this.now);
+    this.reports =
+      options.reports ??
+      new ScheduledReports({ db: options.db, now: this.now, chartDir: options.chartDir });
     const projects = (): string[] =>
       Object.keys(
         options.store.list().find((version) => version.state === "deployed")?.document.projects ??
@@ -769,11 +768,7 @@ export class FactoryMcp {
           };
         }
         const png = renderBarChart(chart);
-        const path = writeChart(
-          this.options.chartDir ?? join(tmpdir(), "hephaestus-charts"),
-          metric,
-          png,
-        );
+        const path = writeChart(this.options.chartDir ?? CHART_DIR, metric, png);
         return {
           path,
           title: chart.title,
@@ -868,6 +863,7 @@ export class FactoryMcp {
       summary: (task) => summary(task),
     });
     registerCodeTools(register as CodeRegister, this.projectCode);
+    registerReportTools(register as ReportRegister, this.reports);
     return server;
   }
 }

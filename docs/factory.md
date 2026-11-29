@@ -70,11 +70,11 @@ After a merge, Hephaestus watches the merge commit's checks on the default branc
 
 The factory profiles reach Hephaestus through an MCP server on `127.0.0.1`, on the port after the dashboard's. Each profile has its own bearer token, kept in `~/.hephaestus/secrets.json` and in the profile's `.env`, and each role gets only its tools:
 
-| Role         | Tools                                                                                                                                                                                                                         |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| communicator | `file_issue`, `comment_issue`, `park_task`, `unpark_task`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the code tools below, the stats tools below, the change tools below, and the control tools below |
-| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`                                                                                                                 |
-| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`                                                                                                                                    |
+| Role         | Tools                                                                                                                                                                                                                                                 |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| communicator | `file_issue`, `comment_issue`, `park_task`, `unpark_task`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the code tools below, the stats tools below, the change tools below, the control tools below, and the report tools below |
+| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`                                                                                                                                         |
+| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`                                                                                                                                                            |
 
 `read_thread` finds a thread by its id. It needs `environment_id`, which `get_status` and `list_tasks` give as a task's `worker`, only when threads in two environments have the same id.
 
@@ -152,3 +152,19 @@ When someone asks for a chart, graph, or plot, the chat agent calls `get_factory
 - `review_rounds` counts the tasks that reached Done in the window by their review rounds, with the average in the caption.
 
 When the window holds nothing recorded for the metric, the tool returns `no_data` and a message, writes no image, and the agent says so. Charts are drawn by Hephaestus itself into a PNG with Node's zlib and a built-in pixel font, so the host needs no browser, display, native module, or font file. They are written to `hephaestus-charts` in the system's temp folder, and the newest 20 stay.
+
+### Scheduled reports
+
+A person can ask the chat agent for a report on a schedule, such as "post factory stats every weekday at 09:00". The report tools are in `src/factory/chat-report-tools.ts`, and the schedules and their runs in `src/factory/reports.ts`. They schedule only stats and charts, never factory work or tasks.
+
+| Tool              | What it does                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `schedule_report` | Saves a report and returns a confirmation that names the report, its days, its time, its time zone, and its next run in UTC.               |
+| `list_reports`    | Lists the reports of this conversation's channel, with each one's schedule, time zone, next run, where it posts, and its last run's error. |
+| `delete_report`   | Deletes a report of this conversation's channel by its id.                                                                                 |
+
+- A report is `factory_stats`, `usage_stats`, or `chart` with a `metric`, and takes `window` and `repo` as the stats and chart tools do. Its text is the report those tools give; a chart is drawn and attached as `get_factory_chart` does it.
+- A schedule is a time of day as `HH:MM` on a 24-hour clock, the days of the week it runs (every day when none are given), and an IANA time zone, the Hermes host's when none is given. The tool refuses a time, zone, window, or metric it cannot read, and saves nothing. The agent's instructions tell it to ask when a person's time or days are unclear. A time a clock change skips runs that much later, and a time the clock repeats runs on its first pass.
+- Each tool takes the conversation's address, which the Hermes plugin gives the agent on every chat turn (see [Conversation address](hermes.md#conversation-address)). A report posts to that conversation, in the Slack thread or Discord thread it was made in. Lists and deletes cover the conversation's channel: every thread of a Slack channel shares one list, and another channel's reports are not listed and cannot be deleted from there. A channel holds at most 20 reports.
+- Reports are rows in `state.db`, with each one's next run, so they outlast a restart. Hephaestus checks for due reports every 30 seconds. A run it missed, such as while it was down, still posts when it is less than an hour late; a run later than that is skipped for the next one.
+- A run whose report cannot be made posts one line in its place, such as `Scheduled report 3: factory stats for the last 7d failed: <reason>. It runs again at 2026-12-01 08:00 UTC.`, and the next run goes ahead. A post the chat refuses, such as to a channel that was deleted or the bot left, is recorded and logged; `list_reports` shows it as the report's last error, and the report tries again at its next run.
