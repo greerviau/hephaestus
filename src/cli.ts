@@ -245,6 +245,8 @@ function factoryEngine(
   t3: T3Adapter,
   events: ThreadEvents,
   workers: WorkerManager,
+  /** The chat bots, which the service sets up after the engine. */
+  chat: { messaging?: Messaging | undefined },
 ): { intake: Intake; pipeline: Pipeline; tasks: TaskStore; mcp: FactoryMcp; github: GitHub } {
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
   const github = new GitHub(ghPath);
@@ -297,6 +299,7 @@ function factoryEngine(
     projectDocs: github,
     issues: github,
     projectCode: github,
+    chatTokens: (platform) => chat.messaging?.credentials(platform)?.token,
   });
   return { intake, pipeline, tasks, mcp, github };
 }
@@ -596,7 +599,8 @@ async function main(argv: string[]): Promise<number> {
         console.error("Reconciling unanswered launches failed", error);
       });
       const workers = workerManager(db, paths, config, store, t3, events);
-      const engine = factoryEngine(db, paths, config, store, t3, events, workers);
+      const chat: { messaging?: Messaging | undefined } = {};
+      const engine = factoryEngine(db, paths, config, store, t3, events, workers, chat);
       // A build that ships new role instructions brings them to the factory Hermes root at once,
       // and a failed sync is tried again.
       const hermesPath = config.hermesPath;
@@ -677,6 +681,7 @@ async function main(argv: string[]): Promise<number> {
                 ...workerAlerts(workers.views()),
               ],
             });
+      chat.messaging = messaging;
       try {
         // A Discord bot saved with a request channel answered there without a mention.
         if (messaging?.upgrade() === true) {

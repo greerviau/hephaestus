@@ -1,0 +1,57 @@
+import { basename } from "node:path";
+import { cacheFolders, CacheFileError, readCachedFile } from "./attachments.js";
+
+/** The largest file, in bytes, whose text the chat agent may read; a larger one gets a notice instead. */
+export const MAX_CHAT_FILE_BYTES = 100 * 1024;
+
+/** The text of a file a person sent in the chat. */
+export interface ChatFile {
+  file: string;
+  bytes: number;
+  lines: number;
+  text: string;
+  note?: string;
+}
+
+/** A sent file whose text cannot be given; the message names the file and the reason. */
+export class ChatFileError extends Error {}
+
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+
+/**
+ * Reads the text of a file a person sent in the chat, from the role's Hermes
+ * media caches only, with the same checks as an attachment. Only UTF-8 text
+ * is given, such as a text, CSV, or log file; a file with other bytes, or
+ * over `limit` bytes, is refused with a notice that names it and says why.
+ */
+export async function readChatFile(
+  file: string,
+  roots: readonly string[],
+  limit = MAX_CHAT_FILE_BYTES,
+): Promise<ChatFile> {
+  const name = basename(file);
+  const refuse = (why: string): ChatFileError =>
+    new ChatFileError(
+      `The file ${name} was not read: it ${why}. Tell the person which file and why, and do not describe what it holds.`,
+    );
+  let data: Buffer;
+  try {
+    data = await readCachedFile(file, await cacheFolders(roots), limit, "read");
+  } catch (error) {
+    if (error instanceof CacheFileError) throw refuse(error.reason);
+    throw error;
+  }
+  let text: string;
+  try {
+    text = UTF8.decode(data);
+  } catch {
+    throw refuse("is not UTF-8 text, so it is not a text file that can be read");
+  }
+  // UTF-8 allows a NUL byte, but no text file holds one.
+  if (text.includes("\0")) throw refuse("holds binary data, so it is not a text file");
+  if (text === "") {
+    return { file: name, bytes: data.length, lines: 0, text, note: "The file is empty." };
+  }
+  const lines = text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+  return { file: name, bytes: data.length, lines, text };
+}

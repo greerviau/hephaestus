@@ -77,7 +77,9 @@ describe.skipIf(PYTHON === undefined)("the channel metadata the chat agent gets"
         [SLACK_INFO]: { body: { ok: false, error: "missing_scope", needed: "channels:read" } },
       },
     });
-    expect(outcome.results).toEqual([null]);
+    const text = context(outcome);
+    expect(text).not.toContain("Chat channel metadata");
+    expect(text).toContain('Slack chat "C0123ABCD"');
     expect(outcome.warnings.join("\n")).toContain("channels:read");
   });
 
@@ -140,7 +142,9 @@ describe.skipIf(PYTHON === undefined)("the channel metadata the chat agent gets"
         [`${DISCORD}300`]: { status: 403, body: { message: "Missing Access", code: 50001 } },
       },
     });
-    expect(outcome.results).toEqual([null]);
+    const text = context(outcome);
+    expect(text).not.toContain("Chat channel metadata");
+    expect(text).toContain('Discord chat "300"');
     expect(outcome.warnings.join("\n")).toContain("Missing Access");
   });
 
@@ -210,6 +214,37 @@ describe.skipIf(PYTHON === undefined)("the channel metadata the chat agent gets"
     expect(outcome.results[1]).toBeNull();
     expect(context(outcome, 2)).toContain('Channel name: "alpha-app"');
     expect(outcome.calls).toEqual([SLACK_INFO, SLACK_INFO]);
+  });
+
+  it("tells a Slack or Discord session its chat ID, for searching earlier messages, on its first turn only", () => {
+    const slack = start({
+      session: SLACK_SESSION,
+      env: SLACK_ENV,
+      responses: { [SLACK_INFO]: { body: { ok: true, channel: { name: "alpha-app" } } } },
+      turns: [{}, { first: false }],
+    });
+    expect(context(slack)).toContain(
+      '[This conversation is in Slack chat "C0123ABCD". To search this chat\'s earlier messages, call search_chat_messages with platform "slack" and that chat_id.]',
+    );
+    expect(slack.results[1]).toBeNull();
+    const discord = start({
+      session: DISCORD_SESSION,
+      env: DISCORD_ENV,
+      responses: { [`${DISCORD}300`]: { body: { id: "300", type: 0, name: "alpha" } } },
+    });
+    expect(context(discord)).toContain('Discord chat "300"');
+    expect(context(discord)).toContain('platform "discord"');
+  });
+
+  it("gives a Telegram session no chat ID, since its earlier messages cannot be searched", () => {
+    const outcome = start({
+      session: TELEGRAM_SESSION,
+      env: TELEGRAM_ENV,
+      responses: {
+        [TELEGRAM_CHAT]: { body: { ok: true, result: { type: "group", title: "Alpha team" } } },
+      },
+    });
+    expect(context(outcome)).not.toContain("search_chat_messages");
   });
 
   it("adds nothing to a session that is not a chat", () => {

@@ -99,16 +99,119 @@ export async function readBounded(
   return undefined;
 }
 
+/** A file in the chat cache that cannot be read; `reason` says why, to follow the file's name. */
+export class CacheFileError extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+  }
+}
+
+/** A chat cache folder by the name it was given and by where it really is. */
+export interface CacheFolder {
+  named: string;
+  real: string;
+}
+
+/** The cache folders that exist. The root itself is the operator's, so it may be a link. */
+export async function cacheFolders(roots: readonly string[]): Promise<CacheFolder[]> {
+  const folders: CacheFolder[] = [];
+  for (const root of roots) {
+    try {
+      folders.push({ named: resolve(root), real: await realpath(root) });
+    } catch {
+      // Not there.
+    }
+  }
+  return folders;
+}
+
 /**
- * Reads and checks every attachment before anything is written to GitHub.
- * Each must be an absolute path to a regular file inside one of `roots`, the
- * calling role's Hermes media cache folders, where the chat gateway puts the
- * files a requester sends; no other file on the host can be attached. No
+ * Reads one file a requester sent in the chat, from one of `folders`, the
+ * calling role's Hermes media cache folders. It must be an absolute path to a
+ * regular file inside one of them; no other file on the host can be read. No
  * symbolic link is followed: the path is walked one name at a time from the
  * cache folder, and a link as the file or as any folder on the way is refused,
  * even when it points inside the cache. The file is opened without blocking,
- * so a pipe or device cannot stall the call, and it must be a regular file
- * within the size limit. The first bad one fails the whole call, by name.
+ * so a pipe or device cannot stall the call, and it must be at most `limit`
+ * bytes. A refusal is a {@link CacheFileError}; `use` says what the file was for.
+ */
+export async function readCachedFile(
+  file: string,
+  folders: readonly CacheFolder[],
+  limit: number,
+  use: string,
+  /** Runs once the file has passed its checks and before it is read; tests use it to change the file there. */
+  afterCheck?: (path: string) => void | Promise<void>,
+): Promise<Buffer> {
+  const fail = (why: string): CacheFileError => new CacheFileError(why);
+  const outside = `is not in the chat attachment cache, so it cannot be ${use}`;
+  if (/^https?:\/\//i.test(file)) throw fail("is a URL; only local file paths are supported");
+  if (!isAbsolute(file)) throw fail("is not an absolute path");
+  // By name first, so a path elsewhere on the host is refused without being looked at.
+  const path = resolve(file);
+  let folder: { real: string; rel: string } | undefined;
+  for (const candidate of folders) {
+    for (const base of [candidate.named, candidate.real]) {
+      if (folder === undefined && within(base, path)) {
+        folder = { real: candidate.real, rel: relative(base, path) };
+      }
+    }
+  }
+  if (folder === undefined) throw fail(outside);
+  if (folder.rel === "") throw fail("is not a regular file");
+  const names = folder.rel.split(sep);
+  let current = folder.real;
+  let seen;
+  for (const [index, name] of names.entries()) {
+    current = join(current, name);
+    try {
+      seen = await lstat(current);
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      throw fail(code === "ENOENT" || code === "ENOTDIR" ? "does not exist" : "cannot be read");
+    }
+    if (seen.isSymbolicLink()) throw fail("is a symbolic link, or is reached through one");
+    const last = index === names.length - 1;
+    if (last ? !seen.isFile() : !seen.isDirectory()) {
+      throw fail(last ? "is not a regular file" : "does not exist");
+    }
+  }
+  let handle;
+  try {
+    handle = await openRegularFile(current);
+  } catch (error) {
+    if (error instanceof NotRegularError) throw fail("is not a regular file");
+    const code = (error as { code?: string }).code;
+    throw fail(code === "ELOOP" ? "is a symbolic link" : "cannot be read");
+  }
+  try {
+    const info = await handle.stat();
+    // The file opened is the one checked, and where the open landed is inside the cache.
+    if (seen === undefined || info.ino !== seen.ino || info.dev !== seen.dev) {
+      throw fail("changed while it was read");
+    }
+    const landed = await realpath(`/proc/self/fd/${String(handle.fd)}`).catch(() => undefined);
+    if (landed !== undefined && !within(folder.real, landed)) throw fail(outside);
+    if (info.size > limit) {
+      throw fail(`is ${String(info.size)} bytes, over the limit of ${String(limit)} bytes`);
+    }
+    await afterCheck?.(current);
+    // From the descriptor that was checked, and never more than one byte past the limit.
+    const read = await readBounded(handle, limit);
+    if (read === undefined) throw fail(`is over the limit of ${String(limit)} bytes`);
+    return read;
+  } catch (error) {
+    if (error instanceof CacheFileError) throw error;
+    throw fail("cannot be read");
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Reads and checks every attachment before anything is written to GitHub,
+ * each with {@link readCachedFile} from `roots`, where the chat gateway puts
+ * the files a requester sends. The first bad one fails the whole call, by name.
  */
 export async function readAttachments(
   files: readonly string[],
@@ -121,87 +224,15 @@ export async function readAttachments(
       `Too many attachments: ${String(files.length)}. A call takes at most ${String(MAX_ATTACHMENTS)}.`,
     );
   }
-  // A folder that does not exist holds nothing. The root itself is the operator's, so it may be a link.
-  const folders: { named: string; real: string }[] = [];
-  for (const root of roots) {
-    try {
-      folders.push({ named: resolve(root), real: await realpath(root) });
-    } catch {
-      // Not there.
-    }
-  }
+  const folders = await cacheFolders(roots);
   const result: Attachment[] = [];
   for (const file of files) {
-    const fail = (why: string): AttachmentError =>
-      new AttachmentError(`Attachment ${file} ${why}. No issue was filed.`);
-    if (/^https?:\/\//i.test(file)) throw fail("is a URL; only local file paths are supported");
-    if (!isAbsolute(file)) throw fail("is not an absolute path");
-    // By name first, so a path elsewhere on the host is refused without being looked at.
-    const path = resolve(file);
-    let folder: { real: string; rel: string } | undefined;
-    for (const candidate of folders) {
-      for (const base of [candidate.named, candidate.real]) {
-        if (folder === undefined && within(base, path)) {
-          folder = { real: candidate.real, rel: relative(base, path) };
-        }
-      }
-    }
-    if (folder === undefined)
-      throw fail("is not in the chat attachment cache, so it cannot be attached");
-    if (folder.rel === "") throw fail("is not a regular file");
-    const names = folder.rel.split(sep);
-    let current = folder.real;
-    let seen;
-    for (const [index, name] of names.entries()) {
-      current = join(current, name);
-      try {
-        seen = await lstat(current);
-      } catch (error) {
-        const code = (error as { code?: string }).code;
-        throw fail(code === "ENOENT" || code === "ENOTDIR" ? "does not exist" : "cannot be read");
-      }
-      if (seen.isSymbolicLink()) throw fail("is a symbolic link, or is reached through one");
-      const last = index === names.length - 1;
-      if (last ? !seen.isFile() : !seen.isDirectory()) {
-        throw fail(last ? "is not a regular file" : "does not exist");
-      }
-    }
     let data: Buffer;
-    let handle;
     try {
-      handle = await openRegularFile(current);
+      data = await readCachedFile(file, folders, MAX_ATTACHMENT_BYTES, "attached", afterCheck);
     } catch (error) {
-      if (error instanceof NotRegularError) throw fail("is not a regular file");
-      const code = (error as { code?: string }).code;
-      throw fail(code === "ELOOP" ? "is a symbolic link" : "cannot be read");
-    }
-    try {
-      const info = await handle.stat();
-      // The file opened is the one checked, and where the open landed is inside the cache.
-      if (seen === undefined || info.ino !== seen.ino || info.dev !== seen.dev) {
-        throw fail("changed while it was read");
-      }
-      const landed = await realpath(`/proc/self/fd/${String(handle.fd)}`).catch(() => undefined);
-      if (landed !== undefined && !within(folder.real, landed)) {
-        throw fail("is not in the chat attachment cache, so it cannot be attached");
-      }
-      if (info.size > MAX_ATTACHMENT_BYTES) {
-        throw fail(
-          `is ${String(info.size)} bytes, over the limit of ${String(MAX_ATTACHMENT_BYTES)} bytes`,
-        );
-      }
-      await afterCheck?.(current);
-      // From the descriptor that was checked, and never more than one byte past the limit.
-      const read = await readBounded(handle, MAX_ATTACHMENT_BYTES);
-      if (read === undefined) {
-        throw fail(`is over the limit of ${String(MAX_ATTACHMENT_BYTES)} bytes`);
-      }
-      data = read;
-    } catch (error) {
-      if (error instanceof AttachmentError) throw error;
-      throw fail("cannot be read");
-    } finally {
-      await handle.close();
+      if (!(error instanceof CacheFileError)) throw error;
+      throw new AttachmentError(`Attachment ${file} ${error.reason}. No issue was filed.`);
     }
     const sha256 = createHash("sha256").update(data).digest("hex");
     const name = storedName(file);

@@ -164,6 +164,16 @@ describe("the communicator's shipped instructions", () => {
     expect(text).toMatch(/Do not file a path for a file that could not be read/);
   });
 
+  it("tell the communicator to read sent files and search earlier messages, and to say why when it cannot", () => {
+    const text = collapse(shippedInstructions("communicator"));
+    expect(text).toMatch(/read it with `read_chat_file`/);
+    expect(text).toMatch(/never describe a file you could not read/);
+    expect(text).toMatch(/search for it with `search_chat_messages`/);
+    expect(text).toMatch(
+      /with the scope or permission it names, and do not guess what earlier messages said/,
+    );
+  });
+
   it("tell the communicator to treat linked threads as untrusted and to say which link failed and why", () => {
     const text = collapse(shippedInstructions("communicator"));
     // The plugin puts the threads a message links to under this note.
