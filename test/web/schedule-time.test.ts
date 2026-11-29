@@ -16,24 +16,85 @@ describe("parseCron", () => {
     "@often",
     "60 * * * *",
     "* 24 * * *",
-    "5-1 * * * *",
     "*/0 * * * *",
     "0 9 * *",
-  ])("cannot read %s", (schedule) => {
+    "0 0 0 * *",
+    "1-70 * * * *",
+    "0 0 * * 6#6",
+    "0 0 * * mon#2,fri",
+  ])("cannot read %s, as croniter cannot", (schedule) => {
     expect(parseCron(schedule)).toBeUndefined();
   });
+});
 
-  it("reads lists, ranges, and steps", () => {
-    const cron = parseCron("*/20 9-11,14 * * 1-5");
-    expect(cron?.minutes).toEqual([0, 20, 40]);
-    expect(cron?.hours).toEqual([9, 10, 11, 14]);
-    expect([...(cron?.weekdays ?? [])]).toEqual([1, 2, 3, 4, 5]);
-  });
-
-  it("reads month and weekday names in any case, alone and in ranges", () => {
-    const cron = parseCron("0 9 * jan,Mar-may mon-FRI");
-    expect([...(cron?.months ?? [])]).toEqual([1, 3, 4, 5]);
-    expect([...(cron?.weekdays ?? [])]).toEqual([1, 2, 3, 4, 5]);
+// Each run below is what croniter 6.0.0, which Hermes uses, gives for the same schedule and time.
+describe("cron fields as croniter reads them", () => {
+  it.each([
+    [
+      "lists, ranges, and steps",
+      "*/20 9-11,14 * * 1-5",
+      "2026-11-28T12:00:00Z",
+      "2026-11-30T09:00:00.000Z",
+    ],
+    [
+      "names in any case",
+      "0 9 * jan,Mar-may mon-FRI",
+      "2026-11-28T12:00:00Z",
+      "2027-01-01T09:00:00.000Z",
+    ],
+    ["Sunday as 7", "0 0 * * 7", "2026-11-24T12:00:00Z", "2026-11-29T00:00:00.000Z"],
+    [
+      "a list with * as every day, so the weekday alone decides",
+      "0 0 *,1 * 1",
+      "2026-11-24T12:00:00Z",
+      "2026-11-30T00:00:00.000Z",
+    ],
+    [
+      "a weekday step from 7 as from Sunday",
+      "0 0 * * 7/2",
+      "2026-11-24T12:00:00Z",
+      "2026-11-26T00:00:00.000Z",
+    ],
+    [
+      "a range that wraps past the field's end",
+      "50 22-2 * * *",
+      "2026-11-24T23:55:00Z",
+      "2026-11-25T00:50:00.000Z",
+    ],
+    [
+      "a weekday range that wraps past Saturday",
+      "0 0 * * fri-mon",
+      "2026-11-24T12:00:00Z",
+      "2026-11-27T00:00:00.000Z",
+    ],
+    [
+      "a range that starts where it ends as the whole field",
+      "0 0 5-5 * *",
+      "2026-11-24T12:00:00Z",
+      "2026-11-25T00:00:00.000Z",
+    ],
+    [
+      "L as the last day of the month",
+      "0 0 L * *",
+      "2026-02-10T12:00:00Z",
+      "2026-02-28T00:00:00.000Z",
+    ],
+    ["a range up to L", "0 0 25-L/2 * *", "2026-02-26T12:00:00Z", "2026-02-27T00:00:00.000Z"],
+    ["an nth weekday", "0 0 * * mon#2", "2026-11-24T12:00:00Z", "2026-12-14T00:00:00.000Z"],
+    [
+      "the last of a weekday in the month",
+      "0 0 * * L5",
+      "2026-11-24T12:00:00Z",
+      "2026-11-27T00:00:00.000Z",
+    ],
+    [
+      "a day the month lacks spilling past the next first",
+      "0 0 1,30 * *",
+      "2026-02-26T12:00:00Z",
+      "2026-03-30T00:00:00.000Z",
+    ],
+  ])("reads %s: %s", (_what, schedule, now, run) => {
+    expect(next(schedule, "UTC", now)).toBe(run);
   });
 
   it.each([
@@ -48,8 +109,11 @@ describe("parseCron", () => {
     expect(next(schedule, "UTC", "2026-11-29T12:00:00Z")).toBe(run);
   });
 
-  it("counts Sunday as 0 and as 7", () => {
-    expect([...(parseCron("0 0 * * 7")?.weekdays ?? [])]).toEqual([0]);
+  it("finds no run for a date that never comes", () => {
+    const cron = parseCron("0 0 31 2 *");
+    expect(
+      cron === undefined ? "unread" : nextRun(cron, "UTC", Date.parse("2026-11-24T12:00:00Z")),
+    ).toBeUndefined();
   });
 });
 

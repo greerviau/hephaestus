@@ -54,14 +54,19 @@ export function keepsUtc(timeZone: string, now: number): boolean {
   return [Date.UTC(year, 0, 1), Date.UTC(year, 6, 1)].every((ms) => wallClock(ms, timeZone) === ms);
 }
 
+/** One cron field as croniter expands it: its values, or every value, and L for the last day. */
+export interface CronField {
+  values: readonly number[];
+  all: boolean;
+  last: boolean;
+}
+
+/** A cron schedule as croniter reads it. */
 export interface Cron {
-  minutes: readonly number[];
-  hours: readonly number[];
-  days: ReadonlySet<number>;
-  months: ReadonlySet<number>;
-  weekdays: ReadonlySet<number>;
-  anyDay: boolean;
-  anyWeekday: boolean;
+  /** Minute, hour, day of month, month, and weekday. */
+  fields: readonly [CronField, CronField, CronField, CronField, CronField];
+  /** The nth weekdays the weekday field picks, such as the second Monday; empty for none. */
+  nth: ReadonlyMap<number, ReadonlySet<number | "l">>;
 }
 
 const MONTH_NAMES = [
@@ -90,91 +95,266 @@ const MACROS: Readonly<Record<string, string>> = {
   "@hourly": "0 * * * *",
 };
 
-/**
- * The values one cron field allows, or undefined when Hephaestus cannot read it.
- * `names` lists the field's three-letter names, the first standing for `low`.
- */
-function field(
-  text: string,
-  low: number,
-  high: number,
-  names: readonly string[] = [],
-): number[] | undefined {
-  const used = text.toLowerCase().match(/[a-z]+/g) ?? [];
-  if (used.some((name) => !names.includes(name))) return undefined;
-  const numeric = text.replace(/[a-z]+/gi, (name) =>
-    String(names.indexOf(name.toLowerCase()) + low),
-  );
-  const values = new Set<number>();
-  for (const item of numeric.split(",")) {
-    const match = /^(\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(item);
-    if (match === null) return undefined;
-    const from = match[1] === "*" ? low : Number(match[2]);
-    const to =
-      match[1] === "*" || (match[3] === undefined && match[4] !== undefined)
-        ? high
-        : Number(match[3] ?? match[2]);
-    const step = Number(match[4] ?? 1);
-    if (from < low || to > high || from > to || step < 1) return undefined;
-    for (let value = from; value <= to; value += step) values.add(value);
+/** Each field's lowest and highest value, and its names, in croniter's order. */
+const FIELDS: readonly { low: number; high: number; names: readonly string[] }[] = [
+  { low: 0, high: 59, names: [] },
+  { low: 0, high: 23, names: [] },
+  { low: 1, high: 31, names: [] },
+  { low: 1, high: 12, names: MONTH_NAMES },
+  { low: 0, high: 6, names: WEEKDAY_NAMES },
+];
+const DAY_FIELD = 2;
+const WEEKDAY_FIELD = 4;
+
+/** A field value as croniter reads it: a number or a name, with weekday 7 read as Sunday. */
+function fieldValue(index: number, text: string): number | undefined {
+  const spec = FIELDS[index];
+  if (spec === undefined) return undefined;
+  let value: number;
+  if (/^\d+$/.test(text)) value = Number(text);
+  else {
+    const named = spec.names.indexOf(text);
+    if (named === -1) return undefined;
+    value = named + spec.low;
   }
-  return [...values].sort((a, b) => a - b);
+  return index === WEEKDAY_FIELD && value === 7 ? 0 : value;
 }
 
-/** Five cron fields or a macro such as `@daily`, or undefined for any other form, such as `every 2h`. */
+/** The values a step range covers, wrapping past the field's end when it starts above where it ends. */
+function stepRange(index: number, low: number, high: number, step: number): number[] {
+  const spec = FIELDS[index] ?? { low: 0, high: 0 };
+  const span = (from: number, to: number): number[] => {
+    const values: number[] = [];
+    for (let value = from; value <= to; value += step) values.push(value);
+    return values;
+  };
+  // croniter reads a range that starts where it ends, such as 5-5, as the whole field.
+  if (low === high) return span(spec.low, spec.high);
+  if (low < high) return span(low, high);
+  const values = span(low, spec.high);
+  const last = values[values.length - 1];
+  let skip = 0;
+  if (last !== undefined) {
+    const fromEnd = spec.high - last;
+    if (last - spec.low + step > spec.high - spec.low + 1 && fromEnd < step) skip = step - fromEnd;
+  }
+  return [...values, ...span(spec.low + skip, high)];
+}
+
+const WEEKDAY_ALT = WEEKDAY_NAMES.join("|");
+const MONTH_ALT = MONTH_NAMES.join("|");
+/** croniter's pattern for an nth weekday, such as mon#2 or 5#1, or a last weekday, such as l5. */
+const NTH_WEEKDAY = new RegExp(
+  `^(?:((?:(?:${WEEKDAY_ALT})(?:-(?:${WEEKDAY_ALT}))?)|(?:(?:${MONTH_ALT})(?:-(?:${MONTH_ALT}))?)|\\w+)#|l)(\\d+)$`,
+);
+
+/** Which occurrences in the month of each weekday a weekday field picks: 1 to 5, or l for the last. */
+type NthWeekdays = Map<number, Set<number | "l">>;
+
+/**
+ * One field's values as croniter 6.0.0 expands it, with "*" for every value and "l" for the
+ * last day of the month, or undefined for a field croniter refuses. A weekday field records
+ * its nth weekdays in `nth`.
+ */
+function expandField(
+  index: number,
+  text: string,
+  nth: NthWeekdays,
+): (number | "*" | "l")[] | undefined {
+  const spec = FIELDS[index];
+  if (spec === undefined) return undefined;
+  if (text.includes("?")) {
+    if (text !== "?" || (index !== DAY_FIELD && index !== WEEKDAY_FIELD)) return undefined;
+    text = "*";
+  }
+  const pending: string[] = text.split(",");
+  const values = new Set<number | "*" | "l">();
+  const range = /^([^-]+)-([^-/]+)(\/(\d+))?$/;
+  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+    let which: number | "l" | undefined;
+    const special = index === WEEKDAY_FIELD ? NTH_WEEKDAY.exec(item) : null;
+    if (special !== null) {
+      if (special[1] !== undefined) {
+        item = special[1];
+        which = Number(special[2]);
+        if (which < 1 || which > 5) return undefined;
+      } else {
+        item = special[2] ?? "";
+        which = "l";
+      }
+    }
+    let match = range.exec(
+      item.replace(/^\*(\/.+)$/, `${String(spec.low)}-${String(spec.high)}$1`),
+    );
+    match ??= range.exec(item.replace(/^(.+)\/(.+)$/, `$1-${String(spec.high)}/$2`));
+    if (match !== null) {
+      const low = fieldValue(index, match[1] ?? "");
+      const high =
+        index === DAY_FIELD && match[2] === "l" ? spec.high : fieldValue(index, match[2] ?? "");
+      const step = Number(match[4] ?? 1);
+      if (low === undefined || high === undefined || step === 0) return undefined;
+      if (Math.max(low, high) > spec.high) return undefined;
+      for (const value of stepRange(index, low, high, step)) {
+        const next =
+          typeof which === "number" ? `${String(value)}#${String(which)}` : String(value);
+        if (!pending.includes(next)) pending.push(next);
+      }
+      continue;
+    }
+    if (item === "*" || (index === DAY_FIELD && item === "l")) {
+      values.add(item);
+      continue;
+    }
+    if (item.startsWith("-")) return undefined;
+    const value = fieldValue(index, item);
+    if (value === undefined || value < spec.low || value > spec.high) return undefined;
+    values.add(value);
+    if (which !== undefined) {
+      const picks = nth.get(value) ?? new Set<number | "l">();
+      picks.add(which);
+      nth.set(value, picks);
+    }
+  }
+  return [...values];
+}
+
+/** Five cron fields or a macro such as `@daily`, read as croniter reads them; else undefined. */
 export function parseCron(schedule: string): Cron | undefined {
-  const text = schedule.trim();
-  const parts = (MACROS[text.toLowerCase()] ?? text).split(/\s+/);
+  const text = schedule.trim().toLowerCase();
+  const parts = (MACROS[text] ?? text).split(/\s+/);
   if (parts.length !== 5) return undefined;
-  const [minute = "", hour = "", day = "", month = "", weekday = ""] = parts;
-  const minutes = field(minute, 0, 59);
-  const hours = field(hour, 0, 23);
-  const days = field(day, 1, 31);
-  const months = field(month, 1, 12, MONTH_NAMES);
-  const weekdays = field(weekday, 0, 7, WEEKDAY_NAMES);
-  if ([minutes, hours, days, months, weekdays].includes(undefined)) return undefined;
+  const expanded: (number | "*" | "l")[][] = [];
+  const nth: NthWeekdays = new Map();
+  for (const [index, part] of parts.entries()) {
+    const values = expandField(index, part, nth);
+    if (values === undefined) return undefined;
+    expanded.push(values);
+  }
+  const every = (index: number): boolean => {
+    const values = expanded[index] ?? [];
+    const spec = FIELDS[index] ?? { low: 0, high: 0 };
+    if (values.includes("*")) return true;
+    if (values.length !== spec.high - spec.low + 1) return false;
+    // A full day list stays a list, so it ORs with the other day field, unless that one has a *.
+    if (index === DAY_FIELD) return parts[WEEKDAY_FIELD]?.includes("*") ?? false;
+    if (index === WEEKDAY_FIELD) return parts[DAY_FIELD]?.includes("*") ?? false;
+    return true;
+  };
+  const field = (index: number): CronField => {
+    const values = expanded[index] ?? [];
+    return {
+      values: values.filter((value) => typeof value === "number").sort((a, b) => a - b),
+      all: every(index),
+      last: values.includes("l"),
+    };
+  };
+  const weekdays = field(WEEKDAY_FIELD);
+  if (nth.size > 0) {
+    // croniter refuses a weekday field that mixes plain weekdays with nth ones, unless it
+    // collapsed the field to * because it lists all seven days.
+    const listed = expanded[WEEKDAY_FIELD] ?? [];
+    const collapsed = weekdays.all && !listed.includes("*");
+    const plain = listed.filter((value) => typeof value === "number" && !nth.has(value));
+    if (!collapsed && plain.length > 0 && new Set(listed).size !== 7) return undefined;
+  }
   return {
-    minutes: minutes ?? [],
-    hours: hours ?? [],
-    days: new Set(days),
-    months: new Set(months),
-    // Cron counts Sunday as both 0 and 7.
-    weekdays: new Set(weekdays?.map((value) => value % 7)),
-    // croniter treats a day field as open only when it is exactly *, so 1-31 or */2 counts as set.
-    anyDay: day === "*",
-    anyWeekday: weekday === "*",
+    fields: [field(0), field(1), field(DAY_FIELD), field(3), weekdays],
+    nth,
   };
 }
 
-function dayMatches(cron: Cron, date: Date): boolean {
-  if (!cron.months.has(date.getUTCMonth() + 1)) return false;
-  const day = cron.days.has(date.getUTCDate());
-  const weekday = cron.weekdays.has(date.getUTCDay());
-  // Cron runs on either day field when both are restricted, and on both otherwise.
-  return cron.anyDay || cron.anyWeekday ? day && weekday : day || weekday;
+/** croniter's distance from `x` to the next value of `field`, wrapping at `range`. */
+function nearestDiff(x: number, field: CronField, range: number): number {
+  const values = field.last ? [...field.values, range] : field.values;
+  for (const value of values) if (value >= x) return value - x;
+  return (values[0] ?? range) - x + range;
+}
+
+const ALL: CronField = { values: [], all: true, last: false };
+// croniter gives up on a schedule with no run within this many years.
+const MAX_YEARS = 50;
+
+/**
+ * The first wall time at or after `from`, to the minute, that croniter's _calc finds for `cron`.
+ * It steps field by field as croniter does, so a day the month lacks spills into the next month.
+ */
+function nextWall(cron: Cron, from: number): number | undefined {
+  const [minute, hour, day, month, weekday] = cron.fields;
+  let d = new Date(from);
+  const startYear = d.getUTCFullYear();
+  const at = (...parts: [number, number, number, number?, number?]): Date =>
+    new Date(Date.UTC(parts[0], parts[1], parts[2], parts[3] ?? 0, parts[4] ?? 0));
+  const steps: ((d: Date) => Date | undefined)[] = [
+    (d) => {
+      if (month.all) return undefined;
+      const diff = nearestDiff(d.getUTCMonth() + 1, month, 12);
+      return diff === 0 ? undefined : at(d.getUTCFullYear(), d.getUTCMonth() + diff, 1);
+    },
+    (d) => {
+      if (day.all) return undefined;
+      const days = at(d.getUTCFullYear(), d.getUTCMonth() + 1, 0).getUTCDate();
+      if (day.last && d.getUTCDate() === days) return undefined;
+      const diff = nearestDiff(d.getUTCDate(), day, days);
+      return diff === 0
+        ? undefined
+        : at(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + diff);
+    },
+    cron.nth.size > 0
+      ? (d) => {
+          const days = at(d.getUTCFullYear(), d.getUTCMonth() + 1, 0).getUTCDate();
+          const candidates: number[] = [];
+          for (const [wday, picks] of cron.nth) {
+            const first =
+              ((wday - at(d.getUTCFullYear(), d.getUTCMonth(), 1).getUTCDay() + 7) % 7) + 1;
+            const dates: number[] = [];
+            for (let date = first; date <= days; date += 7) dates.push(date);
+            for (const pick of picks) {
+              const candidate = pick === "l" ? dates[dates.length - 1] : dates[pick - 1];
+              if (candidate !== undefined && d.getUTCDate() <= candidate)
+                candidates.push(candidate);
+            }
+          }
+          if (candidates.length === 0) return at(d.getUTCFullYear(), d.getUTCMonth(), days + 1);
+          const diff = Math.min(...candidates) - d.getUTCDate();
+          return diff === 0
+            ? undefined
+            : at(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + diff);
+        }
+      : (d) => {
+          if (weekday.all) return undefined;
+          const diff = nearestDiff(d.getUTCDay(), weekday, 7);
+          return diff === 0
+            ? undefined
+            : at(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + diff);
+        },
+    (d) => {
+      if (hour.all) return undefined;
+      const diff = nearestDiff(d.getUTCHours(), hour, 24);
+      return diff === 0
+        ? undefined
+        : at(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours() + diff);
+    },
+    (d) => {
+      if (minute.all) return undefined;
+      const diff = nearestDiff(d.getUTCMinutes(), minute, 60);
+      return diff === 0 ? undefined : new Date(d.getTime() + diff * MINUTE);
+    },
+  ];
+  while (Math.abs(d.getUTCFullYear() - startYear) <= MAX_YEARS) {
+    let changed: Date | undefined;
+    for (const step of steps) {
+      changed = step(d);
+      if (changed !== undefined) break;
+    }
+    if (changed === undefined) return d.getTime();
+    d = changed;
+  }
+  return undefined;
 }
 
 /** The UTC offset of `timeZone` at instant `ms`, in ms. */
 function offsetAt(ms: number, timeZone: string): number {
   return wallClock(ms, timeZone) - Math.floor(ms / SECOND) * SECOND;
-}
-
-/** The first wall time at or after `from`, to the minute, that `cron` matches. */
-function nextWall(cron: Cron, from: number): number | undefined {
-  const start = new Date(from);
-  for (let day = 0; day <= 5 * 366; day++) {
-    const date = new Date(
-      Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate() + day),
-    );
-    if (!dayMatches(cron, date)) continue;
-    for (const hour of cron.hours) {
-      for (const minute of cron.minutes) {
-        const wall = date.getTime() + hour * HOUR + minute * MINUTE;
-        if (wall >= from) return wall;
-      }
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -184,9 +364,23 @@ function nextWall(cron: Cron, from: number): number | undefined {
 export function nextRun(cron: Cron, timeZone: string, now: number): number | undefined {
   const base = Math.floor(now / SECOND) * SECOND;
   const from = Math.floor(wallClock(base + MINUTE, timeZone) / MINUTE) * MINUTE;
-  const wall = nextWall(cron, from);
-  if (wall === undefined) return undefined;
-  let run = runAt(wall, timeZone);
+  const [minute, hour, day, month, weekday] = cron.fields;
+  // croniter runs on either day field when both are set: the earlier of two searches.
+  const searches: Cron[] =
+    day.all || weekday.all
+      ? [cron]
+      : [
+          { ...cron, fields: [minute, hour, day, month, ALL] },
+          { ...cron, fields: [minute, hour, ALL, month, weekday] },
+        ];
+  let run: number | undefined;
+  for (const search of searches) {
+    const wall = nextWall(search, from);
+    if (wall === undefined) return undefined;
+    const at = runAt(wall, timeZone);
+    if (run === undefined || at < run) run = at;
+  }
+  if (run === undefined) return undefined;
   // croniter moves the wall time of a run on a later day by the change of offset since `now`.
   const lag = (offsetAt(run, timeZone) - offsetAt(now, timeZone)) / SECOND;
   if (lag !== 0) {
