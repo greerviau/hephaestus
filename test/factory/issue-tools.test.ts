@@ -92,7 +92,11 @@ class FakeRest {
       const open = [...this.items.values()]
         .filter((item) => item.state === "open")
         .sort((a, b) => b.number - a.number);
-      return Promise.resolve(JSON.stringify(open.map((item) => this.rest(item))));
+      // Like GitHub, one page at a time, at most per_page entries, PRs included.
+      const size = Math.min(Number(field("per_page") ?? "30"), 100);
+      const page = Number(field("page") ?? "1");
+      const slice = open.slice((page - 1) * size, page * size);
+      return Promise.resolve(JSON.stringify(slice.map((item) => this.rest(item))));
     }
     if (path === "search/issues") {
       const q = field("q") ?? "";
@@ -239,6 +243,29 @@ describe("list_issues", () => {
     const q = gh.calls.flat().find((arg) => arg.startsWith("q=") && arg.includes("label:"));
     expect(q).toContain('label:"bug"');
     expect(q).toContain("is:issue");
+  });
+
+  it("reads further pages when newer open PRs fill the first one", async () => {
+    const { gh, call } = await start();
+    gh.add({ number: 1, title: "Behind the PRs" });
+    for (let n = 2; n <= 101; n++) gh.add({ number: n, pull: true });
+    gh.add({ number: 102, title: "Newest" });
+    const { value } = await call("list_issues", { repo: "octo/app", limit: 2 });
+    expect((value.issues as { issue: number }[]).map((i) => i.issue)).toEqual([102, 1]);
+    expect(value.more).toBeUndefined();
+    const pages = gh.calls
+      .filter((args) => args.includes("repos/octo/app/issues"))
+      .map((args) => args.find((arg) => arg.startsWith("page=")));
+    expect(pages).toEqual(["page=1", "page=2"]);
+  });
+
+  it("stops reading pages once it has more than the limit", async () => {
+    const { gh, call } = await start();
+    for (let n = 1; n <= 250; n++) gh.add({ number: n });
+    const { value } = await call("list_issues", { repo: "octo/app", limit: 100 });
+    expect((value.issues as unknown[]).length).toBe(100);
+    expect(value.more).toMatch(/More open issues match/);
+    expect(gh.calls.filter((args) => args.includes("repos/octo/app/issues")).length).toBe(2);
   });
 
   it("returns at most the limit and says more match", async () => {

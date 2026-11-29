@@ -138,6 +138,9 @@ interface RestComment {
 /** The most items one list, search, or comments read asks GitHub for. */
 const LIST_PAGE = 100;
 
+/** The most pages one unfiltered issue list reads, so a repo with thousands of open PRs cannot stall it. */
+const LIST_PAGES = 10;
+
 export interface IssueSummary {
   number: number;
   title: string;
@@ -494,56 +497,64 @@ export class GitHub {
   ): Promise<{ issues: IssueSummary[]; more: boolean }> {
     const labels = filter.labels ?? [];
     const search = filter.search?.trim() ?? "";
-    let found: RestIssue[];
-    let total: number;
     if (search === "" && labels.length === 0) {
-      found = await this.json<RestIssue[]>(
-        [
-          "api",
-          "-X",
-          "GET",
-          `repos/${repo}/issues`,
-          "-f",
-          "state=open",
-          "-f",
-          `per_page=${String(LIST_PAGE)}`,
-        ],
-        INTAKE_READ_TIMEOUT_MS,
-      );
-      total = found.length >= LIST_PAGE ? Infinity : found.length;
-    } else {
-      const query = [
-        `repo:${repo}`,
-        "is:issue",
-        "is:open",
-        ...labels.map((name) => `label:"${name}"`),
-        search,
-      ]
-        .filter((part) => part !== "")
-        .join(" ");
-      const result = await this.json<{ total_count: number; items: RestIssue[] }>(
-        [
-          "api",
-          "-X",
-          "GET",
-          "search/issues",
-          "-f",
-          `q=${query}`,
-          "-f",
-          "sort=created",
-          "-f",
-          "order=desc",
-          "-f",
-          `per_page=${String(LIST_PAGE)}`,
-        ],
-        INTAKE_READ_TIMEOUT_MS,
-      );
-      const own = `/repos/${repo.toLowerCase()}`;
-      found = result.items.filter(
-        (issue) => issue.repository_url?.toLowerCase().endsWith(own) !== false,
-      );
-      total = result.total_count - (result.items.length - found.length);
+      // The issues list mixes in open PRs, so one page can hold too few issues or none.
+      const issues: IssueSummary[] = [];
+      for (let page = 1; page <= LIST_PAGES; page++) {
+        const found = await this.json<RestIssue[]>(
+          [
+            "api",
+            "-X",
+            "GET",
+            `repos/${repo}/issues`,
+            "-f",
+            "state=open",
+            "-f",
+            `per_page=${String(LIST_PAGE)}`,
+            "-f",
+            `page=${String(page)}`,
+          ],
+          INTAKE_READ_TIMEOUT_MS,
+        );
+        issues.push(...found.filter((issue) => issue.pull_request === undefined).map(summarize));
+        const last = found.length < LIST_PAGE;
+        if (issues.length > filter.limit || last) {
+          return { issues: issues.slice(0, filter.limit), more: issues.length > filter.limit };
+        }
+      }
+      return { issues: issues.slice(0, filter.limit), more: true };
     }
+    const query = [
+      `repo:${repo}`,
+      "is:issue",
+      "is:open",
+      ...labels.map((name) => `label:"${name}"`),
+      search,
+    ]
+      .filter((part) => part !== "")
+      .join(" ");
+    const result = await this.json<{ total_count: number; items: RestIssue[] }>(
+      [
+        "api",
+        "-X",
+        "GET",
+        "search/issues",
+        "-f",
+        `q=${query}`,
+        "-f",
+        "sort=created",
+        "-f",
+        "order=desc",
+        "-f",
+        `per_page=${String(LIST_PAGE)}`,
+      ],
+      INTAKE_READ_TIMEOUT_MS,
+    );
+    const own = `/repos/${repo.toLowerCase()}`;
+    const found = result.items.filter(
+      (issue) => issue.repository_url?.toLowerCase().endsWith(own) !== false,
+    );
+    const total = result.total_count - (result.items.length - found.length);
     const issues = found.filter((issue) => issue.pull_request === undefined).map(summarize);
     const pulls = found.length - issues.length;
     return {
@@ -582,7 +593,6 @@ export class GitHub {
     };
   }
 
-  /** Sets an issue's title, body, or both, and returns it as it now is. */
   async editIssue(
     repo: string,
     number: number,
@@ -592,7 +602,6 @@ export class GitHub {
     return this.patchIssue(repo, number, changes);
   }
 
-  /** Closes or reopens an issue; one already in that state is left as it is. */
   async setIssueState(
     repo: string,
     number: number,
