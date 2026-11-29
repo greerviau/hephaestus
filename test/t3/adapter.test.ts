@@ -169,6 +169,19 @@ describe("T3Adapter", () => {
       latestRunId: null,
       snoozedUntil: null,
     });
+
+    fake.tools.set("t3_thread_read", () => ({
+      thread: {
+        threadId: "t1",
+        status: "waiting",
+        activeRunId: null,
+        pendingBackgroundTasks: [{ taskId: "b1", kind: "background_task", awaited: true }],
+      },
+      items: [],
+      nextPosition: 0,
+      hasMore: false,
+    }));
+    expect((await t3.threadState("w1", "t1")).status).toBe("running");
   });
 });
 
