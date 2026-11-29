@@ -2,17 +2,17 @@
 
 Hephaestus turns your repos into a software factory. You ask for work, AI agents build it on your own machines, a second agent reviews it, and Hephaestus merges it when your policy allows.
 
-## Key Features
+## Key features
 
-- Fully configurable, you decide per-project how much autonomy the factory has.
-- Ask for work in chat (Discord, Telegram, or Slack), or by opening a GitHub issues.
-- Coding agents implement each task in a [T3 Code](https://github.com/pingdotgg/t3code) thread using your t3 environments.
-- Agents provide evidence of their work, screenshots, logs, etc, and show you in chat threads.
-- Separate agents to review each PR and validate the evidence.
+- Fully configurable: you decide per project how much autonomy the factory has.
+- Ask for work in chat (Discord, Telegram, or Slack) or by opening GitHub issues.
+- Coding agents implement each task in a [T3 Code](https://github.com/pingdotgg/t3code) thread using your T3 environments.
+- Agents collect evidence of their work, such as screenshots and logs, and post it in chat threads.
+- Separate agents review each PR and validate the evidence.
 - A merge policy decides what merges on its own and what waits for you.
-- When a merge breaks something, it reverts automatically.
+- When a merge fails its checks, Hephaestus reverts it automatically.
 - A self-improvement loop proposes factory optimizations for you to approve.
-- A dashboard to show you what needs you, what is running, history, and analytics.
+- A dashboard shows what needs you, what is running, past work, and analytics.
 
 ## Requirements
 
@@ -24,7 +24,7 @@ On the host that runs Hephaestus:
 - [Hermes Agent](https://github.com/NousResearch/hermes-agent)
 - The GitHub CLI (`gh`), signed in
 
-On each worker: T3 Code, Claude Code or the Codex CLI (or both), `git`, `python3`, and `gh` signed in to an account that can read your repos. One provider is enough: on a worker with only Claude or only Codex signed in, Implement and Review both run on it.
+On each worker: T3 Code, Claude Code or the Codex CLI, `git`, `python3`, and `gh` signed in to an account that can read your repos. One provider is enough: Implement and Review both run on whichever one the worker has signed in.
 
 ## Install
 
@@ -36,13 +36,15 @@ npm run build
 node dist/cli.js install
 ```
 
-Install asks for a dashboard password of 12 or more characters, then starts the service. Open `http://<host>:7700` (the default port), sign in, and finish setup on the dashboard:
+Install asks for a dashboard password of 12 or more characters, then starts the service. Open `http://<host>:7700` (the default port), sign in, and finish setup. **Home** links to each required step until setup is done:
 
 1. **Config**: name a private repo to store config versions, such as `you/hephaestus-config`. Hephaestus creates it if needed.
-2. **Workers**: click **Use as a worker** on each machine that should run tasks. Then sign in Factory Claude, Factory Codex, or both, as the page shows. A worker is ready when its checks pass.
+2. **Workers**: click **Use as a worker** on each machine that should run tasks. Then sign in Factory Claude or Factory Codex, as the page shows. A worker is ready when its checks pass.
 3. **Projects**: add each repo and pick a policy preset.
-4. **Config > Models** (optional): choose the provider and model for each job. Implement and Review may use the same provider. Left unchanged, they run on Claude and Codex where both are signed in, and on the one provider a worker has otherwise.
-5. **Chat** (optional): connect a Discord, Telegram, or Slack bot.
+4. **Config > Versions**: approve and deploy a config version.
+5. **Config > Models > Planning and chat**: pick a provider, sign in, and choose the model the factory plans and chats with.
+6. **Config > Models** (optional): choose the provider and model for Implement and Review. A job you leave unset runs on the provider a worker has signed in. With both signed in, Implement runs on Claude and Review on Codex.
+7. **Chat** (optional): connect a Discord, Telegram, or Slack bot.
 
 ## Use it
 
@@ -53,7 +55,7 @@ Each project's policy starts from a preset, and you can change any setting:
 | Policy     | Merges on its own when                                                                                                                                                                                               |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `strict`   | never: every merge waits for you                                                                                                                                                                                     |
-| `standard` | checks pass and the reviewer approved the exact head commit, unless the PR touches an escalation path such as `.github/workflows/` or its "Deploy requirements" section lists a step outside the code, or is missing |
+| `standard` | checks pass and the reviewer approved the exact head commit, unless the PR touches an escalation path such as `.github/workflows/`, or its "Deploy requirements" section is missing or lists a step outside the code |
 | `yolo`     | checks pass and the reviewer approved the exact head commit, whatever the PR touches or its deploy requirements                                                                                                      |
 
 ## Update and uninstall
@@ -62,7 +64,7 @@ Each project's policy starts from a preset, and you can change any setting:
 node dist/cli.js update
 ```
 
-Update pulls the update branch from `origin`, `main` unless the Update page names another, rebuilds, and restarts the service. It rolls back if the build fails. The dashboard also shows an **Update now** button when a new version is available.
+Update pulls the update branch from `origin` (`main` unless the **Update** page names another), rebuilds, and restarts the service. It rolls back if the build fails or the new build does not start. The dashboard also shows an **Update now** button when a new version is available.
 
 ```sh
 node dist/cli.js uninstall
