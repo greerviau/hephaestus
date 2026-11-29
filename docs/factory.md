@@ -12,6 +12,18 @@ A closed issue leaves the owner's queue and comes back if it is reopened, and cl
 
 `comment_issue(repo, issue_number, body)` posts a comment on an existing issue of a factory project and returns the comment's URL. It uses the same `gh` account and the same project list as `file_issue`, and the communicator has it. A repo that is not a factory project is refused with an error that names the repo. An empty or whitespace-only body is refused before any call to GitHub. Hephaestus reads the number first, and a number that does not exist or that belongs to a pull request is refused, so nothing is posted. Commenting does not record an issue, create a task, or change the issue's labels or state, and it takes no part in the admission steps that `file_issue` goes through.
 
+### Issue tools
+
+The communicator has five more tools for the issues of factory projects. They use the same `gh` account and the same project list as `file_issue`, refuse a repo that is not a factory project before any call to GitHub, and work on issues only: Hephaestus reads the number first, and a number that does not exist or that belongs to a pull request is refused, so nothing is changed.
+
+- `list_issues(repo, search?, labels?, limit?)` lists the project's open issues, newest first, with each one's URL, labels, and number of comments. With `search` or `labels` it uses GitHub's issue search, and every label must match; a label with a double quote is refused. Pull requests are never listed. It returns 30 issues by default and at most 100, and says when more match.
+- `read_issue(repo, issue_number)` gives one issue's title, body, state, labels, and up to 100 comments, oldest first. A body or comment longer than 8,000 characters is cut, with a note that says how much was left out.
+- `edit_issue(repo, issue_number, title?, body?)` replaces the title, the body, or both. It refuses a call with neither and an empty title.
+- `set_issue_state(repo, issue_number, state, reason?)` closes an issue, as `completed` (the default) or `not_planned`, or reopens it. An issue already in that state is left as it is, and the result says so. Closing an admitted issue before any thread starts abandons its task, as any close does.
+- `label_issue(repo, issue_number, add?, remove?)` adds and removes labels. A label to add must already exist on the repo, matched without regard to case, so a misspelled label is refused instead of created. A label to remove that the issue lacks is skipped and named in the result.
+
+The changing tools send their text on stdin and return the issue's URL. Their descriptions and the communicator's instructions say to use them only after a person asks for that change in the conversation.
+
 ### Attachments
 
 `file_issue` takes an optional `attachments` list of absolute file paths for files a requester sent in a chat, such as an image, which Hermes caches on the Hermes host. Calls without it behave as before.
@@ -70,15 +82,15 @@ After a merge, Hephaestus watches the merge commit's checks on the default branc
 
 The factory profiles reach Hephaestus through an MCP server on `127.0.0.1`, on the port after the dashboard's. Each profile has its own bearer token, kept in `~/.hephaestus/secrets.json` and in the profile's `.env`, and each role gets only its tools:
 
-| Role         | Tools                                                                                                                                                                          |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| communicator | `file_issue`, `comment_issue`, `park_task`, `unpark_task`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the stats tools below, and the change tools below |
-| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`                                                                  |
-| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`                                                                                     |
+| Role         | Tools                                                                                                                                                                                                 |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| communicator | `file_issue`, `comment_issue`, the issue tools above, `park_task`, `unpark_task`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the stats tools below, and the change tools below |
+| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`                                                                                         |
+| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`                                                                                                            |
 
 `read_thread` finds a thread by its id. It needs `environment_id`, which `get_status` and `list_tasks` give as a task's `worker`, only when threads in two environments have the same id.
 
-The communicator is the factory's chat agent. It is general-purpose: it talks, answers questions about the factory from `get_status`, `list_tasks`, and `read_thread` (a task carries `merged_at`, its recorded merge time, which is not its last update), uses `file_issue` only when the user asks for work, uses `comment_issue` only when the user asks for a comment on an existing issue, and uses `park_task` and `unpark_task` only when the owner asks to set a task aside or gives their answer to a parked one. Besides those its only write tools are the change tools below.
+The communicator is the factory's chat agent. It is general-purpose: it talks, answers questions about the factory from `get_status`, `list_tasks`, and `read_thread` (a task carries `merged_at`, its recorded merge time, which is not its last update), uses `file_issue` only when the user asks for work, uses `comment_issue` only when the user asks for a comment on an existing issue, finds issues with `list_issues` and `read_issue`, changes one with `edit_issue`, `set_issue_state`, or `label_issue` only when the user asks for that change, and uses `park_task` and `unpark_task` only when the owner asks to set a task aside or gives their answer to a parked one. Besides those its only write tools are the change tools below.
 
 ### Project context
 

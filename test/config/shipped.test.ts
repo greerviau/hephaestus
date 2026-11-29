@@ -129,6 +129,14 @@ describe("the communicator's shipped instructions", () => {
     expect(text).toMatch(/use the `comment_issue` tool/);
     expect(text).toMatch(/Post a comment only after a person asks for it in the conversation/);
     expect(text).toMatch(/Check `get_status` before filing, so you do not file a duplicate/);
+    // The issue tools find duplicates and change an issue only after a person asks.
+    expect(text).toMatch(/Search the project's open issues with `list_issues` too/);
+    for (const tool of ["read_issue", "edit_issue", "set_issue_state", "label_issue"]) {
+      expect(text).toContain(`\`${tool}\``);
+    }
+    expect(text).toMatch(
+      /Change an issue only after a person asks for that change in the conversation/,
+    );
     expect(text).not.toMatch(/cap on open factory issues/);
     expect(text).toMatch(
       /include the `tracking` line that `file_issue` returns exactly as given, on a line of its own/,
