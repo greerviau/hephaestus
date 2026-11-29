@@ -24,6 +24,7 @@ const LOADED_BY: Record<string, readonly InstructionSetName[]> = {
   "find-root-cause": ["threads"],
   "resolve-conflicts": ["threads"],
   "review-pr": ["threads"],
+  "update-docs": ["threads"],
   "write-issue": ["communicator"],
   "write-brief": ["lead"],
 };

@@ -99,6 +99,34 @@ When a change affects what a user sees in a UI (components, styles, layout, copy
 export const FRONTEND_EVIDENCE_CHECK = `When the diff changes what a user sees in a UI (components, styles, layout, copy, pages), check the PR description for screenshots of the changed UI that cover each visual state the change touches. Text descriptions, HTML dumps, and DOM or markup artifacts are not evidence for such a change. When the screenshots are missing, or only text, HTML, or DOM output stands in for them, ask for changes and ask for real screenshots. A PR that says plainly why the app could not be run or a screenshot could not be captured meets this rule: do not block on the missing screenshots then. Changes no user sees in a UI need no screenshots.`;
 
 /**
+ * What an implement thread is told about docs and comments, so an install with empty owner
+ * instructions still keeps them current and free of change history.
+ */
+export const DOCS_RULES = `# Docs and comments
+
+- Update every doc and comment the change makes stale: docstrings, nearby comments, the README, files under \`docs/\`, and examples. Rewrite the passage in place.
+- Docs and comments describe the code as it is now, in present tense. Do not write how it used to work or what changed: that goes in the commit message and the PR body. A changelog, release notes, a decision record, or a migration guide may describe before and after.
+- Do not reference issues or PRs in code comments or docs, by number or by link. Do not put links to outside sources in code comments.
+- Write a code comment only for a fact the code cannot state, such as why it does something, in at most two lines and with no example. Do not write comments that say what the code does.
+- Follow the repository's own documentation rules where they say more.`;
+
+/** What a review thread checks docs and comments against: the rule {@link DOCS_RULES} gives the engineer. */
+export const DOCS_CHECK = `Check the docs and comments the diff adds or makes stale. Ask for changes when the diff makes a doc or comment false and leaves it, when a doc or comment describes what changed or how the code used to work instead of how it works now, or when a code comment or doc references an issue or PR. A changelog, release notes, a decision record, or a migration guide may describe before and after. A comment that only says what the code does, or runs past two lines, does not block on its own: list it after the other findings.`;
+
+/**
+ * What an implement thread is told about removing code, so it replaces old shapes instead of
+ * keeping them beside the new ones, while callers outside the repo stay safe.
+ */
+export const DELETION_RULES = `# Deleting code
+
+- Delete the code, tests, config, and docs the change makes dead or redundant, in the same PR. Do not comment code out or keep it in case it is needed again: git keeps it.
+- When the change gives something a new shape, update its callers and remove the old shape. Add no compatibility shim, deprecated alias, re-export, or fallback for the old behavior unless the issue, the brief, or the repository's rules ask for one.
+- Keep an interface that other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, unless the issue asks to change it. When it does, list the breaking change under Deploy requirements.`;
+
+/** What a review thread holds removed code to: the rule {@link DELETION_RULES} gives the engineer. */
+export const DELETION_CHECK = `Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue or the repository's rules do not ask for. Code the change makes dead and leaves in, and compatibility code nobody asked for, are findings: list them after the blocking findings, since they do not block on their own. A change to an interface other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, that the issue did not ask for is scope the issue did not ask for.`;
+
+/**
  * What an implement thread does when its branch is already on origin before it opened a PR, as
  * after a retry. Its own PR's branch it may rewrite, as a rebase in a conflict round needs.
  */

@@ -14,7 +14,7 @@ Write the failing test before the code, for every behavior the task changes. Wri
 3. When the repository has no harness for that seam, build it first, in its own commit.
 4. Red. Write one test and run it. Confirm it fails because the behavior is missing, not because of an import error, a typo, or a missing fixture. Copy the test name and the failure message into your notes for the PR.
 5. Green. Write the least code that makes it pass.
-6. Refactor while every test stays green. Delete code, tests, config, and docs the change makes dead.
+6. Refactor while every test stays green. Delete code, tests, config, and docs the change makes dead, and add no compatibility shim, alias, or fallback for the old behavior that the issue does not ask for.
 7. Repeat for the next behavior.
 
 A bug fix starts from a test that reproduces the bug: it fails before the fix and passes after. Use the `find-root-cause` skill when the cause is not known.
@@ -45,7 +45,9 @@ Run every check the repository runs: find them in CI workflows, package scripts,
 
 ## The PR body
 
-- What changed, grouped by behavior, and the closing reference to the issue.
-- Each red run: the test name and its failure message before the fix.
-- Each check you ran, with its command and result. A check you skipped or ran only in part is listed as skipped or partial. Never report a check you did not run.
+Aim for about 200 words and rarely go over 400; check with `wc -w`. Leave out what the diff already shows, such as a walk through each file, signatures, and quoted code, and state each fact once.
+
+- What changed, grouped by behavior, and the closing reference to the issue. Describe the branch as it stands, not the order you built it in, and keep this part accurate as the branch changes.
+- Under verification, each red run: the test name and the one line of its failure message that shows the missing behavior.
+- Under verification, each check you ran, with its command and a one-word result. A check you skipped or ran only in part is listed as skipped or partial. Never report a check you did not run.
 - "Found, not fixed": defects outside the task that you saw, each with file:line.
