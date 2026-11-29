@@ -33,6 +33,7 @@ function signInWorker(): WorkerView {
     tasks: {},
     claude: "unknown",
     codex: "unknown",
+    runnable: [],
     jobs: { implement: "claude", review: "codex" },
     ready: false,
     blocker: "Sign in Factory Claude.",

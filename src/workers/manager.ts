@@ -104,6 +104,11 @@ export interface WorkerView extends Worker {
   tasks: Partial<Record<TaskKind, WorkerTask>>;
   claude: InstanceState;
   codex: InstanceState;
+  /**
+   * The providers this worker runs: signed in now, or ever signed in here. Jobs left on their
+   * defaults follow them, and the Models page offers them.
+   */
+  runnable: Provider[];
   /** The provider each coding job runs on this worker. */
   jobs: Record<FactoryJob, Provider>;
   ready: boolean;
@@ -444,6 +449,7 @@ export class WorkerManager {
       tasks,
       claude,
       codex,
+      runnable,
       jobs,
       ready: blocker === undefined,
       blocker,

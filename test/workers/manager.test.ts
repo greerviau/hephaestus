@@ -13,6 +13,7 @@ import {
   WorkerManager,
   type InstanceReport,
 } from "../../src/workers/manager.js";
+import { codingModelsFields, unavailableProviders } from "../../src/web/factory-settings.js";
 import { sampleConfig } from "../config/fixtures.js";
 
 const SHA = "a".repeat(40);
@@ -949,6 +950,31 @@ describe("WorkerManager", () => {
       jobs: { implement: "codex", review: "codex" },
       ready: true,
     });
+  });
+
+  it("keeps Review on Codex after Codex loses its sign-in, and the Models page shows it there", async () => {
+    await makeReady();
+    reports = [
+      { providerInstanceId: FACTORY_CLAUDE, constraints: [] },
+      { providerInstanceId: FACTORY_CODEX, constraints: ["Provider is not authenticated."] },
+    ];
+    clock += 11 * 60_000;
+    await manager.tick();
+
+    const view = viewOf("env-1");
+    expect(view).toMatchObject({
+      claude: "signed-in",
+      codex: "signed-out",
+      runnable: ["claude", "codex"],
+      jobs: { implement: "claude", review: "codex" },
+      ready: false,
+    });
+    // The Models page reads the same providers, so Review shows Codex, which stays selectable.
+    const unavailable = unavailableProviders([view]);
+    expect(unavailable).toEqual([]);
+    const html = codingModelsFields(sampleConfig(), undefined, unavailable);
+    const review = /<select[^>]*aria-label="Review provider"[^>]*>(.*?)<\/select>/s.exec(html)?.[1];
+    expect(review).toContain('<option value="codex" selected>Codex</option>');
   });
 
   it("keeps the default jobs on a worker with both providers signed in", async () => {

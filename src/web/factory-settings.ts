@@ -25,7 +25,7 @@ import {
 } from "./html.js";
 import { isDeepStrictEqual } from "node:util";
 import { jobChoice, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
-import type { InstanceState, WorkerView } from "../workers/manager.js";
+import type { WorkerView } from "../workers/manager.js";
 
 /** Reads a form field: what the owner typed when a refused form comes back, else the saved value. */
 type Value = (name: string, saved: string) => string;
@@ -375,16 +375,17 @@ function modelChoice(
 }
 
 /**
- * The providers no enabled worker has signed in, while another provider is. Before any worker
- * has signed in a provider nothing is known, so none is unavailable. A provider whose check is
- * running or hit a usage limit counts as signed in, since its sign-in may well be fine.
+ * The providers no enabled worker runs, while another provider is run. Before any worker has
+ * signed in a provider nothing is known, so none is unavailable. A worker runs the providers the
+ * worker manager says it does, the same ones its coding jobs follow, so the page shows each job
+ * where the workers run it.
  */
 export function unavailableProviders(
-  workers: readonly (Pick<WorkerView, "enabled"> & Record<EffortProvider, InstanceState>)[],
+  workers: readonly Pick<WorkerView, "enabled" | "runnable">[],
 ): EffortProvider[] {
   const enabled = workers.filter((worker) => worker.enabled);
   const available = PROVIDERS.filter((provider) =>
-    enabled.some((worker) => ["signed-in", "limited", "checking"].includes(worker[provider])),
+    enabled.some((worker) => worker.runnable.includes(provider)),
   );
   return available.length === 0 ? [] : PROVIDERS.filter((each) => !available.includes(each));
 }
