@@ -99,7 +99,7 @@ main:focus { outline: none; }
 .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
 .head { display: flex; flex-wrap: wrap; gap: 16px 24px; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; }
 .head > div:first-child { min-width: 0; flex: 1 1 320px; }
-.head .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.head .sub { color: var(--muted); font-size: 13px; margin-top: 4px; max-width: none; }
 .head .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .sec { margin-bottom: 48px; }
 .sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }

@@ -427,7 +427,7 @@ describe("page building blocks", () => {
   it("sets a page's lede as a muted 13px line, 16px above the first section", () => {
     expect(STYLESHEET).toContain("margin-bottom: 16px; }\n.head > div:first-child");
     expect(STYLESHEET).toContain(
-      ".head .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }",
+      ".head .sub { color: var(--muted); font-size: 13px; margin-top: 4px; max-width: none; }",
     );
   });
 
