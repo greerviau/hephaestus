@@ -1316,11 +1316,26 @@ export class Pipeline {
     return launchModel(modelFor(factory, job, provider), provider);
   }
 
-  /** The provider a new thread of `job` starts on, as the deployed config sets it. */
-  private jobProvider(job: FactoryJob): Provider {
+  /**
+   * The provider a new thread of `job` starts on, as the deployed config sets it. A job left on
+   * its default follows the one provider its worker can run, when that worker is ready.
+   */
+  private jobProvider(job: FactoryJob, environmentId: string | null): Provider {
     const factory = this.options.config()?.document.factory;
     if (factory === undefined) throw new Error("No config version is deployed.");
-    return jobProvider(factory, job);
+    const view = this.options.workers
+      .readyWorkers()
+      .find((worker) => worker.environmentId === environmentId);
+    return view?.jobs[job] ?? jobProvider(factory, job);
+  }
+
+  /**
+   * The provider a launch whose reply was lost was first sent to. Its replay stays there, since
+   * T3 may already run its thread, though the worker's sign-ins changed the job's provider since.
+   */
+  private replayedProvider(request: string): Provider | undefined {
+    const launch = this.options.events.launch(request);
+    return launch?.status === "pending" ? providerOfInstance(launch.providerInstanceId) : undefined;
   }
 
   /**
@@ -1332,7 +1347,7 @@ export class Pipeline {
       task.workerEnv === null ? undefined : this.options.events.thread(task.workerEnv, threadId);
     const ran = thread === undefined ? undefined : providerOfInstance(thread.providerInstanceId);
     const factory = this.options.config()?.document.factory;
-    return ran ?? (factory === undefined ? "codex" : jobProvider(factory, "review"));
+    return ran ?? (factory === undefined ? "codex" : this.jobProvider("review", task.workerEnv));
   }
 
   /**
@@ -1341,8 +1356,9 @@ export class Pipeline {
    * meanwhile stops the launch, so that task starts first.
    */
   private async launchImplement(task: Task, ahead?: ReadonlySet<number>): Promise<void> {
-    // A task keeps the provider it was first implemented on; a new one takes the configured one.
-    const implementer: Provider = task.implementer ?? this.jobProvider("implement");
+    // A task keeps the provider it was first implemented on; a new one takes the one configured
+    // for the worker it gets.
+    let implementer: Provider | null = task.implementer;
     // A launch replayed after a lost reply keeps the branch it was first given; a revert retry
     // starts with no branch and gets a new name.
     const branch =
@@ -1357,6 +1373,11 @@ export class Pipeline {
           (current.stage === "Queued" && !movedAhead(this.tasks.queue(), current.id, ahead))) &&
         current.implementThread === null,
       async (worker) => {
+        const provider =
+          task.implementer ??
+          this.replayedProvider(request) ??
+          this.jobProvider("implement", worker.environmentId);
+        implementer = provider;
         // Project ids belong to one worker, so the id comes from the worker chosen now.
         const project = await this.project(worker.environmentId, worker.home, task.repo);
         const projectId = project.id;
@@ -1377,8 +1398,8 @@ export class Pipeline {
             environmentId: worker.environmentId,
             projectId,
             title: `Task ${String(task.id)}: ${task.title}`.slice(0, 120),
-            providerInstanceId: INSTANCE[implementer],
-            ...this.modelOptions("implement", implementer),
+            providerInstanceId: INSTANCE[provider],
+            ...this.modelOptions("implement", provider),
             runtimeMode: "full-access",
             workspace: { type: "worktree", baseRef: `origin/${base}`, branch },
             message: implementMessage(
@@ -1407,7 +1428,16 @@ export class Pipeline {
     const fields = {
       workerEnv: started.worker.environmentId,
       projectId: projectId ?? null,
-      implementer,
+      // A replayed launch may answer with the thread an earlier attempt started on another
+      // provider, so the thread's own instance comes first.
+      implementer:
+        task.implementer ??
+        providerOfInstance(
+          this.options.events.thread(started.worker.environmentId, started.threadId)
+            ?.providerInstanceId ?? "",
+        ) ??
+        implementer ??
+        this.jobProvider("implement", started.worker.environmentId),
       implementThread: started.threadId,
       waiting: null,
       startedAt: task.startedAt ?? this.now().toISOString(),
@@ -1807,11 +1837,11 @@ export class Pipeline {
     if (prNumber === null || task.headSha === null) {
       return this.escalate(task, "lead", "the task is in review without a PR");
     }
-    const reviewer = this.jobProvider("review");
     const attempt = this.tasks
       .events(task.id)
       .filter((event) => event.kind === "thread:review").length;
     const request = `hephaestus-review-${String(task.id)}-${String(attempt + 1)}`;
+    const reviewer = this.replayedProvider(request) ?? this.jobProvider("review", task.workerEnv);
     const started = await this.launch(
       task,
       request,
@@ -2773,7 +2803,7 @@ export class Pipeline {
           this.options.events.thread(thread.environmentId, thread.threadId)?.providerInstanceId ??
             "",
         ) ??
-        this.jobProvider("implement"),
+        this.jobProvider("implement", thread.environmentId),
       implementThread: thread.threadId,
       waiting: null,
       queueOrder: null,

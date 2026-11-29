@@ -277,7 +277,12 @@ export class ThreadEvents {
     return items.at(-1)?.position ?? -1;
   }
 
-  /** Records a launch before T3 is called, so a crash between the two leaves a trace. */
+  /**
+   * Records a launch before T3 is called, so a crash between the two leaves a trace. A launch
+   * sent again takes the instance, model and effort it is sent with now: it is recorded only
+   * when no thread of an earlier attempt was found to adopt, so the thread T3 starts for it, if
+   * any, runs on these.
+   */
   recordLaunch(clientRequestId: string, thread: Omit<FactoryThread, "threadId">): void {
     const at = this.now().toISOString();
     this.db
@@ -287,6 +292,8 @@ export class ThreadEvents {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
          ON CONFLICT (client_request_id) DO UPDATE SET status = 'pending', error = NULL,
            environment_id = CASE WHEN factory_launches.status = 'failed' THEN excluded.environment_id ELSE factory_launches.environment_id END,
+           provider_instance_id = excluded.provider_instance_id, model = excluded.model,
+           effort = excluded.effort,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -346,14 +353,29 @@ export class ThreadEvents {
       .run(error, this.now().toISOString(), clientRequestId, updatedAt);
   }
 
-  launch(
-    clientRequestId: string,
-  ): { status: "pending" | "launched" | "failed"; threadId: string | null } | undefined {
+  /** A launch's outcome, and the instance and model it was first sent with. */
+  launch(clientRequestId: string):
+    | {
+        status: "pending" | "launched" | "failed";
+        threadId: string | null;
+        providerInstanceId: string;
+        model: string;
+        effort: string | null;
+      }
+    | undefined {
     return this.db
       .prepare(
-        "SELECT status, thread_id AS threadId FROM factory_launches WHERE client_request_id = ?",
+        `SELECT status, thread_id AS threadId, provider_instance_id AS providerInstanceId, model,
+           effort FROM factory_launches WHERE client_request_id = ?`,
       )
       .get(clientRequestId) as
-      { status: "pending" | "launched" | "failed"; threadId: string | null } | undefined;
+      | {
+          status: "pending" | "launched" | "failed";
+          threadId: string | null;
+          providerInstanceId: string;
+          model: string;
+          effort: string | null;
+        }
+      | undefined;
   }
 }

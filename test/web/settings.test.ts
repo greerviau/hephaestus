@@ -1066,9 +1066,10 @@ describe("Models tab providers", () => {
     expect(providers(config)).toEqual(["claude", "claude"]);
     config = await save({ "codex.provider": "codex", "codex.model": "gpt-6.2-sol" });
     expect(providers(config)).toEqual(["claude", "codex"]);
-    // A two-provider setup saves as it always did, with no provider written.
-    expect(config.factory.models.claude).not.toHaveProperty("provider");
-    expect(config.factory.models.codex).not.toHaveProperty("provider");
+    // A row moved back to its slot's provider names it, so the job stays there whatever the
+    // workers sign in.
+    expect(config.factory.models.claude.provider).toBe("claude");
+    expect(config.factory.models.codex.provider).toBe("codex");
     expect(config.factory.models.claude.model).toBe("claude-sonnet-5-5");
     expect(config.factory.models.codex.model).toBe("gpt-6.2-sol");
   });
@@ -1099,6 +1100,8 @@ describe("Models tab providers", () => {
       tasks: {},
       claude: "signed-in",
       codex: "signed-out",
+      runnable: ["claude"],
+      jobs: { implement: "claude", review: "codex" },
       ready: true,
       blocker: undefined,
       ownerStep: false,
@@ -1107,16 +1110,34 @@ describe("Models tab providers", () => {
 
     let { html } = await dashboard.get("/config/models");
     expect(html).toContain("Codex is not signed in on any worker, so it is unavailable.");
-    // Review still runs on Codex, so its row shows that choice; it cannot newly pick Codex anywhere else.
-    expect(selectOf(html, "Review provider")).toContain(
-      '<option value="codex" selected>Codex</option>',
-    );
-    for (const job of ["Implement", "Housekeeping"]) {
+    // Review is left on its default, so it runs on Claude, the one provider signed in, with the
+    // model Implement chose there. No row can newly pick Codex.
+    expect(selected(html, "Review provider")).toBe("claude");
+    expect(selected(html, "Review model")).toBe("claude-sonnet-5-5");
+    for (const job of ["Implement", "Review", "Housekeeping"]) {
       expect(optionValues(html, `${job} provider`)).toEqual(["claude"]);
       expect(selectOf(html, `${job} provider`)).toContain(
         '<option value="codex" disabled>Codex</option>',
       );
     }
+
+    // Saving the rows as shown keeps Review on its default, so it moves back to Codex once Codex
+    // signs in.
+    const untouched = await dashboard.post("/config/models", {
+      ...MODEL_FIELDS,
+      "claude.provider": "claude",
+      "codex.provider": "claude",
+      "codex.model": "claude-sonnet-5-5",
+      "setup.provider": "claude",
+      "claude.effort": "low",
+      // The browser posts the effort the Review row preselected for Implement's model before this
+      // save: the model's own default.
+      "codex.effort": "high",
+    });
+    expect(untouched.status).toBe(303);
+    const kept = dashboard.store.list()[0]?.document;
+    expect(kept?.factory.models.codex).toEqual({ model: "gpt-6.2-sol" });
+    expect(kept?.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
 
     const response = await dashboard.post("/config/models", {
       ...MODEL_FIELDS,
@@ -1128,6 +1149,8 @@ describe("Models tab providers", () => {
     expect(response.status).toBe(303);
     const saved = dashboard.store.list()[0]?.document;
     if (saved === undefined) throw new Error("no saved version");
+    // A changed Review row names its provider, so it stays on Claude.
+    expect(saved.factory.models.codex).toEqual({ model: "claude-haiku-5-5", provider: "claude" });
     expect(providersInUse(saved.factory)).toEqual(["claude"]);
     deployVersion(saved);
     html = (await dashboard.get("/config/models")).html;
@@ -1135,6 +1158,94 @@ describe("Models tab providers", () => {
       expect(selected(html, `${job} provider`)).toBe("claude");
       expect(optionValues(html, `${job} provider`)).toEqual(["claude"]);
     }
+  });
+
+  it("reads a save against the providers its form was shown with, though one signed in since", async () => {
+    const worker: WorkerView = {
+      environmentId: "w1",
+      label: "worker one",
+      enabled: true,
+      home: "/home/w",
+      deployedVersion: 1,
+      deployedSha: "abc",
+      instances: {},
+      tasks: {},
+      claude: "signed-in",
+      codex: "signed-out",
+      runnable: ["claude"],
+      jobs: { implement: "claude", review: "claude" },
+      ready: true,
+      blocker: undefined,
+      ownerStep: false,
+    };
+    const workers = [worker];
+    await start({ workers });
+    // The form is shown while only Claude is signed in, so Review shows Claude.
+    const { html } = await dashboard.get("/config/models");
+    expect(selected(html, "Review provider")).toBe("claude");
+    // Codex signs in before the owner saves a change to Implement's effort alone.
+    workers[0] = {
+      ...worker,
+      codex: "signed-in",
+      jobs: { implement: "claude", review: "codex" },
+    };
+    const response = await dashboard.post("/config/models", {
+      ...renderedForm(html),
+      "claude.effort": "low",
+    });
+    expect(response.status).toBe(303);
+    const saved = dashboard.store.list()[0]?.document;
+    // Review was untouched, so it stays on its default and now runs on Codex.
+    expect(saved?.factory.models.codex).toEqual({ model: "gpt-6.2-sol" });
+    expect(saved?.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
+  });
+
+  it.each([
+    ["Implement", "claude", "codex", "gpt-6.2-sol", "claude-sonnet-5-5"],
+    ["Review", "codex", "claude", "claude-sonnet-5-5", "gpt-6.2-sol"],
+  ] as const)(
+    "names the provider when %s moves back to the provider its slot is named after",
+    async (_job, key, other, otherModel, model) => {
+      const document = sampleConfig();
+      document.factory.models[key] = { model: otherModel, provider: other };
+      await start();
+      const named = deployVersion(document);
+      const response = await dashboard.post("/config/models", {
+        ...MODEL_FIELDS,
+        parentId: String(named),
+        "claude.provider": "claude",
+        "codex.provider": "codex",
+        "setup.provider": "claude",
+        [`${key}.model`]: model,
+      });
+      expect(response.status).toBe(303);
+      const saved = dashboard.store.list()[0]?.document;
+      expect(saved?.factory.models[key]).toEqual({ model, provider: key });
+      // So a worker with only the other provider signed in still runs the job where it was put.
+      if (saved === undefined) throw new Error("no saved version");
+      const job = key === "claude" ? "implement" : "review";
+      expect(jobProvider(saved.factory, job, [other])).toBe(key);
+    },
+  );
+
+  it("keeps a provider a job names when the row saves unchanged", async () => {
+    const document = sampleConfig();
+    document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
+    await start();
+    const named = deployVersion(document);
+    const response = await dashboard.post("/config/models", {
+      ...MODEL_FIELDS,
+      parentId: String(named),
+      "claude.provider": "claude",
+      "codex.provider": "codex",
+      "setup.provider": "claude",
+      // An unrelated change: Implement's effort.
+      "claude.effort": "low",
+    });
+    expect(response.status).toBe(303);
+    const saved = dashboard.store.list()[0]?.document;
+    expect(saved?.factory.models.codex).toEqual({ model: "gpt-6.2-sol", provider: "codex" });
+    expect(saved?.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
   });
 
   it("keeps every provider open until a worker has signed one in", async () => {
@@ -1149,6 +1260,8 @@ describe("Models tab providers", () => {
       tasks: {},
       claude: "unknown",
       codex: "unknown",
+      runnable: [],
+      jobs: { implement: "claude", review: "codex" },
       ready: false,
       blocker: "Sign in Factory Claude.",
       ownerStep: true,

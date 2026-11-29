@@ -13,6 +13,7 @@ import {
   WorkerManager,
   type InstanceReport,
 } from "../../src/workers/manager.js";
+import { codingModelsFields, unavailableProviders } from "../../src/web/factory-settings.js";
 import { sampleConfig } from "../config/fixtures.js";
 
 const SHA = "a".repeat(40);
@@ -315,8 +316,13 @@ describe("WorkerManager", () => {
   });
 
   it("still asks for a sign-in when the other provider's check hit a limit", async () => {
-    await manager.deployVersion(1);
-    finishThread("t1", deployed(1, SHA));
+    // Review names Codex, so Claude alone cannot run it.
+    const document = sampleConfig();
+    document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
+    const named = store.createVersion({ document, author: "t", message: "named", parentId: 1 });
+    store.approve(named.id);
+    await manager.deployVersion(named.id);
+    finishThread("t1", deployed(named.id, SHA2));
     await manager.tick();
     // Claude reports its limit as a reply; Codex is really signed out.
     finishThread("t2", "You've hit your limit · resets 8pm (Africa/Cairo)");
@@ -367,7 +373,7 @@ describe("WorkerManager", () => {
     expect(repo.published).toEqual([]);
   });
 
-  it("makes a worker ready once it runs the desired version and both test turns pass", async () => {
+  it("makes a worker ready once it runs the desired version and a test turn passes, and moves Review to Codex once Codex signs in", async () => {
     await manager.deployVersion(1);
     expect(viewOf("env-1").blocker).toBe("A deploy is running.");
     finishThread("t1", deployed(1, SHA));
@@ -379,14 +385,21 @@ describe("WorkerManager", () => {
     finishThread("t2", "FACTORY-READY");
     finishThread("t3", "Not logged in");
     await manager.tick();
+    // Claude alone runs both jobs, which are left on their defaults.
     expect(viewOf("env-1")).toMatchObject({
       claude: "signed-in",
       codex: "signed-out",
-      ready: false,
+      jobs: { implement: "claude", review: "claude" },
+      ready: true,
+      blocker: undefined,
     });
-    expect(viewOf("env-1").blocker).toBe("Sign in Factory Codex.");
 
     await manager.startCodexSignIn("env-1");
+    // Signing in Codex keeps the worker on Claude until Codex's sign-in is done.
+    expect(viewOf("env-1")).toMatchObject({
+      jobs: { implement: "claude", review: "claude" },
+      ready: true,
+    });
     events.upsertItems("env-1", "t4", [
       {
         itemId: "cmd",
@@ -403,10 +416,15 @@ describe("WorkerManager", () => {
     });
     finishThread("t4", "```\nCODEX-SIGNED-IN\n```");
     await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({
+      jobs: { implement: "claude", review: "codex" },
+      blocker: "Checking Factory Codex's sign-in.",
+    });
     finishThread("t5", "FACTORY-READY");
     await manager.tick();
 
     expect(manager.readyWorkers().map((worker) => worker.environmentId)).toEqual(["env-1"]);
+    expect(viewOf("env-1").jobs).toEqual({ implement: "claude", review: "codex" });
   });
 
   it("fails a deploy whose reported commit is not the one published", async () => {
@@ -831,9 +849,70 @@ describe("WorkerManager", () => {
     },
   );
 
-  it("still needs both providers signed in while the jobs use both", async () => {
+  it.each([
+    ["Claude", "claude", "codex", "FACTORY-READY", "Not logged in"],
+    ["Codex", "codex", "claude", "Not logged in", "FACTORY-READY"],
+  ] as const)(
+    "is ready on %s alone with the coding jobs left on their defaults, and runs both jobs on it",
+    async (_name, provider, unused, claudeTest, codexTest) => {
+      await manager.deployVersion(1);
+      finishThread("t1", deployed(1, SHA));
+      await manager.tick();
+      finishThread("t2", claudeTest);
+      finishThread("t3", codexTest);
+      await manager.tick();
+
+      expect(viewOf("env-1")).toMatchObject({
+        [provider]: "signed-in",
+        [unused]: "signed-out",
+        jobs: { implement: provider, review: provider },
+        ready: true,
+        blocker: undefined,
+        ownerStep: false,
+      });
+      expect(manager.readyWorkers().map((view) => view.environmentId)).toEqual(["env-1"]);
+
+      // The unused instance going missing is no fault and starts no repair.
+      reports = [
+        {
+          providerInstanceId: provider === "claude" ? FACTORY_CLAUDE : FACTORY_CODEX,
+          constraints: [],
+        },
+      ];
+      clock += 11 * 60_000;
+      await manager.tick();
+      const launched = t3.launches.length;
+      await manager.tick();
+      expect(viewOf("env-1")).toMatchObject({ [unused]: "missing", ready: true });
+      expect(t3.launches).toHaveLength(launched);
+    },
+  );
+
+  it("is not ready with no provider signed in, and says one is needed", async () => {
     await manager.deployVersion(1);
     finishThread("t1", deployed(1, SHA));
+    await manager.tick();
+    finishThread("t2", "Not logged in");
+    finishThread("t3", "Not logged in");
+    await manager.tick();
+
+    expect(viewOf("env-1")).toMatchObject({
+      claude: "signed-out",
+      codex: "signed-out",
+      ready: false,
+      blocker: "Sign in Factory Claude or Factory Codex. The factory needs at least one provider.",
+      ownerStep: true,
+    });
+  });
+
+  it("still needs both providers signed in while the jobs name both", async () => {
+    const document = sampleConfig();
+    document.factory.models.claude = { ...document.factory.models.claude, provider: "claude" };
+    document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
+    const named = store.createVersion({ document, author: "t", message: "both", parentId: 1 });
+    store.approve(named.id);
+    await manager.deployVersion(named.id);
+    finishThread("t1", deployed(named.id, SHA2));
     await manager.tick();
     finishThread("t2", "FACTORY-READY");
     finishThread("t3", "Not logged in");
@@ -842,8 +921,67 @@ describe("WorkerManager", () => {
     expect(viewOf("env-1")).toMatchObject({
       claude: "signed-in",
       codex: "signed-out",
+      jobs: { implement: "claude", review: "codex" },
       ready: false,
       blocker: "Sign in Factory Codex.",
+    });
+  });
+
+  it("asks only for Codex when Review names it and nothing is signed in", async () => {
+    const document = sampleConfig();
+    document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
+    const named = store.createVersion({ document, author: "t", message: "named", parentId: 1 });
+    store.approve(named.id);
+    await manager.deployVersion(named.id);
+    finishThread("t1", deployed(named.id, SHA2));
+    await manager.tick();
+    finishThread("t2", "Not logged in");
+    finishThread("t3", "Not logged in");
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ ready: false, blocker: "Sign in Factory Codex." });
+
+    // Codex alone makes the worker ready: Implement, left on its default, follows it.
+    await manager.startCodexSignIn("env-1");
+    finishThread("t4", "CODEX-SIGNED-IN");
+    await manager.tick();
+    finishThread("t5", "FACTORY-READY");
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({
+      jobs: { implement: "codex", review: "codex" },
+      ready: true,
+    });
+  });
+
+  it("keeps Review on Codex after Codex loses its sign-in, and the Models page shows it there", async () => {
+    await makeReady();
+    reports = [
+      { providerInstanceId: FACTORY_CLAUDE, constraints: [] },
+      { providerInstanceId: FACTORY_CODEX, constraints: ["Provider is not authenticated."] },
+    ];
+    clock += 11 * 60_000;
+    await manager.tick();
+
+    const view = viewOf("env-1");
+    expect(view).toMatchObject({
+      claude: "signed-in",
+      codex: "signed-out",
+      runnable: ["claude", "codex"],
+      jobs: { implement: "claude", review: "codex" },
+      ready: false,
+    });
+    // The Models page reads the same providers, so Review shows Codex, which stays selectable.
+    const unavailable = unavailableProviders([view]);
+    expect(unavailable).toEqual([]);
+    const html = codingModelsFields(sampleConfig(), undefined, unavailable);
+    const review = /<select[^>]*aria-label="Review provider"[^>]*>(.*?)<\/select>/s.exec(html)?.[1];
+    expect(review).toContain('<option value="codex" selected>Codex</option>');
+  });
+
+  it("keeps the default jobs on a worker with both providers signed in", async () => {
+    await makeReady();
+    expect(viewOf("env-1")).toMatchObject({
+      jobs: { implement: "claude", review: "codex" },
+      ready: true,
     });
   });
 
@@ -984,9 +1122,12 @@ describe("WorkerManager", () => {
       ownerStep: false,
     });
     finishThread("t2", "Not logged in");
-    finishThread("t3", "FACTORY-READY");
+    finishThread("t3", "Not logged in");
     await manager.tick();
-    expect(viewOf("env-1")).toMatchObject({ blocker: "Sign in Factory Claude.", ownerStep: true });
+    expect(viewOf("env-1")).toMatchObject({
+      blocker: "Sign in Factory Claude or Factory Codex. The factory needs at least one provider.",
+      ownerStep: true,
+    });
     // A sign-in the owner started stays the owner's step while it runs.
     await manager.startClaudeSignIn("env-1");
     expect(viewOf("env-1")).toMatchObject({

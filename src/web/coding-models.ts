@@ -8,7 +8,7 @@ import {
   savedNotice,
   versionSaveBar,
 } from "./config-page.js";
-import type { EffortProvider } from "../config/effort.js";
+import { PROVIDERS, type EffortProvider } from "../config/effort.js";
 import { applyCodingModels, codingModelsFields, unavailableProviders } from "./factory-settings.js";
 import { read, type FactoryPages } from "./factory.js";
 import { buttonLink, empty, escapeHtml, section, statusText } from "./html.js";
@@ -53,12 +53,24 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
     return views.ok ? unavailableProviders(views.value) : [];
   }
 
+  /**
+   * The providers unavailable when the form was rendered, which the form carries, so a save
+   * reads its rows as they were shown even if a provider signed in meanwhile. A form without
+   * the field, such as one posted by a script, takes the workers as they are now.
+   */
+  function shownUnavailable(form: URLSearchParams | undefined): EffortProvider[] {
+    const posted = form?.get("unavailable");
+    if (posted === null || posted === undefined) return unavailable();
+    return PROVIDERS.filter((provider) => posted.split(",").includes(provider));
+  }
+
   function show(context: RouteContext, errors?: string[], submitted?: URLSearchParams): void {
     const current = factory.store.current();
+    const shown = shownUnavailable(submitted);
     const coding =
       current === undefined
         ? empty("No config version yet.")
-        : `${problems("Not saved", errors)}<form method="post" action="/config/models"><input type="hidden" name="parentId" value="${String(current.id)}">${codingModelsFields(current.document, submitted, unavailable())}${versionSaveBar("Save coding models", current, submitted)}</form>${PROVIDER_CHOICE_SCRIPT_TAG}`;
+        : `${problems("Not saved", errors)}<form method="post" action="/config/models"><input type="hidden" name="parentId" value="${String(current.id)}"><input type="hidden" name="unavailable" value="${shown.join(",")}">${codingModelsFields(current.document, submitted, shown)}${versionSaveBar("Save coding models", current, submitted)}</form>${PROVIDER_CHOICE_SCRIPT_TAG}`;
     sendHtml(
       context.response,
       errors === undefined ? 200 : 400,
@@ -79,7 +91,7 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
       show(context, [STALE]);
       return;
     }
-    const applied = applyCodingModels(base.document, form);
+    const applied = applyCodingModels(base.document, form, shownUnavailable(form));
     const errors =
       applied.errors.length > 0
         ? applied.errors

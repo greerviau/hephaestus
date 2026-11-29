@@ -5,7 +5,13 @@ import {
   normalizeConfig,
   validateConfig,
 } from "../../src/config/document.js";
-import { jobChoice, jobProvider, modelFor, providersInUse } from "../../src/config/jobs.js";
+import {
+  jobChoice,
+  jobProvider,
+  modelFor,
+  namedProviders,
+  providersInUse,
+} from "../../src/config/jobs.js";
 import { sampleConfig } from "./fixtures.js";
 
 function problems(value: unknown): string[] {
@@ -137,6 +143,33 @@ describe("coding job providers", () => {
     expect(jobProvider(config.factory, "implement")).toBe("claude");
     expect(jobProvider(config.factory, "review")).toBe("codex");
     expect(providersInUse(config.factory)).toEqual(["claude", "codex"]);
+  });
+
+  it.each([
+    ["Claude", "claude", "claude-sonnet-5-5"],
+    ["Codex", "codex", "gpt-6.2-sol"],
+  ] as const)(
+    "runs both jobs left on their defaults on %s when only it is signed in, with the model chosen for it",
+    (_name, provider, model) => {
+      const config = validateConfig(normalizeConfig(sampleConfig()));
+      for (const job of ["implement", "review"] as const) {
+        expect(jobProvider(config.factory, job, [provider])).toBe(provider);
+        expect(modelFor(config.factory, job, provider)).toEqual({ model });
+      }
+      // With both or neither signed in, the jobs keep their own providers.
+      for (const signedIn of [["claude", "codex"] as const, [] as const]) {
+        expect(jobProvider(config.factory, "implement", signedIn)).toBe("claude");
+        expect(jobProvider(config.factory, "review", signedIn)).toBe("codex");
+      }
+    },
+  );
+
+  it("keeps a job on the provider it names whatever is signed in", () => {
+    const config = sampleConfig();
+    config.factory.models.codex = { ...config.factory.models.codex, provider: "codex" };
+    expect(jobProvider(config.factory, "review", ["claude"])).toBe("codex");
+    expect(jobProvider(config.factory, "implement", ["claude"])).toBe("claude");
+    expect(namedProviders(config.factory)).toEqual(["codex"]);
   });
 
   it.each(["claude", "codex"] as const)("accepts both jobs on %s alone", (provider) => {

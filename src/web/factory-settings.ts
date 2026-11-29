@@ -23,8 +23,9 @@ import {
   section,
   setting,
 } from "./html.js";
-import { jobChoice, jobProvider, type FactoryJob } from "../config/jobs.js";
-import type { InstanceState, WorkerView } from "../workers/manager.js";
+import { isDeepStrictEqual } from "node:util";
+import { jobChoice, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
+import type { WorkerView } from "../workers/manager.js";
 
 /** Reads a form field: what the owner typed when a refused form comes back, else the saved value. */
 type Value = (name: string, saved: string) => string;
@@ -237,8 +238,33 @@ const JOBS = [
 
 type JobKey = (typeof JOBS)[number]["key"];
 
-function choiceOf(config: FactoryConfig, key: JobKey): ModelChoice {
-  return key === "setup" ? config.factory.setup : jobChoice(config.factory, slotJob(key));
+function choiceOf(
+  config: FactoryConfig,
+  key: JobKey,
+  unavailable: readonly EffortProvider[],
+): ModelChoice {
+  return key === "setup" ? config.factory.setup : shownJob(config, key, unavailable).choice;
+}
+
+/**
+ * What a coding job's row shows: the provider the job runs on and the model it runs there. A job
+ * left on its default runs on the one provider the workers have signed in, when only one is, so
+ * it shows that provider with the model the other job chose for it.
+ */
+function shownJob(
+  config: FactoryConfig,
+  key: "claude" | "codex",
+  unavailable: readonly EffortProvider[],
+): { provider: EffortProvider; choice: ModelChoice } {
+  const job = slotJob(key);
+  const signedIn =
+    unavailable.length === 0 ? undefined : PROVIDERS.filter((each) => !unavailable.includes(each));
+  const provider = jobProvider(config.factory, job, signedIn);
+  const choice =
+    provider === jobProvider(config.factory, job)
+      ? jobChoice(config.factory, job)
+      : modelFor(config.factory, job, provider);
+  return { provider, choice };
 }
 
 /** The coding job whose choice a factory slot holds. */
@@ -349,16 +375,17 @@ function modelChoice(
 }
 
 /**
- * The providers no enabled worker has signed in, while another provider is. Before any worker
- * has signed in a provider nothing is known, so none is unavailable. A provider whose check is
- * running or hit a usage limit counts as signed in, since its sign-in may well be fine.
+ * The providers no enabled worker runs, while another provider is run. Before any worker has
+ * signed in a provider nothing is known, so none is unavailable. A worker runs the providers the
+ * worker manager says it does, the same ones its coding jobs follow, so the page shows each job
+ * where the workers run it.
  */
 export function unavailableProviders(
-  workers: readonly (Pick<WorkerView, "enabled"> & Record<EffortProvider, InstanceState>)[],
+  workers: readonly Pick<WorkerView, "enabled" | "runnable">[],
 ): EffortProvider[] {
   const enabled = workers.filter((worker) => worker.enabled);
   const available = PROVIDERS.filter((provider) =>
-    enabled.some((worker) => ["signed-in", "limited", "checking"].includes(worker[provider])),
+    enabled.some((worker) => worker.runnable.includes(provider)),
   );
   return available.length === 0 ? [] : PROVIDERS.filter((each) => !available.includes(each));
 }
@@ -382,21 +409,21 @@ export function codingModelsFields(
           : providerOfInstance(value("setup.instanceId", config.factory.setup.instanceId))
         : submitted?.has(`${key}.provider`) === true
           ? (asProvider(submitted.get(`${key}.provider`) ?? "") ??
-            jobProvider(config.factory, slotJob(key)))
-          : jobProvider(config.factory, slotJob(key));
-    const modelName = value(`${key}.model`, choiceOf(config, key).model);
+            shownJob(config, key, unavailable).provider)
+          : shownJob(config, key, unavailable).provider;
+    const modelName = value(`${key}.model`, choiceOf(config, key, unavailable).model);
     const model = modelChoice(key, job, provider, modelName);
     const effort = effortSelect(
       key,
       job,
       provider,
       modelName,
-      value(`${key}.effort`, choiceOf(config, key).effort ?? ""),
+      value(`${key}.effort`, choiceOf(config, key, unavailable).effort ?? ""),
     );
     return `<li class="row job" data-provider-row><div class="main"><span class="title">${job}</span>${does === "" ? "" : `<span class="subline">${does}</span>`}</div><div class="aside">${providerSelect(key, job, provider, unavailable)}${model}${effort}</div></li>`;
   }).join("");
   const options = JOBS.map(({ key, job }) => {
-    const saved = Object.entries(choiceOf(config, key).options ?? {})
+    const saved = Object.entries(choiceOf(config, key, unavailable).options ?? {})
       .map(([id, option]) => `${id}=${optionText(option)}`)
       .join("\n");
     return setting(
@@ -422,18 +449,24 @@ export function codingModelsFields(
   });
 }
 
-/** Applies the Models tab's form to a copy of `config`. */
+/**
+ * Applies the Models tab's form to a copy of `config`. `unavailable` is what the form was shown
+ * with, so a row the owner left as shown saves back as it was.
+ */
 export function applyCodingModels(
   config: FactoryConfig,
   form: URLSearchParams,
+  unavailable: readonly EffortProvider[] = [],
 ): { config: FactoryConfig; errors: string[] } {
   const next = structuredClone(config);
   const errors: string[] = [];
   for (const { key, job } of JOBS) {
-    const saved = choiceOf(next, key);
+    const saved = choiceOf(next, key, unavailable);
     const posted = form.get(`${key}.provider`);
     if (key !== "setup") {
-      const savedProvider = jobProvider(next.factory, slotJob(key));
+      // What the page showed, before any row of this form changed the config.
+      const shown = shownJob(config, key, unavailable);
+      const savedProvider = shown.provider;
       // A form without the provider selector, such as one posted by a script, keeps the provider.
       const chosen = posted === null ? savedProvider : asProvider(posted);
       if (chosen === undefined) {
@@ -442,13 +475,28 @@ export function applyCodingModels(
         );
         continue;
       }
-      const savedChoice = jobChoice(next.factory, slotJob(key));
+      const savedChoice = shown.choice;
       const choice = model(form, key, job, errors, savedChoice, chosen);
       // The config checks effort against the provider saved with the choice.
       modelProblem(job, chosen, choice, savedChoice, chosen !== savedProvider, errors);
-      // The provider the slot is named after is left unwritten, so a two-provider config saved
-      // before jobs could choose their provider reads back the same.
-      next.factory.models[key] = chosen === key ? choice : { ...choice, provider: chosen };
+      // A job left on its default that the page shows on the one signed-in provider keeps its
+      // default while its row is unchanged, so it moves back once the other provider signs in.
+      if (
+        next.factory.models[key].provider === undefined &&
+        chosen === savedProvider &&
+        chosen !== key &&
+        isDeepStrictEqual(choice, savedChoice)
+      ) {
+        continue;
+      }
+      // A row left on its slot's provider stays unwritten, so a two-provider config saved before
+      // jobs could choose their provider reads back the same, and the job keeps following the
+      // one provider a worker has signed in. A provider the owner picks, or the config already
+      // names, is written, so the job runs on it whatever the workers sign in.
+      const named = config.factory.models[key].provider === chosen;
+      const changed = chosen !== savedProvider;
+      next.factory.models[key] =
+        chosen === key && !named && !changed ? choice : { ...choice, provider: chosen };
       continue;
     }
     const savedInstance = next.factory.setup.instanceId;

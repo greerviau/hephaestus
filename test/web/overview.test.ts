@@ -33,6 +33,8 @@ function signInWorker(): WorkerView {
     tasks: {},
     claude: "unknown",
     codex: "unknown",
+    runnable: [],
+    jobs: { implement: "claude", review: "codex" },
     ready: false,
     blocker: "Sign in Factory Claude.",
     ownerStep: true,
@@ -512,35 +514,80 @@ describe("Home", () => {
     expect(unknown).not.toContain("usage limit reached");
   });
 
-  it("counts a worker as signed in when the one provider both coding jobs use is", async () => {
-    const claudeOnly: WorkerView = { ...readyWorker(), codex: "signed-out" };
-    dashboard = await startDashboard({ workers: [{ ...claudeOnly, ready: false }] });
-    // Under the default config Review runs on Codex, so the step still waits for it.
-    let html = (await dashboard.get("/")).html;
-    expect(html).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
+  it.each([
+    ["Claude", "claude", "codex", "Factory Codex"],
+    ["Codex", "codex", "claude", "Factory Claude"],
+  ] as const)(
+    "counts a worker as signed in once %s alone works, with the jobs left on their defaults",
+    async (_name, provider, unused, unusedName) => {
+      // The worker manager runs both jobs on the one provider the worker signed in.
+      const only: WorkerView = {
+        ...readyWorker(),
+        [unused]: "signed-out",
+        jobs: { implement: provider, review: provider },
+      };
+      dashboard = await startDashboard({ workers: [only] });
+      const html = (await dashboard.get("/")).html;
+      expect(html).toContain('<li class="done"><div><strong>Sign the worker in</strong>');
+      expect(html).not.toContain(unusedName);
+    },
+  );
 
+  it("still waits for a provider a job names, and names only the step needed", async () => {
     const document = sampleConfig();
-    document.factory.models.codex = { model: "claude-haiku-5-5", provider: "claude" };
-    const only = dashboard.store.createVersion({ document, author: "t", message: "", parentId: 1 });
-    dashboard.store.approve(only.id);
-    dashboard.store.markDeployed(only.id);
-    html = (await dashboard.get("/")).html;
-    expect(html).toContain('<li class="done"><div><strong>Sign the worker in</strong>');
-    expect(html).not.toContain("Factory Codex");
-    await dashboard.close();
-
-    // Before any worker signs in, the step names only the instance the jobs use.
-    dashboard = await startDashboard({ workers: [{ ...signInWorker(), blocker: undefined }] });
-    const fresh = dashboard.store.createVersion({
+    document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
+    // Review names Codex, so Claude alone does not finish the step.
+    const claudeOnly: WorkerView = {
+      ...readyWorker(),
+      codex: "signed-out",
+      jobs: { implement: "claude", review: "codex" },
+      ready: false,
+      blocker: undefined,
+    };
+    dashboard = await startDashboard({ workers: [claudeOnly] });
+    const named = dashboard.store.createVersion({
       document,
       author: "t",
       message: "",
       parentId: 1,
     });
-    dashboard.store.approve(fresh.id);
-    dashboard.store.markDeployed(fresh.id);
-    html = (await dashboard.get("/")).html;
-    expect(html).toContain("Sign in Factory Claude.");
+    dashboard.store.approve(named.id);
+    dashboard.store.markDeployed(named.id);
+    const html = (await dashboard.get("/")).html;
+    expect(html).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
+    expect(html).toContain("Sign in Factory Codex.");
+    expect(html).not.toContain("Sign in Factory Claude");
+  });
+
+  it("names only the provider a job names while nothing is signed in", async () => {
+    const document = sampleConfig();
+    document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
+    dashboard = await startDashboard({ workers: [{ ...signInWorker(), blocker: undefined }] });
+    const named = dashboard.store.createVersion({
+      document,
+      author: "t",
+      message: "",
+      parentId: 1,
+    });
+    dashboard.store.approve(named.id);
+    dashboard.store.markDeployed(named.id);
+    const html = (await dashboard.get("/")).html;
+    expect(html).toContain("Sign in Factory Codex.");
+    expect(html).not.toContain("Sign in Factory Claude");
+  });
+
+  it("asks for either provider before any worker is added", async () => {
+    dashboard = await startDashboard({ workers: [] });
+    const html = (await dashboard.get("/")).html;
+    expect(html).toContain("Sign in Factory Claude or Factory Codex.");
+    expect(html).not.toContain("Sign in .");
+  });
+
+  it("asks for either provider before any is signed in", async () => {
+    dashboard = await startDashboard({ workers: [{ ...signInWorker(), blocker: undefined }] });
+    const html = (await dashboard.get("/")).html;
+    expect(html).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
+    expect(html).toContain("Sign in Factory Claude or Factory Codex.");
     expect(html).not.toContain("Sign in Factory Claude and Factory Codex.");
   });
 
