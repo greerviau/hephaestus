@@ -488,13 +488,14 @@ export function applyCodingModels(
       ) {
         continue;
       }
-      // The provider the slot is named after is left unwritten, so a two-provider config saved
-      // before jobs could choose their provider reads back the same. A provider the config
-      // already names stays written while the row keeps it, so the job stays on it whatever the
-      // workers sign in; moving a row back to its slot's provider unwrites it.
+      // A row left on its slot's provider stays unwritten, so a two-provider config saved before
+      // jobs could choose their provider reads back the same, and the job keeps following the
+      // one provider a worker has signed in. A provider the owner picks, or the config already
+      // names, is written, so the job runs on it whatever the workers sign in.
       const named = config.factory.models[key].provider === chosen;
+      const changed = chosen !== savedProvider;
       next.factory.models[key] =
-        chosen === key && !named ? choice : { ...choice, provider: chosen };
+        chosen === key && !named && !changed ? choice : { ...choice, provider: chosen };
       continue;
     }
     const savedInstance = next.factory.setup.instanceId;

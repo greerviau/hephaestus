@@ -1066,9 +1066,10 @@ describe("Models tab providers", () => {
     expect(providers(config)).toEqual(["claude", "claude"]);
     config = await save({ "codex.provider": "codex", "codex.model": "gpt-6.2-sol" });
     expect(providers(config)).toEqual(["claude", "codex"]);
-    // A two-provider setup saves as it always did, with no provider written.
-    expect(config.factory.models.claude).not.toHaveProperty("provider");
-    expect(config.factory.models.codex).not.toHaveProperty("provider");
+    // A row moved back to its slot's provider names it, so the job stays there whatever the
+    // workers sign in.
+    expect(config.factory.models.claude.provider).toBe("claude");
+    expect(config.factory.models.codex.provider).toBe("codex");
     expect(config.factory.models.claude.model).toBe("claude-sonnet-5-5");
     expect(config.factory.models.codex.model).toBe("gpt-6.2-sol");
   });
@@ -1196,6 +1197,34 @@ describe("Models tab providers", () => {
     expect(saved?.factory.models.codex).toEqual({ model: "gpt-6.2-sol" });
     expect(saved?.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
   });
+
+  it.each([
+    ["Implement", "claude", "codex", "gpt-6.2-sol", "claude-sonnet-5-5"],
+    ["Review", "codex", "claude", "claude-sonnet-5-5", "gpt-6.2-sol"],
+  ] as const)(
+    "names the provider when %s moves back to the provider its slot is named after",
+    async (_job, key, other, otherModel, model) => {
+      const document = sampleConfig();
+      document.factory.models[key] = { model: otherModel, provider: other };
+      await start();
+      const named = deployVersion(document);
+      const response = await dashboard.post("/config/models", {
+        ...MODEL_FIELDS,
+        parentId: String(named),
+        "claude.provider": "claude",
+        "codex.provider": "codex",
+        "setup.provider": "claude",
+        [`${key}.model`]: model,
+      });
+      expect(response.status).toBe(303);
+      const saved = dashboard.store.list()[0]?.document;
+      expect(saved?.factory.models[key]).toEqual({ model, provider: key });
+      // So a worker with only the other provider signed in still runs the job where it was put.
+      if (saved === undefined) throw new Error("no saved version");
+      const job = key === "claude" ? "implement" : "review";
+      expect(jobProvider(saved.factory, job, [other])).toBe(key);
+    },
+  );
 
   it("keeps a provider a job names when the row saves unchanged", async () => {
     const document = sampleConfig();
