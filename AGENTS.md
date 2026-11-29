@@ -8,7 +8,6 @@ Hephaestus installs a systemd user service on the owner's machine and changes T3
 - Never run `hermes` without `HERMES_HOME` set to a scratch folder. Without it, Hermes writes default files into the owner's `~/.hermes`.
 - Do not change `~/.hephaestus`, `~/.hermes`, `~/.claude`, `~/.codex`, `~/.agents`, or T3 settings on any machine.
 - Put nothing specific to the owner's setup in the repo, commits, PRs, or issue comments: no IP addresses, hostnames, machine names, paths under a home folder, tokens, or link details. Say "the Hermes host" and "a worker" instead.
-- Do not add agent co-author trailers to commits or "Generated with" lines to PR bodies. `.claude/settings.json` turns Claude Code's own off.
 - The Hermes plugin in `templates/hermes/plugin/` uses only the Python standard library and Hermes's own modules. Add no Python dependencies.
 - Write ASCII only: hyphens instead of em or en dashes, and straight quotes.
 
