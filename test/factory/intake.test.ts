@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Issue } from "../../src/factory/github.js";
+import { OPEN_ISSUES_LIMIT, type Issue } from "../../src/factory/github.js";
 import { Intake, NotAFactoryProjectError } from "../../src/factory/intake.js";
 import { harness } from "./harness.js";
 
@@ -63,6 +63,76 @@ describe("Intake", () => {
     await h.intake.poll();
     expect(h.intake.issue("octo/app", 51)?.state).toBe("admitted");
     expect(h.tasks.list()).toHaveLength(2);
+  });
+
+  describe("admits a held issue only once the poll has seen it open", () => {
+    function held(h: ReturnType<typeof harness>, numbers: number[]): void {
+      const insert = h.db.prepare(
+        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, created_at, updated_at)
+         VALUES ('octo/app', ?, 'held', 'hephaestus', 'factory', 'communicator', 'held-cap', 'x', 'x')`,
+      );
+      for (const number of numbers) {
+        insert.run(number);
+        h.github.issues.set(number, {
+          number,
+          title: "held",
+          body: "",
+          author: "hephaestus",
+          state: "CLOSED",
+        });
+      }
+    }
+
+    /** Fills the open list, so issues missing from it are read one by one. */
+    function fullList(h: ReturnType<typeof harness>): void {
+      for (let number = 1000; number < 1000 + OPEN_ISSUES_LIMIT; number += 1) {
+        h.github.issues.set(number, { number, title: "New", body: "", author: "x", state: "OPEN" });
+      }
+    }
+
+    it("when the open list cannot be read", async () => {
+      const h = harness();
+      held(h, [40]);
+      const list = h.github.openIssues.bind(h.github);
+      h.github.openIssues = () => Promise.reject(new Error("GitHub is down"));
+      await h.intake.poll();
+      expect(h.tasks.list()).toEqual([]);
+
+      const issue = h.github.issues.get(40);
+      if (issue !== undefined) issue.state = "OPEN";
+      h.github.openIssues = list;
+      await h.intake.poll();
+      expect(h.intake.issue("octo/app", 40)?.state).toBe("admitted");
+    });
+
+    it("when a full list leaves it out and reading it fails", async () => {
+      const h = harness();
+      held(h, [40]);
+      fullList(h);
+      h.github.issue = () => Promise.reject(new Error("GitHub is down"));
+      await h.intake.poll();
+      expect(h.intake.issue("octo/app", 40)?.taskId).toBeNull();
+      expect(h.tasks.list()).toEqual([]);
+    });
+
+    it("when a full list leaves it out and the poll has no read left for it", async () => {
+      const h = harness();
+      const numbers = Array.from({ length: 12 }, (_, index) => 40 + index);
+      held(h, numbers);
+      fullList(h);
+      await h.intake.poll();
+      expect(h.tasks.list()).toEqual([]);
+      expect(numbers.map((number) => h.intake.issue("octo/app", number)?.taskId)).toEqual(
+        numbers.map(() => null),
+      );
+
+      // One read later, found open, it is admitted.
+      const last = h.github.issues.get(51);
+      if (last !== undefined) last.state = "OPEN";
+      await h.intake.poll();
+      await h.intake.poll();
+      expect(h.intake.issue("octo/app", 51)?.state).toBe("admitted");
+    });
   });
 
   it("tells the lead on the board task to queue or defer the task", async () => {

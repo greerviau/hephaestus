@@ -275,22 +275,26 @@ export class Intake {
       // Projects run side by side, so a slow list or read in one delays nothing in another,
       // and each has its own share of the reads, so none goes without.
       const share = Math.max(1, Math.floor(LOOKUPS_PER_POLL / Math.max(1, repos.length)));
+      // Issue numbers GitHub showed open in this poll, by repo in lower case.
+      const seenOpen = new Map<string, Set<number>>();
       await Promise.all(
         repos.map(async (repo) => {
+          const seen = new Set<number>();
+          seenOpen.set(repo.toLowerCase(), seen);
           try {
-            await this.pollRepo(repo, share);
+            await this.pollRepo(repo, share, seen);
           } catch (error) {
             console.error(`Polling the issues of ${repo} failed`, error);
           }
         }),
       );
-      // After the polls, so each held issue's open or closed mark reflects GitHub.
-      await this.admitLegacyHeld();
+      await this.admitLegacyHeld(seenOpen);
     });
   }
 
-  private async pollRepo(repo: string, reads: number): Promise<void> {
+  private async pollRepo(repo: string, reads: number, seenOpen: Set<number>): Promise<void> {
     const open = await this.options.github.openIssues(repo);
+    for (const issue of open) seenOpen.add(issue.number);
     // Before anything is recorded as external, so a filing whose reply was lost is found as ours.
     await this.settlePending(repo, open);
     for (const issue of open) {
@@ -304,7 +308,7 @@ export class Intake {
         filedBy: null,
       });
     }
-    await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads);
+    await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads, seenOpen);
   }
 
   private pendingTitle(repo: string, title: string): boolean {
@@ -390,7 +394,12 @@ export class Intake {
    * missing issues are read on their own: a few per poll, in the order they
    * joined the line, to stay well inside GitHub's rate limit.
    */
-  private async reconcile(repo: string, open: Set<number>, reads: number): Promise<void> {
+  private async reconcile(
+    repo: string,
+    open: Set<number>,
+    reads: number,
+    seenOpen: Set<number>,
+  ): Promise<void> {
     const mark = this.db.prepare(
       "UPDATE issues SET closed = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
     );
@@ -417,6 +426,7 @@ export class Intake {
     for (const candidate of candidates.slice(0, reads)) {
       try {
         const state = await this.lookup(repo, candidate.number);
+        if (state === "OPEN") seenOpen.add(candidate.number);
         if (candidate.state !== "admitted") {
           if (state === "OPEN" && candidate.closed === 1) mark.run(0, repo, candidate.number);
           if (state === "CLOSED" && candidate.closed === 0) mark.run(1, repo, candidate.number);
@@ -526,19 +536,22 @@ export class Intake {
 
   /**
    * Admits the issues an earlier version held because their project was at its cap of
-   * factory-filed issues, as filing would now. One closed on GitHub keeps its old state,
-   * which the poll still follows, so it is admitted if it is reopened. One whose project
-   * is gone waits for the owner, as a filing for a removed project does.
+   * factory-filed issues, as filing would now. Only an issue GitHub showed open in this
+   * poll is admitted: the stored mark may be stale when a list or read failed or ran out
+   * of reads, and a task for a closed issue would start work nobody wants. Any other keeps
+   * its old state, which the poll still follows, so it is admitted once seen open. One
+   * whose project is gone waits for the owner, as a filing for a removed project does.
    */
-  private async admitLegacyHeld(): Promise<void> {
+  private async admitLegacyHeld(seenOpen: Map<string, Set<number>>): Promise<void> {
     const rows = this.db
-      .prepare("SELECT * FROM issues WHERE state = 'held-cap' AND closed = 0 ORDER BY read_order")
+      .prepare("SELECT * FROM issues WHERE state = 'held-cap' ORDER BY read_order")
       .all() as Row[];
     for (const row of rows) {
       if (projectFor(this.options.config()?.projects, row.repo) === undefined) {
         this.setState(row.repo, row.number, "awaiting-owner");
         continue;
       }
+      if (seenOpen.get(row.repo.toLowerCase())?.has(row.number) !== true) continue;
       try {
         await this.admit(toIssue({ ...row, state: "awaiting-owner" }));
       } catch (error) {
