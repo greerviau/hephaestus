@@ -83,6 +83,22 @@ export const THREAD_RULES =
   "You are working in a factory thread started by Hephaestus. Nobody watches this thread while it runs, so do not stop to ask questions: if you cannot finish, say what blocked you instead of guessing. Do only the task this message gives you, and follow the repository's own contribution rules, tests, and checks.";
 
 /**
+ * What an implement thread is told about evidence for a change a user can see, so an install
+ * with empty owner instructions still asks for screenshots and not text or markup.
+ */
+export const FRONTEND_EVIDENCE = `# Evidence for frontend changes
+
+When a change affects what a user sees in a UI (components, styles, layout, copy, pages), the pull request must include screenshots of the changed UI. Text descriptions, HTML dumps, and DOM or markup artifacts do not count as evidence: they do not show what the change looks like.
+
+- Run the app, open the changed screen, and capture real screenshots (for example with a headless browser such as Playwright). Capture the changed state, and the state before the change when that makes the difference clear.
+- Cover each distinct visual state the change touches, such as empty, error, and loading states, or a mobile width, when the change affects them.
+- Attach the images to the pull request so they show in its description, and say in one line what each shows.
+- If the app cannot be run or a screenshot cannot be captured, say so plainly in the pull request and give the reason. Do not substitute text or HTML for it.`;
+
+/** What a review thread checks a PR's evidence against: the same rule {@link FRONTEND_EVIDENCE} gives the engineer. */
+export const FRONTEND_EVIDENCE_CHECK = `When the diff changes what a user sees in a UI (components, styles, layout, copy, pages), check the PR description for screenshots of the changed UI that cover each visual state the change touches. Text descriptions, HTML dumps, and DOM or markup artifacts are not evidence for such a change. When the screenshots are missing, or only text, HTML, or DOM output stands in for them, ask for changes and ask for real screenshots. A PR that says plainly why the app could not be run or a screenshot could not be captured meets this rule: do not block on the missing screenshots then. Changes no user sees in a UI need no screenshots.`;
+
+/**
  * What an implement thread does when its branch is already on origin before it opened a PR, as
  * after a retry. Its own PR's branch it may rewrite, as a rebase in a conflict round needs.
  */

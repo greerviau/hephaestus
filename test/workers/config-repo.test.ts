@@ -53,6 +53,19 @@ describe("versionFiles", () => {
     expect(files["codex/skills/migrations/SKILL.md"]).toBeUndefined();
   });
 
+  it("keeps the owner's own copy of the frontend evidence rule as typed", () => {
+    const config = sampleConfig();
+    const rule = `# Evidence for frontend changes
+
+When a change affects what a user sees in a UI (components, styles, layout, copy, pages), the pull request must include screenshots of the changed UI. Text descriptions, HTML dumps, and DOM or markup artifacts do not count as evidence: they do not show what the change looks like.
+
+- Attach the images to the pull request so they show in its description, and say in one line what each shows.`;
+    config.instructions.factory = `${rule}\n\n- Keep PRs small.\n`;
+    const files = versionFiles(3, config);
+    expect(files["claude/CLAUDE.md"]).toBe(`${rule}\n\n- Keep PRs small.\n`);
+    expect(files["codex/AGENTS.md"]).toBe(files["claude/CLAUDE.md"]);
+  });
+
   it("leaves out the coding thread instructions earlier builds shipped, and keeps the owner's", () => {
     const config = sampleConfig();
     // What install copied into version 1, with one rule the owner added to the list.
