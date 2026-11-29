@@ -393,6 +393,9 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
         },
       ]);
       events.setStatus(environmentId, threadId, status);
+      // T3 reports a thread waiting on a question the same way when the pipeline asks again.
+      if (status === "waiting")
+        t3.states.set(threadId, { status, latestRunId: null, snoozedUntil: null });
     },
     limit: (threadId, text = "You've hit your usage limit. Try again at 4:27 PM.", runId) => {
       item += 1;
