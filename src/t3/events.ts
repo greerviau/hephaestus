@@ -266,7 +266,12 @@ export class ThreadEvents {
     return items.at(-1)?.position ?? -1;
   }
 
-  /** Records a launch before T3 is called, so a crash between the two leaves a trace. */
+  /**
+   * Records a launch before T3 is called, so a crash between the two leaves a trace. A launch
+   * sent again takes the instance, model and effort it is sent with now: it is recorded only
+   * when no thread of an earlier attempt was found to adopt, so the thread T3 starts for it, if
+   * any, runs on these.
+   */
   recordLaunch(clientRequestId: string, thread: Omit<FactoryThread, "threadId">): void {
     const at = this.now().toISOString();
     this.db
@@ -276,9 +281,8 @@ export class ThreadEvents {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
          ON CONFLICT (client_request_id) DO UPDATE SET status = 'pending', error = NULL,
            environment_id = CASE WHEN factory_launches.status = 'failed' THEN excluded.environment_id ELSE factory_launches.environment_id END,
-           provider_instance_id = CASE WHEN factory_launches.status = 'failed' THEN excluded.provider_instance_id ELSE factory_launches.provider_instance_id END,
-           model = CASE WHEN factory_launches.status = 'failed' THEN excluded.model ELSE factory_launches.model END,
-           effort = CASE WHEN factory_launches.status = 'failed' THEN excluded.effort ELSE factory_launches.effort END,
+           provider_instance_id = excluded.provider_instance_id, model = excluded.model,
+           effort = excluded.effort,
            updated_at = excluded.updated_at`,
       )
       .run(

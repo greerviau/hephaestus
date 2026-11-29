@@ -257,6 +257,48 @@ describe("FactoryThreads after a sign-in change", () => {
     });
   });
 
+  it("adopts a relaunched pending launch on the settings of the relaunch, when the first started no thread", async () => {
+    // The first attempt, on Claude, starts no thread, and its reply is lost.
+    const { started } = sessionScopedT3();
+    const launchTool = fake.tools.get("t3_thread_launch");
+    if (launchTool === undefined) throw new Error("no launch tool");
+    fake.tools.set("t3_thread_launch", () => new Promise(() => undefined));
+    await loseLaunchReplyThenRenew();
+    expect(events.launch(launch.clientRequestId)?.status).toBe("pending");
+
+    // T3 has no thread for it, so the replay launches again, on Codex. That thread starts, and
+    // its reply is lost too.
+    fake.tools.set("t3_thread_launch", async (args) => {
+      await launchTool(args);
+      return new Promise(() => undefined);
+    });
+    const relaunched = {
+      ...launch,
+      providerInstanceId: "factory-codex",
+      model: "gpt-6.2-sol",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    };
+    await loseLaunchReplyThenRenew(relaunched);
+    fake.tools.set("t3_thread_launch", launchTool);
+    expect(events.launch(launch.clientRequestId)).toMatchObject({
+      status: "pending",
+      providerInstanceId: "factory-codex",
+      model: "gpt-6.2-sol",
+      effort: "high",
+    });
+
+    // The next replay adopts the relaunch's thread on the relaunch's settings.
+    const threadId = await threads.launch(launch, record);
+
+    expect(threadId).toBe("t1");
+    expect(started).toHaveLength(1);
+    expect(events.thread("w1", "t1")).toMatchObject({
+      providerInstanceId: "factory-codex",
+      model: "gpt-6.2-sol",
+      effort: "high",
+    });
+  });
+
   it("does not launch while T3 cannot list threads, and keeps the launch pending", async () => {
     const { started } = sessionScopedT3();
     events.recordLaunch(launch.clientRequestId, { ...launch, ...record });
