@@ -1,4 +1,5 @@
 import { hostTimeZone } from "../factory/reports.js";
+import { keepsUtc, nextRun, parseCron } from "./schedule-time.js";
 import {
   ROLE_NAMES,
   type CronJob,
@@ -140,23 +141,54 @@ export function applyLimitsAndSchedules(
   return { config: next, errors };
 }
 
-/** The time of day, as HH:MM, of a schedule that runs once a day at a fixed minute; else undefined. */
-export function dailyTime(schedule: string): string | undefined {
+/** The hour and minute of a schedule that runs once a day at a fixed minute; else undefined. */
+function dailyClock(schedule: string): { hour: number; minute: number } | undefined {
   const match = /^(\d{1,2}) (\d{1,2}) \* \* \*$/.exec(schedule.trim());
   if (match === null) return undefined;
   const minute = Number(match[1]);
   const hour = Number(match[2]);
   if (minute > 59 || hour > 23) return undefined;
+  return { hour, minute };
+}
+
+function hhmm(hour: number, minute: number): string {
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
-/** A plain sentence that says when a job runs. */
-export function scheduleSummary(job: CronJob, timeZone = hostTimeZone()): string {
+/** The time of day, as HH:MM, of a schedule that runs once a day at a fixed minute; else undefined. */
+export function dailyTime(schedule: string): string | undefined {
+  const clock = dailyClock(schedule);
+  return clock === undefined ? undefined : hhmm(clock.hour, clock.minute);
+}
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "Mon Nov 30 14:00 UTC" for instant `ms`. */
+function utcDay(ms: number): string {
+  const at = new Date(ms);
+  return `${WEEKDAYS[at.getUTCDay()] ?? ""} ${MONTHS[at.getUTCMonth()] ?? ""} ${String(at.getUTCDate())} ${at.toISOString().slice(11, 16)} UTC`;
+}
+
+/** A plain sentence that says when a job runs, in UTC like every other dashboard time. */
+export function scheduleSummary(job: CronJob, timeZone = hostTimeZone(), now = Date.now()): string {
   if (job.enabled === false) return "Off: this job does not run.";
-  const time = dailyTime(job.schedule);
-  const when =
-    time === undefined ? `on the custom schedule ${job.schedule}` : `every day at ${time}`;
-  return `Runs ${when}, Hermes host time (${timeZone}).`;
+  const utc = keepsUtc(timeZone, now);
+  const host = `Hermes host time (${timeZone})`;
+  const cron = parseCron(job.schedule);
+  const at = cron === undefined ? undefined : nextRun(cron, timeZone, now);
+  const clock = dailyClock(job.schedule);
+  if (clock !== undefined) {
+    const local = hhmm(clock.hour, clock.minute);
+    if (utc) return `Runs every day at ${local} UTC.`;
+    if (at === undefined) return `Runs every day at ${local} ${host}.`;
+    return `Runs every day at ${new Date(at).toISOString().slice(11, 16)} UTC, ${local} ${host}.`;
+  }
+  const custom = `Runs on the custom schedule ${job.schedule}`;
+  // An every form counts from when Hermes starts it, so no zone applies.
+  if (cron === undefined && /^every \S+/.test(job.schedule.trim())) return `${custom}.`;
+  const read = `${custom}, read in ${utc ? "UTC" : host}.`;
+  return at === undefined ? read : `${read} Next run ${utcDay(at)}.`;
 }
 
 const CUSTOM_HINT =

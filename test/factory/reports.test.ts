@@ -339,8 +339,7 @@ describe("running scheduled reports", () => {
   });
 
   it("waits with due reports until it can post", async () => {
-    const dir = scratch();
-    const db = openStore(join(dir, "state.db"));
+    const db = openStore(":memory:");
     const reports = new ScheduledReports({ db, now: () => new Date(SUNDAY) });
     reports.create(
       parseConversation(SLACK_THREAD),

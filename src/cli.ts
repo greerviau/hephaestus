@@ -304,6 +304,7 @@ function factoryEngine(
     // Hermes caches the files a chat sends under the profile's home.
     attachmentRoots: (role) => chatCacheDirs(join(paths.hermes, "profiles", role)),
     projectDocs: github,
+    issues: github,
     projectCode: github,
     reports,
   });
