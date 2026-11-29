@@ -30,6 +30,14 @@ import type { Intake } from "./intake.js";
 import { DEFAULT_PARK_HOURS, MAX_PARK_HOURS, type Pipeline } from "./pipeline.js";
 import { factoryStats, formatFactoryStats, formatUsageStats, usageStats } from "./stats.js";
 import { ProjectContext, type ProjectDocsSource } from "./project-context.js";
+import { ProjectCode, type ProjectCodeSource } from "./project-code.js";
+import {
+  CODE_SHAPES,
+  CODE_TOOLS,
+  registerCodeTools,
+  type CodeRegister,
+  type CodeTool,
+} from "./chat-code-tools.js";
 
 export interface FactoryMcpOptions {
   db: Database;
@@ -51,6 +59,8 @@ export interface FactoryMcpOptions {
   health?: (window: string | undefined) => HostHealth;
   /** Reads each project's README and docs from GitHub; without it, project context is unavailable. */
   projectDocs?: ProjectDocsSource;
+  /** Reads each project's code from GitHub; without it, the code tools are unavailable. */
+  projectCode?: ProjectCodeSource;
 }
 
 type Tool =
@@ -73,11 +83,13 @@ type Tool =
   | "get_usage_stats"
   | "get_factory_chart"
   | "get_host_health"
-  | "get_project_context";
+  | "get_project_context"
+  | CodeTool;
 
 /** Each tool's argument schema, shared by its handler and the check at the request boundary. */
 const TOOL_SHAPES = {
   ...CHANGE_SHAPES,
+  ...CODE_SHAPES,
   file_issue: {
     repo: z.string().describe("owner/repo of a factory project"),
     title: z.string().min(1),
@@ -229,6 +241,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "get_factory_chart",
     "get_host_health",
     "get_project_context",
+    ...CODE_TOOLS,
     ...CHANGE_TOOLS,
   ],
   lead: [
@@ -343,23 +356,25 @@ export class FactoryMcp {
   private readonly now: () => Date;
   private readonly changes: ChatChanges;
   private readonly projectContext: ProjectContext | undefined;
+  private readonly projectCode: ProjectCode | undefined;
 
   constructor(private readonly options: FactoryMcpOptions) {
     this.now = options.now ?? (() => new Date());
     this.changes = new ChatChanges({ ...options, now: this.now });
+    const projects = (): string[] =>
+      Object.keys(
+        options.store.list().find((version) => version.state === "deployed")?.document.projects ??
+          {},
+      );
     // One reader for the server's life, so its short cache outlives each stateless request.
     this.projectContext =
       options.projectDocs === undefined
         ? undefined
-        : new ProjectContext(
-            options.projectDocs,
-            () =>
-              Object.keys(
-                options.store.list().find((version) => version.state === "deployed")?.document
-                  .projects ?? {},
-              ),
-            () => this.now().getTime(),
-          );
+        : new ProjectContext(options.projectDocs, projects, () => this.now().getTime());
+    this.projectCode =
+      options.projectCode === undefined
+        ? undefined
+        : new ProjectCode(options.projectCode, projects);
   }
 
   /** The role a request's bearer token belongs to, or undefined. */
@@ -832,6 +847,7 @@ export class FactoryMcp {
       },
     );
     registerChangeTools(register as ChangeRegister, this.changes);
+    registerCodeTools(register as CodeRegister, this.projectCode);
     return server;
   }
 }

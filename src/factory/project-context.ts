@@ -55,7 +55,15 @@ function cut(text: string, limit: number): { text: string; truncated: boolean } 
   };
 }
 
-function reason(error: unknown): string {
+/** The config's own spelling of a factory project, or an error naming a repo that is not one. */
+export function factoryProject(projects: readonly string[], repo: string): string {
+  const found = projects.find((name) => name.toLowerCase() === repo.toLowerCase());
+  if (found === undefined) throw new Error(`${repo} is not a factory project.`);
+  return found;
+}
+
+/** The first line of an error's message, short enough to hand the chat agent. */
+export function reason(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).split("\n")[0] ?? "";
 }
 
@@ -78,11 +86,8 @@ export class ProjectContext {
     this.now = now ?? Date.now;
   }
 
-  /** The config's own spelling of a factory project, or an error naming a repo that is not one. */
   private project(repo: string): string {
-    const found = this.projects().find((name) => name.toLowerCase() === repo.toLowerCase());
-    if (found === undefined) throw new Error(`${repo} is not a factory project.`);
-    return found;
+    return factoryProject(this.projects(), repo);
   }
 
   private async read(repo: string): Promise<Cached> {

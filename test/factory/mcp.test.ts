@@ -54,6 +54,7 @@ async function start(): Promise<{ h: Harness; url: string; store: ConfigStore; m
     ...(caches === undefined ? {} : { chartDir: join(caches, "charts") }),
     health: () => FAKE_HEALTH,
     projectDocs: PROJECT_DOCS,
+    projectCode: PROJECT_CODE,
   });
   server = mcp.listen(0);
   await new Promise<void>((resolve) => server?.once("listening", resolve));
@@ -73,6 +74,25 @@ const PROJECT_DOCS = {
   docs: (repo: string) => Promise.resolve(repo === "octo/app" ? ["docs/architecture.md"] : []),
   file: (repo: string, path: string) =>
     Promise.resolve(repo === "octo/app" ? APP_FILES[path] : undefined),
+};
+
+/** octo/app's code on its default branch, as the project code source reads it. */
+const PROJECT_CODE = {
+  contents: (repo: string, path: string) =>
+    Promise.resolve(
+      repo !== "octo/app"
+        ? undefined
+        : path === "src"
+          ? {
+              type: "dir" as const,
+              entries: [{ path: "src/merge.ts", type: "file" as const, size: 9 }],
+            }
+          : path === "src/merge.ts"
+            ? { type: "file" as const, data: Buffer.from("merge();\n") }
+            : undefined,
+    ),
+  searchCode: (repo: string) =>
+    Promise.resolve(repo === "octo/app" ? [{ path: "src/merge.ts", fragments: ["merge();"] }] : []),
 };
 
 const FAKE_HEALTH = {
@@ -347,6 +367,76 @@ describe("FactoryMcp", () => {
         const c = await client(url, token);
         const names = (await c.listTools()).tools.map((tool) => tool.name);
         expect(names.includes("comment_issue")).toBe(role === "communicator");
+        await c.close();
+      }
+    });
+  });
+
+  describe("project code tools", () => {
+    it("let the communicator list, read, and search a project's code", async () => {
+      const { url } = await start();
+      const c = await client(url, TOKENS.communicator);
+      expect(
+        json(
+          await c.callTool({
+            name: "list_project_files",
+            arguments: { repo: "octo/app", path: "src" },
+          }),
+        ),
+      ).toEqual({
+        repo: "octo/app",
+        path: "src",
+        entries: [{ path: "src/merge.ts", type: "file", size: 9 }],
+      });
+      expect(
+        json(
+          await c.callTool({
+            name: "read_project_file",
+            arguments: { repo: "octo/app", path: "src/merge.ts", start_line: 1, start_column: 3 },
+          }),
+        ),
+      ).toMatchObject({ path: "src/merge.ts", text: "rge();\n", truncated: false });
+      expect(
+        json(
+          await c.callTool({
+            name: "search_project_code",
+            arguments: { repo: "octo/app", query: "merge" },
+          }),
+        ),
+      ).toMatchObject({ matches: [{ path: "src/merge.ts", lines: ["merge();"] }] });
+      await c.close();
+    });
+
+    it("refuse a repo that is not a factory project and a missing path", async () => {
+      const { url } = await start();
+      const c = await client(url, TOKENS.communicator);
+      const other = await c.callTool({
+        name: "read_project_file",
+        arguments: { repo: "octo/other", path: "src/merge.ts" },
+      });
+      expect(other.isError).toBe(true);
+      expect(JSON.stringify(other)).toContain("octo/other is not a factory project.");
+      const missing = await c.callTool({
+        name: "read_project_file",
+        arguments: { repo: "octo/app", path: "src/nope.ts" },
+      });
+      expect(missing.isError).toBe(true);
+      expect(JSON.stringify(missing)).toContain(
+        "src/nope.ts does not exist on octo/app's default branch.",
+      );
+      await c.close();
+    });
+
+    it("are offered to the communicator only, and say they only read", async () => {
+      const { url } = await start();
+      for (const [role, token] of Object.entries(TOKENS)) {
+        const c = await client(url, token);
+        const { tools } = await c.listTools();
+        for (const name of ["list_project_files", "read_project_file", "search_project_code"]) {
+          const tool = tools.find((entry) => entry.name === name);
+          expect(tool !== undefined, `${role} ${name}`).toBe(role === "communicator");
+          if (tool !== undefined) expect(tool.description).toMatch(/^Read-only/);
+        }
         await c.close();
       }
     });
