@@ -330,6 +330,9 @@ describe("Work", () => {
     ]);
     expect(queuedPage).toContain("1st in the queue. The factory is paused.");
     expect(queuedPage).toContain(`href="/work/${String(queued)}/abandon`);
+    // The stage and repo stay in the head as one metadata line.
+    expect(queuedPage.match(/<p class="sub">/g)).toHaveLength(1);
+    expect(queuedPage).toMatch(/<p class="sub">[^]*Queued[^]*<code>octo\/app<\/code><\/p>/);
 
     const deferredPage = (await dashboard.get(`/work/${String(deferred)}`)).html;
     expect(steps(deferredPage)[0]).toBe("now hold:Admitted");

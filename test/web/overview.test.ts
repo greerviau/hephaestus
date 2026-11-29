@@ -93,7 +93,7 @@ describe("Home", () => {
     expect(status).toBe(200);
     expect(html).toContain('<h1 id="page-title">Home</h1>');
     // Escalated task, external issue, proposal, expiring link, worker sign-in, notification.
-    expect(html).toContain("6 things need you.");
+    expect(html).toContain('<h2>Needs you<span class="n">6</span></h2>');
     for (const kind of ["merge", "issue", "proposal", "worker", "notice"]) {
       expect(html).toContain(`<span class="kind">${kind}</span>`);
     }
@@ -173,7 +173,7 @@ describe("Home", () => {
 
     const { html } = await dashboard.get("/");
 
-    expect(html).toContain("1 thing needs you.");
+    expect(html).toContain('<h2>Needs you<span class="n">1</span></h2>');
     expect(html).toContain('<span class="kind">task</span>');
     expect(html).not.toContain("approve-merge");
     expect(html).toContain(`<a class="btn primary" href="/work/${String(id)}/lead?back=%2F">`);
@@ -193,7 +193,9 @@ describe("Home", () => {
 
     const { html } = await dashboard.get("/");
 
-    expect(html).toContain("Nothing needs you. 1 task is running and 1 is waiting.");
+    expect(html).toContain('<h2>Needs you<span class="n">0</span></h2>');
+    expect(html).toContain('<span class="muted">1 running, 1 waiting</span>');
+    expect(html).not.toContain('<p class="sub">');
     expect(html).not.toContain("the T3 link expires");
     expect(html).toContain(`<a class="row" href="/work/${String(running)}">`);
     expect(html).toContain("Implement on worker one, Factory Codex");
@@ -238,7 +240,7 @@ describe("Home", () => {
     expect(all).toContain("#3 Elsewhere");
     expect(all).toContain("#4 Dropped");
     expect(all).toContain("#5 Their call");
-    expect(all).toContain("3 things need you.");
+    expect(all).toContain('<h2>Needs you<span class="n">3</span></h2>');
 
     const filtered = await getFor(dashboard, "octo/app");
     expect(filtered).toContain("#7 Fix &lt;the&gt; parser");
@@ -247,7 +249,7 @@ describe("Home", () => {
     expect(filtered).not.toContain("#4 Dropped");
     expect(filtered).not.toContain("#5 Their call");
     expect(filtered).toContain("Something factory-wide happened");
-    expect(filtered).toContain("2 things need you.");
+    expect(filtered).toContain('<h2>Needs you<span class="n">2</span></h2>');
     expect(filtered).toContain("Finished tasks appear here");
   });
 
@@ -271,7 +273,7 @@ describe("Home", () => {
     expect(other).not.toContain("need you</span></span>");
 
     const mine = await getFor(dashboard, "octo/app");
-    expect(mine).toContain("2 things need you.");
+    expect(mine).toContain('<h2>Needs you<span class="n">2</span></h2>');
     expect(mine).toContain('<span class="count">2<span class="sr-only"> need you</span></span>');
   });
 
@@ -288,13 +290,13 @@ describe("Home", () => {
 
     const all = (await dashboard.get("/")).html;
     expect(all).toContain("Reverted PR #4 in octo/other");
-    expect(all).toContain("3 things need you.");
+    expect(all).toContain('<h2>Needs you<span class="n">3</span></h2>');
 
     const filtered = await getFor(dashboard, "octo/app");
     expect(filtered).not.toContain("Reverted PR #4 in octo/other");
     expect(filtered).toContain("Reverted PR #2 in octo/app");
     expect(filtered).toContain("Something factory-wide happened");
-    expect(filtered).toContain("2 things need you.");
+    expect(filtered).toContain('<h2>Needs you<span class="n">2</span></h2>');
     expect(filtered).toMatch(
       /<span class="count">2<span class="sr-only"> need you<\/span><\/span>/,
     );
@@ -425,6 +427,7 @@ describe("Home", () => {
     dashboard = await startDashboard();
     const fresh = (await dashboard.get("/")).html;
     expect(fresh).toContain('<h1 id="page-title">Set up the factory</h1>');
+    expect(fresh).not.toContain('<p class="sub">');
     expect(fresh).toContain("2 of 6 steps done.");
     expect(fresh).toContain('<ol class="setup">');
     // Projects and the deployed config are done; the first step left is the next one.
@@ -639,7 +642,8 @@ describe("Home", () => {
     expect(status).toBe(200);
     expect(html).toContain('<meta http-equiv="refresh" content="5;url=/">');
     expect(html).toContain("Checking T3 links...");
-    expect(html).toContain("At least 0 things need you.");
+    // With T3 unread the page cannot count what needs the owner.
+    expect(html).toContain("<h2>Needs you</h2>");
   });
 
   it("refuses actions from another origin", async () => {

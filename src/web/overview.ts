@@ -70,10 +70,6 @@ function limitNotice(view: WorkerView): string {
   return callout("info", `${view.label}: usage limit reached`, escapeHtml(text));
 }
 
-function count(n: number, one: string, many: string): string {
-  return `${String(n)} ${n === 1 ? one : many}`;
-}
-
 export function overviewRoutes(factory: FactoryPages): Route[] {
   const now = factory.now ?? Date.now;
   return [
@@ -196,17 +192,6 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         const incomplete =
           t3.state !== "ok" ||
           [tasks, issues, proposals, notifications, workers].some((part) => !part.ok);
-        const needing = !tasks.ok
-          ? "What needs you could not be read."
-          : incomplete
-            ? `At least ${count(needs.length, "thing needs", "things need")} you.`
-            : needs.length === 0
-              ? "Nothing needs you."
-              : `${count(needs.length, "thing needs", "things need")} you.`;
-        const working = tasks.ok
-          ? ` ${count(running, "task is", "tasks are")} running and ${String(waiting)} ${waiting === 1 ? "is" : "are"} waiting.`
-          : "";
-
         const isPaused = paused.ok && paused.value;
         const boxes = [
           // The paused box below already says what pausing did.
@@ -286,7 +271,11 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           `<div class="cols">${section({
             title: "In progress",
             count: tasks.ok ? inProgress.length : undefined,
-            right: '<a href="/work">Open work</a>',
+            right: `<span class="sec-right">${
+              tasks.ok && inProgress.length > 0
+                ? `<span class="muted">${String(running)} running, ${String(waiting)} waiting</span>`
+                : ""
+            }<a href="/work">Open work</a></span>`,
             body: progress,
           })}${section({
             title: "Recently finished",
@@ -307,11 +296,8 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           !incomplete;
         const page =
           setup === undefined
-            ? pageHead({ title: "Home", lede: needing + working }) + boxes + sections
-            : pageHead({
-                title: "Set up the factory",
-                lede: `${String(setup.done)} of ${String(setup.total)} steps done.`,
-              }) +
+            ? pageHead({ title: "Home" }) + boxes + sections
+            : pageHead({ title: "Set up the factory" }) +
               boxes +
               setup.html +
               (quiet ? "" : sections);

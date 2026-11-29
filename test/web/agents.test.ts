@@ -345,6 +345,19 @@ describe("Instructions editor", () => {
     expect(html).toContain("Deploy now");
   });
 
+  it("has no subheading and says what the instruction set does beside the editor", async () => {
+    const { html } = await dashboard.get("/config/agents/communicator");
+
+    expect(html).not.toContain('<p class="sub">');
+    expect(html).toMatch(
+      /<span class="hint"[^>]*>Turns requests into GitHub issues on factory projects\. Your text follows the shipped instructions\./,
+    );
+    const threads = (await dashboard.get("/config/agents/threads")).html;
+    expect(threads).toMatch(
+      /<span class="hint"[^>]*>Added to every implement and review thread\. /,
+    );
+  });
+
   it("shows a role's shipped instructions read-only, and says which of the owner's paragraphs repeat them", async () => {
     editMeanwhile((config) => {
       config.roles.lead.persona =

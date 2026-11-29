@@ -558,7 +558,6 @@ function projectsPage(
     title,
     `${pageHead({
       title: "Projects",
-      lede: "The repos the factory works on, each with its merge policy.",
       ...(actions === undefined ? {} : { actions }),
     })}${body}`,
     { section: "/projects", shell },

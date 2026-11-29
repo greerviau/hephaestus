@@ -53,6 +53,14 @@ describe("Projects", () => {
     expect(html).toContain('href="/projects"');
   });
 
+  it("has no subheading on the list of projects", async () => {
+    dashboard = await startDashboard({ github });
+    const { html } = await dashboard.get("/projects");
+
+    expect(html).toContain('<h1 id="page-title">Projects</h1>');
+    expect(html).not.toContain('<p class="sub">');
+  });
+
   it("opens the add form as a dialog on a page that does not reload", async () => {
     dashboard = await startDashboard({ github });
     const { html } = await dashboard.get("/projects");

@@ -388,13 +388,13 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
       configPage(
         context.shell,
         `${title} instructions`,
-        `${pageHead({ title: `${title} instructions`, lede: does })}${savedNotice(context.url)}${stale ? conflict(current, typed, "the instructions and skills") : ""}${problems("Not saved", refused?.errors)}${shippedPart(name, saved.text)}<form class="form wide" method="post" action="${AGENTS}/${name}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, kept))}">${editor(
+        `${pageHead({ title: `${title} instructions` })}${savedNotice(context.url)}${stale ? conflict(current, typed, "the instructions and skills") : ""}${problems("Not saved", refused?.errors)}${shippedPart(name, saved.text)}<form class="form wide" method="post" action="${AGENTS}/${name}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, kept))}">${editor(
           "instructions",
           "Your instructions",
           kept === undefined ? saved.text : formText(kept, "text"),
           name === "threads"
-            ? "Written to Factory Claude's CLAUDE.md and Factory Codex's AGENTS.md on each worker. Leave it empty to use the shipped rules alone."
-            : "Added after the shipped instructions. Leave it empty to use them alone.",
+            ? `${escapeHtml(does)} Written to Factory Claude's CLAUDE.md and Factory Codex's AGENTS.md on each worker. Leave it empty to use the shipped rules alone.`
+            : `${escapeHtml(does)} Your text follows the shipped instructions. Leave it empty to use them alone.`,
         )}<fieldset class="sec"><legend>Skills it loads</legend><div class="checks">${
           choices === ""
             ? `<p class="hint">No skills yet. Add one on <a href="${AGENTS}">Agents</a>.</p>`

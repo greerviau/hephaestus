@@ -54,30 +54,35 @@ export function updateRoutes(factory: FactoryPages): Route[] {
       version.missing !== true &&
       (version.upToDate ?? version.behind === 0) &&
       version.behind !== undefined;
-    const versionSection =
+    const news =
       version === undefined
-        ? ""
-        : section({
-            title: "Version",
-            body: `<div class="sec-body">${keyValues([
-              ["Running", `<code>${escapeHtml(version.commit.slice(0, 7))}</code>`],
-              [
-                escapeHtml(upstream),
-                version.missing === true
-                  ? "No such branch on origin"
-                  : // Unset both before the first fetch and after a failed one.
-                    version.behind === undefined
-                    ? "Unknown"
-                    : upToDate
-                      ? "Nothing newer at the last check"
-                      : behind === 0
-                        ? "The service runs another branch"
-                        : behind === 1
-                          ? "1 new commit"
-                          : `${String(behind)} new commits`,
-              ],
-            ])}<p class="hint">If the dashboard does not come back after an update, run <code>${escapeHtml(version.command)}</code> on the Hermes host.</p></div>`,
-          });
+        ? "Unknown"
+        : version.missing === true
+          ? "No such branch on origin"
+          : // Unset both before the first fetch and after a failed one.
+            version.behind === undefined
+            ? "Unknown"
+            : upToDate
+              ? "Nothing newer at the last check"
+              : behind === 0
+                ? "The service runs another branch"
+                : behind === 1
+                  ? "1 new commit"
+                  : `${String(behind)} new commits`;
+    // The branch to update to is named here even when the running version is unknown.
+    const versionSection = section({
+      title: "Version",
+      body: `<div class="sec-body">${keyValues([
+        ...(version === undefined
+          ? []
+          : [["Running", `<code>${escapeHtml(version.commit.slice(0, 7))}</code>`] as const]),
+        [upstream, news],
+      ])}${
+        version === undefined
+          ? ""
+          : `<p class="hint">If the dashboard does not come back after an update, run <code>${escapeHtml(version.command)}</code> on the Hermes host.</p>`
+      }</div>`,
+    });
     const missing =
       version?.missing === true
         ? callout(
@@ -144,7 +149,6 @@ export function updateRoutes(factory: FactoryPages): Route[] {
         "Update",
         `${pageHead({
           title: "Update",
-          lede: `Keep Hephaestus on the latest ${escapeHtml(upstream)}.`,
           ...(run.running
             ? {}
             : {
