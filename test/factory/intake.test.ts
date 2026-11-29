@@ -230,6 +230,35 @@ describe("Intake", () => {
     });
   });
 
+  it("reads a started task's issue on its own when a full open list leaves it out", async () => {
+    const h = harness();
+    h.github.issues.set(7, {
+      number: 7,
+      title: "Crash",
+      body: "It crashes.",
+      author: "someone",
+      state: "OPEN",
+    });
+    await h.intake.poll();
+    const task = await h.intake.approve("octo/app", 7);
+    h.tasks.transition(task.id, "Queued", "queued");
+    h.tasks.transition(task.id, "Implementing", "started", { startedAt: "2026-11-25T12:00:00Z" });
+    for (let number = 1000; number < 1000 + OPEN_ISSUES_LIMIT; number += 1) {
+      h.github.issues.set(number, { number, title: "New", body: "", author: "x", state: "OPEN" });
+    }
+    h.github.issues.set(7, {
+      number: 7,
+      title: "Crash",
+      body: "Edited",
+      author: "someone",
+      state: "OPEN",
+    });
+
+    await h.intake.poll();
+
+    expect(h.tasks.get(task.id)).toMatchObject({ issueBody: "It crashes.", githubBody: "Edited" });
+  });
+
   it("keeps the last text it read when GitHub's list fails", async () => {
     const h = harness();
     h.github.issues.set(7, {

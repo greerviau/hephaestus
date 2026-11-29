@@ -40,6 +40,8 @@ interface Candidate {
   taskId: number | null;
   startedAt: string | null;
   stage: string | null;
+  /** 1 when the issue's task is unfinished and keeps its issue's text, which GitHub's text is compared with. */
+  keeps: number;
 }
 
 /** An admitted issue's task that no thread has started, which closing the issue abandons. */
@@ -386,8 +388,9 @@ export class Intake {
    * Follows issues the open list leaves out. An admitted issue closed before
    * any thread started has its task abandoned. An issue waiting for the owner leaves the queue while it is closed,
    * and comes back if reopened. A full list may leave out open issues, so
-   * missing issues are read on their own: a few per poll, in the order they
-   * joined the line, to stay well inside GitHub's rate limit.
+   * missing issues are read on their own, along with the issues of unfinished tasks whose text
+   * is compared: a few per poll, in the order they joined the line, to stay well inside
+   * GitHub's rate limit.
    */
   private async reconcile(
     repo: string,
@@ -402,7 +405,8 @@ export class Intake {
     // held-cap is an earlier version's state; its closed mark is kept so a reopened one is admitted.
     const rows = this.db
       .prepare(
-        `SELECT i.number, i.state, i.closed, i.task_id AS taskId, c.started_at AS startedAt, c.stage
+        `SELECT i.number, i.state, i.closed, i.task_id AS taskId, c.started_at AS startedAt, c.stage,
+           (c.issue_body IS NOT NULL AND c.stage NOT IN ('Done', 'Abandoned')) AS keeps
          FROM issues i LEFT JOIN tasks c ON c.id = i.task_id WHERE i.repo = ? COLLATE NOCASE
          AND i.state IN ('admitted', 'awaiting-owner', 'held-cap') ORDER BY i.read_order`,
       )
@@ -410,7 +414,9 @@ export class Intake {
     const candidates: Candidate[] = [];
     for (const row of rows) {
       if (row.state === "admitted") {
-        if (unstarted(row) && !open.has(row.number)) candidates.push(row);
+        // A full list may leave out an open issue whose task compares its text, so it is read alone.
+        const unlisted = !complete && row.keeps === 1;
+        if ((unstarted(row) || unlisted) && !open.has(row.number)) candidates.push(row);
       } else if (open.has(row.number)) {
         if (row.closed === 1) mark.run(0, repo, row.number);
       } else if (row.closed === 0 || !complete) {
@@ -420,8 +426,12 @@ export class Intake {
     }
     for (const candidate of candidates.slice(0, reads)) {
       try {
-        const state = await this.lookup(repo, candidate.number);
+        const issue = await this.lookup(repo, candidate.number);
+        const state = issue?.state;
         if (state === "OPEN") seenOpen.add(candidate.number);
+        if (issue !== undefined && candidate.keeps === 1) {
+          this.options.tasks.recordGitHubText(repo, [issue]);
+        }
         if (candidate.state !== "admitted") {
           if (state === "OPEN" && candidate.closed === 1) mark.run(0, repo, candidate.number);
           if (state === "CLOSED" && candidate.closed === 0) mark.run(1, repo, candidate.number);
@@ -456,8 +466,8 @@ export class Intake {
     }
   }
 
-  /** The issue's state on GitHub, or undefined when it could not be read; either way it goes to the back of the line. */
-  private async lookup(repo: string, number: number): Promise<string | undefined> {
+  /** The issue as GitHub has it, or undefined when it could not be read; either way it goes to the back of the line. */
+  private async lookup(repo: string, number: number): Promise<Issue | undefined> {
     this.db
       .prepare(
         `UPDATE issues SET read_order = (SELECT COALESCE(MAX(read_order), 0) + 1 FROM issues)
@@ -465,7 +475,7 @@ export class Intake {
       )
       .run(repo, number);
     try {
-      return (await this.options.github.issue(repo, number, INTAKE_READ_TIMEOUT_MS)).state;
+      return await this.options.github.issue(repo, number, INTAKE_READ_TIMEOUT_MS);
     } catch {
       return undefined;
     }
