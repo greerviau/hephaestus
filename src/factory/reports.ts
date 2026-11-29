@@ -2,7 +2,7 @@ import type { Database } from "better-sqlite3";
 import { PLATFORMS, PLATFORM_NAMES, type PlatformName } from "../messaging.js";
 import { utcMinute } from "../time.js";
 import { CHART_METRICS, chartData, type ChartMetric } from "./chart.js";
-import { CHART_DIR, renderBarChart, writeChart } from "./chart-image.js";
+import { CHART_DIR, renderChart, writeChart } from "./chart-image.js";
 import { factoryStats, formatFactoryStats, formatUsageStats, usageStats } from "./stats.js";
 
 export const REPORT_KINDS = ["factory_stats", "usage_stats", "chart"] as const;
@@ -307,7 +307,7 @@ export class ScheduledReports {
     const path = writeChart(
       this.options.chartDir ?? CHART_DIR,
       request.metric ?? CHART_METRICS[0],
-      renderBarChart(chart),
+      renderChart(chart),
     );
     return { text: `${chart.title}. ${chart.caption}\nMEDIA:${path}`, attachments: true };
   }

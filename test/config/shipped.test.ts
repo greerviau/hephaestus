@@ -228,7 +228,29 @@ describe("the communicator's shipped instructions", () => {
     expect(text).toMatch(
       /When the tool returns `no_data`, attach nothing and say there is no data/,
     );
-    expect(text).toMatch(/Say how many Done tasks the caption says were left out/);
+    expect(text).toMatch(/Say what the caption says was left out/);
+    expect(brokenRules(text)).toEqual([]);
+  });
+
+  it("tell the communicator to plot any other chart with plot_factory_data, and to say when one fails", () => {
+    const text = collapse(shippedInstructions("communicator"));
+
+    expect(text).toContain("`plot_factory_data`");
+    expect(text).toMatch(/For any other chart, such as merges per hour, cost per day, a histogram/);
+    for (const option of [
+      "dataset",
+      "x_bucket",
+      "x_bins",
+      "aggregate",
+      "series",
+      "filters",
+      "mark",
+    ]) {
+      expect(text).toContain(`\`${option}\``);
+    }
+    expect(text).toMatch(/it says which fields and options fit/);
+    expect(text).toMatch(/on Slack, Discord, and Telegram alike/);
+    expect(text).toMatch(/When it returns an error, attach nothing/);
     expect(brokenRules(text)).toEqual([]);
   });
 

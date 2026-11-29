@@ -30,7 +30,17 @@ import {
   type ControlTool,
 } from "./chat-control-tools.js";
 import { chartData, CHART_METRICS } from "./chart.js";
-import { CHART_DIR, renderBarChart, writeChart } from "./chart-image.js";
+import { CHART_DIR, renderChart, renderPlot, writeChart } from "./chart-image.js";
+import {
+  plotData,
+  PLOT_AGGREGATES,
+  PLOT_BUCKETS,
+  PLOT_DATASET_ROWS,
+  PLOT_DATASETS,
+  PLOT_FIELDS,
+  PLOT_FILTER_OPS,
+  PLOT_MARKS,
+} from "./plot.js";
 import { ChatChanges, type Deploy } from "./chat-changes.js";
 import type { Intake } from "./intake.js";
 import {
@@ -111,6 +121,7 @@ type Tool =
   | "get_factory_stats"
   | "get_usage_stats"
   | "get_factory_chart"
+  | "plot_factory_data"
   | "get_host_health"
   | "get_project_context"
   | CodeTool
@@ -213,6 +224,63 @@ const TOOL_SHAPES = {
     window: z.string().optional().describe("a time window such as 24h, 7d, or 30d; default 7d"),
     repo: z.string().optional().describe("owner/repo to limit the chart to one project"),
   },
+  plot_factory_data: {
+    dataset: z.enum(PLOT_DATASETS).describe(
+      `the recorded rows to plot. ${PLOT_DATASETS.map(
+        (dataset) =>
+          `${dataset}: one row is ${PLOT_DATASET_ROWS[dataset]}; fields ${Object.entries(
+            PLOT_FIELDS[dataset],
+          )
+            .map(([field, kind]) => `${field} (${kind})`)
+            .join(", ")}`,
+      ).join(". ")}`,
+    ),
+    x: z.string().describe("the field on the x axis"),
+    y: z
+      .string()
+      .optional()
+      .describe("a number field to aggregate or plot; leave it out to count rows"),
+    aggregate: z
+      .enum(PLOT_AGGREGATES)
+      .optional()
+      .describe(
+        "how rows that share an x value combine: count (the default without y), sum (the default with y), mean, median, min, max, or none to plot each row as a point (a scatter, such as cost_usd against cycle_time_hours)",
+      ),
+    x_bucket: z
+      .enum(PLOT_BUCKETS)
+      .optional()
+      .describe("for a time x field: group rows by UTC hour, day, week, or month"),
+    x_bins: z
+      .number()
+      .int()
+      .min(2)
+      .max(50)
+      .optional()
+      .describe("for a number x field: group rows into this many equal bins, for a histogram"),
+    series: z
+      .string()
+      .optional()
+      .describe("a category field to split into series, one color each, such as project or model"),
+    filters: z
+      .array(
+        z.object({
+          field: z.string(),
+          op: z.enum(PLOT_FILTER_OPS),
+          value: z.union([z.string(), z.number()]),
+        }),
+      )
+      .max(10)
+      .optional()
+      .describe("keep only rows that match every filter"),
+    mark: z.enum(PLOT_MARKS).optional().describe("bar (the default), line, or point"),
+    title: z
+      .string()
+      .max(80)
+      .optional()
+      .describe("a title; leave it out for one made from the spec"),
+    window: z.string().optional().describe("a time window such as 24h, 7d, or 30d; default 7d"),
+    repo: z.string().optional().describe("owner/repo to limit the plot to one project"),
+  },
   get_host_health: {
     window: z
       .string()
@@ -273,6 +341,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "get_factory_stats",
     "get_usage_stats",
     "get_factory_chart",
+    "plot_factory_data",
     "get_host_health",
     "get_project_context",
     ...CODE_TOOLS,
@@ -786,7 +855,7 @@ export class FactoryMcp {
             report: `${chart.message} There is nothing to chart, so do not attach an image: tell the person this.`,
           };
         }
-        const png = renderBarChart(chart);
+        const png = renderChart(chart);
         const path = writeChart(this.options.chartDir ?? CHART_DIR, metric, png);
         return {
           path,
@@ -794,6 +863,42 @@ export class FactoryMcp {
           caption: chart.caption,
           bars: chart.bars,
           report: `${chart.title}. ${chart.caption}\nMEDIA:${path}`,
+        };
+      },
+    );
+    register(
+      "plot_factory_data",
+      "Draw any chart of recorded factory data as a PNG, described as data, not code: pick a dataset of recorded rows (tasks, merges, threads, or stage_changes), an x field, and optionally a y field with an aggregate, time buckets or numeric bins for x, a series field, filters, and a bar, line, or point mark. That covers trends (merges by hour), histograms (cycle time in bins), comparisons (cost by project), and scatter plots (cost against cycle time). The rows are the records the stats and task tools read. Returns the PNG's path and a caption; attach the PNG to the reply with the MEDIA line in the report. When nothing is recorded in the window it returns no_data and no image; when the chart cannot be drawn it returns an error and no image.",
+      (spec) => {
+        const plot = plotData(this.options.db, { ...spec, now: this.now() });
+        if (plot.kind === "no-data") {
+          return {
+            no_data: true,
+            report: `${plot.message} There is nothing to plot, so do not attach an image: tell the person this.`,
+          };
+        }
+        const { figure } = plot;
+        let path: string;
+        try {
+          path = writeChart(
+            this.options.chartDir ?? CHART_DIR,
+            `plot-${spec.dataset}`,
+            renderPlot(figure),
+          );
+        } catch (error) {
+          throw new Error(
+            `The chart could not be drawn, so there is no image: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        }
+        return {
+          path,
+          title: figure.title,
+          caption: figure.caption,
+          rows: plot.rows,
+          x: figure.x,
+          series: figure.series,
+          report: `${figure.title}. ${figure.caption}\nMEDIA:${path}`,
         };
       },
     );
