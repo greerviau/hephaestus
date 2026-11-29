@@ -1,0 +1,23 @@
+--- schedule_report confirmation ---
+Scheduled report 2: a tasks_by_stage chart for the last 7d, posted here every Monday at 09:00, Europe/Berlin time. Next run 2026-11-30 08:00 UTC.
+
+--- schedule_report confirmation ---
+Scheduled report 1: factory stats for the last 7d, posted here every weekday (Monday to Friday) at 09:00, Europe/Berlin time. Next run 2026-11-30 08:00 UTC.
+
+--- posted to slack:C0123ABCD:1700000000.000100 at 2026-11-30 08:00 UTC ---
+Scheduled report 1: factory stats for the last 7d
+Factory stats for all projects, last 7d:
+- Tasks by stage: Done 3, Implementing 3.
+- Completed: 3 tasks reached Done (0.43 per day).
+- Cycle time: not available, no task with a recorded start reached Done in this window.
+- Review rounds per completed task: average 1, most 2.
+- Escalations: none in this window.
+- Held issues: none.
+
+--- posted to slack:C0123ABCD:1700000000.000100 (with attachment) at 2026-11-30 08:00 UTC ---
+Scheduled report 2: a tasks_by_stage chart for the last 7d
+Tasks by stage, last 7d. Tasks that entered each stage in the window for all projects, from recorded stage changes. A task that passed through several stages counts once in each.
+MEDIA:/tmp/hephaestus-charts/tasks_by_stage-874ef43da425.png
+
+--- posted to slack:C0123ABCD:1700000000.000100 at 2026-12-01 08:00 UTC ---
+Scheduled report 1: factory stats for the last 7d failed: The window "forever" is not valid. It runs again at 2026-12-02 08:00 UTC.
