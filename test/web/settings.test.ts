@@ -347,14 +347,58 @@ describe("scheduleSummary", () => {
     ).toBe("Runs every day at 01:30 UTC, 02:30 Hermes host time (Europe/London).");
   });
 
-  it("says which zone a custom schedule is read in", () => {
+  it("picks the first of a repeated hour when the host's clocks go back", () => {
+    // Midnight CEST on the night Berlin's 02:00 to 03:00 comes twice.
+    const beforeChange = Date.parse("2026-10-24T22:00:00Z");
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "30 2 * * *", prompt: "" },
+        "Europe/Berlin",
+        beforeChange,
+      ),
+    ).toBe("Runs every day at 00:30 UTC, 02:30 Hermes host time (Europe/Berlin).");
+  });
+
+  it("skips a time the host's clocks jump over", () => {
+    // Midnight EST on the day New York's 02:00 to 03:00 does not happen.
+    const beforeChange = Date.parse("2026-03-08T05:00:00Z");
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "30 2 * * *", prompt: "" },
+        "America/New_York",
+        beforeChange,
+      ),
+    ).toBe("Runs every day at 06:30 UTC, 02:30 Hermes host time (America/New_York).");
+  });
+
+  it("gives a custom cron schedule's next run in UTC and says which zone it is read in", () => {
     const job = { name: "nightly", schedule: "0 9 * * 1", prompt: "" };
     expect(scheduleSummary(job, "UTC", NOVEMBER)).toBe(
-      "Runs on the custom schedule 0 9 * * 1, read in UTC.",
+      "Runs on the custom schedule 0 9 * * 1, read in UTC. Next run Mon Nov 30 09:00 UTC.",
     );
     expect(scheduleSummary(job, "America/New_York", NOVEMBER)).toBe(
-      "Runs on the custom schedule 0 9 * * 1, read in Hermes host time (America/New_York).",
+      "Runs on the custom schedule 0 9 * * 1, read in Hermes host time (America/New_York). Next run Mon Nov 30 14:00 UTC.",
     );
+  });
+
+  it("names no zone for an every form, which does not depend on one", () => {
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "every 12h", prompt: "" },
+        "Asia/Kolkata",
+        NOVEMBER,
+      ),
+    ).toBe("Runs on the custom schedule every 12h.");
+  });
+
+  it("says which zone a cron schedule it cannot read is read in, and gives no next run", () => {
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "0 9 * * MON", prompt: "" },
+        "America/New_York",
+        NOVEMBER,
+      ),
+    ).toBe("Runs on the custom schedule 0 9 * * MON, read in Hermes host time (America/New_York).");
   });
 });
 
@@ -401,7 +445,7 @@ describe("Factory tab schedules", () => {
     expect(row).toContain('name="cron.improver.nightly.custom" value="every 12h"');
     expect(row).toContain('name="cron.improver.nightly.time" value=""');
     expect(row).toContain('<details class="fold" open>');
-    expect(row).toContain("Runs on the custom schedule every 12h, read in UTC.");
+    expect(row).toContain("Runs on the custom schedule every 12h.");
   });
 
   it("shows a job that is off unticked, keeps its time, and says it does not run", async () => {

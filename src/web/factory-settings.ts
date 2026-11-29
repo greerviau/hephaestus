@@ -1,3 +1,4 @@
+import { keepsUtc, nextRun, parseCron } from "./schedule-time.js";
 import {
   ROLE_NAMES,
   type CronJob,
@@ -164,44 +165,13 @@ export function dailyTime(schedule: string): string | undefined {
   return clock === undefined ? undefined : hhmm(clock.hour, clock.minute);
 }
 
-/** The wall clock in `timeZone` at instant `ms`, read as if it were UTC, in ms. */
-function wallClock(ms: number, timeZone: string): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    hour: "numeric",
-    minute: "numeric",
-  }).formatToParts(ms);
-  const part = (type: string): number => Number(parts.find((p) => p.type === type)?.value);
-  return Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"));
-}
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** The first instant after `now` at which the clock in `timeZone` reads hour:minute. */
-function nextRun(hour: number, minute: number, timeZone: string, now: number): number | undefined {
-  const today = new Date(wallClock(now, timeZone));
-  for (let day = -1; day <= 3; day++) {
-    const wanted = Date.UTC(
-      today.getUTCFullYear(),
-      today.getUTCMonth(),
-      today.getUTCDate() + day,
-      hour,
-      minute,
-    );
-    // Two passes settle the offset when the run falls on the other side of a clock change.
-    let at = wanted - (wallClock(wanted, timeZone) - wanted);
-    at = wanted - (wallClock(at, timeZone) - at);
-    if (at > now && wallClock(at, timeZone) === wanted) return at;
-  }
-  return undefined;
-}
-
-/** Whether `timeZone` keeps UTC's clock all year, checked in the year of `now`. */
-function keepsUtc(timeZone: string, now: number): boolean {
-  const year = new Date(now).getUTCFullYear();
-  return [Date.UTC(year, 0, 1), Date.UTC(year, 6, 1)].every((ms) => wallClock(ms, timeZone) === ms);
+/** "Mon Nov 30 14:00 UTC" for instant `ms`. */
+function utcDay(ms: number): string {
+  const at = new Date(ms);
+  return `${WEEKDAYS[at.getUTCDay()] ?? ""} ${MONTHS[at.getUTCMonth()] ?? ""} ${String(at.getUTCDate())} ${at.toISOString().slice(11, 16)} UTC`;
 }
 
 /** A plain sentence that says when a job runs, in UTC like every other dashboard time. */
@@ -209,14 +179,20 @@ export function scheduleSummary(job: CronJob, timeZone = hostTimeZone(), now = D
   if (job.enabled === false) return "Off: this job does not run.";
   const utc = keepsUtc(timeZone, now);
   const host = `Hermes host time (${timeZone})`;
+  const cron = parseCron(job.schedule);
+  const at = cron === undefined ? undefined : nextRun(cron, timeZone, now);
   const clock = dailyClock(job.schedule);
-  if (clock === undefined)
-    return `Runs on the custom schedule ${job.schedule}, read in ${utc ? "UTC" : host}.`;
-  const local = hhmm(clock.hour, clock.minute);
-  if (utc) return `Runs every day at ${local} UTC.`;
-  const at = nextRun(clock.hour, clock.minute, timeZone, now);
-  if (at === undefined) return `Runs every day at ${local} ${host}.`;
-  return `Runs every day at ${new Date(at).toISOString().slice(11, 16)} UTC, ${local} ${host}.`;
+  if (clock !== undefined) {
+    const local = hhmm(clock.hour, clock.minute);
+    if (utc) return `Runs every day at ${local} UTC.`;
+    if (at === undefined) return `Runs every day at ${local} ${host}.`;
+    return `Runs every day at ${new Date(at).toISOString().slice(11, 16)} UTC, ${local} ${host}.`;
+  }
+  const custom = `Runs on the custom schedule ${job.schedule}`;
+  // An every form counts from when Hermes starts it, so no zone applies.
+  if (cron === undefined && /^every \S+/.test(job.schedule.trim())) return `${custom}.`;
+  const read = `${custom}, read in ${utc ? "UTC" : host}.`;
+  return at === undefined ? read : `${read} Next run ${utcDay(at)}.`;
 }
 
 const CUSTOM_HINT =
