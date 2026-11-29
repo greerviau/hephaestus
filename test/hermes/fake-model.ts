@@ -45,11 +45,7 @@ export const MODEL_SCRIPT: [string, Record<string, unknown>][] = [
   ["tool_call", { calls: [{ name: "read_file", arguments: { path: "/etc/hostname" } }] }],
 ];
 
-/**
- * An OpenAI-compatible chat endpoint that stands in for the model. It makes the calls in
- * {@link MODEL_SCRIPT}, one per tool result Hermes sends back, then answers in text. It records
- * every request, so a test sees the tools the agent offered and what Hermes said to each call.
- */
+/** Stands in for the model and records each request, so a test sees what Hermes offered and answered. */
 export async function startFakeModel(): Promise<{
   url: string;
   requests: ModelRequest[];

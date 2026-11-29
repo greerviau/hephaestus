@@ -39,11 +39,7 @@ export const ROLE_PLATFORMS = ["cli", "cron", "discord", "slack", "telegram"];
  */
 export const DISABLED_TOOLSETS = ["terminal", "code_execution", "cronjob"];
 
-/**
- * The only toolsets a role's profile gets: the Hephaestus MCP server, the skill tools when the
- * role loads skills, since Hermes lists skills only to a session that has them, and the board
- * tools for the lead, who works the factory board.
- */
+/** Hermes lists a role's skills only to a session with the skill tools, so they come only with skills. */
 export function roleToolsets(role: RoleName, skills: readonly string[]): string[] {
   return [
     MCP_SERVER_NAME,

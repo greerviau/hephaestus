@@ -258,6 +258,19 @@ describe("rolePrompt", () => {
     expect(improver).toContain("The message must say which loads it.");
   });
 
+  it("tell the lead to read the issue, docs, and code through its read tools before it queues", () => {
+    const lead = collapse(shippedInstructions("lead"));
+    expect(lead).toContain("read its issue with `read_issue`");
+    for (const tool of [
+      "search_project_code",
+      "list_project_files",
+      "read_project_file",
+      "get_project_context",
+    ]) {
+      expect(lead).toContain(`\`${tool}\``);
+    }
+  });
+
   it("tell the lead and the improver to keep what the owner reads short", () => {
     expect(collapse(shippedInstructions("lead"))).toContain(
       "Write each reason you give, for an escalation, a deferral, or a move in the queue, in one or two plain sentences",

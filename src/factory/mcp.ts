@@ -278,6 +278,10 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "get_status",
     "list_tasks",
     "read_thread",
+    "list_issues",
+    "read_issue",
+    "get_project_context",
+    ...CODE_TOOLS,
   ],
   improver: [
     "propose_version",

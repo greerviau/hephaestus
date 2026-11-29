@@ -74,9 +74,8 @@ describe.runIf(enabled)("Hermes integration", () => {
         }
       }
 
-      // A real turn on each profile. The fake model reads the tools Hermes offers, lists the
-      // deferred tools behind Hermes's tool search, and tries to read a host file directly and
-      // through tool_call; Hermes must refuse both, since no allowed toolset has read_file.
+      // A real turn shows what each profile really offers, including tools deferred behind tool
+      // search, and that Hermes refuses read_file, which no allowed toolset has.
       for (const role of ROLES) {
         for (const [key, value] of [
           ["provider", "custom"],

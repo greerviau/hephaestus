@@ -176,8 +176,8 @@ async function start(): Promise<{ gh: FakeRest; call: Call; mcp: FactoryMcp; url
   server = mcp.listen(0);
   await new Promise<void>((resolve) => server?.once("listening", resolve));
   const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/mcp`;
-  const call: Call = async (name, args) => {
-    const c = await client(url, TOKENS.communicator);
+  const call: Call = async (name, args, token = TOKENS.communicator) => {
+    const c = await client(url, token);
     try {
       const result = (await c.callTool({ name, arguments: args })) as {
         isError?: boolean;
@@ -197,6 +197,7 @@ async function start(): Promise<{ gh: FakeRest; call: Call; mcp: FactoryMcp; url
 type Call = (
   name: string,
   args: Record<string, unknown>,
+  token?: string,
 ) => Promise<{ error: boolean; value: Record<string, unknown> }>;
 
 async function client(url: string, token: string): Promise<Client> {
@@ -542,7 +543,7 @@ describe("the issue tools' refusals", () => {
     expect(gh.calls).toEqual([]);
   });
 
-  it("are offered to the communicator only, and every call is recorded", async () => {
+  it("offer the readers to the communicator and the lead, the changes to the communicator only, and record every call", async () => {
     const { call, mcp, url } = await start();
     await call("list_issues", { repo: "octo/app" });
     expect(mcp.calls()[0]).toMatchObject({ role: "communicator", tool: "list_issues", ok: true });
@@ -550,15 +551,25 @@ describe("the issue tools' refusals", () => {
       const c = await client(url, token);
       const names = new Set((await c.listTools()).tools.map((tool) => tool.name));
       await c.close();
-      for (const tool of [
-        "list_issues",
-        "read_issue",
-        "edit_issue",
-        "set_issue_state",
-        "label_issue",
-      ]) {
-        expect(names.has(tool)).toBe(role === "communicator");
+      for (const tool of ["list_issues", "read_issue"]) {
+        expect(names.has(tool), `${role} ${tool}`).toBe(role !== "improver");
+      }
+      for (const tool of ["edit_issue", "set_issue_state", "label_issue"]) {
+        expect(names.has(tool), `${role} ${tool}`).toBe(role === "communicator");
       }
     }
+  });
+
+  it("lets the lead read an issue's body and acceptance criteria for its brief", async () => {
+    const { gh, call, mcp } = await start();
+    gh.add({ number: 9, title: "Retry", body: "## Acceptance criteria\n1. It retries." });
+    const { error, value } = await call(
+      "read_issue",
+      { repo: "octo/app", issue_number: 9 },
+      TOKENS.lead,
+    );
+    expect(error).toBe(false);
+    expect(value).toMatchObject({ issue: 9, body: "## Acceptance criteria\n1. It retries." });
+    expect(mcp.calls()[0]).toMatchObject({ role: "lead", tool: "read_issue", ok: true });
   });
 });
