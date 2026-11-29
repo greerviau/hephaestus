@@ -181,6 +181,7 @@ function wrap(value: string, scale: number, width: number): string[] {
  * across `span`. Whole-number data never gets a step below 1.
  */
 function niceStep(span: number, whole: boolean): number {
+  if (!Number.isFinite(span) || span <= 0) return 1;
   const exponent = Math.floor(Math.log10(span / 5));
   for (const base of [1, 2, 5, 10]) {
     const step = Number((base * 10 ** exponent).toPrecision(1));
@@ -310,8 +311,12 @@ export function renderPlot(figure: PlotFigure): Buffer {
       canvas.text(label, Math.max(2, at), labelsBottom + 12, labelScale, MUTED);
     });
   } else {
-    const span = axis.max - axis.min || 1;
-    const min = axis.max === axis.min ? axis.min - 0.5 : axis.min;
+    // Bounds that differ only by rounding, such as 0.3 and 0.1 + 0.2, are drawn as one value.
+    const flat =
+      !(axis.max - axis.min > Math.max(Math.abs(axis.min), Math.abs(axis.max)) * 1e-9) ||
+      !Number.isFinite(axis.max - axis.min);
+    const span = flat ? 1 : axis.max - axis.min;
+    const min = flat ? (axis.min + axis.max) / 2 - 0.5 : axis.min;
     const pad = 12;
     xOf = (x) => left + pad + ((x - min) / span) * (plotWidth - 2 * pad);
     const tickValues: number[] = [];
@@ -319,7 +324,11 @@ export function renderPlot(figure: PlotFigure): Buffer {
       for (let i = 0; i <= 5; i++) tickValues.push(min + (span * i) / 5);
     } else {
       const xStep = niceStep(span, false);
-      for (let t = Math.ceil(min / xStep - 1e-9) * xStep; t <= min + span + 1e-9; t += xStep) {
+      const first = Math.ceil(min / xStep - 1e-9) * xStep;
+      // Counting ticks, not adding steps, so the loop ends even where a step is lost to rounding.
+      for (let i = 0; i <= 10; i++) {
+        const t = first + i * xStep;
+        if (t > min + span * (1 + 1e-9)) break;
         tickValues.push(t);
       }
     }

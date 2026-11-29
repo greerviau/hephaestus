@@ -393,6 +393,45 @@ describe("renderPlot", () => {
     expect(columns).toBeGreaterThan(400);
   });
 
+  it("draws a scatter whose x values differ only by floating-point rounding", () => {
+    const { db, finish, run } = setup();
+    const a = finish({ doneAt: "2026-11-24T06:00:00Z", rounds: 1 });
+    const b = finish({ doneAt: "2026-11-24T08:00:00Z", rounds: 2 });
+    run({ taskId: a, at: "2026-11-24T01:00:00Z", cost: 0.3 });
+    run({ taskId: b, at: "2026-11-24T02:00:00Z", cost: 0.1 });
+    run({ taskId: b, at: "2026-11-24T03:00:00Z", cost: 0.2 });
+    const figure = plot(db, {
+      dataset: "tasks",
+      x: "cost_usd",
+      y: "review_rounds",
+      mark: "point",
+    });
+    expect(figure.x).toMatchObject({ kind: "number" });
+    expect(blue(renderPlot(figure))).toBeGreaterThan(0);
+    for (const [min, max] of [
+      [0.3, 0.1 + 0.2],
+      [1e15, 1e15 + 0.125],
+      [-1e-300, 1e-300],
+    ] as const) {
+      const png = renderPlot({
+        title: "t",
+        caption: "c",
+        mark: "point",
+        x: { kind: "number", min, max },
+        series: [
+          {
+            name: "",
+            points: [
+              { x: min, y: 1 },
+              { x: max, y: 2 },
+            ],
+          },
+        ],
+      });
+      expect(blue(png)).toBeGreaterThan(0);
+    }
+  });
+
   it("draws a scatter on a numeric axis, with a second series in its own color", () => {
     const png = renderPlot({
       title: "t",
