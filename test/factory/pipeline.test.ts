@@ -1305,6 +1305,47 @@ describe("Pipeline", () => {
     expect(h.t3.launches[0]?.clientRequestId).toBe(`hephaestus-implement-${String(id)}-0`);
   });
 
+  it("adopts a lost Implement launch on the provider it was sent to, though the worker's jobs moved since", async () => {
+    const h = harness();
+    const [worker] = h.ready;
+    if (worker === undefined) throw new Error("no worker");
+    const id = admitted(h);
+    const request = `hephaestus-implement-${String(id)}-0`;
+    const title = `Task ${String(id)}: ${h.tasks.get(id).title}`.slice(0, 120);
+    // On a Codex-only worker the launch went to Codex, T3 started the thread, and the reply was lost.
+    h.events.recordLaunch(request, {
+      environmentId: "w1",
+      title,
+      providerInstanceId: FACTORY_CODEX,
+      model: "gpt-6.2-sol",
+      configVersion: 1,
+      taskId: String(id),
+      kind: "implement",
+    });
+    h.t3.launches.push({
+      environmentId: "w1",
+      projectId: "proj",
+      title,
+      providerInstanceId: FACTORY_CODEX,
+      model: "gpt-6.2-sol",
+      runtimeMode: "full-access",
+      message: "brief",
+      clientRequestId: request,
+    });
+    // Claude signs in before the replay, so Implement now defaults to Claude there.
+    worker.jobs = { implement: "claude", review: "codex" };
+
+    await h.pipeline.queue(id, "brief");
+
+    expect(h.t3.launches).toHaveLength(1);
+    expect(h.tasks.get(id).implementThread).toBe("t1");
+    expect(h.tasks.get(id).implementer).toBe("codex");
+    expect(h.events.thread("w1", "t1")).toMatchObject({
+      providerInstanceId: FACTORY_CODEX,
+      model: "gpt-6.2-sol",
+    });
+  });
+
   it("waits for required checks and for checks to register before merging", async () => {
     const h = harness((config) => {
       config.projects["octo/app"] = {

@@ -40,10 +40,19 @@ export class FactoryThreads {
       taskId: record.taskId,
       kind: record.kind ?? "factory",
     };
-    if (this.events.launch(options.clientRequestId)?.status === "pending") {
+    const pending = this.events.launch(options.clientRequestId);
+    if (pending?.status === "pending") {
       const found = await this.started(thread);
       if (found !== undefined) {
-        this.adopt(options.clientRequestId, { ...thread, threadId: found });
+        // The thread T3 started runs on the instance and model of the first attempt, which a
+        // sign-in or config change since may have made differ from this one's.
+        this.adopt(options.clientRequestId, {
+          ...thread,
+          providerInstanceId: pending.providerInstanceId,
+          model: pending.model,
+          effort: pending.effort,
+          threadId: found,
+        });
         return found;
       }
     }

@@ -1330,6 +1330,15 @@ export class Pipeline {
   }
 
   /**
+   * The provider a launch whose reply was lost was first sent to. Its replay stays there, since
+   * T3 may already run its thread, though the worker's sign-ins changed the job's provider since.
+   */
+  private replayedProvider(request: string): Provider | undefined {
+    const launch = this.options.events.launch(request);
+    return launch?.status === "pending" ? providerOfInstance(launch.providerInstanceId) : undefined;
+  }
+
+  /**
    * The provider that ran a task's review thread, read from the thread's instance, since the
    * config may have moved the Review job to another provider since the thread started.
    */
@@ -1364,7 +1373,10 @@ export class Pipeline {
           (current.stage === "Queued" && !movedAhead(this.tasks.queue(), current.id, ahead))) &&
         current.implementThread === null,
       async (worker) => {
-        const provider = task.implementer ?? this.jobProvider("implement", worker.environmentId);
+        const provider =
+          task.implementer ??
+          this.replayedProvider(request) ??
+          this.jobProvider("implement", worker.environmentId);
         implementer = provider;
         // Project ids belong to one worker, so the id comes from the worker chosen now.
         const project = await this.project(worker.environmentId, worker.home, task.repo);
@@ -1808,11 +1820,11 @@ export class Pipeline {
     if (prNumber === null || task.headSha === null) {
       return this.escalate(task, "lead", "the task is in review without a PR");
     }
-    const reviewer = this.jobProvider("review", task.workerEnv);
     const attempt = this.tasks
       .events(task.id)
       .filter((event) => event.kind === "thread:review").length;
     const request = `hephaestus-review-${String(task.id)}-${String(attempt + 1)}`;
+    const reviewer = this.replayedProvider(request) ?? this.jobProvider("review", task.workerEnv);
     const started = await this.launch(
       task,
       request,

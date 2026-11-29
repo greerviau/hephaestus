@@ -335,14 +335,29 @@ export class ThreadEvents {
       .run(error, this.now().toISOString(), clientRequestId, updatedAt);
   }
 
-  launch(
-    clientRequestId: string,
-  ): { status: "pending" | "launched" | "failed"; threadId: string | null } | undefined {
+  /** A launch's outcome, and the instance and model it was first sent with. */
+  launch(clientRequestId: string):
+    | {
+        status: "pending" | "launched" | "failed";
+        threadId: string | null;
+        providerInstanceId: string;
+        model: string;
+        effort: string | null;
+      }
+    | undefined {
     return this.db
       .prepare(
-        "SELECT status, thread_id AS threadId FROM factory_launches WHERE client_request_id = ?",
+        `SELECT status, thread_id AS threadId, provider_instance_id AS providerInstanceId, model,
+           effort FROM factory_launches WHERE client_request_id = ?`,
       )
       .get(clientRequestId) as
-      { status: "pending" | "launched" | "failed"; threadId: string | null } | undefined;
+      | {
+          status: "pending" | "launched" | "failed";
+          threadId: string | null;
+          providerInstanceId: string;
+          model: string;
+          effort: string | null;
+        }
+      | undefined;
   }
 }
