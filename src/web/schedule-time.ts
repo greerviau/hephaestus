@@ -58,10 +58,49 @@ export interface Cron {
   anyWeekday: boolean;
 }
 
-/** The values one cron field allows, or undefined when Hephaestus cannot read it. */
-function field(text: string, low: number, high: number): number[] | undefined {
+const MONTH_NAMES = [
+  "jan",
+  "feb",
+  "mar",
+  "apr",
+  "may",
+  "jun",
+  "jul",
+  "aug",
+  "sep",
+  "oct",
+  "nov",
+  "dec",
+];
+const WEEKDAY_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+const MACROS: Readonly<Record<string, string>> = {
+  "@yearly": "0 0 1 1 *",
+  "@annually": "0 0 1 1 *",
+  "@monthly": "0 0 1 * *",
+  "@weekly": "0 0 * * 0",
+  "@daily": "0 0 * * *",
+  "@midnight": "0 0 * * *",
+  "@hourly": "0 * * * *",
+};
+
+/**
+ * The values one cron field allows, or undefined when Hephaestus cannot read it.
+ * `names` lists the field's three-letter names, the first standing for `low`.
+ */
+function field(
+  text: string,
+  low: number,
+  high: number,
+  names: readonly string[] = [],
+): number[] | undefined {
+  const used = text.toLowerCase().match(/[a-z]+/g) ?? [];
+  if (used.some((name) => !names.includes(name))) return undefined;
+  const numeric = text.replace(/[a-z]+/gi, (name) =>
+    String(names.indexOf(name.toLowerCase()) + low),
+  );
   const values = new Set<number>();
-  for (const item of text.split(",")) {
+  for (const item of numeric.split(",")) {
     const match = /^(\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(item);
     if (match === null) return undefined;
     const from = match[1] === "*" ? low : Number(match[2]);
@@ -76,16 +115,17 @@ function field(text: string, low: number, high: number): number[] | undefined {
   return [...values].sort((a, b) => a - b);
 }
 
-/** Five numeric cron fields, or undefined for any other form, such as names or `every 2h`. */
+/** Five cron fields or a macro such as `@daily`, or undefined for any other form, such as `every 2h`. */
 export function parseCron(schedule: string): Cron | undefined {
-  const parts = schedule.trim().split(/\s+/);
+  const text = schedule.trim();
+  const parts = (MACROS[text.toLowerCase()] ?? text).split(/\s+/);
   if (parts.length !== 5) return undefined;
   const [minute = "", hour = "", day = "", month = "", weekday = ""] = parts;
   const minutes = field(minute, 0, 59);
   const hours = field(hour, 0, 23);
   const days = field(day, 1, 31);
-  const months = field(month, 1, 12);
-  const weekdays = field(weekday, 0, 7);
+  const months = field(month, 1, 12, MONTH_NAMES);
+  const weekdays = field(weekday, 0, 7, WEEKDAY_NAMES);
   if ([minutes, hours, days, months, weekdays].includes(undefined)) return undefined;
   return {
     minutes: minutes ?? [],

@@ -391,14 +391,28 @@ describe("scheduleSummary", () => {
     ).toBe("Runs on the custom schedule every 12h.");
   });
 
-  it("says which zone a cron schedule it cannot read is read in, and gives no next run", () => {
+  it("gives the next run in UTC for cron fields that use names", () => {
     expect(
       scheduleSummary(
         { name: "nightly", schedule: "0 9 * * MON", prompt: "" },
         "America/New_York",
         NOVEMBER,
       ),
-    ).toBe("Runs on the custom schedule 0 9 * * MON, read in Hermes host time (America/New_York).");
+    ).toBe(
+      "Runs on the custom schedule 0 9 * * MON, read in Hermes host time (America/New_York). Next run Mon Nov 30 14:00 UTC.",
+    );
+  });
+
+  it("says which zone a cron schedule it cannot read is read in, and gives no next run", () => {
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "0 9 * * FUNDAY", prompt: "" },
+        "America/New_York",
+        NOVEMBER,
+      ),
+    ).toBe(
+      "Runs on the custom schedule 0 9 * * FUNDAY, read in Hermes host time (America/New_York).",
+    );
   });
 });
 

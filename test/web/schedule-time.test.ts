@@ -12,7 +12,8 @@ function next(schedule: string, timeZone: string, now: string): string | undefin
 describe("parseCron", () => {
   it.each([
     "every 2h",
-    "0 9 * * MON",
+    "0 9 * * FUN",
+    "@often",
     "60 * * * *",
     "* 24 * * *",
     "5-1 * * * *",
@@ -27,6 +28,24 @@ describe("parseCron", () => {
     expect(cron?.minutes).toEqual([0, 20, 40]);
     expect(cron?.hours).toEqual([9, 10, 11, 14]);
     expect([...(cron?.weekdays ?? [])]).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("reads month and weekday names in any case, alone and in ranges", () => {
+    const cron = parseCron("0 9 * jan,Mar-may mon-FRI");
+    expect([...(cron?.months ?? [])]).toEqual([1, 3, 4, 5]);
+    expect([...(cron?.weekdays ?? [])]).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it.each([
+    ["@yearly", "2027-01-01T00:00:00.000Z"],
+    ["@annually", "2027-01-01T00:00:00.000Z"],
+    ["@monthly", "2026-12-01T00:00:00.000Z"],
+    ["@weekly", "2026-12-06T00:00:00.000Z"],
+    ["@daily", "2026-11-30T00:00:00.000Z"],
+    ["@midnight", "2026-11-30T00:00:00.000Z"],
+    ["@hourly", "2026-11-29T13:00:00.000Z"],
+  ])("reads %s", (schedule, run) => {
+    expect(next(schedule, "UTC", "2026-11-29T12:00:00Z")).toBe(run);
   });
 
   it("counts Sunday as 0 and as 7", () => {
