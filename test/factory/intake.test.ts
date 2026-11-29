@@ -18,6 +18,53 @@ describe("Intake", () => {
     });
   });
 
+  it("admits a held issue stored as closed once GitHub shows it open, and not before", async () => {
+    const h = harness();
+    h.db
+      .prepare(
+        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, closed, created_at, updated_at)
+         VALUES ('octo/app', ?, ?, 'hephaestus', 'factory', 'communicator', 'held-cap', 1, 'x', 'x')`,
+      )
+      .run(50, "reopened");
+    h.db
+      .prepare(
+        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, closed, created_at, updated_at)
+         VALUES ('octo/app', ?, ?, 'hephaestus', 'factory', 'communicator', 'held-cap', 1, 'x', 'x')`,
+      )
+      .run(51, "still closed");
+    h.github.issues.set(50, {
+      number: 50,
+      title: "reopened",
+      body: "",
+      author: "hephaestus",
+      state: "OPEN",
+    });
+    h.github.issues.set(51, {
+      number: 51,
+      title: "still closed",
+      body: "",
+      author: "hephaestus",
+      state: "CLOSED",
+    });
+
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 50)?.state).toBe("admitted");
+    expect(h.intake.issue("octo/app", 51)?.taskId).toBeNull();
+    expect(h.tasks.list()).toHaveLength(1);
+
+    // Reopened later, it is admitted on its own, as a filing would have been.
+    h.github.issues.set(51, {
+      number: 51,
+      title: "still closed",
+      body: "",
+      author: "hephaestus",
+      state: "OPEN",
+    });
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 51)?.state).toBe("admitted");
+    expect(h.tasks.list()).toHaveLength(2);
+  });
+
   it("tells the lead on the board task to queue or defer the task", async () => {
     const h = harness();
     const bodies: string[] = [];

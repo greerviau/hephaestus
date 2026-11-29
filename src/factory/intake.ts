@@ -268,10 +268,9 @@ export class Intake {
     return this.options.github.commentOnIssue(repo, number, body);
   }
 
-  /** Records open issues nobody has seen, after admitting any an earlier version held at its cap. */
+  /** Records open issues nobody has seen, then admits any open issue an earlier version held at its cap. */
   poll(): Promise<void> {
     return this.serial(async () => {
-      await this.admitLegacyHeld();
       const repos = Object.keys(this.options.config()?.projects ?? {});
       // Projects run side by side, so a slow list or read in one delays nothing in another,
       // and each has its own share of the reads, so none goes without.
@@ -285,6 +284,8 @@ export class Intake {
           }
         }),
       );
+      // After the polls, so each held issue's open or closed mark reflects GitHub.
+      await this.admitLegacyHeld();
     });
   }
 
@@ -394,11 +395,12 @@ export class Intake {
       "UPDATE issues SET closed = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
     );
     const complete = open.size < OPEN_ISSUES_LIMIT;
+    // held-cap is an earlier version's state; its closed mark is kept so a reopened one is admitted.
     const rows = this.db
       .prepare(
         `SELECT i.number, i.state, i.closed, i.task_id AS taskId, c.started_at AS startedAt, c.stage
          FROM issues i LEFT JOIN tasks c ON c.id = i.task_id WHERE i.repo = ? COLLATE NOCASE
-         AND i.state IN ('admitted', 'awaiting-owner') ORDER BY i.read_order`,
+         AND i.state IN ('admitted', 'awaiting-owner', 'held-cap') ORDER BY i.read_order`,
       )
       .all(repo) as Candidate[];
     const candidates: Candidate[] = [];
@@ -524,17 +526,16 @@ export class Intake {
 
   /**
    * Admits the issues an earlier version held because their project was at its cap of
-   * factory-filed issues. Each is admitted once; a closed one or one whose project is gone
-   * waits for the owner as any other would, since the old state no longer exists.
+   * factory-filed issues, as filing would now. One closed on GitHub keeps its old state,
+   * which the poll still follows, so it is admitted if it is reopened. One whose project
+   * is gone waits for the owner, as a filing for a removed project does.
    */
   private async admitLegacyHeld(): Promise<void> {
     const rows = this.db
-      .prepare("SELECT * FROM issues WHERE state = 'held-cap' ORDER BY read_order")
+      .prepare("SELECT * FROM issues WHERE state = 'held-cap' AND closed = 0 ORDER BY read_order")
       .all() as Row[];
     for (const row of rows) {
-      const open =
-        row.closed === 0 && projectFor(this.options.config()?.projects, row.repo) !== undefined;
-      if (!open) {
+      if (projectFor(this.options.config()?.projects, row.repo) === undefined) {
         this.setState(row.repo, row.number, "awaiting-owner");
         continue;
       }
