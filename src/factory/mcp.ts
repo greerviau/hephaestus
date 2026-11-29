@@ -52,6 +52,15 @@ import {
   type IssueRegister,
   type IssueTool,
 } from "./issue-tools.js";
+import {
+  PR_SHAPES,
+  PR_TOOLS,
+  ProjectPulls,
+  registerPrTools,
+  type PrApi,
+  type PrRegister,
+  type PrTool,
+} from "./pr-tools.js";
 import { DEFAULT_PARK_HOURS, MAX_PARK_HOURS, type Pipeline } from "./pipeline.js";
 import { factoryStats, formatFactoryStats, formatUsageStats, usageStats } from "./stats.js";
 import { ProjectContext, type ProjectDocsSource } from "./project-context.js";
@@ -94,6 +103,8 @@ export interface FactoryMcpOptions {
   projectDocs?: ProjectDocsSource;
   /** Reads and changes the issues of factory projects; without it, the issue tools fail. */
   issues?: IssueApi;
+  /** Reads and comments on the pull requests of factory projects; without it, the pull request tools fail. */
+  pulls?: PrApi;
   /** Reads each project's code from GitHub; without it, the code tools are unavailable. */
   projectCode?: ProjectCodeSource;
   /** The chat's scheduled reports; defaults to ones kept in `db`, which nothing posts. */
@@ -117,6 +128,7 @@ type Tool =
   | "get_config"
   | ChangeTool
   | IssueTool
+  | PrTool
   | ControlTool
   | "get_factory_stats"
   | "get_usage_stats"
@@ -131,6 +143,7 @@ type Tool =
 const TOOL_SHAPES = {
   ...CHANGE_SHAPES,
   ...ISSUE_SHAPES,
+  ...PR_SHAPES,
   ...CONTROL_SHAPES,
   ...CODE_SHAPES,
   ...REPORT_SHAPES,
@@ -333,6 +346,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "file_issue",
     "comment_issue",
     ...ISSUE_TOOLS,
+    ...PR_TOOLS,
     "park_task",
     "unpark_task",
     "get_status",
@@ -446,6 +460,7 @@ export class FactoryMcp {
   private readonly changes: ChatChanges;
   private readonly projectContext: ProjectContext | undefined;
   private readonly issues: ProjectIssues;
+  private readonly pulls: ProjectPulls;
   private readonly confirmations: Confirmations;
   private readonly projectCode: ProjectCode | undefined;
   private readonly reports: ScheduledReports;
@@ -456,6 +471,26 @@ export class FactoryMcp {
     this.issues = new ProjectIssues(
       options.issues,
       () => options.store.list().find((version) => version.state === "deployed")?.document.projects,
+    );
+    this.pulls = new ProjectPulls(
+      options.pulls,
+      () => options.store.list().find((version) => version.state === "deployed")?.document.projects,
+      (repo, number, headSha) => {
+        // A task's revert PR is reviewed under the task too.
+        const task = options.tasks
+          .list()
+          .find(
+            (each) =>
+              each.repo.toLowerCase() === repo.toLowerCase() &&
+              (each.prNumber === number || each.revertPr === number),
+          );
+        if (task === undefined) return undefined;
+        return {
+          task: task.id,
+          stage: task.stage,
+          approvedAtHead: options.tasks.approvedAt(task.id, headSha),
+        };
+      },
     );
     this.confirmations = new Confirmations(this.now);
     this.reports =
@@ -980,6 +1015,7 @@ export class FactoryMcp {
     );
     registerChangeTools(register as ChangeRegister, this.changes);
     registerIssueTools(register as IssueRegister, this.issues);
+    registerPrTools(register as PrRegister, this.pulls);
     registerControlTools(register as ControlRegister, {
       pipeline,
       intake,
