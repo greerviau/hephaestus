@@ -273,8 +273,9 @@ export interface ScheduledReportsOptions {
 
 /**
  * Stats and chart reports the chat agent schedules, each posted on its schedule to the
- * conversation it was made in. They are rows in the state database, so they outlast a restart,
- * and each row keeps its next run time, so a restart neither repeats nor loses a run.
+ * conversation it was made in. They are rows in the state database, so they outlast a restart.
+ * A run's next run time is saved before it posts, so a run is never posted twice, but a run cut
+ * off by a crash or restart while posting is lost.
  */
 export class ScheduledReports {
   private readonly now: () => Date;
@@ -403,10 +404,12 @@ export class ScheduledReports {
     ).map(fromRow);
     for (const report of due) {
       const next = new Date(nextRun(report.schedule, now.getTime())).toISOString();
-      // The next run is saved first, so a crash mid-post never posts the same run twice.
-      this.options.db
-        .prepare("UPDATE scheduled_reports SET next_run_at = ? WHERE id = ?")
-        .run(next, report.id);
+      // Saved before posting, so a run is never posted twice. No change means the report was
+      // deleted or run since this pass read it, so it is not posted.
+      const claimed = this.options.db
+        .prepare("UPDATE scheduled_reports SET next_run_at = ? WHERE id = ? AND next_run_at = ?")
+        .run(next, report.id, report.nextRunAt);
+      if (claimed.changes === 0) continue;
       if (now.getTime() - Date.parse(report.nextRunAt) > LATE_RUN_MS) continue;
       const error = await this.post(report, send, next);
       this.options.db

@@ -298,6 +298,33 @@ describe("running scheduled reports", () => {
     expect(sent.map((each) => each.platform)).toEqual(["discord", "slack", "discord"]);
   });
 
+  it("does not post a report deleted while an earlier report of the same pass is posting", async () => {
+    const { call, clock, reports, sent } = await start();
+    await call("schedule_report", WEEKDAY_STATS);
+    await call("schedule_report", WEEKDAY_STATS);
+    let release = (): void => undefined;
+    const posted: string[] = [];
+    reports.setSender((_platform, _chat, text) => {
+      posted.push(text.split("\n")[0] ?? "");
+      return posted.length === 1
+        ? new Promise<void>((resolve) => {
+            release = resolve;
+          })
+        : Promise.resolve();
+    });
+    clock.now = Date.parse("2026-11-30T08:00:10Z");
+    const pass = reports.tick();
+    await vi.waitFor(() => {
+      expect(posted).toHaveLength(1);
+    });
+    const deleted = await call("delete_report", { conversation: SLACK_THREAD, report_id: 2 });
+    expect(deleted.isError).toBe(false);
+    release();
+    await pass;
+    expect(posted).toEqual(["Scheduled report 1: factory stats for the last 7d"]);
+    expect(sent).toEqual([]);
+  });
+
   it("posts a run Hephaestus missed by less than an hour, and skips one missed by more", async () => {
     const { call, clock, reports, sent } = await start();
     await call("schedule_report", WEEKDAY_STATS);
