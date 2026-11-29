@@ -29,7 +29,6 @@ function backToCardSchema(db: Database): void {
     CREATE INDEX card_events_by_card ON card_events (card_id, id);`);
 }
 
-/** Puts a current database back into the shape it had before tasks could be parked. */
 /** Puts a current database back into the shape it had before the chat's scheduled reports. */
 function backToBeforeScheduledReports(db: Database): void {
   db.exec("DROP TABLE scheduled_reports;");
@@ -48,6 +47,7 @@ function backToBeforeProjectSkills(db: Database): void {
   db.exec("ALTER TABLE worker_projects DROP COLUMN skills_cloned_at;");
 }
 
+/** Puts a current database back into the shape it had before tasks could be parked. */
 function backToBeforeParking(db: Database): void {
   backToBeforeProjectSkills(db);
   db.exec(`ALTER TABLE tasks DROP COLUMN defer_until;
