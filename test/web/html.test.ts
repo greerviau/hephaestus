@@ -391,6 +391,25 @@ describe("menu", () => {
   it("is nothing when it has no items", () => {
     expect(menu([])).toBe("");
   });
+
+  it("opens below its button at the right on a wide screen", () => {
+    const wide = STYLESHEET.slice(0, STYLESHEET.indexOf("@media (max-width: 860px)"));
+    expect(wide).toContain(
+      "details.menu .pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 176px;",
+    );
+  });
+
+  // On a phone the button often sits at the left of its row, where a popup
+  // pinned to its right edge would run off the screen.
+  it("opens as a sheet across the bottom of a phone's screen, wherever its button is", () => {
+    const phone = STYLESHEET.slice(STYLESHEET.indexOf("@media (max-width: 860px)"));
+    expect(phone).toContain(
+      "details.menu .pop { position: fixed; top: auto; left: 8px; right: 8px; bottom: 8px; min-width: 0; max-height: calc(100dvh - 16px); overflow-y: auto; }",
+    );
+    expect(phone).toContain(
+      "details.menu .pop a, details.menu .pop button { white-space: normal; text-align: left; }",
+    );
+  });
 });
 
 describe("page building blocks", () => {
