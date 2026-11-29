@@ -99,7 +99,10 @@ export interface Task {
   /** The issue's title and body as intake last read them from GitHub; null until it reads them. */
   githubTitle: string | null;
   githubBody: string | null;
-  /** Counts every change, so a form from an earlier state of the task is refused. */
+  /**
+   * Counts each change to the task's state or its kept text, so a form from an earlier state is
+   * refused. The GitHub text a poll records does not count; Accept checks that text by digest.
+   */
   version: number;
   createdAt: string;
   updatedAt: string;

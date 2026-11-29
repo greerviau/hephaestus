@@ -388,8 +388,8 @@ export class Intake {
    * Follows issues the open list leaves out. An admitted issue closed before
    * any thread started has its task abandoned. An issue waiting for the owner leaves the queue while it is closed,
    * and comes back if reopened. A full list may leave out open issues, so
-   * missing issues are read on their own, along with the issues of unfinished tasks whose text
-   * is compared: a few per poll, in the order they joined the line, to stay well inside
+   * missing issues are read on their own, along with every unlisted issue of an unfinished task
+   * whose text is compared, closed ones included: a few per poll, in the order they joined the line, to stay well inside
    * GitHub's rate limit.
    */
   private async reconcile(
@@ -414,9 +414,8 @@ export class Intake {
     const candidates: Candidate[] = [];
     for (const row of rows) {
       if (row.state === "admitted") {
-        // A full list may leave out an open issue whose task compares its text, so it is read alone.
-        const unlisted = !complete && row.keeps === 1;
-        if ((unstarted(row) || unlisted) && !open.has(row.number)) candidates.push(row);
+        // An issue the list leaves out, open past its limit or closed, can still be edited while its task runs.
+        if ((unstarted(row) || row.keeps === 1) && !open.has(row.number)) candidates.push(row);
       } else if (open.has(row.number)) {
         if (row.closed === 1) mark.run(0, repo, row.number);
       } else if (row.closed === 0 || !complete) {
