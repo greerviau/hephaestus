@@ -926,6 +926,31 @@ describe("WorkerManager", () => {
     });
   });
 
+  it("asks only for Codex when Review names it and nothing is signed in", async () => {
+    const document = sampleConfig();
+    document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
+    const named = store.createVersion({ document, author: "t", message: "named", parentId: 1 });
+    store.approve(named.id);
+    await manager.deployVersion(named.id);
+    finishThread("t1", deployed(named.id, SHA2));
+    await manager.tick();
+    finishThread("t2", "Not logged in");
+    finishThread("t3", "Not logged in");
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ ready: false, blocker: "Sign in Factory Codex." });
+
+    // Codex alone makes the worker ready: Implement, left on its default, follows it.
+    await manager.startCodexSignIn("env-1");
+    finishThread("t4", "CODEX-SIGNED-IN");
+    await manager.tick();
+    finishThread("t5", "FACTORY-READY");
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({
+      jobs: { implement: "codex", review: "codex" },
+      ready: true,
+    });
+  });
+
   it("keeps the default jobs on a worker with both providers signed in", async () => {
     await makeReady();
     expect(viewOf("env-1")).toMatchObject({

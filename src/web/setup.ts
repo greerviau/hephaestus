@@ -48,9 +48,18 @@ function setupSteps(factory: FactoryPages, workers: WorkerView[]): Step[] | unde
     needed(worker).every((provider) => counted(worker[provider]));
   const signedIn = enabled.filter(done);
   const waiting = enabled.find((worker) => !done(worker));
-  const missing =
-    waiting === undefined ? [] : needed(waiting).filter((provider) => !counted(waiting[provider]));
   const named = version.value === undefined ? [] : namedProviders(version.value.document.factory);
+  const unsigned =
+    waiting === undefined ? [] : needed(waiting).filter((provider) => !counted(waiting[provider]));
+  // With nothing signed in, the providers jobs name are enough: a job left on its default
+  // follows them once they sign in.
+  const namedMissing = unsigned.filter((provider) => named.includes(provider));
+  const missing =
+    waiting !== undefined &&
+    !PROVIDERS.some((provider) => counted(waiting[provider])) &&
+    namedMissing.length > 0
+      ? namedMissing
+      : unsigned;
   // With nothing signed in and no job tied to a provider, either one is enough.
   const either = missing.length > 1 && named.length === 0;
   const model = factory.hermesModel?.();

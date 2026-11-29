@@ -558,6 +558,23 @@ describe("Home", () => {
     expect(html).not.toContain("Sign in Factory Claude");
   });
 
+  it("names only the provider a job names while nothing is signed in", async () => {
+    const document = sampleConfig();
+    document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
+    dashboard = await startDashboard({ workers: [{ ...signInWorker(), blocker: undefined }] });
+    const named = dashboard.store.createVersion({
+      document,
+      author: "t",
+      message: "",
+      parentId: 1,
+    });
+    dashboard.store.approve(named.id);
+    dashboard.store.markDeployed(named.id);
+    const html = (await dashboard.get("/")).html;
+    expect(html).toContain("Sign in Factory Codex.");
+    expect(html).not.toContain("Sign in Factory Claude");
+  });
+
   it("asks for either provider before any worker is added", async () => {
     dashboard = await startDashboard({ workers: [] });
     const html = (await dashboard.get("/")).html;

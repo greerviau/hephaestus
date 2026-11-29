@@ -1158,6 +1158,45 @@ describe("Models tab providers", () => {
     }
   });
 
+  it("reads a save against the providers its form was shown with, though one signed in since", async () => {
+    const worker: WorkerView = {
+      environmentId: "w1",
+      label: "worker one",
+      enabled: true,
+      home: "/home/w",
+      deployedVersion: 1,
+      deployedSha: "abc",
+      instances: {},
+      tasks: {},
+      claude: "signed-in",
+      codex: "signed-out",
+      jobs: { implement: "claude", review: "claude" },
+      ready: true,
+      blocker: undefined,
+      ownerStep: false,
+    };
+    const workers = [worker];
+    await start({ workers });
+    // The form is shown while only Claude is signed in, so Review shows Claude.
+    const { html } = await dashboard.get("/config/models");
+    expect(selected(html, "Review provider")).toBe("claude");
+    // Codex signs in before the owner saves a change to Implement's effort alone.
+    workers[0] = {
+      ...worker,
+      codex: "signed-in",
+      jobs: { implement: "claude", review: "codex" },
+    };
+    const response = await dashboard.post("/config/models", {
+      ...renderedForm(html),
+      "claude.effort": "low",
+    });
+    expect(response.status).toBe(303);
+    const saved = dashboard.store.list()[0]?.document;
+    // Review was untouched, so it stays on its default and now runs on Codex.
+    expect(saved?.factory.models.codex).toEqual({ model: "gpt-6.2-sol" });
+    expect(saved?.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
+  });
+
   it("keeps a provider a job names when the row saves unchanged", async () => {
     const document = sampleConfig();
     document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };

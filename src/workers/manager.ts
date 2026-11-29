@@ -405,9 +405,13 @@ export class WorkerManager {
       automatic = true;
     } else if (problems.length > 0) blocker = problems.join(" ");
     else {
-      const unsigned = needed.find(
+      const unsignedAll = needed.filter(
         (provider) => states[provider] !== "signed-in" && states[provider] !== "limited",
       );
+      // A provider a job names comes first: once it signs in, a job left on its default
+      // follows it, so it may be the only one needed.
+      const named = this.namedProviders();
+      const unsigned = unsignedAll.find((provider) => named.includes(provider)) ?? unsignedAll[0];
       const limited = needed.find((provider) => states[provider] === "limited");
       if (unsigned !== undefined) {
         const name = INSTANCE_NAMES[unsigned];
@@ -417,7 +421,7 @@ export class WorkerManager {
         // provider makes the worker ready.
         const either =
           runnable.length === 0 &&
-          this.namedProviders().length === 0 &&
+          named.length === 0 &&
           !PROVIDERS.some((provider) => tasks[`${provider}-sign-in`]?.status === "running");
         blocker = automatic
           ? `Checking ${name}'s sign-in.`
