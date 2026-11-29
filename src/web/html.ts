@@ -887,14 +887,15 @@ export function externalLink(href: string, label: string): string {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** A UTC timestamp: the time alone when it is from today, else the date too. */
+/** A UTC timestamp labeled UTC: the time alone when it is from today, else the date too. */
 export function when(iso: string, now: number): string {
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return escapeHtml(iso);
-  const hm = `${String(at.getUTCHours()).padStart(2, "0")}:${String(at.getUTCMinutes()).padStart(2, "0")}`;
-  const today = new Date(now).toISOString().slice(0, 10) === iso.slice(0, 10);
+  const exact = at.toISOString();
+  const hm = exact.slice(11, 16);
+  const today = new Date(now).toISOString().slice(0, 10) === exact.slice(0, 10);
   const label = today ? hm : `${MONTHS[at.getUTCMonth()] ?? ""} ${String(at.getUTCDate())} ${hm}`;
-  return `<time datetime="${escapeHtml(at.toISOString())}" title="${escapeHtml(at.toISOString())}">${label}</time>`;
+  return `<time datetime="${exact}" title="${exact.slice(0, 10)} ${exact.slice(11, 19)} UTC">${label} UTC</time>`;
 }
 
 /** "Nov 20" for a UTC day `YYYY-MM-DD`. */
