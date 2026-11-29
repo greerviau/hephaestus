@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { LIGHTBOX_SCRIPT, LIGHTBOX_SCRIPT_PATH, PLACEHOLDER_SIZE } from "../../src/web/lightbox.js";
+import { LIGHTBOX_SCRIPT, LIGHTBOX_SCRIPT_PATH } from "../../src/web/lightbox.js";
 
 type Listener = (event: FakeEvent) => void;
 
@@ -76,8 +76,8 @@ interface Shot {
   label?: "before" | "after";
   /** The host could not fetch it, so the tile shows the placeholder. */
   unavailable?: boolean;
-  /** A real screenshot that happens to be the placeholder's size. */
-  small?: boolean;
+  /** A lazy thumbnail below the fold that the browser has not started loading. */
+  offscreen?: boolean;
 }
 
 function boot(shots: Shot[], options: { popovers?: boolean } = {}) {
@@ -96,9 +96,10 @@ function boot(shots: Shot[], options: { popovers?: boolean } = {}) {
     tile.setAttribute("data-title", shot.title);
     if (shot.label !== undefined) tile.setAttribute("data-label", shot.label);
     const img = new El("img", page);
-    if (shot.unavailable === true || shot.small === true) {
-      img.naturalWidth = PLACEHOLDER_SIZE.width;
-      img.naturalHeight = PLACEHOLDER_SIZE.height;
+    if (shot.offscreen === true) {
+      img.complete = false;
+      img.naturalWidth = 0;
+      img.naturalHeight = 0;
     }
     if (shot.unavailable === true) unavailable.add(href);
     tile.appendChild(img);
@@ -173,6 +174,14 @@ function boot(shots: Shot[], options: { popovers?: boolean } = {}) {
       fire("click", tile(title).children[0] ?? tile(title), extra),
     click: (target: El) => fire("click", target),
     key: (key: string) => fire("keydown", body, { key }),
+    /** The host can now fetch the image it could not before. */
+    recover: (title: string) => {
+      unavailable.delete(tile(title).getAttribute("href") ?? "");
+    },
+    /** Refresh refills the Evidence row with new tile nodes, without a live swap. */
+    refill: (next: Shot[]) => {
+      tiles = next.map(make);
+    },
     /** A live refresh or refilled Evidence row: new tile nodes, then the page is told. */
     swap: (next: Shot[]) => {
       tiles = next.map(make);
@@ -264,7 +273,7 @@ describe("the screenshot lightbox", () => {
       { title: "First" },
       { title: "Gone", unavailable: true },
       { title: "Third" },
-      { title: "Tiny", small: true },
+      { title: "Fourth" },
     ]);
 
     lb.clickTile("First");
@@ -277,17 +286,63 @@ describe("the screenshot lightbox", () => {
       await settle();
       titles.push(`${lb.showing().position} ${lb.showing().title}`);
     }
-    expect(titles).toEqual(["2 of 3 Third", "3 of 3 Tiny", "1 of 3 First", "2 of 3 Third"]);
+    expect(titles).toEqual(["2 of 3 Third", "3 of 3 Fourth", "1 of 3 First", "2 of 3 Third"]);
 
     lb.key("Escape");
     const click = lb.clickTile("Gone");
     await settle();
     expect(click.defaultPrevented).toBe(true);
     expect(lb.showing().open).toBe(false);
-    // Only the images the placeholder's size are asked about, each once.
+    // Each tile is asked about once while its node is on the page.
     expect(lb.fetches).toEqual(
-      [lb.tile("Gone"), lb.tile("Tiny")].map((t) => t.getAttribute("href")),
+      ["First", "Gone", "Third", "Fourth"].map((t) => lb.tile(t).getAttribute("href")),
     );
+  });
+
+  it("steps to a screenshot whose lazy thumbnail has not loaded", async () => {
+    const lb = boot([
+      { title: "First" },
+      { title: "Second", offscreen: true },
+      { title: "Third", offscreen: true },
+    ]);
+    lb.clickTile("First");
+    await settle();
+
+    const seen: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      lb.key("ArrowRight");
+      await settle();
+      seen.push(`${lb.showing().position} ${lb.showing().title}`);
+    }
+
+    expect(seen).toEqual(["2 of 3 Second", "3 of 3 Third", "1 of 3 First"]);
+  });
+
+  it("opens a tile again once Refresh brings back its image", async () => {
+    const shots: Shot[] = [
+      { title: "First" },
+      { title: "Gone", unavailable: true },
+      { title: "Third" },
+    ];
+    const lb = boot(shots);
+    lb.clickTile("Gone");
+    await settle();
+    expect(lb.box?.popoverOpen ?? false).toBe(false);
+
+    lb.recover("Gone");
+    lb.refill(shots.map((shot) => ({ title: shot.title })));
+    lb.clickTile("Gone");
+    await settle();
+
+    expect(lb.showing()).toMatchObject({ open: true, title: "Gone", position: "2 of 3" });
+    lb.key("ArrowRight");
+    await settle();
+    lb.key("ArrowRight");
+    await settle();
+    expect(lb.showing()).toMatchObject({ title: "First", position: "1 of 3" });
+    lb.key("ArrowRight");
+    await settle();
+    expect(lb.showing()).toMatchObject({ title: "Gone", position: "2 of 3" });
   });
 
   it("stays on the one screenshot when a PR has only one", async () => {

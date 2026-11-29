@@ -4,11 +4,10 @@ import { type FactoryPages, read } from "./factory.js";
 import { escapeHtml, externalLink, statusText } from "./html.js";
 import { send, sendImage, type Route } from "./http.js";
 import { LAZY_SCRIPT_TAG } from "./lazy.js";
-import { LIGHTBOX_SCRIPT_TAG, PLACEHOLDER_SIZE } from "./lightbox.js";
+import { LIGHTBOX_SCRIPT_TAG } from "./lightbox.js";
 
 /** Shown in place of a screenshot the host could not fetch, so the collage keeps its shape. */
-const { width: W, height: H } = PLACEHOLDER_SIZE;
-const UNAVAILABLE = `<svg xmlns="http://www.w3.org/2000/svg" width="${String(W)}" height="${String(H)}" viewBox="0 0 ${String(W)} ${String(H)}"><rect width="${String(W)}" height="${String(H)}" fill="#8884"/><text x="${String(W / 2)}" y="${String(H / 2 + 4)}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#888">Image unavailable</text></svg>`;
+const UNAVAILABLE = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120" viewBox="0 0 160 120"><rect width="160" height="120" fill="#8884"/><text x="80" y="64" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#888">Image unavailable</text></svg>`;
 
 /** A screenshot's address only changes when the image does, so the browser keeps it a day. */
 const IMAGE_CACHE = "private, max-age=86400";

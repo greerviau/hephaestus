@@ -1,6 +1,3 @@
-/** The size of the host's "Image unavailable" placeholder, which the script uses to find it. */
-export const PLACEHOLDER_SIZE = { width: 160, height: 120 };
-
 export const LIGHTBOX_SCRIPT_PATH = "/assets/lightbox.js";
 
 /** The tag a page with an Evidence row carries so a screenshot tile opens in a popup. */
@@ -19,16 +16,14 @@ export const LIGHTBOX_SCRIPT_TAG = `<script src="${LIGHTBOX_SCRIPT_PATH}" defer>
  * the tile's link to the full-size image.
  */
 export const LIGHTBOX_SCRIPT = `(function () {
-  var PLACEHOLDER_WIDTH = ${String(PLACEHOLDER_SIZE.width)};
-  var PLACEHOLDER_HEIGHT = ${String(PLACEHOLDER_SIZE.height)};
   var box = null;
   var view = {};
   var isOpen = false;
   var shown = null;
   var opener = null;
   var token = 0;
-  var checks = {};
-  var missing = {};
+  var checks = new WeakMap();
+  var missing = new WeakMap();
 
   function tiles() {
     return Array.prototype.slice.call(document.querySelectorAll("a[data-shot]"));
@@ -43,44 +38,26 @@ export const LIGHTBOX_SCRIPT = `(function () {
     return -1;
   }
 
-  function loaded(img) {
-    if (!img) return Promise.resolve(false);
-    if (img.complete) return Promise.resolve(img.naturalWidth > 0);
-    return new Promise(function (resolve) {
-      img.addEventListener("load", function () {
-        resolve(true);
-      });
-      img.addEventListener("error", function () {
-        resolve(false);
-      });
-    });
-  }
-
-  // Whether the tile shows a real screenshot. Only an image the placeholder's size is asked
-  // about, and the host marks its placeholder, so a screenshot that size still opens.
+  // Whether the tile's address serves a real screenshot: the host marks its "Image unavailable"
+  // placeholder. The image is asked for directly, since a lazy thumbnail below the fold may
+  // never load, and the answer is kept per tile node, so a row that Refresh refills is asked again.
   function available(tile) {
-    var href = address(tile);
-    if (!checks[href]) {
-      var img = tile.querySelector("img");
-      checks[href] = loaded(img)
-        .then(function (ok) {
-          if (!ok) return false;
-          if (img.naturalWidth !== PLACEHOLDER_WIDTH || img.naturalHeight !== PLACEHOLDER_HEIGHT) return true;
-          return fetch(href, { credentials: "same-origin" }).then(
-            function (response) {
-              return response.headers.get("x-evidence") !== "unavailable";
-            },
-            function () {
-              return true;
-            },
-          );
-        })
-        .then(function (ok) {
-          if (!ok) missing[href] = true;
-          return ok;
-        });
-    }
-    return checks[href];
+    var kept = checks.get(tile);
+    if (kept) return kept;
+    var check = fetch(address(tile), { credentials: "same-origin" }).then(
+      function (response) {
+        var real = response.headers.get("x-evidence") !== "unavailable";
+        if (!real) missing.set(tile, true);
+        return real;
+      },
+      function () {
+        // A lost answer is asked again next time, and meanwhile the tile still opens.
+        checks.delete(tile);
+        return true;
+      },
+    );
+    checks.set(tile, check);
+    return check;
   }
 
   function part(tag, className, parent) {
@@ -133,7 +110,7 @@ export const LIGHTBOX_SCRIPT = `(function () {
 
   function place() {
     var list = tiles().filter(function (tile) {
-      return !missing[address(tile)];
+      return !missing.get(tile);
     });
     var at = indexOf(list, shown);
     if (at >= 0) view.position.textContent = String(at + 1) + " of " + String(list.length);
