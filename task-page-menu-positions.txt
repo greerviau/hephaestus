@@ -1,0 +1,8 @@
+before phone-360 task page menu: x=-116..60 y=301 inside viewport=false
+after phone-360 task page menu: x=8..352 y=678 inside viewport=true
+before phone-390 task page menu: x=-116..60 y=301 inside viewport=false
+after phone-390 task page menu: x=8..382 y=782 inside viewport=true
+before phone-430 task page menu: x=238..414 y=165 inside viewport=true
+after phone-430 task page menu: x=8..422 y=870 inside viewport=true
+before desktop task page menu: x=1041..1217 y=101 inside viewport=true
+after desktop task page menu: x=1041..1217 y=101 inside viewport=true
