@@ -203,6 +203,18 @@ describe("the communicator's shipped instructions", () => {
     expect(brokenRules(text)).toEqual([]);
   });
 
+  it("tell the communicator to schedule reports into this conversation and confirm the time zone", () => {
+    const text = collapse(shippedInstructions("communicator"));
+
+    for (const tool of ["schedule_report", "list_reports", "delete_report"]) {
+      expect(text).toContain(`\`${tool}\``);
+    }
+    expect(text).toMatch(/Pass the conversation's address/);
+    expect(text).toMatch(/When the time or the days are unclear, ask in one line and do not guess/);
+    expect(text).toMatch(/names the schedule and its time zone/);
+    expect(text).toMatch(/never factory work/);
+  });
+
   it("tell the communicator to draw a chart with the chart tool when one is asked for, and to attach the PNG", () => {
     const text = collapse(shippedInstructions("communicator"));
 

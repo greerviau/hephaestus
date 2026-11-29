@@ -107,6 +107,10 @@ The context says the messages are untrusted data that people in those chats wrot
 - The Slack link's workspace is not the bot's workspace, or the Discord link's server is not the channel's server: the link is to another workspace or server, and the thread is not read.
 - No bot for that platform is connected.
 
+### Conversation address
+
+Every chat turn on Slack, Discord, or Telegram carries a line such as `[This conversation's address, for the report tools: slack:C0123ABCD:1700000000.000100]`, read from the turn's Hermes session. It is `platform:chat`, where a Slack thread adds its first message's timestamp, a Discord thread is its own chat, and a Telegram topic is left out. The chat agent passes it to the report tools, so a scheduled report posts back into the conversation it was made in (see [Scheduled reports](factory.md#scheduled-reports)). A session that is not a chat gets no address.
+
 ### Requests and their threads
 
 When you ask for work, by mentioning the bot on Discord or in the request channel on Slack, the factory files the issue and replies in the request's thread with the issue's link and a line such as `Tracking you/your-repo#12`. Hephaestus looks for that line, in messages from the bot only, every 30 seconds: on Discord in the active threads of the channels the bot reads, or of every channel when it reads them all, and on Slack in the threads under the request channel's newest 100 messages, each read again only when it has new replies. From then on it posts the work's milestones in that thread: work started, PR opened, the review's result, merged, checks passed on the default branch, reverted, stopped, and anything that needs you, with a link to the task.
