@@ -3,6 +3,7 @@ import type { Fetch } from "../../src/discord.js";
 import {
   ChatSearch,
   MAX_SEARCHED_THREADS,
+  MAX_THREAD_PAGES,
   SearchUnavailable,
   type SearchPlatform,
 } from "../../src/factory/chat-search.js";
@@ -42,8 +43,8 @@ function search(
 const SLACK = "https://slack.com/api/";
 const history = (cursor?: string) =>
   `${SLACK}conversations.history?channel=C0123ABCD${cursor === undefined ? "" : `&cursor=${cursor}`}&limit=200`;
-const replies = (ts: string) =>
-  `${SLACK}conversations.replies?channel=C0123ABCD&ts=${ts}&limit=200`;
+const replies = (ts: string, cursor?: string) =>
+  `${SLACK}conversations.replies?channel=C0123ABCD&ts=${ts}${cursor === undefined ? "" : `&cursor=${cursor}`}&limit=200`;
 
 describe("ChatSearch on Slack", () => {
   it("finds earlier channel messages and thread replies by their words, newest first", async () => {
@@ -154,6 +155,43 @@ describe("ChatSearch on Slack", () => {
     );
   });
 
+  it("reads later pages of a thread's replies, and says when a thread holds more than is read", async () => {
+    const parent = { ts: "1700000000.000000", user: "U1", text: "start", reply_count: 5000 };
+    const reply = (n: number, text: string) => ({
+      ts: `${String(1700000001 + n)}.000000`,
+      user: "U2",
+      text,
+    });
+    const answers: Answers = {
+      [history()]: { body: { ok: true, messages: [parent] } },
+      [replies(parent.ts)]: {
+        body: {
+          ok: true,
+          has_more: true,
+          messages: [parent, reply(0, "first page")],
+          response_metadata: { next_cursor: "p2" },
+        },
+      },
+    };
+    for (let n = 2; n <= MAX_THREAD_PAGES; n++) {
+      answers[replies(parent.ts, `p${String(n)}`)] = {
+        body: {
+          ok: true,
+          has_more: true,
+          messages: [reply(n, n === 2 ? "the needle is here" : "other")],
+          response_metadata: { next_cursor: `p${String(n + 1)}` },
+        },
+      };
+    }
+    const { chat, api } = search(answers);
+    const result = await chat.search("slack", "C0123ABCD", "needle");
+    expect(result.matches.map((match) => match.text)).toEqual(["the needle is here"]);
+    expect(result.note).toMatch(/older messages may match too/);
+    expect(api.calls.filter((url) => url.includes("conversations.replies"))).toHaveLength(
+      MAX_THREAD_PAGES,
+    );
+  });
+
   it("refuses an ID that is not a Slack channel's, before asking Slack", async () => {
     const { chat, api } = search({});
     await expect(chat.search("slack", "../auth.test", "x")).rejects.toThrow(
@@ -242,6 +280,23 @@ describe("ChatSearch on Discord", () => {
     const result = await chat.search("discord", "300", "login");
     expect(result.matches.map((match) => match.text)).toEqual(["The login page 500s"]);
     expect(result).toMatchObject({ searched_messages: 0, searched_threads: 1 });
+  });
+
+  it("searches a direct chat's messages without looking for threads, which a direct chat has none of", async () => {
+    const { chat, api } = search({
+      [`${DISCORD}/channels/700`]: { body: { id: "700", type: 1 } },
+      [`${DISCORD}/channels/700/messages?limit=100`]: {
+        body: [message("701", "The login page 500s", "2026-11-21T10:00:00.000Z")],
+      },
+      [`${DISCORD}/channels/700/threads/archived/public?limit=50`]: {
+        status: 400,
+        body: { message: "Cannot execute action on this channel type", code: 50024 },
+      },
+    });
+    const result = await chat.search("discord", "700", "login");
+    expect(result.matches.map((match) => match.text)).toEqual(["The login page 500s"]);
+    expect(result).toMatchObject({ searched_messages: 1, searched_threads: 0 });
+    expect(api.calls.some((url) => url.includes("/threads/"))).toBe(false);
   });
 
   it("names Read Message History when Discord gives no messages or refuses with Missing Permissions", async () => {

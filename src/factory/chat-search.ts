@@ -9,11 +9,14 @@ export type SearchPlatform = (typeof SEARCH_PLATFORMS)[number];
 export const MAX_SEARCHED_MESSAGES = 1000;
 /** The newest threads of a channel whose replies a search reads. */
 export const MAX_SEARCHED_THREADS = 20;
+/** The pages of a Slack thread's replies a search reads, 200 messages each. */
+export const MAX_THREAD_PAGES = 5;
 /** The most matches a search gives, newest first. */
 export const MAX_MATCHES = 20;
 /** Longer messages are cut, so a few long ones cannot fill the agent's context. */
 const MATCH_CHARS = 500;
 const DISCORD_THREADS = new Set([10, 11, 12]);
+const DISCORD_DIRECT = new Set([1, 3]);
 const DISCORD_WRONG_CHANNEL_TYPE = 50024;
 
 /** Search cannot run in this chat; the message says why and, for a missing scope or permission, names it. */
@@ -181,17 +184,25 @@ export class ChatSearch {
       });
     };
     for (const message of messages) add(message);
+    let longThread = false;
     for (const parent of threads) {
-      const replies = await api.replies(channel, parent.ts).catch(unavailable);
-      // Slack gives the thread's first message with its replies; it was searched above.
-      for (const reply of replies) if (reply.ts !== parent.ts) add(reply, parent.ts);
+      let next: string | undefined;
+      let pages = 0;
+      do {
+        const page = await api.repliesPage(channel, parent.ts, next).catch(unavailable);
+        // Slack gives the thread's first message with its replies; it was searched above.
+        for (const reply of page.messages) if (reply.ts !== parent.ts) add(reply, parent.ts);
+        next = page.next;
+        pages += 1;
+      } while (next !== undefined && pages < MAX_THREAD_PAGES);
+      longThread ||= next !== undefined;
     }
     const threadCount = messages.filter((message) => (message.reply_count ?? 0) > 0).length;
     return {
       found,
       messages: messages.length,
       threads: threads.length,
-      cutShort: more || top.length > messages.length || threadCount > threads.length,
+      cutShort: more || longThread || top.length > messages.length || threadCount > threads.length,
     };
   }
 
@@ -239,13 +250,17 @@ export class ChatSearch {
     }
     const messages = top.slice(0, MAX_SEARCHED_MESSAGES);
     const listed = new Set<string>();
-    if (guild !== undefined) {
+    // A direct chat has no threads, and Discord refuses to list them for one.
+    const direct = DISCORD_DIRECT.has(here.type);
+    if (guild !== undefined && !direct) {
       for (const thread of await api.activeThreads(guild).catch(unavailable)) {
         if (thread.parent_id === channelId) listed.add(thread.id);
       }
     }
-    for (const thread of await api.archivedThreads(channelId).catch(unavailable)) {
-      listed.add(thread.id);
+    if (!direct) {
+      for (const thread of await api.archivedThreads(channelId).catch(unavailable)) {
+        listed.add(thread.id);
+      }
     }
     if (DISCORD_THREADS.has(here.type)) listed.add(chat);
     // Snowflake IDs grow with time, so the largest are the newest threads.

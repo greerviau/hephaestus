@@ -24,7 +24,7 @@ export class SlackError extends Error {
   }
 }
 
-/** One page of a channel's history, newest first, and the cursor of the next page when there is one. */
+/** One page of a channel's or thread's messages, and the cursor of the next page when there is one. */
 export interface SlackHistoryPage {
   messages: SlackMessage[];
   next?: string;
@@ -81,6 +81,21 @@ export class SlackApi {
       messages: SlackMessage[];
       response_metadata?: { next_cursor?: string };
     }>("conversations.history", { channel, cursor, limit: String(limit) });
+    const next = body.response_metadata?.next_cursor;
+    return { messages: body.messages, ...(next === undefined || next === "" ? {} : { next }) };
+  }
+
+  /** One page of a thread's messages, oldest first, from `cursor` when it is given. */
+  async repliesPage(
+    channel: string,
+    ts: string,
+    cursor?: string,
+    limit = 200,
+  ): Promise<SlackHistoryPage> {
+    const body = await this.get<{
+      messages: SlackMessage[];
+      response_metadata?: { next_cursor?: string };
+    }>("conversations.replies", { channel, ts, cursor, limit: String(limit) });
     const next = body.response_metadata?.next_cursor;
     return { messages: body.messages, ...(next === undefined || next === "" ? {} : { next }) };
   }
