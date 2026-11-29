@@ -145,6 +145,13 @@ export class ProjectIssues {
         `A search cannot name a repo, org, or user (${scoped[2] ?? ""}:); it always covers ${target.repo} only.`,
       );
     }
+    // A second state or kind qualifier widens the search past open issues.
+    const kind = /(^|[\s(])-?(is|state|type):/i.exec(search ?? "");
+    if (kind !== null) {
+      throw new Error(
+        `A search cannot name a state or kind (${kind[2] ?? ""}:); it always lists open issues only.`,
+      );
+    }
     const quoted = labels.filter((name) => name.includes('"'));
     if (quoted.length > 0) {
       throw new Error(`A label to filter by cannot contain a double quote: ${quoted.join(", ")}.`);
@@ -236,7 +243,7 @@ const ISSUES_ONLY =
 export function registerIssueTools(register: IssueRegister, issues: ProjectIssues): void {
   register(
     "list_issues",
-    `List the open issues of a factory project, newest first, with each one's URL, labels, and number of comments. Pass search for words to look for, and labels for labels every issue must have. Use it before filing to find an issue that already covers the request. It reads only. Pull requests are never listed. ${ISSUES_ONLY}`,
+    `List the open issues of a factory project, newest first, with each one's URL, labels, and number of comments. Pass search for words to look for, without repo, org, user, is, state, or type qualifiers, and labels for labels every issue must have. Use it before filing to find an issue that already covers the request. It reads only. Pull requests are never listed. ${ISSUES_ONLY}`,
     ({ repo, search, labels, limit }) => issues.list(repo, search, labels, limit),
   );
   register(

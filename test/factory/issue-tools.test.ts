@@ -101,13 +101,17 @@ class FakeRest {
     if (path === "search/issues") {
       const q = field("q") ?? "";
       const labels = [...q.matchAll(/label:"([^"]*)"/g)].map((m) => m[1] ?? "");
+      const states = new Set(
+        [...q.matchAll(/(?:^|\s)(?:is|state):(open|closed)\b/g)].map((m) => m[1] ?? ""),
+      );
       const words = q
         .replace(/label:"[^"]*"/g, "")
         .split(/\s+/)
         .filter((word) => word !== "" && !word.includes(":"));
       const found = [...this.items.values()]
         .filter((item) => !q.includes("is:issue") || item.pull !== true)
-        .filter((item) => item.state === "open")
+        // Like GitHub, a second state qualifier widens the search instead of narrowing it.
+        .filter((item) => states.size === 0 || states.has(item.state))
         .filter((item) => labels.every((l) => item.labels.some((x) => x.name === l)))
         .filter((item) => words.every((w) => `${item.title} ${item.body}`.includes(w)))
         .sort((a, b) => b.number - a.number);
@@ -284,6 +288,29 @@ describe("list_issues", () => {
       expect(value.error).toMatch(/cannot name a repo, org, or user/);
     }
     expect(gh.calls).toEqual([]);
+  });
+
+  it("refuses a search that names a state or kind, so closed issues are never listed", async () => {
+    const { gh, call } = await start();
+    gh.add({ number: 1, title: "Login fails", state: "closed" });
+    gh.add({ number: 2, title: "Login open" });
+    for (const search of ["is:closed", "Login state:closed", "Login -is:open", "(is:pr)"]) {
+      const { error, value } = await call("list_issues", { repo: "octo/app", search });
+      expect(error).toBe(true);
+      expect(value.error).toMatch(/cannot name a state or kind/);
+    }
+    expect(gh.calls).toEqual([]);
+  });
+
+  it("never returns a closed issue from the client, even for a search that asks for one", async () => {
+    const gh = new FakeRest();
+    gh.add({ number: 1, title: "Login fails", state: "closed" });
+    gh.add({ number: 2, title: "Login open" });
+    const { issues } = await new GitHub("gh", gh.exec).listIssues("octo/app", {
+      search: "Login is:closed",
+      limit: 30,
+    });
+    expect(issues.map((issue) => issue.number)).toEqual([2]);
   });
 
   it("keeps only the project's own issues from a search", async () => {

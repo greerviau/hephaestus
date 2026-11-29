@@ -558,7 +558,8 @@ export class GitHub {
     );
     const own = `/repos/${repo.toLowerCase()}`;
     const found = result.items.filter(
-      (issue) => issue.repository_url?.toLowerCase().endsWith(own) !== false,
+      (issue) =>
+        issue.state === "open" && issue.repository_url?.toLowerCase().endsWith(own) !== false,
     );
     const total = result.total_count - (result.items.length - found.length);
     const issues = found.filter((issue) => issue.pull_request === undefined).map(summarize);
