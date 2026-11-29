@@ -23,6 +23,14 @@ import {
   type ChangeRegister,
   type ChangeTool,
 } from "./chat-change-tools.js";
+import {
+  CONTROL_SHAPES,
+  CONTROL_TOOLS,
+  Confirmations,
+  registerControlTools,
+  type ControlRegister,
+  type ControlTool,
+} from "./chat-control-tools.js";
 import { chartData, CHART_METRICS } from "./chart.js";
 import { renderBarChart } from "./chart-image.js";
 import { ChatChanges, type Deploy } from "./chat-changes.js";
@@ -69,6 +77,7 @@ type Tool =
   | "read_thread"
   | "get_config"
   | ChangeTool
+  | ControlTool
   | "get_factory_stats"
   | "get_usage_stats"
   | "get_factory_chart"
@@ -78,6 +87,7 @@ type Tool =
 /** Each tool's argument schema, shared by its handler and the check at the request boundary. */
 const TOOL_SHAPES = {
   ...CHANGE_SHAPES,
+  ...CONTROL_SHAPES,
   file_issue: {
     repo: z.string().describe("owner/repo of a factory project"),
     title: z.string().min(1),
@@ -230,6 +240,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "get_host_health",
     "get_project_context",
     ...CHANGE_TOOLS,
+    ...CONTROL_TOOLS,
   ],
   lead: [
     "queue_work",
@@ -343,10 +354,12 @@ export class FactoryMcp {
   private readonly now: () => Date;
   private readonly changes: ChatChanges;
   private readonly projectContext: ProjectContext | undefined;
+  private readonly confirmations: Confirmations;
 
   constructor(private readonly options: FactoryMcpOptions) {
     this.now = options.now ?? (() => new Date());
     this.changes = new ChatChanges({ ...options, now: this.now });
+    this.confirmations = new Confirmations(this.now);
     // One reader for the server's life, so its short cache outlives each stateless request.
     this.projectContext =
       options.projectDocs === undefined
@@ -832,6 +845,13 @@ export class FactoryMcp {
       },
     );
     registerChangeTools(register as ChangeRegister, this.changes);
+    registerControlTools(register as ControlRegister, {
+      pipeline,
+      intake,
+      tasks,
+      confirmations: this.confirmations,
+      summary: (task) => summary(task),
+    });
     return server;
   }
 }
