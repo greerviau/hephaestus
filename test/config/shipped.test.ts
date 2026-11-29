@@ -117,7 +117,7 @@ describe("the communicator's shipped instructions", () => {
     for (const tool of ["search_project_code", "list_project_files", "read_project_file"]) {
       expect(text).toContain(`\`${tool}\``);
     }
-    expect(text).toMatch(/`next_start_line` reads on/);
+    expect(text).toMatch(/`next_start_line` and `next_start_column` it gives read on/);
     expect(text).toMatch(
       /When one gives an error[^.]*, say so and give the error, and never guess/,
     );

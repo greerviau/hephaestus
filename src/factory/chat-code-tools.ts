@@ -29,6 +29,14 @@ export const CODE_SHAPES = {
       .min(1)
       .optional()
       .describe("the line to start from, such as the next_start_line a cut read gave; default 1"),
+    start_column: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe(
+        "the character in start_line to start from, such as the next_start_column a cut read gave; default 1",
+      ),
   },
   search_project_code: {
     repo,
@@ -58,8 +66,9 @@ export function registerCodeTools(register: CodeRegister, code: ProjectCode | un
   );
   register(
     "read_project_file",
-    `Read-only text of one file of a factory project's code on its default branch. A long file is cut: the text ends with a note, and next_start_line is the start_line that reads on. ${ONLY_READS}`,
-    ({ repo, path, start_line }) => reader().read(repo, path, start_line),
+    `Read-only text of one file of a factory project's code on its default branch. A long file is cut: the text ends with a note, and next_start_line, with next_start_column when a line is longer than one read, is where to read on. ${ONLY_READS}`,
+    ({ repo, path, start_line, start_column }) =>
+      reader().read(repo, path, start_line, start_column),
   );
   register(
     "search_project_code",

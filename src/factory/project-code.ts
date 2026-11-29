@@ -55,6 +55,8 @@ export interface ProjectFile {
   truncated: boolean;
   /** The start_line that reads on from where this text was cut. */
   next_start_line?: number;
+  /** With next_start_line, the start_column that reads on inside a line longer than a read gives. */
+  next_start_column?: number;
 }
 
 export interface ProjectSearch {
@@ -121,8 +123,8 @@ export class ProjectCode {
     };
   }
 
-  /** One file's text on the default branch, from start_line, cut to fit with a note on where to read on. */
-  async read(repo: string, path: string, startLine = 1): Promise<ProjectFile> {
+  /** One file's text on the default branch, from start_line and start_column, cut to fit with a note on where to read on. */
+  async read(repo: string, path: string, startLine = 1, startColumn = 1): Promise<ProjectFile> {
     const name = factoryProject(this.projects(), repo);
     const clean = cleanPath(path);
     if (clean === "") throw new Error("Pass a file's path.");
@@ -149,24 +151,32 @@ export class ProjectCode {
         `${clean} has ${String(total)} lines; pass a start_line from 1 to ${String(total)}.`,
       );
     }
-    let end = startLine - 1;
-    let size = 0;
+    const line = lines[startLine - 1] ?? "";
+    if (startColumn < 1 || startColumn > line.length) {
+      throw new Error(
+        `Line ${String(startLine)} of ${clean} has ${String(line.length)} characters; pass a start_column from 1 to ${String(line.length)}.`,
+      );
+    }
+    const first = line.slice(startColumn - 1);
+    if (first.length > MAX_FILE_CHARS) {
+      // A line longer than the limit, such as minified code, is read on in the same line.
+      const column = startColumn + MAX_FILE_CHARS;
+      return {
+        ...base,
+        end_line: startLine,
+        text: `${first.slice(0, MAX_FILE_CHARS)}\n[cut: line ${String(startLine)} is longer than ${String(MAX_FILE_CHARS)} characters; read on with start_line ${String(startLine)} and start_column ${String(column)}]`,
+        truncated: true,
+        next_start_line: startLine,
+        next_start_column: column,
+      };
+    }
+    let end = startLine;
+    let size = first.length;
     while (end < total && size + (lines[end]?.length ?? 0) <= MAX_FILE_CHARS) {
       size += lines[end]?.length ?? 0;
       end++;
     }
-    if (end === startLine - 1) {
-      // One line longer than the limit, such as minified code: give its start and move past it.
-      const next = startLine < total ? `; read on with start_line ${String(startLine + 1)}` : "";
-      return {
-        ...base,
-        end_line: startLine,
-        text: `${(lines[startLine - 1] ?? "").slice(0, MAX_FILE_CHARS)}\n[cut: line ${String(startLine)} is longer than ${String(MAX_FILE_CHARS)} characters and only its start is shown${next}]`,
-        truncated: true,
-        ...(startLine < total ? { next_start_line: startLine + 1 } : {}),
-      };
-    }
-    const shown = lines.slice(startLine - 1, end).join("");
+    const shown = first + lines.slice(startLine, end).join("");
     if (end === total) return { ...base, end_line: end, text: shown, truncated: false };
     return {
       ...base,

@@ -392,10 +392,10 @@ describe("FactoryMcp", () => {
         json(
           await c.callTool({
             name: "read_project_file",
-            arguments: { repo: "octo/app", path: "src/merge.ts", start_line: 1 },
+            arguments: { repo: "octo/app", path: "src/merge.ts", start_line: 1, start_column: 3 },
           }),
         ),
-      ).toMatchObject({ path: "src/merge.ts", text: "merge();\n", truncated: false });
+      ).toMatchObject({ path: "src/merge.ts", text: "rge();\n", truncated: false });
       expect(
         json(
           await c.callTool({

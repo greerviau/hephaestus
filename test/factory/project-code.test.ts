@@ -116,15 +116,44 @@ describe("ProjectCode", () => {
     expect(seen.join("")).toBe(long);
   });
 
-  it("cuts a single line over the limit and still moves on", async () => {
+  it("reads on within a line over the limit until every character is shown", async () => {
+    const long = `${"y".repeat(Math.floor(MAX_FILE_CHARS * 2.5))}UNREACHABLE_TAIL`;
+    for (const file of [long, `${long}\nend\n`, `a\n${long}\n${"z".repeat(10)}\n`]) {
+      const project = code(source({ "octo/app": { "min.js": file } }));
+      let read = await project.read("octo/app", "min.js");
+      const seen = [read.text.split("\n[cut:")[0] ?? ""];
+      let reads = 1;
+      while (read.next_start_line !== undefined) {
+        expect(read.truncated).toBe(true);
+        expect(read.text.length).toBeLessThan(MAX_FILE_CHARS + 200);
+        read = await project.read(
+          "octo/app",
+          "min.js",
+          read.next_start_line,
+          read.next_start_column,
+        );
+        seen.push(read.text.split("\n[cut:")[0] ?? "");
+        reads++;
+      }
+      expect(read.truncated).toBe(false);
+      expect(reads).toBeGreaterThan(2);
+      expect(seen.join("")).toBe(file);
+    }
+  });
+
+  it("names where to read on when it cuts inside a line", async () => {
     const project = code(
-      source({ "octo/app": { "min.js": `${"y".repeat(MAX_FILE_CHARS * 2)}\nend\n` } }),
+      source({ "octo/app": { "min.js": `${"y".repeat(MAX_FILE_CHARS + 5)}\n` } }),
     );
     const first = await project.read("octo/app", "min.js");
-    expect(first.truncated).toBe(true);
-    expect(first.next_start_line).toBe(2);
-    expect(first.text).toContain("line 1 is longer than");
-    expect((await project.read("octo/app", "min.js", 2)).text).toBe("end\n");
+    expect(first).toMatchObject({ next_start_line: 1, next_start_column: MAX_FILE_CHARS + 1 });
+    expect(first.text).toContain(
+      `[cut: line 1 is longer than ${String(MAX_FILE_CHARS)} characters; read on with start_line 1 and start_column ${String(MAX_FILE_CHARS + 1)}]`,
+    );
+    expect((await project.read("octo/app", "min.js", 1, MAX_FILE_CHARS + 1)).text).toBe("yyyyy\n");
+    await expect(project.read("octo/app", "min.js", 1, MAX_FILE_CHARS + 9)).rejects.toThrow(
+      `Line 1 of min.js has ${String(MAX_FILE_CHARS + 6)} characters; pass a start_column from 1 to ${String(MAX_FILE_CHARS + 6)}.`,
+    );
   });
 
   it("refuses a start_line past the end of the file", async () => {
