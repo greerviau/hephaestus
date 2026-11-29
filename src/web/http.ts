@@ -30,8 +30,10 @@ export function sendImage(
   contentType: string,
   data: Buffer | string,
   cache: string,
+  headers: Record<string, string> = {},
 ): void {
   response.writeHead(200, {
+    ...headers,
     "content-type": contentType,
     "content-length": String(Buffer.byteLength(data)),
     "cache-control": cache,
