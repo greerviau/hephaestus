@@ -751,3 +751,123 @@ describe("GitHub project docs", () => {
     await expect(new GitHub("gh", exec).readme("octo/app")).rejects.toThrow("timeout");
   });
 });
+
+describe("GitHub project code", () => {
+  /** A gh that answers from `answers` by endpoint, or with a 404, and records every call. */
+  function fake(answers: Record<string, string>): { exec: CommandRun; calls: string[][] } {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push(args);
+      const endpoint = args.find((arg) => /^(repos|search)\//.test(arg)) ?? "";
+      const answer = answers[endpoint];
+      return answer === undefined
+        ? Promise.reject(new Error("gh api failed: gh: Not Found (HTTP 404)"))
+        : Promise.resolve(answer);
+    };
+    return { exec, calls };
+  }
+
+  function getOnly(calls: string[][]): void {
+    for (const args of calls) {
+      expect(args[0]).toBe("api");
+      expect(args.join(" ")).not.toMatch(/--method|-X\b|--input|--field|-f\b|-F\b|ref=/);
+    }
+  }
+
+  it("lists a directory and reads a file from the default branch with GET requests only", async () => {
+    const gh = fake({
+      "repos/octo/app/contents": JSON.stringify([
+        { path: "README.md", type: "file", size: 6 },
+        { path: "src", type: "dir", size: 0 },
+      ]),
+      "repos/octo/app/contents/src/a%20b.ts": JSON.stringify({
+        type: "file",
+        size: 5,
+        encoding: "base64",
+        content: Buffer.from("hello")
+          .toString("base64")
+          .replace(/(.{2})/g, "$1\n"),
+      }),
+    });
+    const github = new GitHub("gh", gh.exec);
+    expect(await github.contents("octo/app", "")).toEqual({
+      type: "dir",
+      entries: [
+        { path: "README.md", type: "file", size: 6 },
+        { path: "src", type: "dir", size: 0 },
+      ],
+    });
+    expect(await github.contents("octo/app", "src/a b.ts")).toEqual({
+      type: "file",
+      data: Buffer.from("hello"),
+    });
+    getOnly(gh.calls);
+  });
+
+  it("reads a file too big for the contents API as raw text", async () => {
+    const gh = fake({
+      "repos/octo/app/contents/big.txt": JSON.stringify({
+        type: "file",
+        size: 2_000_000,
+        encoding: "none",
+        content: "",
+      }),
+    });
+    const exec: CommandRun = (file, args, ...rest) =>
+      args.includes("Accept: application/vnd.github.raw")
+        ? Promise.resolve("big text")
+        : gh.exec(file, args, ...rest);
+    expect(await new GitHub("gh", exec).contents("octo/app", "big.txt")).toEqual({
+      type: "file",
+      data: Buffer.from("big text"),
+    });
+  });
+
+  it("refuses a file larger than a read fetches", async () => {
+    const gh = fake({
+      "repos/octo/app/contents/huge.bin": JSON.stringify({
+        type: "file",
+        size: 50 * 1024 * 1024,
+        encoding: "none",
+        content: "",
+      }),
+    });
+    await expect(new GitHub("gh", gh.exec).contents("octo/app", "huge.bin")).rejects.toThrow(
+      "huge.bin is 52428800 bytes, more than the 10485760 a read fetches.",
+    );
+    expect(gh.calls).toHaveLength(1);
+  });
+
+  it("gives nothing for a missing path, and an error when the repo itself cannot be read", async () => {
+    const readable = fake({ "repos/octo/app": "{}" });
+    expect(await new GitHub("gh", readable.exec).contents("octo/app", "nope")).toBeUndefined();
+    await expect(new GitHub("gh", fake({}).exec).contents("octo/gone", "")).rejects.toThrow(
+      "Not Found (HTTP 404)",
+    );
+  });
+
+  it("searches only the project's code for the term, as a phrase, with GET requests only", async () => {
+    const q = encodeURIComponent('"merge policy repo:evil/x" repo:octo/app');
+    const gh = fake({
+      [`search/code?q=${q}&per_page=20`]: JSON.stringify({
+        total_count: 2,
+        items: [
+          {
+            path: "src/merge.ts",
+            repository: { full_name: "octo/app" },
+            text_matches: [
+              { property: "content", fragment: "// the merge policy\nconst x = 1;" },
+              { property: "path", fragment: "src/merge.ts" },
+            ],
+          },
+          { path: "steal.ts", repository: { full_name: "evil/x" }, text_matches: [] },
+        ],
+      }),
+    });
+    expect(
+      await new GitHub("gh", gh.exec).searchCode("octo/app", 'merge "policy" repo:evil/x'),
+    ).toEqual([{ path: "src/merge.ts", fragments: ["// the merge policy\nconst x = 1;"] }]);
+    expect(gh.calls[0]).toContain("Accept: application/vnd.github.text-match+json");
+    getOnly(gh.calls);
+  });
+});

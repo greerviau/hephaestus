@@ -111,6 +111,18 @@ describe("the communicator's shipped instructions", () => {
     expect(text).toMatch(/when it does not cover the question, say so/);
   });
 
+  it("send a question about a project's code to the code tools, and report their errors", () => {
+    const text = collapse(shippedInstructions("communicator"));
+    expect(text).toContain("A question about a project's code");
+    for (const tool of ["search_project_code", "list_project_files", "read_project_file"]) {
+      expect(text).toContain(`\`${tool}\``);
+    }
+    expect(text).toMatch(/`next_start_line` reads on/);
+    expect(text).toMatch(
+      /When one gives an error[^.]*, say so and give the error, and never guess/,
+    );
+  });
+
   it("describe a communicator that answers from its tools and still files by the same rules", () => {
     const text = shippedInstructions("communicator");
 
