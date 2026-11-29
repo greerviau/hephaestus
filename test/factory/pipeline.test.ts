@@ -170,9 +170,11 @@ describe("Pipeline", () => {
     const message = h.t3.launches[0]?.message ?? "";
     expect(message).toContain("`CONTRIBUTING.md`, `CODING-STANDARDS.md`, and `GLOSSARY.md`");
     expect(message).toContain("use the glossary's terms as written");
-    expect(message).toContain(
-      "list each acceptance criterion with the code and the test that cover it",
-    );
+    // Its own section, before Deploy requirements, so no list follows that section's `none`.
+    const criteria = message.indexOf("add a `## Acceptance criteria` section");
+    expect(criteria).toBeGreaterThan(-1);
+    expect(message).toContain("each criterion with the code and the test that cover it");
+    expect(criteria).toBeLessThan(message.indexOf("must have a `## Deploy requirements` section"));
   });
 
   it("has the reviewer block on stale or history-style docs and let wordy comments pass", async () => {
@@ -183,9 +185,16 @@ describe("Pipeline", () => {
     await h.pipeline.tick();
     const review = h.t3.launches[1]?.message ?? "";
     expect(review).toContain("Check the docs and comments the diff adds or makes stale");
+    expect(review).toContain(
+      "Ask for changes when the diff makes a doc or comment false and leaves it",
+    );
     expect(review).toContain("describes what changed or how the code used to work");
     expect(review).toContain("references an issue or PR");
     expect(review).toContain("does not block on its own");
+    // A deployed review-pr skill older than this build must not overrule the message's checks.
+    expect(review).toContain(
+      "When a skill you loaded disagrees with this message about what blocks, follow this message.",
+    );
   });
 
   it("takes a task from Admitted to Done with review on the other provider and no human step", async () => {

@@ -45,9 +45,9 @@ Run every check the repository runs: find them in CI workflows, package scripts,
 
 ## The PR body
 
-Describe the branch as it stands, not how it got there, and keep the body accurate as the branch changes. Aim for about 200 words and rarely go over 400; check with `wc -w`. Leave out what the diff already shows, such as a walk through each file, signatures, and quoted code, and state each fact once.
+Aim for about 200 words and rarely go over 400; check with `wc -w`. Leave out what the diff already shows, such as a walk through each file, signatures, and quoted code, and state each fact once.
 
-- What changed, grouped by behavior, and the closing reference to the issue.
-- Each red run: the test name and the one line of its failure message that shows the missing behavior.
-- Each check you ran, with its command and a one-word result. A check you skipped or ran only in part is listed as skipped or partial. Never report a check you did not run.
+- What changed, grouped by behavior, and the closing reference to the issue. Describe the branch as it stands, not the order you built it in, and keep this part accurate as the branch changes.
+- Under verification, each red run: the test name and the one line of its failure message that shows the missing behavior.
+- Under verification, each check you ran, with its command and a one-word result. A check you skipped or ran only in part is listed as skipped or partial. Never report a check you did not run.
 - "Found, not fixed": defects outside the task that you saw, each with file:line.

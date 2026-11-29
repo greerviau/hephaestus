@@ -9,7 +9,7 @@ Docs and comments describe the code as it is now. A reader who has never seen th
 
 ## Procedure
 
-1. List what the change touched: functions, modules, commands, settings, and behaviors. Take the comments it adds from the diff with `git diff origin/<base> | grep -E -C2 '^\+.*(#|//|/\*|--|<!--)'`, which collects too much on purpose.
+1. List what the change touched: functions, modules, commands, settings, and behaviors. Read every changed hunk of `git diff "$(git merge-base origin/<base> HEAD)"` for the comments it adds or edits. As a shortcut, pipe that diff to `grep -E -C2 '^\+.*(#|//|/\*|--|<!--)'`, but it misses a changed line inside an existing comment block, which has no comment marker.
 2. Find the docs that cover that surface: docstrings on changed functions, comments around the changed lines, the README, the nearest directory README, files under `docs/`, examples, and help text the code prints. Search the docs for the names the change renamed or removed.
 3. Check each one against the code. Rewrite a stale passage in place so it describes the code as it is now. For a claim about a limit, a timeout, a retry, a default, or a failure mode, read the code that enforces it.
 4. Update a diagram that shows a structure or flow the change alters.
