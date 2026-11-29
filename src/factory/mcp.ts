@@ -139,7 +139,17 @@ const TOOL_SHAPES = {
   get_status: { task_id: z.number().int().optional() },
   list_tasks: { stage: z.string().optional() },
   list_threads: { since: z.string().describe("ISO 8601 time") },
-  read_thread: { environment_id: z.string(), thread_id: z.string() },
+  read_thread: {
+    environment_id: z
+      .string()
+      .optional()
+      .describe(
+        "the thread's environment, which get_status and list_tasks give as a task's worker; needed only when two environments have a thread with this id",
+      ),
+    thread_id: z
+      .string()
+      .describe("the thread's id, as get_status, list_tasks, or list_threads give it"),
+  },
   get_config: {},
   get_factory_stats: {
     window: z.string().optional().describe("a time window such as 24h, 7d, or 30d; default 7d"),
@@ -587,7 +597,7 @@ export class FactoryMcp {
     );
     register(
       "start_work",
-      "Restart a task escalated to you with a new brief for the engineer.",
+      "Restart a task escalated to you with a new brief for the engineer. The brief goes to the task's implement thread when it has one, so the engineer keeps its work. When that thread already finished the work, a brief that asks only for its result block moves the task on.",
       async ({ task_id, brief }) => summary(await pipeline.startWork(task_id, brief)),
     );
     register(
@@ -670,10 +680,22 @@ export class FactoryMcp {
       "read_thread",
       "A factory thread's final message and its activity, as Hephaestus recorded it.",
       ({ environment_id, thread_id }) => {
-        const thread = events.thread(environment_id, thread_id);
-        if (thread === undefined || thread.kind === "setup")
-          throw new Error("There is no such factory thread.");
-        const items = events.items(environment_id, thread_id);
+        const found = events
+          .withId(thread_id)
+          .filter(
+            (thread) =>
+              thread.kind !== "setup" &&
+              (environment_id === undefined || thread.environmentId === environment_id),
+          );
+        const thread = found[0];
+        if (thread === undefined) throw new Error("There is no such factory thread.");
+        if (found.length > 1) {
+          const environments = found.map((each) => each.environmentId).join(", ");
+          throw new Error(
+            `Threads in more than one environment have this id. Give environment_id, one of: ${environments}.`,
+          );
+        }
+        const items = events.items(thread.environmentId, thread_id);
         let budget = MAX_TEXT;
         const activity = items.map((item) => {
           const part = item.text.slice(0, Math.max(0, Math.min(4000, budget)));

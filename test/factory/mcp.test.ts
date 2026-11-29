@@ -127,6 +127,44 @@ describe("FactoryMcp", () => {
     }
   });
 
+  it("reads a factory thread by its id alone, and asks for the environment when two share it", async () => {
+    const { h, url } = await start();
+    const thread = {
+      threadId: "mcp:launch:abc",
+      title: "Task 68: Fix the chart",
+      providerInstanceId: "i",
+      model: "m",
+      configVersion: 1,
+      taskId: "68",
+      kind: "implement",
+    };
+    h.events.recordThread({ ...thread, environmentId: "env-1" });
+    h.events.upsertItems("env-1", thread.threadId, [
+      { itemId: "a", position: 0, type: "assistant_message", status: "completed", text: "Done." },
+    ]);
+    const c = await client(url, TOKENS.lead);
+
+    const read = await c.callTool({
+      name: "read_thread",
+      arguments: { thread_id: thread.threadId },
+    });
+    expect(json(read)).toMatchObject({ task_id: "68", final_message: "Done." });
+
+    h.events.recordThread({ ...thread, environmentId: "env-2" });
+    const shared = await c.callTool({
+      name: "read_thread",
+      arguments: { thread_id: thread.threadId },
+    });
+    expect(shared.isError).toBe(true);
+    expect(JSON.stringify(shared.content)).toMatch(/env-1.*env-2/);
+    const chosen = await c.callTool({
+      name: "read_thread",
+      arguments: { environment_id: "env-1", thread_id: thread.threadId },
+    });
+    expect(json(chosen)).toMatchObject({ final_message: "Done." });
+    await c.close();
+  });
+
   it("names no tool, description, or parameter after a card", async () => {
     const { url } = await start();
     for (const token of Object.values(TOKENS)) {

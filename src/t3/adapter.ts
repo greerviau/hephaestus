@@ -81,6 +81,28 @@ interface RawItem {
   runId?: string | null;
 }
 
+/** What T3 says about a thread with each read. */
+interface RawThread {
+  status: string;
+  latestRunId?: string | null;
+  snoozedUntil?: string | null;
+  activeRunId?: string | null;
+  pendingBackgroundTasks?: unknown[];
+}
+
+/**
+ * T3's status for the thread, except that a thread T3 reports as waiting with no active run
+ * and its own background work pending counts as running. T3 gives that status to a thread
+ * whose turn ended on t3_background_wait, and resumes it when the work ends. A run that waits
+ * on a question is an active run, so it stays waiting.
+ */
+function threadStatus(thread: RawThread): string {
+  const background = thread.pendingBackgroundTasks ?? [];
+  return thread.status === "waiting" && thread.activeRunId === null && background.length > 0
+    ? "running"
+    : thread.status;
+}
+
 /** Stored for an item whose text could not be read to the end; not final, so it is read again. */
 export const TEXT_INCOMPLETE = "text-incomplete";
 
@@ -162,7 +184,7 @@ export class T3Adapter {
       limit: 100,
       maxCharsPerItem: 20000,
     })) as {
-      thread: { status: string; latestRunId?: string | null };
+      thread: RawThread;
       items: RawItem[];
       nextPosition: number;
       hasMore: boolean;
@@ -199,7 +221,7 @@ export class T3Adapter {
       });
     }
     return {
-      status: result.thread.status,
+      status: threadStatus(result.thread),
       latestRunId: result.thread.latestRunId ?? null,
       items,
       nextPosition: result.nextPosition,
@@ -218,11 +240,9 @@ export class T3Adapter {
       threadId,
       view: "messages",
       limit: 1,
-    })) as {
-      thread: { status: string; latestRunId?: string | null; snoozedUntil?: string | null };
-    };
+    })) as { thread: RawThread };
     return {
-      status: result.thread.status,
+      status: threadStatus(result.thread),
       latestRunId: result.thread.latestRunId ?? null,
       snoozedUntil: result.thread.snoozedUntil ?? null,
     };

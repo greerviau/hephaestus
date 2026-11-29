@@ -132,6 +132,17 @@ export class ThreadEvents {
     return row === undefined ? undefined : toThread(row);
   }
 
+  /** The threads with this id, one per environment that has one, oldest first. */
+  withId(threadId: string): StoredThread[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT * FROM factory_threads WHERE thread_id = ? ORDER BY created_at, environment_id",
+        )
+        .all(threadId) as ThreadRow[]
+    ).map(toThread);
+  }
+
   /** Every thread a task has had, oldest first. */
   forTask(taskId: number): StoredThread[] {
     return (

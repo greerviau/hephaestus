@@ -308,6 +308,25 @@ describe("Pipeline", () => {
     }
   });
 
+  it("asks T3 again before it escalates a waiting thread, and keeps one that runs on its own work", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    // An earlier build stored a thread waiting on its own background checks as waiting.
+    h.finish("t1", "Checks are running in the background.", "waiting");
+    h.t3.states.set("t1", { status: "running", latestRunId: "r1", snoozedUntil: null });
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", escalatedTo: null });
+
+    h.t3.stateFailures = 1;
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", escalatedTo: null });
+
+    h.t3.states.set("t1", { status: "waiting", latestRunId: "r1", snoozedUntil: null });
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
+  });
+
   it("waits on a usage limit instead of escalating, and follows the thread when T3 resumes it", async () => {
     const h = harness();
     const id = admitted(h);

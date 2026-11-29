@@ -245,6 +245,52 @@ describe("ThreadFollower edge cases", () => {
   });
 });
 
+describe("ThreadFollower with a waiting thread", () => {
+  const base = { title: "t", providerInstanceId: "i", model: "m", configVersion: 1, taskId: null };
+  const backgroundTask = { taskId: "bhy0nsme5", kind: "background_task", awaited: true };
+
+  async function storedStatus(thread: Record<string, unknown>): Promise<string | undefined> {
+    fake.tools.set("t3_thread_wait", () => ({ status: "waiting", timedOut: false }));
+    fake.tools.set("t3_thread_read", () => ({
+      thread: { threadId: "t1", latestRunId: "r1", ...thread },
+      items: [],
+      nextPosition: -1,
+      hasMore: false,
+    }));
+    const events = new ThreadEvents(openStore(":memory:"));
+    events.recordThread({ ...base, environmentId: "w1", threadId: "t1" });
+    await new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 }).followAll();
+    return events.thread("w1", "t1")?.status;
+  }
+
+  it("stores a thread whose turn ended on its own background work as running", async () => {
+    // T3 reports a thread waiting on t3_background_wait as waiting, and resumes it when the work ends.
+    expect(
+      await storedStatus({
+        status: "waiting",
+        activeRunId: null,
+        pendingRequestCount: 0,
+        pendingBackgroundTasks: [backgroundTask],
+      }),
+    ).toBe("running");
+  });
+
+  it("keeps waiting for a run that waits on a question, even with background work", async () => {
+    expect(
+      await storedStatus({
+        status: "waiting",
+        activeRunId: "r1",
+        pendingRequestCount: 1,
+        pendingBackgroundTasks: [backgroundTask],
+      }),
+    ).toBe("waiting");
+  });
+
+  it("keeps waiting when T3 does not say what the thread waits on", async () => {
+    expect(await storedStatus({ status: "waiting" })).toBe("waiting");
+  });
+});
+
 describe("ThreadFollower pacing", () => {
   const base = { title: "t", providerInstanceId: "i", model: "m", configVersion: 1, taskId: null };
 
