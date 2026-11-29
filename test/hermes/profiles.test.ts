@@ -103,19 +103,28 @@ describe("FactoryProfiles.sync", () => {
     expect(shippedInstructionsChanged(db)).toBe(false);
   });
 
-  it("turns off terminal, code execution and cron tools on every platform, and adds the MCP entry", async () => {
+  it("allows each role only its toolsets on every platform it runs on, and adds the MCP entry", async () => {
     await profiles.sync(sampleConfig(), 1, mcp);
 
-    const lead = hermes.lines().filter((line) => line.startsWith("-p lead "));
-    expect(lead).toEqual(
-      expect.arrayContaining([
-        "-p lead tools disable terminal code_execution cronjob",
-        "-p lead tools enable kanban",
-        "-p lead config set agent.disabled_toolsets [terminal, code_execution, cronjob]",
-        "-p lead config set mcp_servers.hephaestus.url http://127.0.0.1:7701/mcp",
-        "-p lead config set mcp_servers.hephaestus.headers.Authorization Bearer ${HEPHAESTUS_MCP_TOKEN}",
-      ]),
-    );
+    const allowed = {
+      communicator: "[hephaestus, skills]",
+      lead: "[hephaestus, kanban]",
+      improver: "[hephaestus]",
+    };
+    for (const [role, toolsets] of Object.entries(allowed)) {
+      const lines = hermes.lines().filter((line) => line.startsWith(`-p ${role} `));
+      for (const platform of ["cli", "cron", "discord", "slack", "telegram"]) {
+        expect(lines).toContain(`-p ${role} config set platform_toolsets.${platform} ${toolsets}`);
+      }
+      expect(lines).toEqual(
+        expect.arrayContaining([
+          `-p ${role} config set agent.disabled_toolsets [terminal, code_execution, cronjob]`,
+          `-p ${role} config set mcp_servers.hephaestus.url http://127.0.0.1:7701/mcp`,
+          `-p ${role} config set mcp_servers.hephaestus.headers.Authorization Bearer \${HEPHAESTUS_MCP_TOKEN}`,
+        ]),
+      );
+      expect(lines.some((line) => / tools (enable|disable) /.test(line))).toBe(false);
+    }
   });
 
   it("keeps tool names out of every role's chat replies", async () => {

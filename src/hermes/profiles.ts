@@ -25,9 +25,32 @@ export interface McpEntry {
   token: string;
 }
 
-/** Toolsets a factory profile never gets. `cronjob` can schedule scripts, which would bring the shell back. */
-export const DISABLED_TOOLSETS = ["terminal", "code_execution", "cronjob"];
 export const MCP_SERVER_NAME = "hephaestus";
+
+/**
+ * The platforms a factory role runs on: `cli` for board workers, `cron` for scheduled jobs, and
+ * the chat platforms. A platform without a saved list gets every built-in toolset.
+ */
+export const ROLE_PLATFORMS = ["cli", "cron", "discord", "slack", "telegram"];
+
+/**
+ * Toolsets no factory profile gets on any platform, including one outside {@link ROLE_PLATFORMS}.
+ * `cronjob` can schedule scripts, which would bring the shell back.
+ */
+export const DISABLED_TOOLSETS = ["terminal", "code_execution", "cronjob"];
+
+/**
+ * The only toolsets a role's profile gets: the Hephaestus MCP server, the skill tools when the
+ * role loads skills, since Hermes lists skills only to a session that has them, and the board
+ * tools for the lead, who works the factory board.
+ */
+export function roleToolsets(role: RoleName, skills: readonly string[]): string[] {
+  return [
+    MCP_SERVER_NAME,
+    ...(skills.length > 0 ? ["skills"] : []),
+    ...(role === "lead" ? ["kanban"] : []),
+  ];
+}
 
 /**
  * Display settings that keep the factory's MCP tool names out of the chat:
@@ -146,9 +169,10 @@ export class FactoryProfiles {
     }
     this.recordSkills(role, skills);
 
-    await run(["-p", role, "tools", "disable", ...DISABLED_TOOLSETS]);
-    await run(["-p", role, "tools", "enable", "kanban"]);
-    // `tools disable` covers only the cli platform; this covers every platform.
+    const allowed = `[${roleToolsets(role, skills).join(", ")}]`;
+    for (const platform of ROLE_PLATFORMS) {
+      await run(["-p", role, "config", "set", `platform_toolsets.${platform}`, allowed]);
+    }
     await run([
       "-p",
       role,

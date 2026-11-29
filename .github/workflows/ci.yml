@@ -31,3 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm run test:container
+
+  hermes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm run test:hermes
