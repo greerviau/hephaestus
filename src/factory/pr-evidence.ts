@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { GitHub } from "./github.js";
 
-/** A screenshot on a PR. `key` names it in the dashboard's address for it. */
+/** A screenshot on a PR. `key` names it in the dashboard's address for it; `alt` is its caption or alt text. */
 export interface EvidenceImage {
   key: string;
   src: string;
@@ -85,7 +85,7 @@ function imageKey(url: URL): string {
   return createHash("sha256").update(stable).digest("hex").slice(0, 16);
 }
 
-function fileName(url: URL): string {
+export function fileName(url: URL): string {
   return decodeURIComponent(url.pathname.split("/").filter(Boolean).at(-1) ?? url.hostname);
 }
 
@@ -119,7 +119,13 @@ export function extractEvidence(htmls: readonly string[]): Evidence {
       const key = imageKey(url);
       if (seen.has(key)) continue;
       seen.add(key);
-      images.push({ key, src: url.href, alt: (attribute(tag, "alt") ?? "").trim() });
+      // A caption written as the Markdown title says more than the alt text, which is often just "image".
+      const caption = (attribute(tag, "title") ?? "").trim();
+      images.push({
+        key,
+        src: url.href,
+        alt: caption === "" ? (attribute(tag, "alt") ?? "").trim() : caption,
+      });
     }
     for (const [tag] of html.matchAll(/<video\b[^>]*>/gi)) {
       const url = https(attribute(tag, "src"));

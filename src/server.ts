@@ -25,6 +25,7 @@ import {
 } from "./web/http.js";
 import { CHART_TIP_SCRIPT, CHART_TIP_SCRIPT_PATH } from "./web/chart-tip.js";
 import { LAZY_SCRIPT, LAZY_SCRIPT_PATH } from "./web/lazy.js";
+import { LIGHTBOX_SCRIPT, LIGHTBOX_SCRIPT_PATH } from "./web/lightbox.js";
 import { LIVE_SCRIPT, LIVE_SCRIPT_PATH } from "./web/live.js";
 import { PENDING_SCRIPT, PENDING_SCRIPT_PATH } from "./web/pending.js";
 import { UNCHANGED_SCRIPT, UNCHANGED_SCRIPT_PATH } from "./web/unchanged.js";
@@ -113,6 +114,10 @@ export function createDashboardServer({
     }
     if (path === LAZY_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
       send(response, 200, "text/javascript; charset=utf-8", LAZY_SCRIPT);
+      return;
+    }
+    if (path === LIGHTBOX_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
+      send(response, 200, "text/javascript; charset=utf-8", LIGHTBOX_SCRIPT);
       return;
     }
     if (path === CHART_TIP_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {

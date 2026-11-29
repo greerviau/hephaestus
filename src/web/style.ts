@@ -160,9 +160,26 @@ a.title:hover, .row a.title:hover, .row .title a:hover { color: var(--accent); }
 /* The PR's screenshots as a collage of small tiles, capped in height so a long list scrolls instead of pushing History down. */
 .row.evidence { align-items: start; }
 .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; max-height: 188px; overflow-y: auto; margin-top: 8px; padding-right: 4px; }
-.shots a { display: block; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; background: var(--sunk); }
+.shots a { display: block; position: relative; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; background: var(--sunk); }
 .shots a:hover, .shots a:focus-visible { border-color: var(--accent); }
 .shots img { display: block; width: 100%; height: 84px; object-fit: cover; object-position: top left; }
+/* A Before or After badge, on a tile and in the popup. The panel background keeps the theme's text colours readable over any screenshot. */
+.shot-label { display: inline-block; font-size: 11px; font-weight: 700; line-height: 16px; padding: 0 6px; border: 1px solid currentColor; border-radius: 999px; background: var(--panel); text-transform: uppercase; letter-spacing: 0.04em; }
+.shot-label.before { color: var(--warn); }
+.shot-label.after { color: var(--good); }
+.shots .shot-label { position: absolute; top: 4px; left: 4px; }
+/* The screenshot popup: the image fills the window, with its title, badge, position, and controls around it. A click on the dark area closes it. */
+.lightbox { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: rgba(0,0,0,0.92); color: #f4f4f2; }
+.lightbox:popover-open { display: flex; flex-direction: column; }
+.lb-head, .lb-foot { display: flex; align-items: center; gap: 8px 16px; padding: 12px 16px; }
+.lb-head { justify-content: space-between; }
+.lb-foot { justify-content: center; }
+.lb-caption { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.lb-title { min-width: 0; overflow-wrap: anywhere; }
+.lb-pos { min-width: 64px; text-align: center; }
+.lb-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0 16px; }
+.lb-img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; background: var(--panel); }
+.lightbox button { background: var(--panel); color: var(--ink); border-color: var(--ctl); flex: none; }
 ul.ev-links { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; }
 .grid-head, .grid-row { display: grid; grid-template-columns: minmax(0, 1fr) 144px 64px 72px; gap: 4px 16px; align-items: center; padding: 12px 8px; border-bottom: 1px solid var(--line); }
 .grid-head { color: var(--muted); font-size: 13px; padding-top: 8px; padding-bottom: 8px; }

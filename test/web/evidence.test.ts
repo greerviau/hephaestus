@@ -63,6 +63,10 @@ describe("the Evidence row in a task's Proof", () => {
     expect(proof).toContain(`data-lazy-url="/work/${String(id)}/evidence"`);
     expect(proof).toContain(">Evidence<");
     expect(html).toContain('<script src="/assets/lazy.js" defer></script>');
+    expect(html).toContain('<script src="/assets/lightbox.js" defer></script>');
+    const script = await fetch(`${dashboard.base}/assets/lightbox.js`);
+    expect(script.status).toBe(200);
+    expect(script.headers.get("content-type")).toContain("text/javascript");
   });
 
   it("has no row before the task has a PR", async () => {
@@ -94,7 +98,7 @@ describe("the Evidence row in a task's Proof", () => {
     expect(reads).toEqual([{ repo: "octo/app", number: 5 }]);
     const thumbs = [
       ...html.matchAll(
-        /<a href="(\/work\/\d+\/evidence\/[0-9a-f]{16})" target="_blank" rel="noopener noreferrer"[^>]*><img src="([^"]+)" alt="([^"]*)" loading="lazy"[^>]*><\/a>/g,
+        /<a href="(\/work\/\d+\/evidence\/[0-9a-f]{16})" target="_blank" rel="noopener noreferrer"[^>]*><img src="([^"]+)" alt="([^"]*)" loading="lazy"[^>]*>(?:<span[^>]*>[^<]*<\/span>)?<\/a>/g,
       ),
     ];
     expect(thumbs.map((match) => match[3])).toEqual(["Shot 0", "Shot 1"]);
@@ -107,6 +111,64 @@ describe("the Evidence row in a task's Proof", () => {
     expect(html).toContain(">test output<");
     expect(html).toContain("2 screenshots, 2 links");
     expect(html).not.toContain("<pre");
+  });
+
+  it("titles each screenshot by its caption, alt text, or file name, for the popup that opens it", async () => {
+    dashboard = await startDashboard({
+      evidence: source([
+        `<img src="${BLOB}/a.png?raw=true" alt="Settings page" title="The new settings page">` +
+          `<img src="${BLOB}/b.png?raw=true" alt="Overview">` +
+          `<img src="${BLOB}/docs/c%20d.png?raw=true" alt="">`,
+      ]),
+    });
+    const id = reviewingTask(dashboard);
+
+    const { html } = await dashboard.get(`/work/${String(id)}/evidence`);
+
+    const titles = [...html.matchAll(/<a [^>]*data-shot data-title="([^"]*)"/g)].map((m) => m[1]);
+    expect(titles).toEqual(["The new settings page", "Overview", "c d.png"]);
+  });
+
+  it("marks a screenshot whose title says before or after with a badge, and others with none", async () => {
+    const titles = [
+      "Before: the task page",
+      "Task page (AFTER the fix)",
+      "after_dashboard.png",
+      "before-fix",
+      "The dashboard afterwards",
+      "Beforehand, the menu",
+      "Before and after",
+      "Settings page",
+    ];
+    dashboard = await startDashboard({
+      evidence: source([
+        titles
+          .map((alt, i) => `<img src="${BLOB}/s${String(i)}.png?raw=true" alt="${alt}">`)
+          .join(""),
+      ]),
+    });
+    const id = reviewingTask(dashboard);
+
+    const { html } = await dashboard.get(`/work/${String(id)}/evidence`);
+
+    const tiles = [...html.matchAll(/<a [^>]*data-shot[^>]*>.*?<\/a>/g)].map((m) => m[0]);
+    expect(tiles).toHaveLength(titles.length);
+    const labels = tiles.map((tile) => /data-label="([^"]*)"/.exec(tile)?.[1] ?? "none");
+    expect(labels).toEqual(["before", "after", "after", "before", "none", "none", "none", "none"]);
+    const badges = tiles.map(
+      (tile) => /<span class="shot-label (before|after)">(Before|After)<\/span>/.exec(tile)?.[0],
+    );
+    expect(badges[0]).toBe('<span class="shot-label before">Before</span>');
+    expect(badges[1]).toBe('<span class="shot-label after">After</span>');
+    expect(badges.slice(4)).toEqual([undefined, undefined, undefined, undefined]);
+    // The two badges differ in colour, each from a theme token that both themes define.
+    const before = /\.shot-label\.before \{[^}]*\}/.exec(STYLESHEET)?.[0] ?? "";
+    const after = /\.shot-label\.after \{[^}]*\}/.exec(STYLESHEET)?.[0] ?? "";
+    expect(before).toMatch(/color: var\(--[a-z-]+\)/);
+    expect(after).toMatch(/color: var\(--[a-z-]+\)/);
+    expect(/color: (var\(--[a-z-]+\))/.exec(before)?.[1]).not.toBe(
+      /color: (var\(--[a-z-]+\))/.exec(after)?.[1],
+    );
   });
 
   it("keeps a PR with many screenshots to a short scrolling collage", async () => {
@@ -170,6 +232,9 @@ describe("the Evidence row in a task's Proof", () => {
     expect(missing.headers.get("content-type")).toBe("image/svg+xml");
     expect(missing.headers.get("cache-control")).toBe("no-store");
     expect(await missing.text()).toContain("Image unavailable");
+    // The popup asks for this so it can skip the placeholder.
+    expect(missing.headers.get("x-evidence")).toBe("unavailable");
+    expect(image.headers.get("x-evidence")).toBeNull();
   });
 
   it("serves evidence only to a signed-in owner", async () => {
