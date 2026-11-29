@@ -150,8 +150,8 @@ describe("ChatSearch on Slack", () => {
     const { chat } = search(answers);
     const result = await chat.search("slack", "C0123ABCD", "topic");
     expect(result.searched_threads).toBe(MAX_SEARCHED_THREADS);
-    expect(result.note).toMatch(
-      /Only the newest 1000 messages[^.]*of its newest 20 threads were searched/,
+    expect(result.note).toContain(
+      "Only the newest 20 threads of the channel were searched; older threads may match too.",
     );
   });
 
@@ -186,7 +186,10 @@ describe("ChatSearch on Slack", () => {
     const { chat, api } = search(answers);
     const result = await chat.search("slack", "C0123ABCD", "needle");
     expect(result.matches.map((match) => match.text)).toEqual(["the needle is here"]);
-    expect(result.note).toMatch(/older messages may match too/);
+    expect(result.note).toContain(
+      "The first 1000 replies of a longer thread were searched, so its later replies, the newest, were not; they may match too.",
+    );
+    expect(result.note).not.toMatch(/older/);
     expect(api.calls.filter((url) => url.includes("conversations.replies"))).toHaveLength(
       MAX_THREAD_PAGES,
     );
@@ -297,6 +300,34 @@ describe("ChatSearch on Discord", () => {
     expect(result.matches.map((match) => match.text)).toEqual(["The login page 500s"]);
     expect(result).toMatchObject({ searched_messages: 1, searched_threads: 0 });
     expect(api.calls.some((url) => url.includes("/threads/"))).toBe(false);
+  });
+
+  it("says which messages a long Discord channel and thread left out", async () => {
+    const page = (from: number) =>
+      Array.from({ length: 100 }, (_, n) =>
+        message(String(from - n), "chatter", "2026-11-20T10:00:00.000Z"),
+      );
+    const answers: Answers = {
+      [`${DISCORD}/channels/300`]: {
+        body: { id: "300", type: 11, guild_id: "9", parent_id: "200" },
+      },
+      [`${DISCORD}/channels/200/messages?limit=100`]: { body: page(100000) },
+      [`${DISCORD}/guilds/9/threads/active`]: { body: { threads: [] } },
+      [`${DISCORD}/channels/200/threads/archived/public?limit=50`]: { body: { threads: [] } },
+      [`${DISCORD}/channels/300/messages?limit=100`]: { body: page(500000) },
+    };
+    for (let n = 1; n < 10; n++) {
+      answers[`${DISCORD}/channels/200/messages?limit=100&before=${String(100000 - 100 * n + 1)}`] =
+        { body: page(100000 - 100 * n) };
+    }
+    const { chat } = search(answers);
+    const { note } = await chat.search("discord", "300", "nothing");
+    expect(note).toContain(
+      "Only the newest 1000 top-level messages of the channel were searched; older ones may match too.",
+    );
+    expect(note).toContain(
+      "The newest 100 messages of a longer thread were searched, so its earlier messages were not; they may match too.",
+    );
   });
 
   it("names Read Message History when Discord gives no messages or refuses with Missing Permissions", async () => {

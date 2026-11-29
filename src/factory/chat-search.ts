@@ -47,6 +47,14 @@ export interface ChatSearchOptions {
   fetcher?: Fetch;
 }
 
+/** What a platform's search read, and a note for each limit that left messages out. */
+interface Read {
+  found: Found[];
+  messages: number;
+  threads: number;
+  omitted: string[];
+}
+
 interface Found {
   at: number;
   author: string;
@@ -86,7 +94,7 @@ export class ChatSearch {
 
   async search(platform: SearchPlatform, chat: string, query: string): Promise<SearchResult> {
     const matches = matcher(query);
-    let read: { found: Found[]; messages: number; threads: number; cutShort: boolean };
+    let read: Read;
     if (platform === "telegram") {
       throw new SearchUnavailable(
         "Search is not available on Telegram: Telegram bots cannot read a chat's earlier messages. Tell the person this.",
@@ -115,11 +123,7 @@ export class ChatSearch {
         `Only the newest ${String(MAX_MATCHES)} of ${String(found.length)} matches are given.`,
       );
     }
-    if (read.cutShort) {
-      notes.push(
-        `Only the newest ${String(MAX_SEARCHED_MESSAGES)} messages of the channel and the newest messages of its newest ${String(MAX_SEARCHED_THREADS)} threads were searched; older messages may match too.`,
-      );
-    }
+    notes.push(...read.omitted);
     return {
       platform,
       chat_id: chat,
@@ -141,7 +145,7 @@ export class ChatSearch {
     api: SlackApi,
     channel: string,
     matches: (text: string) => boolean,
-  ): Promise<{ found: Found[]; messages: number; threads: number; cutShort: boolean }> {
+  ): Promise<Read> {
     const unavailable = (error: unknown): never => {
       if (error instanceof SlackError && error.code === "missing_scope") {
         const scope = error.needed ?? slackHistoryScope(channel);
@@ -202,7 +206,13 @@ export class ChatSearch {
       found,
       messages: messages.length,
       threads: threads.length,
-      cutShort: more || longThread || top.length > messages.length || threadCount > threads.length,
+      omitted: omissions(
+        more || top.length > messages.length,
+        threadCount > threads.length,
+        longThread
+          ? `The first ${String(MAX_THREAD_PAGES * 200)} replies of a longer thread were searched, so its later replies, the newest, were not; they may match too.`
+          : undefined,
+      ),
     };
   }
 
@@ -210,7 +220,7 @@ export class ChatSearch {
     api: DiscordApi,
     chat: string,
     matches: (text: string) => boolean,
-  ): Promise<{ found: Found[]; messages: number; threads: number; cutShort: boolean }> {
+  ): Promise<Read> {
     const unavailable = (error: unknown): never => {
       if (error instanceof DiscordError && error.code === 50013) {
         throw new SearchUnavailable(
@@ -302,9 +312,36 @@ export class ChatSearch {
       found,
       messages: messages.length,
       threads: threads.length,
-      cutShort: more || longThread || allThreads.length > threads.length,
+      omitted: omissions(
+        more,
+        allThreads.length > threads.length,
+        longThread
+          ? "The newest 100 messages of a longer thread were searched, so its earlier messages were not; they may match too."
+          : undefined,
+      ),
     };
   }
+}
+
+/** The notes that say which messages a search left out. */
+function omissions(
+  channelCut: boolean,
+  threadsCut: boolean,
+  threadNote: string | undefined,
+): string[] {
+  const notes: string[] = [];
+  if (channelCut) {
+    notes.push(
+      `Only the newest ${String(MAX_SEARCHED_MESSAGES)} top-level messages of the channel were searched; older ones may match too.`,
+    );
+  }
+  if (threadsCut) {
+    notes.push(
+      `Only the newest ${String(MAX_SEARCHED_THREADS)} threads of the channel were searched; older threads may match too.`,
+    );
+  }
+  if (threadNote !== undefined) notes.push(threadNote);
+  return notes;
 }
 
 function optionalLink(link: string | undefined): { link?: string } {

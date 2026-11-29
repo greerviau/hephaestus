@@ -16,13 +16,20 @@ export interface ChatFile {
 /** A sent file whose text cannot be given; the message names the file and the reason. */
 export class ChatFileError extends Error {}
 
+/** Document formats that can be all ASCII but are not text a person reads, by how their bytes start. */
+const DOCUMENT_SIGNATURES: readonly (readonly [string, string])[] = [
+  ["%PDF-", "PDF"],
+  ["%!PS", "PostScript"],
+];
+
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
 /**
  * Reads the text of a file a person sent in the chat, from the role's Hermes
  * media caches only, with the same checks as an attachment. Only UTF-8 text
- * is given, such as a text, CSV, or log file; a file with other bytes, or
- * over `limit` bytes, is refused with a notice that names it and says why.
+ * is given, such as a text, CSV, or log file; a file with other bytes, a PDF
+ * or PostScript file, or one over `limit` bytes, is refused with a notice
+ * that names it and says why.
  */
 export async function readChatFile(
   file: string,
@@ -47,6 +54,8 @@ export async function readChatFile(
   } catch {
     throw refuse("is not UTF-8 text, so it is not a text file that can be read");
   }
+  const format = DOCUMENT_SIGNATURES.find(([start]) => text.startsWith(start))?.[1];
+  if (format !== undefined) throw refuse(`is a ${format} file, not a text file`);
   // UTF-8 allows a NUL byte, but no text file holds one.
   if (text.includes("\0")) throw refuse("holds binary data, so it is not a text file");
   if (text === "") {

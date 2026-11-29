@@ -83,6 +83,21 @@ describe("readChatFile", () => {
     );
   });
 
+  it("refuses a PDF or PostScript file even when all its bytes are ASCII", async () => {
+    const pdf =
+      "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+    await expect(readChatFile(await sent("report.pdf", pdf), roots)).rejects.toThrow(
+      "The file report.pdf was not read: it is a PDF file, not a text file. Tell the person which file and why, and do not describe what it holds.",
+    );
+    // The bytes decide, so a renamed PDF is refused too.
+    await expect(readChatFile(await sent("report.txt", pdf), roots)).rejects.toThrow(
+      /report\.txt was not read: it is a PDF file/,
+    );
+    await expect(
+      readChatFile(await sent("page.ps", "%!PS-Adobe-3.0\nshowpage\n"), roots),
+    ).rejects.toThrow(/page\.ps was not read: it is a PostScript file, not a text file/);
+  });
+
   it("says an empty file is empty", async () => {
     expect(await readChatFile(await sent("empty.txt", ""), roots)).toEqual({
       file: "empty.txt",
