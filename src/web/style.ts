@@ -97,14 +97,15 @@ aside.side::backdrop { display: none; }
 main:focus { outline: none; }
 .page { max-width: 1040px; padding: 32px 48px 64px; }
 .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
-.head { display: flex; flex-wrap: wrap; gap: 16px 24px; justify-content: space-between; align-items: flex-start; margin-bottom: 32px; }
+.head { display: flex; flex-wrap: wrap; gap: 16px 24px; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; }
 .head > div:first-child { min-width: 0; flex: 1 1 320px; }
-.head .sub { color: var(--ink-2); margin-top: 8px; }
+.head .sub { color: var(--muted); font-size: 13px; margin-top: 4px; max-width: none; }
 .head .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .sec { margin-bottom: 48px; }
 .sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .sec-head .n { color: var(--muted); font-weight: 400; margin-left: 8px; font-size: 14px; }
 .sec-head a, .sec-head .muted { font-size: 13px; }
+.sec-head .sec-right { display: flex; flex-wrap: wrap; gap: 4px 16px; justify-content: flex-end; align-items: baseline; }
 .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 48px; }
 .cols .sec { margin-bottom: 0; }
 /* The save bar ends the form, so it sits closer to the section it saves. */

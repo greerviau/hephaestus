@@ -108,14 +108,20 @@ describe("Update", () => {
     expect(page.html).toMatch(/<button type="submit" class="primary">Update now<\/button>/);
   });
 
-  it("keeps the subheading to one short sentence that does not explain updating", async () => {
+  it("has no subheading and names the branch it updates to in Version", async () => {
     dashboard = await startDashboard({ updater: fakeUpdater({ running: false }).updater, version });
 
     const page = await dashboard.get("/update");
-    const lede = /<p class="sub">([^]*?)<\/p>/.exec(page.html)?.[1] ?? "";
-    expect(lede).not.toBe("");
-    expect(lede.split(/[.!?](\s|$)/).filter((part) => part.trim() !== "")).toHaveLength(1);
-    expect(lede).not.toMatch(/pull|build|restart|roll/i);
+    expect(page.html).not.toContain('<p class="sub">');
+    expect(page.html).toMatch(/<h2>Version<\/h2>[^]*<dt>origin\/main<\/dt>/);
+  });
+
+  it("names the branch in Version even when the running version is unknown", async () => {
+    dashboard = await startDashboard({ updater: fakeUpdater({ running: false }).updater });
+
+    const page = await dashboard.get("/update");
+    expect(page.html).toMatch(/<h2>Version<\/h2>[^]*<dt>origin\/main<\/dt><dd>Unknown<\/dd>/);
+    expect(page.html).not.toContain("<dt>Running</dt>");
   });
 
   it("shows an update notice with an Update now button on every page once origin/main is ahead", async () => {

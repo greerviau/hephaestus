@@ -143,6 +143,6 @@ export function setupChecklist(
   return {
     done: steps.filter((step) => step.done).length,
     total: steps.length,
-    html: `<ol class="setup">${items}</ol><p class="empty">Optional: <a href="/chat">connect a chat</a>.</p>`,
+    html: `<ol class="setup">${items}</ol><p class="empty">${String(steps.filter((step) => step.done).length)} of ${String(steps.length)} steps done. Optional: <a href="/chat">connect a chat</a>.</p>`,
   };
 }
