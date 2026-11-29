@@ -11,7 +11,12 @@ import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX, type WorkerManager } from "../workers/manager.js";
 import { finalMessage } from "../workers/scripts.js";
-import { THREAD_RULES, branchRule } from "../config/shipped.js";
+import {
+  FRONTEND_EVIDENCE,
+  FRONTEND_EVIDENCE_CHECK,
+  THREAD_RULES,
+  branchRule,
+} from "../config/shipped.js";
 import { utcMinute } from "../time.js";
 import {
   CHANGES_REQUESTED_DETAIL,
@@ -2966,6 +2971,8 @@ Brief from the lead:
 
 ${task.brief ?? "(none)"}
 
+${FRONTEND_EVIDENCE}
+
 1. Make the change with tests, following the repository's conventions.
 2. Commit, push \`${branch}\` to origin, and open a pull request from it against \`${base}\`${issue === undefined ? "" : ` whose body contains \`Closes #${String(issue.number)}\``}.
    ${branchRule(branch)}
@@ -3020,7 +3027,9 @@ function reviewMessage(
     ? "Check that it cleanly reverts that merge and changes nothing else, and that the tests pass with it. Do not push, comment on GitHub, approve, or merge."
     : `Check that the change does what the issue asks, is correct, and is tested. Run the tests. Do not push, comment on GitHub, approve, or merge.
 
-${DEPLOY_CHECK}`;
+${DEPLOY_CHECK}
+
+${FRONTEND_EVIDENCE_CHECK}`;
   return `You are a factory reviewer. Review pull request #${String(pr.number)} in ${task.repo}: ${pr.url}
 ${subject}
 

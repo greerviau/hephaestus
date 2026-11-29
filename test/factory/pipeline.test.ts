@@ -112,6 +112,41 @@ describe("Pipeline", () => {
     });
   });
 
+  it("tells the engineer to show UI changes with screenshots when the owner gave no instructions", async () => {
+    const h = harness((config) => {
+      config.instructions.factory = "";
+    });
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    const message = h.t3.launches[0]?.message ?? "";
+    expect(message).toContain("# Evidence for frontend changes");
+    expect(message).toContain(
+      "Text descriptions, HTML dumps, and DOM or markup artifacts do not count as evidence",
+    );
+    expect(message).toContain("Cover each distinct visual state the change touches");
+    expect(message).toContain("say so plainly in the pull request and give the reason");
+    // The rule comes before the steps, so the result block stays last.
+    expect(message.indexOf("# Evidence for frontend changes")).toBeLessThan(
+      message.indexOf("1. Make the change"),
+    );
+    expect(message.trimEnd()).toMatch(/in the same block instead\.$/);
+  });
+
+  it("has the reviewer hold UI changes to screenshots and accept a stated reason for none", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    const review = h.t3.launches[1]?.message ?? "";
+    expect(review).toContain("check the PR description for screenshots of the changed UI");
+    expect(review).toContain(
+      "Text descriptions, HTML dumps, and DOM or markup artifacts are not evidence",
+    );
+    expect(review).toContain(
+      "A PR that says plainly why the app could not be run or a screenshot could not be captured meets this rule",
+    );
+  });
+
   it("takes a task from Admitted to Done with review on the other provider and no human step", async () => {
     const h = harness();
     const id = admitted(h);
