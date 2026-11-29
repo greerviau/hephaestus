@@ -1,5 +1,11 @@
 import { commandRunner, type CommandRun } from "../workers/config-repo.js";
 import { ATTACHMENT_BRANCH, blobSha, type Attachment } from "./attachments.js";
+import {
+  MAX_FILE_BYTES,
+  type CodeContents,
+  type CodeEntry,
+  type CodeMatch,
+} from "./project-code.js";
 
 export type CheckState = "success" | "pending" | "failure" | "none";
 
@@ -752,6 +758,80 @@ export class GitHub {
   file(repo: string, path: string): Promise<string | undefined> {
     const encoded = path.split("/").map(encodeURIComponent).join("/");
     return this.rawFile(repo, `contents/${encoded}`);
+  }
+
+  /**
+   * What is at a path on the default branch, "" for the root, or undefined when the repo has
+   * nothing there. GitHub answers a repo it cannot read with the same 404, so a miss reads the repo
+   * too and throws when that fails.
+   */
+  async contents(repo: string, path: string): Promise<CodeContents | undefined> {
+    const encoded = path === "" ? "" : `/${path.split("/").map(encodeURIComponent).join("/")}`;
+    let found: unknown;
+    try {
+      found = await this.json<unknown>(
+        ["api", `repos/${repo}/contents${encoded}`],
+        INTAKE_READ_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (!/\(HTTP 404\)/.test(error instanceof Error ? error.message : String(error))) throw error;
+      await this.gh(["api", `repos/${repo}`, "--jq", ".full_name"], INTAKE_READ_TIMEOUT_MS);
+      return undefined;
+    }
+    if (Array.isArray(found)) {
+      return {
+        type: "dir",
+        entries: (found as { path: string; type: CodeEntry["type"]; size: number }[]).map(
+          ({ path: entry, type, size }) => ({ path: entry, type, size }),
+        ),
+      };
+    }
+    const item = found as { type: string; size: number; encoding?: string; content?: string };
+    if (item.type !== "file") return { type: item.type === "submodule" ? "submodule" : "symlink" };
+    if (item.size > MAX_FILE_BYTES) {
+      throw new Error(
+        `${path} is ${String(item.size)} bytes, more than the ${String(MAX_FILE_BYTES)} a read fetches.`,
+      );
+    }
+    if (item.encoding === "base64") {
+      return { type: "file", data: Buffer.from(item.content ?? "", "base64") };
+    }
+    // The contents API leaves out the content of a file over 1 MB.
+    const raw = await this.rawFile(repo, `contents${encoded}`);
+    if (raw === undefined) return undefined;
+    return { type: "file", data: Buffer.from(raw) };
+  }
+
+  /**
+   * Files on the default branch whose code matches the term, from GitHub's code search. The term
+   * is searched as one phrase, so a qualifier in it cannot widen the search to another repo.
+   */
+  async searchCode(repo: string, query: string): Promise<CodeMatch[]> {
+    const phrase = `"${query.replace(/"/g, " ").replace(/\s+/g, " ").trim()}"`;
+    const q = encodeURIComponent(`${phrase} repo:${repo}`);
+    const found = await this.json<{
+      items?: {
+        path: string;
+        repository?: { full_name?: string };
+        text_matches?: { property?: string; fragment?: string }[];
+      }[];
+    }>(
+      [
+        "api",
+        "-H",
+        "Accept: application/vnd.github.text-match+json",
+        `search/code?q=${q}&per_page=20`,
+      ],
+      INTAKE_READ_TIMEOUT_MS,
+    );
+    return (found.items ?? [])
+      .filter((item) => item.repository?.full_name?.toLowerCase() === repo.toLowerCase())
+      .map((item) => ({
+        path: item.path,
+        fragments: (item.text_matches ?? [])
+          .filter((match) => match.property === "content" && typeof match.fragment === "string")
+          .map((match) => match.fragment ?? ""),
+      }));
   }
 
   /** Repos the gh account owns, collaborates on, or reaches through an organization, for the Projects page's suggestions. */

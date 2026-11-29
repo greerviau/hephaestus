@@ -296,6 +296,7 @@ function factoryEngine(
     attachmentRoots: (role) => chatCacheDirs(join(paths.hermes, "profiles", role)),
     projectDocs: github,
     issues: github,
+    projectCode: github,
   });
   return { intake, pipeline, tasks, mcp, github };
 }

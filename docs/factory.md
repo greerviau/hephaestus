@@ -82,11 +82,11 @@ After a merge, Hephaestus watches the merge commit's checks on the default branc
 
 The factory profiles reach Hephaestus through an MCP server on `127.0.0.1`, on the port after the dashboard's. Each profile has its own bearer token, kept in `~/.hephaestus/secrets.json` and in the profile's `.env`, and each role gets only its tools:
 
-| Role         | Tools                                                                                                                                                                                                 |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| communicator | `file_issue`, `comment_issue`, the issue tools above, `park_task`, `unpark_task`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the stats tools below, and the change tools below |
-| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`                                                                                         |
-| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`                                                                                                            |
+| Role         | Tools                                                                                                                                                                                                                       |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| communicator | `file_issue`, `comment_issue`, the issue tools above, `park_task`, `unpark_task`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the code tools below, the stats tools below, and the change tools below |
+| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`                                                                                                               |
+| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`                                                                                                                                  |
 
 `read_thread` finds a thread by its id. It needs `environment_id`, which `get_status` and `list_tasks` give as a task's `worker`, only when threads in two environments have the same id.
 
@@ -100,6 +100,16 @@ The communicator answers questions about what a project is, its parts, and its t
 - Hephaestus keeps each project's README and docs list for 10 minutes, then reads them from the default branch again, so a merged change to a README or a doc reaches the chat agent within 10 minutes, with no deploy or restart. A failed read is not kept.
 - All READMEs together give at most 48,000 characters, shared equally between the projects and at most 16,000 for one, and a doc gives at most 24,000. Cut text ends with a note that says so, and the docs list holds at most 50 files.
 - A project with no README or no `docs/` folder gives an empty context. A project whose README or docs GitHub cannot give is listed with the reason, and the other projects are still given.
+
+### Project code
+
+The communicator answers questions about a project's code, such as where something is implemented or what a function does, with three read-only tools that read a factory project's default branch. Each takes `repo` and refuses a repo that is not a factory project.
+
+- `list_project_files` lists one directory, the root when `path` is left out: each entry's path, its type, and a file's size. A file's path is refused, with a pointer to `read_project_file`.
+- `read_project_file` gives one file's text from `start_line` and `start_column`, each 1 by default. A read gives at most 24,000 characters of whole lines; a longer file is cut, its text ends with a note naming the lines shown, and `next_start_line` is the `start_line` that reads on. A line longer than that is cut inside it, and `next_start_line` with `next_start_column` is where the next read starts, so every character of the file can be read. A directory's path is refused, with a pointer to `list_project_files`, and so is a binary file or one over 10 MB.
+- `search_project_code` finds a term, searched as one phrase, with GitHub's code search, which covers files under 384 KB on the default branch. It gives up to 20 matching files, each with up to 10 of its matching lines, and says so when nothing matches.
+- A path that does not exist and a repo GitHub cannot read each give an error that says which, and the communicator's instructions tell it to say so and not guess. A path with an empty, `.`, or `..` part is refused before anything is read.
+- The text comes through the `gh` account on the Hermes host, with GET requests only. The tools cannot change a repo or run its code.
 
 To check it by hand, ask the chat agent "what is the Lead?" about a project whose README defines it. The agent reads the project's context and answers from the README, instead of saying it lacks the context.
 
