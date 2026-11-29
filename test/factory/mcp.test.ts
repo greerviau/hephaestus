@@ -1226,6 +1226,152 @@ describe("get_factory_chart", () => {
   });
 });
 
+describe("plot_factory_data", () => {
+  afterEach(async () => {
+    const dir = caches;
+    caches = undefined;
+    if (dir !== undefined) await rm(dir, { recursive: true, force: true });
+  });
+
+  async function startWithCharts(): Promise<{ h: Harness; url: string; dir: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "hephaestus-plot-test-"));
+    caches = dir;
+    const started = await start();
+    return { ...started, dir: join(dir, "charts") };
+  }
+
+  function merge(h: Harness, issueNumber: number, at: string): void {
+    h.setClock(Date.parse(at));
+    const task = h.tasks.create({ repo: "octo/app", issueNumber, title: "t" });
+    h.tasks.update(task.id, { prNumber: issueNumber });
+    h.tasks.recordMerge("octo/app", issueNumber, "sha", task.id, false);
+  }
+
+  it("gives the communicator a PNG of merges per hour whose bars match the recorded merge times", async () => {
+    const { h, url, dir } = await startWithCharts();
+    merge(h, 1, "2026-11-27T07:10:00Z");
+    merge(h, 2, "2026-11-27T07:50:00Z");
+    merge(h, 3, "2026-11-27T09:20:00Z");
+
+    const c = await client(url, TOKENS.communicator);
+    const listed = json(await c.callTool({ name: "list_tasks", arguments: {} })) as unknown as {
+      merged_at: string | null;
+    }[];
+    const mergedHours = listed
+      .map((task) => task.merged_at?.slice(0, 13))
+      .filter((hour): hour is string => hour !== undefined);
+    const result = json(
+      await c.callTool({
+        name: "plot_factory_data",
+        arguments: { measure: "merges", by: "hour", window: "4h" },
+      }),
+    );
+    const bars = result.bars as { label: string; value: number }[];
+    expect(bars.map((bar) => bar.label)).toEqual(["06h", "07h", "08h", "09h", "10h"]);
+    for (const bar of bars) {
+      const hour = `2026-11-27T${bar.label.slice(0, 2)}`;
+      expect(bar.value).toBe(mergedHours.filter((merged) => merged === hour).length);
+    }
+    expect(bars.map((bar) => bar.value)).toEqual([0, 2, 0, 1, 0]);
+    expect(String(result.path).startsWith(dir)).toBe(true);
+    // Hermes sends a MEDIA line on a line of its own as an attachment on Slack, Discord, and Telegram.
+    expect(String(result.report).split("\n").at(-1)).toBe(`MEDIA:${String(result.path)}`);
+    const file = await readFile(String(result.path));
+    expect([...file.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    await c.close();
+  });
+
+  it("plots a measure with no built-in chart, cost per day", async () => {
+    const { h, url } = await startWithCharts();
+    const task = h.tasks.create({ repo: "octo/app", issueNumber: 1, title: "t" });
+    h.setClock(Date.parse("2026-11-26T09:00:00Z"));
+    h.events.recordThread({
+      environmentId: "w1",
+      threadId: "t1",
+      title: "Implement",
+      providerInstanceId: "i",
+      model: "m1",
+      configVersion: 1,
+      taskId: String(task.id),
+      kind: "implement",
+    });
+    h.events.setUsage("w1", "t1", { costUsd: 1.5 });
+    const c = await client(url, TOKENS.communicator);
+    const result = json(
+      await c.callTool({
+        name: "plot_factory_data",
+        arguments: { measure: "cost_usd", by: "day", window: "2d", style: "line" },
+      }),
+    );
+    expect(result.bars).toEqual([
+      { label: "11-25", value: 0 },
+      { label: "11-26", value: 1.5 },
+      { label: "11-27", value: 0 },
+    ]);
+    expect(String(result.report)).toContain("MEDIA:");
+    await c.close();
+  });
+
+  it("returns a plain no-data reply and writes no image when the window is empty", async () => {
+    const { h, url, dir } = await startWithCharts();
+    merge(h, 1, "2026-11-20T07:10:00Z");
+    const c = await client(url, TOKENS.communicator);
+    const result = json(
+      await c.callTool({
+        name: "plot_factory_data",
+        arguments: { measure: "merges", by: "hour", window: "24h" },
+      }),
+    );
+    expect(result).toEqual({
+      no_data: true,
+      report:
+        "No recorded merges in the last 24h for all projects. There is nothing to plot, so do not attach an image: tell the person this.",
+    });
+    expect(await readdir(dir).catch(() => [])).toEqual([]);
+    await c.close();
+  });
+
+  it("returns a clear error and no image when the chart cannot be drawn or written", async () => {
+    const { h, url, dir } = await startWithCharts();
+    merge(h, 1, "2026-11-27T07:10:00Z");
+    // A file where the chart folder should be, so the PNG cannot be written.
+    await writeFile(dir, "not a folder");
+    const c = await client(url, TOKENS.communicator);
+    const failed = await c.callTool({
+      name: "plot_factory_data",
+      arguments: { measure: "merges", by: "hour", window: "4h" },
+    });
+    expect(failed.isError).toBe(true);
+    const error = String(json(failed).error);
+    expect(error).toMatch(/^The chart could not be drawn, so there is no image: /);
+    expect(error).not.toContain("MEDIA:");
+    const tooMany = await c.callTool({
+      name: "plot_factory_data",
+      arguments: { measure: "merges", by: "hour", window: "30d" },
+    });
+    expect(tooMany.isError).toBe(true);
+    expect(String(json(tooMany).error)).toContain("Use a shorter window");
+    const wrongGroup = await c.callTool({
+      name: "plot_factory_data",
+      arguments: { measure: "merges", by: "model" },
+    });
+    expect(String(json(wrongGroup).error)).toContain("merges cannot be grouped by model");
+    await c.close();
+  });
+
+  it("is offered to the communicator only", async () => {
+    const { url } = await startWithCharts();
+    for (const token of [TOKENS.lead, TOKENS.improver]) {
+      const c = await client(url, token);
+      expect((await c.listTools()).tools.map((tool) => tool.name)).not.toContain(
+        "plot_factory_data",
+      );
+      await c.close();
+    }
+    expect(ROLE_TOOLS.communicator).toContain("plot_factory_data");
+  });
+});
+
 describe("the tools each role's instructions name", () => {
   it("are tools the server offers that role, by the name it registers", async () => {
     const { url } = await start();

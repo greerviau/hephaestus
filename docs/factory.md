@@ -126,10 +126,26 @@ When data is missing the report says so, and the chat agent is told never to fil
 
 ### Charts
 
-When someone asks for a chart, graph, or plot, the chat agent calls `get_factory_chart` and attaches the PNG it returns to its reply (the tool's report carries a `MEDIA:<path>` line, which the Hermes gateway sends as an attachment). The tool takes a `metric`, a `window` (`24h`, `7d`, or `30d`; the default is `7d`), and optionally a `repo`. It draws only recorded data:
+When someone asks for a chart, graph, or plot, the chat agent calls `get_factory_chart` for one of three standard charts, or `plot_factory_data` for any other, and attaches the PNG the tool returns to its reply. The tool's report ends with a `MEDIA:<path>` line, which the Hermes gateway sends as an image attachment on Slack, Discord, and Telegram. Both tools take a `window` (`24h`, `7d`, or `30d`; the default is `7d`) and optionally a `repo`, and draw only recorded data.
+
+`get_factory_chart` takes a `metric`:
 
 - `merges_per_day` counts recorded merges by UTC day, from the time Hephaestus recorded each merge. The caption says how many Done tasks in the window were left out because they have no recorded merge time.
 - `tasks_by_stage` counts the tasks that entered each stage in the window, from the recorded stage changes. A task that passed through several stages counts once in each.
 - `review_rounds` counts the tasks that reached Done in the window by their review rounds, with the average in the caption.
 
-When the window holds nothing recorded for the metric, the tool returns `no_data` and a message, writes no image, and the agent says so. Charts are drawn by Hephaestus itself into a PNG with Node's zlib and a built-in pixel font, so the host needs no browser, display, native module, or font file. They are written to `hephaestus-charts` in the system's temp folder, and the newest 20 stay.
+`plot_factory_data` takes a `measure`, a `by` that groups it, and a `style` of `bar` (the default) or `line`. It reads the same records the stats and task tools report:
+
+| Measure            | What each value is                                                        | `by`                                                      |
+| ------------------ | ------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `merges`           | A recorded merge of a task's PR, at its `merged_at` time                  | `hour`, `day`, `week`, `project`                          |
+| `tasks_done`       | A task whose first Done falls in the window                               | `hour`, `day`, `week`, `project`                          |
+| `cycle_time_hours` | Hours from a Done task's first thread to Done; groups show the average    | `hour`, `day`, `week`, `project`, `task`                  |
+| `review_rounds`    | A Done task's review rounds; groups show the average                      | `hour`, `day`, `week`, `project`, `task`                  |
+| `cost_usd`         | The recorded cost of an engineer or reviewer thread started in the window | `hour`, `day`, `week`, `project`, `task`, `model`, `role` |
+| `tokens`           | The recorded input and output tokens of such a thread                     | `hour`, `day`, `week`, `project`, `task`, `model`, `role` |
+| `threads`          | An engineer or reviewer thread started in the window                      | `hour`, `day`, `week`, `project`, `task`, `model`, `role` |
+
+Hours, days, and weeks are UTC, and a week starts on Monday. Every period in the window gets a bar, including empty ones. A plot shows at most 400 periods, so an hourly plot covers at most about 16 days, and at most 60 tasks, projects, models, or roles, keeping the largest. The caption says what was left out, such as Done tasks with no recorded start or threads with no recorded cost. A grouping a measure has no data for, or a window with too many periods, is refused with a message that says what to ask for instead. `plot_factory_data` runs no code: the agent picks a measure and a grouping, and Hephaestus computes the values and draws them. When the PNG cannot be written, the tool returns an error that says no image was made, and no PNG is left behind.
+
+When the window holds nothing recorded for the metric or measure, either tool returns `no_data` and a message, writes no image, and the agent says so. Charts are drawn by Hephaestus itself into a PNG with Node's zlib and a built-in pixel font, so the host needs no browser, display, native module, or font file. They are written to `hephaestus-charts` in the system's temp folder, and the newest 20 stay.

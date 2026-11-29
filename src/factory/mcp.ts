@@ -1,6 +1,14 @@
 import { trackingLine } from "../request-threads.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -24,7 +32,8 @@ import {
   type ChangeTool,
 } from "./chat-change-tools.js";
 import { chartData, CHART_METRICS } from "./chart.js";
-import { renderBarChart } from "./chart-image.js";
+import { renderChart } from "./chart-image.js";
+import { MEASURE_GROUPS, plotData, PLOT_GROUPS, PLOT_MEASURES, PLOT_STYLES } from "./plot.js";
 import { ChatChanges, type Deploy } from "./chat-changes.js";
 import type { Intake } from "./intake.js";
 import { DEFAULT_PARK_HOURS, MAX_PARK_HOURS, type Pipeline } from "./pipeline.js";
@@ -82,6 +91,7 @@ type Tool =
   | "get_factory_stats"
   | "get_usage_stats"
   | "get_factory_chart"
+  | "plot_factory_data"
   | "get_host_health"
   | "get_project_context"
   | CodeTool;
@@ -180,6 +190,23 @@ const TOOL_SHAPES = {
     window: z.string().optional().describe("a time window such as 24h, 7d, or 30d; default 7d"),
     repo: z.string().optional().describe("owner/repo to limit the chart to one project"),
   },
+  plot_factory_data: {
+    measure: z
+      .enum(PLOT_MEASURES)
+      .describe(
+        "what to plot: merges, tasks_done, cycle_time_hours (first thread to Done, per task), review_rounds (per task), cost_usd, tokens, or threads (engineer and reviewer threads)",
+      ),
+    by: z.enum(PLOT_GROUPS).describe(
+      `how to group it: by time (hour, day, or week, in UTC) or by project, task, model, or role. ${Object.entries(
+        MEASURE_GROUPS,
+      )
+        .map(([measure, groups]) => `${measure}: ${groups.join(", ")}`)
+        .join("; ")}`,
+    ),
+    style: z.enum(PLOT_STYLES).optional().describe("bar or line; default bar"),
+    window: z.string().optional().describe("a time window such as 24h, 7d, or 30d; default 7d"),
+    repo: z.string().optional().describe("owner/repo to limit the plot to one project"),
+  },
   get_host_health: {
     window: z
       .string()
@@ -239,6 +266,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "get_factory_stats",
     "get_usage_stats",
     "get_factory_chart",
+    "plot_factory_data",
     "get_host_health",
     "get_project_context",
     ...CODE_TOOLS,
@@ -283,7 +311,10 @@ export function roleToolsDigest(tools: Record<RoleName, readonly Tool[]> = ROLE_
 /** The newest chart files kept in the chart folder; older ones are removed when a new chart is written. */
 const MAX_CHARTS = 20;
 
-/** Writes a chart PNG into `dir`, first removing the oldest charts so the folder never holds more than `MAX_CHARTS`. */
+/**
+ * Writes a chart PNG into `dir`, first removing the oldest charts so the folder never holds more
+ * than `MAX_CHARTS`. The PNG gets its name only once it is whole, so a failed write leaves no image.
+ */
 function writeChart(dir: string, metric: string, png: Buffer): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const charts = readdirSync(dir)
@@ -292,7 +323,14 @@ function writeChart(dir: string, metric: string, png: Buffer): string {
     .sort((a, b) => b.at - a.at);
   for (const old of charts.slice(MAX_CHARTS - 1)) unlinkSync(old.path);
   const path = join(dir, `${metric}-${randomBytes(6).toString("hex")}.png`);
-  writeFileSync(path, png, { mode: 0o600 });
+  const partial = `${path}.part`;
+  try {
+    writeFileSync(partial, png, { mode: 0o600 });
+    renameSync(partial, path);
+  } catch (error) {
+    rmSync(partial, { force: true });
+    throw error;
+  }
   return path;
 }
 
@@ -755,7 +793,7 @@ export class FactoryMcp {
             report: `${chart.message} There is nothing to chart, so do not attach an image: tell the person this.`,
           };
         }
-        const png = renderBarChart(chart);
+        const png = renderChart(chart);
         const path = writeChart(
           this.options.chartDir ?? join(tmpdir(), "hephaestus-charts"),
           metric,
@@ -767,6 +805,46 @@ export class FactoryMcp {
           caption: chart.caption,
           bars: chart.bars,
           report: `${chart.title}. ${chart.caption}\nMEDIA:${path}`,
+        };
+      },
+    );
+    register(
+      "plot_factory_data",
+      "Plot any measure the factory records as a PNG chart: merges, tasks_done, cycle_time_hours, review_rounds, cost_usd, tokens, or threads, grouped by hour, day, or week, or by project, task, model, or role, as bars or a line, for a time window and optionally one project. It draws only the recorded data that the stats and task tools report, and runs no code. Returns the PNG's path, the plotted values, and a caption; attach the PNG to the reply with the MEDIA line in the report. When nothing is recorded in the window it returns no_data and no image; when the chart cannot be drawn it returns an error and no image.",
+      ({ measure, by, style, window, repo }) => {
+        const plot = plotData(this.options.db, {
+          measure,
+          by,
+          style,
+          window,
+          repo,
+          now: this.now(),
+        });
+        if (plot.kind === "no-data") {
+          return {
+            no_data: true,
+            report: `${plot.message} There is nothing to plot, so do not attach an image: tell the person this.`,
+          };
+        }
+        let path: string;
+        try {
+          path = writeChart(
+            this.options.chartDir ?? join(tmpdir(), "hephaestus-charts"),
+            `${measure}-by-${by}`,
+            renderChart(plot),
+          );
+        } catch (error) {
+          throw new Error(
+            `The chart could not be drawn, so there is no image: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        }
+        return {
+          path,
+          title: plot.title,
+          caption: plot.caption,
+          bars: plot.bars,
+          report: `${plot.title}. ${plot.caption}\nMEDIA:${path}`,
         };
       },
     );

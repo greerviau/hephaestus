@@ -2,7 +2,7 @@ import { crc32, deflateSync } from "node:zlib";
 import type { ChartBar } from "./chart.js";
 
 /*
- * A bar chart drawn straight into a PNG with Node's zlib and a built-in 5x7
+ * A bar or line chart drawn straight into a PNG with Node's zlib and a built-in 5x7
  * pixel font. It needs no native module, no browser, no display, and no font
  * file on the host, so it runs the same wherever Hephaestus runs.
  */
@@ -75,6 +75,7 @@ const FONT: Record<string, string> = {
   "'": "00100 00100 01000 00000 00000 00000 00000",
   _: "00000 00000 00000 00000 00000 00000 11111",
   "?": "01110 10001 00001 00010 00100 00000 00100",
+  "#": "01010 01010 11111 01010 11111 01010 01010",
 };
 
 class Canvas {
@@ -116,6 +117,15 @@ class Canvas {
         }
       });
       cursor += ADVANCE * scale;
+    }
+  }
+
+  /** A line three pixels thick from one point to another. */
+  line(x0: number, y0: number, x1: number, y1: number, color: Color): void {
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      this.rect(x0 + (x1 - x0) * t - 1, y0 + (y1 - y0) * t - 1, 3, 3, color);
     }
   }
 
@@ -167,21 +177,32 @@ function wrap(value: string, scale: number, width: number): string[] {
   return lines;
 }
 
-/** A step of 1, 2, or 5 times a power of ten that puts at most five gridlines under the top. */
-function niceStep(max: number): number {
-  for (let magnitude = 1; ; magnitude *= 10) {
-    for (const base of [1, 2, 5]) if (max / (base * magnitude) <= 5) return base * magnitude;
+/**
+ * A step of 1, 2, or 5 times a power of ten that puts at most five gridlines
+ * under the top. Whole-number data never gets a step below 1.
+ */
+function niceStep(max: number, whole: boolean): number {
+  for (let exponent = whole ? 0 : -2; ; exponent++) {
+    for (const base of [1, 2, 5]) {
+      const step = base * 10 ** exponent;
+      if (max / step <= 5) return Number(step.toPrecision(1));
+    }
   }
 }
 
-export interface BarChartSpec {
+/** A number as a short label, with at most two decimals. */
+const short = (value: number): string => String(Math.round(value * 100) / 100);
+
+export interface ChartSpec {
   title: string;
   caption: string;
   bars: readonly ChartBar[];
+  /** Bars, or points joined by a line; bars when left out. */
+  style?: "bar" | "line";
 }
 
-/** A PNG of one bar series on a white surface, with a title, a count axis, and a caption. */
-export function renderBarChart(spec: BarChartSpec): Buffer {
+/** A PNG of one series on a white surface, with a title, a value axis, and a caption. */
+export function renderChart(spec: ChartSpec): Buffer {
   const plotWidth = WIDTH - LEFT - RIGHT;
   const captionLines = wrap(spec.caption, 2, WIDTH - 2 * 40);
   const labelsBottom = PLOT_TOP + PLOT_HEIGHT;
@@ -190,13 +211,16 @@ export function renderBarChart(spec: BarChartSpec): Buffer {
 
   canvas.text(spec.title, 40, 30, 3, INK);
 
-  const max = Math.max(1, ...spec.bars.map((bar) => bar.value));
-  const step = niceStep(max);
-  const top = Math.ceil(max / step) * step;
+  const whole = spec.bars.every((bar) => Number.isInteger(bar.value));
+  const max = Math.max(whole ? 1 : 0.01, ...spec.bars.map((bar) => bar.value));
+  const step = niceStep(max, whole);
+  const ticks = Math.ceil(max / step - 1e-9);
+  const top = ticks * step;
   const y = (value: number): number => labelsBottom - (value / top) * PLOT_HEIGHT;
-  for (let tick = 0; tick <= top; tick += step) {
-    canvas.rect(LEFT, y(tick), plotWidth, 1, tick === 0 ? AXIS : GRID);
-    const label = String(tick);
+  for (let i = 0; i <= ticks; i++) {
+    const tick = i * step;
+    canvas.rect(LEFT, y(tick), plotWidth, 1, i === 0 ? AXIS : GRID);
+    const label = short(tick);
     canvas.text(label, LEFT - 10 - textWidth(label, 2), y(tick) - 7, 2, MUTED);
   }
 
@@ -206,14 +230,27 @@ export function renderBarChart(spec: BarChartSpec): Buffer {
   // Draw every label at the larger size when they fit, then the smaller, then every nth.
   const labelScale = textWidth("0".repeat(longest), 2) + 6 <= slot ? 2 : 1;
   const every = Math.max(1, Math.ceil((textWidth("0".repeat(longest), labelScale) + 6) / slot));
+  const line = spec.style === "line";
+  const centre = (i: number): number => LEFT + i * slot + slot / 2;
+  if (line) {
+    for (let i = 1; i < spec.bars.length; i++) {
+      canvas.line(
+        centre(i - 1),
+        y(spec.bars[i - 1]?.value ?? 0),
+        centre(i),
+        y(spec.bars[i]?.value ?? 0),
+        BAR,
+      );
+    }
+  }
   spec.bars.forEach((bar, i) => {
     const x = LEFT + i * slot + (slot - barWidth) / 2;
-    if (bar.value > 0) {
+    if (line) canvas.rect(centre(i) - 3, y(bar.value) - 3, 6, 6, BAR);
+    else if (bar.value > 0)
       canvas.rect(x, y(bar.value), barWidth, labelsBottom - y(bar.value), BAR);
-      if (spec.bars.length <= 16) {
-        const value = String(bar.value);
-        canvas.text(value, x + (barWidth - textWidth(value, 2)) / 2, y(bar.value) - 20, 2, INK);
-      }
+    if ((line || bar.value > 0) && spec.bars.length <= 16) {
+      const value = short(bar.value);
+      canvas.text(value, centre(i) - textWidth(value, 2) / 2, y(bar.value) - 20, 2, INK);
     }
     if (i % every === 0) {
       const at = LEFT + i * slot + (slot - textWidth(bar.label, labelScale)) / 2;
