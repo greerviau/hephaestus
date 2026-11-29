@@ -1122,8 +1122,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         );
         const finished = all.filter(isFinished);
         const waiting = (issues.ok ? issues.value : []).filter(
-          (issue) =>
-            !issue.closed && (issue.state === "awaiting-owner" || issue.state === "held-cap"),
+          (issue) => !issue.closed && issue.state === "awaiting-owner",
         );
         const rejected = (issues.ok ? issues.value : []).filter(
           (issue) => issue.state === "rejected",
@@ -1377,19 +1376,14 @@ export function workRoutes(factory: FactoryPages): Route[] {
         }
         let key: NoticeKey;
         try {
-          // Filed as the owner's request: factory-filed, so it is admitted unless the cap is reached.
+          // Filed as the owner's request: factory-filed, so it is admitted at once.
           const issue = await factory.intake.fileIssue(
             "owner",
             values.repo,
             values.title,
             values.body,
           );
-          key =
-            issue.state === "admitted"
-              ? "issue-filed"
-              : issue.state === "held-cap"
-                ? "issue-held"
-                : "issue-waiting";
+          key = issue.state === "admitted" ? "issue-filed" : "issue-waiting";
         } catch (error) {
           console.error("Filing an issue from the dashboard failed", error);
           sendHtml(

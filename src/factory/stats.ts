@@ -57,8 +57,8 @@ export interface FactoryStats {
   /** Review rounds of the tasks done in the window. */
   reviewRounds: { average: number | null; max: number | null; count: number };
   escalations: { total: number; byTarget: Record<string, number>; reasons: EscalationReason[] };
-  /** Issues waiting for the owner or for room under the cap, as they stand now. */
-  heldIssues: { repo: string; awaitingOwner: number; heldByCap: number }[];
+  /** Issues waiting for the owner, as they stand now. */
+  heldIssues: { repo: string; awaitingOwner: number }[];
 }
 
 export interface EscalationReason {
@@ -134,13 +134,11 @@ export function factoryStats(
 
   const held = db
     .prepare(
-      `SELECT repo,
-         SUM(state = 'awaiting-owner') AS awaitingOwner,
-         SUM(state = 'held-cap') AS heldByCap
-       FROM issues WHERE state IN ('awaiting-owner', 'held-cap') AND closed = 0
+      `SELECT repo, COUNT(*) AS awaitingOwner
+       FROM issues WHERE state = 'awaiting-owner' AND closed = 0
          AND (@repo IS NULL OR repo = @repo) GROUP BY repo ORDER BY repo`,
     )
-    .all({ repo }) as { repo: string; awaitingOwner: number; heldByCap: number }[];
+    .all({ repo }) as { repo: string; awaitingOwner: number }[];
 
   return {
     window,
@@ -344,9 +342,7 @@ export function formatFactoryStats(stats: FactoryStats): string {
   else {
     lines.push("- Held issues:");
     for (const held of stats.heldIssues) {
-      lines.push(
-        `  - ${held.repo}: ${String(held.awaitingOwner)} waiting for the owner, ${String(held.heldByCap)} held by the cap.`,
-      );
+      lines.push(`  - ${held.repo}: ${String(held.awaitingOwner)} waiting for the owner.`);
     }
   }
   return lines.join("\n");

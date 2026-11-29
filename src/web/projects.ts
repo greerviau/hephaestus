@@ -90,15 +90,10 @@ const SETTINGS: { name: SettingName; label: string; help: string }[] = [
     label: "Review rounds before the lead steps in",
     help: "",
   },
-  {
-    name: "openIssueCap",
-    label: "Factory-filed issues waiting for work",
-    help: "Beyond this, new ones wait for you to admit them.",
-  },
 ];
 
 const LIST_SETTINGS = new Set<SettingName>(["escalationPaths", "requiredChecks"]);
-const NUMBER_SETTINGS = new Set<SettingName>(["maxReviewRounds", "openIssueCap"]);
+const NUMBER_SETTINGS = new Set<SettingName>(["maxReviewRounds"]);
 
 /** What each preset does, as the form describes it. */
 const PRESET_TEXT: Record<PresetName, string> = {

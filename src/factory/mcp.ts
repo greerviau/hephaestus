@@ -566,7 +566,7 @@ export class FactoryMcp {
 
     register(
       "file_issue",
-      "File a GitHub issue on a factory project. Hephaestus admits it and creates a task unless the project's cap on open factory issues is reached; then it waits for the owner. To hand files from the request to the engineer, such as an attached image, pass their absolute paths, as the chat gave them to you, in attachments: at most 10 files, 10 MB each, any type. Only files the requester sent in the chat can be attached, not other files on the host or URLs. Hephaestus stores each file in the project's repo and links it in the issue, and the engineer can commit it. If any file is missing, unreadable, or too large, no issue is filed and the error names the file.",
+      "File a GitHub issue on a factory project. Hephaestus admits it and creates a task when it is filed. To hand files from the request to the engineer, such as an attached image, pass their absolute paths, as the chat gave them to you, in attachments: at most 10 files, 10 MB each, any type. Only files the requester sent in the chat can be attached, not other files on the host or URLs. Hephaestus stores each file in the project's repo and links it in the issue, and the engineer can commit it. If any file is missing, unreadable, or too large, no issue is filed and the error names the file.",
       async ({ repo, title, body, attachments }) => {
         const issue = await intake.fileIssue(
           role,
@@ -638,9 +638,8 @@ export class FactoryMcp {
         const projects = Object.keys(config?.projects ?? {}).map((repo) => ({
           repo,
           open_factory_issues_awaiting_work: intake.awaitingWork(repo),
-          held_issues: intake
-            .issues(["held-cap", "awaiting-owner"])
-            .filter((issue) => issue.repo === repo).length,
+          held_issues: intake.issues(["awaiting-owner"]).filter((issue) => issue.repo === repo)
+            .length,
           tasks_by_stage: Object.fromEntries(
             [
               ...new Set(
@@ -716,7 +715,7 @@ export class FactoryMcp {
     // The stats tools only read. Each returns the numbers and a `report` of bullet lines to relay.
     register(
       "get_factory_stats",
-      "Read-only factory stats: tasks by stage, throughput, cycle time, review rounds, escalations with their reasons, and held issues, for a time window and optionally one project. The report field is ready to relay in a chat.",
+      "Read-only factory stats: tasks by stage, throughput, cycle time, review rounds, escalations with their reasons, and issues waiting for the owner, for a time window and optionally one project. The report field is ready to relay in a chat.",
       ({ window, repo }) => {
         const stats = factoryStats(this.options.db, { window, repo, now: this.now() });
         return { ...stats, report: formatFactoryStats(stats) };

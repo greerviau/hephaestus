@@ -82,31 +82,59 @@ describe("Intake", () => {
     await expect(h.intake.reject("octo/app", 7)).rejects.toThrow(/not waiting for you/);
   });
 
-  it("holds factory-filed issues past the cap for the owner", async () => {
+  it("admits every factory-filed issue, however many of its project wait for work", async () => {
+    const h = harness();
+    const states = [];
+    for (let index = 0; index < 8; index += 1) {
+      const issue = await h.intake.fileIssue("lead", "octo/app", `part ${String(index)}`, "");
+      states.push(issue.state);
+    }
+    expect(states).toEqual(Array.from({ length: 8 }, () => "admitted"));
+    expect(h.intake.awaitingWork("octo/app")).toBe(8);
+    expect(h.tasks.list()).toHaveLength(8);
+  });
+
+  it("ignores an openIssueCap that a config still sets", async () => {
     const h = harness((config) => {
       config.projects["octo/app"] = {
-        policy: { preset: "standard", overrides: { openIssueCap: 2 } },
+        policy: {
+          preset: "standard",
+          overrides: { openIssueCap: 1 } as Record<string, unknown>,
+        },
       };
     });
-    const states = [];
     for (const title of ["one", "two", "three"]) {
-      states.push((await h.intake.fileIssue("communicator", "octo/app", title, "")).state);
+      expect((await h.intake.fileIssue("communicator", "octo/app", title, "")).state).toBe(
+        "admitted",
+      );
     }
-    expect(states).toEqual(["admitted", "admitted", "held-cap"]);
-    expect(h.intake.awaitingWork("octo/app")).toBe(2);
+  });
 
-    // The held issue waits for the owner, even after room opens.
-    const first = h.tasks.list().at(-1);
-    // A queued task has not started, so it still counts.
-    h.tasks.transition(first?.id ?? 0, "Queued", "queued");
-    expect(h.intake.awaitingWork("octo/app")).toBe(2);
-    h.tasks.update(first?.id ?? 0, { startedAt: "2026-11-25T12:00:00Z" });
-    h.tasks.transition(first?.id ?? 0, "Implementing", "started");
+  it("admits issues an earlier version held at the cap on its first poll", async () => {
+    const h = harness();
+    const insert = h.db.prepare(
+      `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, created_at, updated_at)
+       VALUES ('octo/app', ?, ?, 'hephaestus', 'factory', 'communicator', 'held-cap', 'x', 'x')`,
+    );
+    for (const number of [40, 41]) {
+      insert.run(number, `held ${String(number)}`);
+      h.github.issues.set(number, {
+        number,
+        title: `held ${String(number)}`,
+        body: "",
+        author: "hephaestus",
+        state: "OPEN",
+      });
+    }
     await h.intake.poll();
-    const held = h.intake.issues(["held-cap"]);
-    expect(held).toHaveLength(1);
-    await h.intake.approve("octo/app", held[0]?.number ?? 0);
-    expect(h.tasks.list()).toHaveLength(3);
+    for (const number of [40, 41]) {
+      const issue = h.intake.issue("octo/app", number);
+      expect(issue?.state).toBe("admitted");
+      expect(h.tasks.get(issue?.taskId ?? 0).issueNumber).toBe(number);
+    }
+    // Running it again makes no second task.
+    await h.intake.poll();
+    expect(h.tasks.list()).toHaveLength(2);
   });
 
   it("refuses to admit an issue that was closed meanwhile", async () => {
@@ -229,11 +257,7 @@ describe("Intake", () => {
   });
 
   it("retries a failed read before issues that went missing after it", async () => {
-    const h = harness((config) => {
-      config.projects["octo/app"] = {
-        policy: { preset: "standard", overrides: { openIssueCap: 1 } },
-      };
-    });
+    const h = harness();
     const first = await h.intake.fileIssue("communicator", "octo/app", "one", "");
     const issue = h.github.issues.get(first.number);
     if (issue !== undefined) issue.state = "CLOSED";
@@ -249,7 +273,7 @@ describe("Intake", () => {
     await h.intake.poll();
     expect(h.tasks.get(first.taskId ?? 0).stage).toBe("Admitted");
 
-    // Ten more issues are filed, held at the cap, and closed before the next poll.
+    // Ten more issues are filed and closed before the next poll.
     for (let index = 0; index < 10; index += 1) {
       const held = await h.intake.fileIssue(
         "communicator",
@@ -257,7 +281,7 @@ describe("Intake", () => {
         `held ${String(index)}`,
         "",
       );
-      expect(held.state).toBe("held-cap");
+      expect(held.state).toBe("admitted");
       const filed = h.github.issues.get(held.number);
       if (filed !== undefined) filed.state = "CLOSED";
     }
@@ -386,33 +410,13 @@ describe("Intake", () => {
     expect([1, 2].map((number) => h.intake.issue("octo/app", number)?.closed)).toContain(true);
   });
 
-  it("frees the cap when an unstarted issue is closed", async () => {
-    const h = harness((config) => {
-      config.projects["octo/app"] = {
-        policy: { preset: "standard", overrides: { openIssueCap: 1 } },
-      };
-    });
-    const first = await h.intake.fileIssue("communicator", "octo/app", "one", "");
-    const issue = h.github.issues.get(first.number);
-    if (issue !== undefined) issue.state = "CLOSED";
-    await h.intake.poll();
-    expect(h.tasks.get(first.taskId ?? 0).stage).toBe("Abandoned");
-    expect((await h.intake.fileIssue("communicator", "octo/app", "two", "")).state).toBe(
-      "admitted",
-    );
-  });
-
-  it("files under the config's spelling, so another casing shares the cap", async () => {
-    const h = harness((config) => {
-      config.projects["octo/app"] = {
-        policy: { preset: "standard", overrides: { openIssueCap: 1 } },
-      };
-    });
+  it("files under the config's spelling, so another casing shares the record", async () => {
+    const h = harness();
     expect((await h.intake.fileIssue("communicator", "octo/app", "one", "")).state).toBe(
       "admitted",
     );
     const second = await h.intake.fileIssue("communicator", "Octo/App", "two", "");
-    expect(second).toMatchObject({ repo: "octo/app", state: "held-cap" });
+    expect(second).toMatchObject({ repo: "octo/app", state: "admitted" });
     await h.intake.poll();
     expect(h.intake.issues().filter((issue) => issue.number === second.number)).toHaveLength(1);
   });
@@ -466,6 +470,21 @@ describe("Intake filing whose reply was lost", () => {
       state: "admitted",
     });
     expect(h.tasks.list()).toHaveLength(1);
+  });
+
+  it("admits an issue found from a lost reply, however many of its project wait for work", async () => {
+    const h = harness();
+    for (let index = 0; index < 6; index += 1) {
+      await h.intake.fileIssue("lead", "octo/app", `part ${String(index)}`, "");
+    }
+    h.github.createIssueLostReplies = 1;
+    await expect(h.intake.fileIssue("lead", "octo/app", "Lost", "Body")).rejects.toThrow(
+      /timed out/,
+    );
+    await h.intake.poll();
+    const found = h.intake.issues().find((issue) => issue.title === "Lost");
+    expect(found).toMatchObject({ provenance: "factory", filedBy: "lead", state: "admitted" });
+    expect(h.tasks.get(found?.taskId ?? 0).issueNumber).toBe(found?.number);
   });
 
   it("takes the issue GitHub created when the filing is tried again, instead of filing another", async () => {
