@@ -12,6 +12,8 @@ import type { FactoryThreads } from "../t3/threads.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX, type WorkerManager } from "../workers/manager.js";
 import { finalMessage } from "../workers/scripts.js";
 import {
+  DOCS_CHECK,
+  DOCS_RULES,
   FRONTEND_EVIDENCE,
   FRONTEND_EVIDENCE_CHECK,
   THREAD_RULES,
@@ -2973,10 +2975,13 @@ ${task.brief ?? "(none)"}
 
 ${FRONTEND_EVIDENCE}
 
-1. Make the change with tests, following the repository's conventions.
+${DOCS_RULES}
+
+1. Make the change with tests, following the repository's conventions. Read its \`CONTRIBUTING.md\`, \`CODING-STANDARDS.md\`, and \`GLOSSARY.md\` first when they exist, and use the glossary's terms as written.
 2. Commit, push \`${branch}\` to origin, and open a pull request from it against \`${base}\`${issue === undefined ? "" : ` whose body contains \`Closes #${String(issue.number)}\``}.
    ${branchRule(branch)}
    The PR body must have a \`## Deploy requirements\` section that says what production needs besides the code. Write \`none\` when it needs nothing. Otherwise list one item per line, starting with \`- \`: a new environment variable or secret, a migration or backfill, new infrastructure or a service the code now depends on, an order the deploy must follow, or a breaking change to an interface other systems use. Name each specifically, such as the variable's name. A PR whose section lists an item, or has no section, waits for the owner before it merges.
+   When the issue has acceptance criteria, list each acceptance criterion with the code and the test that cover it in the PR body, one line each.
 3. Do not merge it, and do not push to any other branch, except the evidence ref below. Hephaestus merges.
 4. If the change can be seen, such as a page, a command's output, or a generated file, show it: save screenshots, a short recording, or the output to files outside the repository, then push them where the owner's chat picks them up. Run this from the repository, with your file paths in place of the examples:
    \`\`\`sh
@@ -3029,7 +3034,9 @@ function reviewMessage(
 
 ${DEPLOY_CHECK}
 
-${FRONTEND_EVIDENCE_CHECK}`;
+${FRONTEND_EVIDENCE_CHECK}
+
+${DOCS_CHECK}`;
   return `You are a factory reviewer. Review pull request #${String(pr.number)} in ${task.repo}: ${pr.url}
 ${subject}
 

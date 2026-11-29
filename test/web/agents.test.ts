@@ -366,6 +366,8 @@ describe("Instructions editor", () => {
     expect(html).toContain("Nobody watches this thread");
     expect(html).toContain("# Evidence for frontend changes");
     expect(html).toContain("HTML dumps, and DOM or markup artifacts do not count as evidence");
+    expect(html).toContain("# Docs and comments");
+    expect(html).toContain("describe the code as it is now, in present tense");
     expect(html).toContain("Your instructions");
     expect(html).toContain("# Factory instructions\n</textarea>");
     expect(html).toContain('name="skills" value="triage" checked');

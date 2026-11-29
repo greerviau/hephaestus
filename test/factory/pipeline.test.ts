@@ -147,6 +147,47 @@ describe("Pipeline", () => {
     );
   });
 
+  it("tells the engineer to keep docs and comments current when the owner gave no instructions", async () => {
+    const h = harness((config) => {
+      config.instructions.factory = "";
+    });
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    const message = h.t3.launches[0]?.message ?? "";
+    expect(message).toContain("# Docs and comments");
+    expect(message).toContain("Update every doc and comment the change makes stale");
+    expect(message).toContain("describe the code as it is now, in present tense");
+    expect(message).toContain("Do not reference issues or PRs in code comments or docs");
+    expect(message).toContain("Write a code comment only for a fact the code cannot state");
+    expect(message.indexOf("# Docs and comments")).toBeLessThan(
+      message.indexOf("1. Make the change"),
+    );
+    expect(message.trimEnd()).toMatch(/in the same block instead\.$/);
+  });
+
+  it("has the engineer read the repo's standards and map each acceptance criterion before the PR", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    const message = h.t3.launches[0]?.message ?? "";
+    expect(message).toContain("`CONTRIBUTING.md`, `CODING-STANDARDS.md`, and `GLOSSARY.md`");
+    expect(message).toContain("use the glossary's terms as written");
+    expect(message).toContain(
+      "list each acceptance criterion with the code and the test that cover it",
+    );
+  });
+
+  it("has the reviewer block on stale or history-style docs and let wordy comments pass", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    const review = h.t3.launches[1]?.message ?? "";
+    expect(review).toContain("Check the docs and comments the diff adds or makes stale");
+    expect(review).toContain("describes what changed or how the code used to work");
+    expect(review).toContain("references an issue or PR");
+    expect(review).toContain("does not block on its own");
+  });
+
   it("takes a task from Admitted to Done with review on the other provider and no human step", async () => {
     const h = harness();
     const id = admitted(h);
