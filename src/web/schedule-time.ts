@@ -1,8 +1,7 @@
-const MINUTE = 60_000;
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-// A zone's offset changes by at most a few hours, so the earliest run lies this close to the first match.
-const SHIFT = 3 * HOUR;
 
 const formats = new Map<string, Intl.DateTimeFormat>();
 
@@ -17,29 +16,36 @@ function format(timeZone: string): Intl.DateTimeFormat {
       day: "numeric",
       hour: "numeric",
       minute: "numeric",
+      second: "numeric",
     });
     formats.set(timeZone, found);
   }
   return found;
 }
 
-/** The wall clock in `timeZone` at instant `ms`, to the minute, read as if it were UTC, in ms. */
+/** The wall clock in `timeZone` at instant `ms`, to the second, read as if it were UTC, in ms. */
 export function wallClock(ms: number, timeZone: string): number {
   const parts = format(timeZone).formatToParts(ms);
   const part = (type: string): number => Number(parts.find((p) => p.type === type)?.value);
-  return Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"));
+  return Date.UTC(
+    part("year"),
+    part("month") - 1,
+    part("day"),
+    part("hour"),
+    part("minute"),
+    part("second"),
+  );
 }
 
-/** Every instant at which the clock in `timeZone` reads `wall`: none in a gap, two in a repeated hour. */
-export function instantsAt(wall: number, timeZone: string): number[] {
-  const offsets = new Set([
-    wallClock(wall - DAY, timeZone) - (wall - DAY),
-    wallClock(wall + DAY, timeZone) - (wall + DAY),
-  ]);
-  return [...offsets]
-    .map((offset) => wall - offset)
-    .filter((at) => wallClock(at, timeZone) === wall)
-    .sort((a, b) => a - b);
+/**
+ * The instant Hermes runs a job set for wall time `wall`, as croniter places it: the first
+ * of a repeated time, and a time the clocks skip read with the offset from before the skip.
+ */
+export function runAt(wall: number, timeZone: string): number {
+  const before = wall - (wallClock(wall - DAY, timeZone) - (wall - DAY));
+  if (wallClock(before, timeZone) === wall) return before;
+  const after = wall - (wallClock(wall + DAY, timeZone) - (wall + DAY));
+  return wallClock(after, timeZone) === wall ? after : before;
 }
 
 /** Whether `timeZone` keeps UTC's clock all year, checked in the year of `now`. */
@@ -134,8 +140,9 @@ export function parseCron(schedule: string): Cron | undefined {
     months: new Set(months),
     // Cron counts Sunday as both 0 and 7.
     weekdays: new Set(weekdays?.map((value) => value % 7)),
-    anyDay: day.startsWith("*"),
-    anyWeekday: weekday.startsWith("*"),
+    // croniter treats a day field as open only when it is exactly *, so 1-31 or */2 counts as set.
+    anyDay: day === "*",
+    anyWeekday: weekday === "*",
   };
 }
 
@@ -147,29 +154,50 @@ function dayMatches(cron: Cron, date: Date): boolean {
   return cron.anyDay || cron.anyWeekday ? day && weekday : day || weekday;
 }
 
-/** The first instant after `now` at which `cron`, read on the clock of `timeZone`, runs. */
-export function nextRun(cron: Cron, timeZone: string, now: number): number | undefined {
-  const lowest = wallClock(now, timeZone) - SHIFT;
-  const start = new Date(lowest);
-  let best: number | undefined;
-  let firstWall = 0;
+/** The UTC offset of `timeZone` at instant `ms`, in ms. */
+function offsetAt(ms: number, timeZone: string): number {
+  return wallClock(ms, timeZone) - Math.floor(ms / SECOND) * SECOND;
+}
+
+/** The first wall time at or after `from`, to the minute, that `cron` matches. */
+function nextWall(cron: Cron, from: number): number | undefined {
+  const start = new Date(from);
   for (let day = 0; day <= 5 * 366; day++) {
     const date = new Date(
       Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate() + day),
     );
-    if (best !== undefined && date.getTime() > firstWall + SHIFT) break;
     if (!dayMatches(cron, date)) continue;
     for (const hour of cron.hours) {
       for (const minute of cron.minutes) {
         const wall = date.getTime() + hour * HOUR + minute * MINUTE;
-        if (wall < lowest) continue;
-        if (best !== undefined && wall > firstWall + SHIFT) return best;
-        const at = instantsAt(wall, timeZone).find((instant) => instant > now);
-        if (at === undefined) continue;
-        if (best === undefined) firstWall = wall;
-        if (best === undefined || at < best) best = at;
+        if (wall >= from) return wall;
       }
     }
   }
-  return best;
+  return undefined;
+}
+
+/**
+ * The run Hermes computes after `now` for `cron` on the clock of `timeZone`, as croniter's
+ * get_next does, including where croniter departs from the clock around a change of offset.
+ */
+export function nextRun(cron: Cron, timeZone: string, now: number): number | undefined {
+  const base = Math.floor(now / SECOND) * SECOND;
+  const from = Math.floor(wallClock(base + MINUTE, timeZone) / MINUTE) * MINUTE;
+  const wall = nextWall(cron, from);
+  if (wall === undefined) return undefined;
+  let run = runAt(wall, timeZone);
+  // croniter moves the wall time of a run on a later day by the change of offset since `now`.
+  const lag = (offsetAt(run, timeZone) - offsetAt(now, timeZone)) / SECOND;
+  if (lag !== 0) {
+    const nowWall = wallClock(now, timeZone) + (now % SECOND);
+    const lagHours = Math.abs(wallClock(run, timeZone) - nowWall) / HOUR;
+    const hoursBeforeMidnight = 24 - new Date(nowWall).getUTCHours();
+    if (
+      (lag > 0 && lagHours >= hoursBeforeMidnight) ||
+      (lag < 0 && 3600 * lagHours + Math.abs(lag) >= hoursBeforeMidnight * 3600)
+    )
+      run = runAt(wallClock(run, timeZone) - lag * SECOND, timeZone);
+  }
+  return run;
 }

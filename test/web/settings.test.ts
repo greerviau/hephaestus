@@ -359,8 +359,8 @@ describe("scheduleSummary", () => {
     ).toBe("Runs every day at 00:30 UTC, 02:30 Hermes host time (Europe/Berlin).");
   });
 
-  it("skips a time the host's clocks jump over", () => {
-    // Midnight EST on the day New York's 02:00 to 03:00 does not happen.
+  it("gives a time the host's clocks jump over the run time Hermes computes", () => {
+    // Midnight EST on the day New York's 02:00 to 03:00 does not happen; Hermes runs at 03:30 EDT.
     const beforeChange = Date.parse("2026-03-08T05:00:00Z");
     expect(
       scheduleSummary(
@@ -368,7 +368,20 @@ describe("scheduleSummary", () => {
         "America/New_York",
         beforeChange,
       ),
-    ).toBe("Runs every day at 06:30 UTC, 02:30 Hermes host time (America/New_York).");
+    ).toBe("Runs every day at 07:30 UTC, 02:30 Hermes host time (America/New_York).");
+  });
+
+  it("gives the next day's run once the first pass of a repeated time is over, as Hermes does", () => {
+    // 01:31 EDT on the night New York's 01:00 to 02:00 comes twice: Hermes skips the second 01:30
+    // and, a day off with the offset changed, runs the next one at 02:30 EST.
+    const afterFirst = Date.parse("2026-11-01T05:31:00Z");
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "30 1 * * *", prompt: "" },
+        "America/New_York",
+        afterFirst,
+      ),
+    ).toBe("Runs every day at 07:30 UTC, 01:30 Hermes host time (America/New_York).");
   });
 
   it("gives a custom cron schedule's next run in UTC and says which zone it is read in", () => {

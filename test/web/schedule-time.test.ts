@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { instantsAt, keepsUtc, nextRun, parseCron } from "../../src/web/schedule-time.js";
+import { keepsUtc, nextRun, parseCron, runAt } from "../../src/web/schedule-time.js";
 
 /** The next run of `schedule` after `now`, as an ISO string. */
 function next(schedule: string, timeZone: string, now: string): string | undefined {
@@ -73,13 +73,47 @@ describe("nextRun", () => {
     expect(next("0 0 29 2 *", "UTC", "2026-11-29T12:00:00Z")).toBe("2028-02-29T00:00:00.000Z");
   });
 
-  it("takes the earliest of a repeated hour, then the later one once it passed", () => {
-    expect(next("30 2 * * *", "Europe/Berlin", "2026-10-24T22:00:00Z")).toBe(
-      "2026-10-25T00:30:00.000Z",
+  // Each expectation below is what croniter 6.0.0, which Hermes uses, returns for the same input.
+  it("runs a time the clocks skip at the offset from before the skip", () => {
+    expect(next("30 2 * * *", "America/New_York", "2026-03-08T05:00:00Z")).toBe(
+      "2026-03-08T07:30:00.000Z",
     );
+  });
+
+  it("runs a repeated time only the first time the clock reads it", () => {
+    // After the first 01:30 EDT, croniter skips the second and moves the next day's 01:30 EST an hour on.
+    expect(next("30 1 * * *", "America/New_York", "2026-11-01T05:00:00Z")).toBe(
+      "2026-11-01T05:30:00.000Z",
+    );
+    expect(next("30 1 * * *", "America/New_York", "2026-11-01T05:31:00Z")).toBe(
+      "2026-11-02T07:30:00.000Z",
+    );
+    expect(next("30 2 * * *", "America/New_York", "2026-11-01T05:31:00Z")).toBe(
+      "2026-11-01T07:30:00.000Z",
+    );
+  });
+
+  it("gives a time already past while the clock repeats an hour, as croniter does", () => {
+    // 01:31 on the second pass: croniter reads the next 01:45 as the first pass.
+    expect(next("45 1 * * *", "America/New_York", "2026-11-01T06:31:00Z")).toBe(
+      "2026-11-01T05:45:00.000Z",
+    );
+  });
+
+  it("moves a run on a later day by the change of offset since now, as croniter does", () => {
+    // Saturday 22:00 EST: croniter keeps the Monday run at EST, 08:00 EDT.
+    expect(next("0 9 * * MON", "America/New_York", "2026-03-08T03:00:00Z")).toBe(
+      "2026-03-09T12:00:00.000Z",
+    );
+    // 02:31 CEST on the first pass: the next 02:30 CET moves to 03:30 CET.
     expect(next("30 2 * * *", "Europe/Berlin", "2026-10-25T00:31:00Z")).toBe(
-      "2026-10-25T01:30:00.000Z",
+      "2026-10-26T02:30:00.000Z",
     );
+  });
+
+  it("runs on either day field when one is a range or step that covers every day", () => {
+    // Tuesday Nov 24: 1-31 is set, not *, so it ORs with Monday and runs the next day.
+    expect(next("0 0 1-31 * 1", "UTC", "2026-11-24T12:00:00Z")).toBe("2026-11-25T00:00:00.000Z");
   });
 
   it("finds an every-minute run within a minute", () => {
@@ -89,13 +123,14 @@ describe("nextRun", () => {
   });
 });
 
-describe("instantsAt", () => {
-  it("gives none in a gap and two in a repeated hour", () => {
-    expect(instantsAt(Date.UTC(2026, 2, 8, 2, 30), "America/New_York")).toEqual([]);
-    expect(instantsAt(Date.UTC(2026, 9, 25, 2, 30), "Europe/Berlin")).toEqual([
+describe("runAt", () => {
+  it("reads a skipped time with the offset from before the skip, and a repeated one at its first pass", () => {
+    expect(runAt(Date.UTC(2026, 2, 8, 2, 30), "America/New_York")).toBe(
+      Date.parse("2026-03-08T07:30:00Z"),
+    );
+    expect(runAt(Date.UTC(2026, 9, 25, 2, 30), "Europe/Berlin")).toBe(
       Date.parse("2026-10-25T00:30:00Z"),
-      Date.parse("2026-10-25T01:30:00Z"),
-    ]);
+    );
   });
 });
 
