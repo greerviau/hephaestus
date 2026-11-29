@@ -85,15 +85,15 @@ const MONTH_NAMES = [
 ];
 const WEEKDAY_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
-const MACROS: Readonly<Record<string, string>> = {
-  "@yearly": "0 0 1 1 *",
-  "@annually": "0 0 1 1 *",
-  "@monthly": "0 0 1 * *",
-  "@weekly": "0 0 * * 0",
-  "@daily": "0 0 * * *",
-  "@midnight": "0 0 * * *",
-  "@hourly": "0 * * * *",
-};
+const MACROS: ReadonlyMap<string, string> = new Map([
+  ["@yearly", "0 0 1 1 *"],
+  ["@annually", "0 0 1 1 *"],
+  ["@monthly", "0 0 1 * *"],
+  ["@weekly", "0 0 * * 0"],
+  ["@daily", "0 0 * * *"],
+  ["@midnight", "0 0 * * *"],
+  ["@hourly", "0 * * * *"],
+]);
 
 /** Each field's lowest and highest value, and its names, in croniter's order. */
 const FIELDS: readonly { low: number; high: number; names: readonly string[] }[] = [
@@ -221,7 +221,7 @@ function expandField(
 /** Five cron fields or a macro such as `@daily`, read as croniter reads them; else undefined. */
 export function parseCron(schedule: string): Cron | undefined {
   const text = schedule.trim().toLowerCase();
-  const parts = (MACROS[text] ?? text).split(/\s+/);
+  const parts = (MACROS.get(text) ?? text).split(/\s+/);
   if (parts.length !== 5) return undefined;
   const expanded: (number | "*" | "l")[][] = [];
   const nth: NthWeekdays = new Map();

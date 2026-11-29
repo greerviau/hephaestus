@@ -416,6 +416,15 @@ describe("scheduleSummary", () => {
     );
   });
 
+  it.each(["constructor", "__proto__"])(
+    "reads a schedule named like an object property, %s, as one it cannot read",
+    (schedule) => {
+      expect(scheduleSummary({ name: "nightly", schedule, prompt: "" }, "UTC", NOVEMBER)).toBe(
+        `Runs on the custom schedule ${schedule}, read in UTC.`,
+      );
+    },
+  );
+
   it("says which zone a cron schedule it cannot read is read in, and gives no next run", () => {
     expect(
       scheduleSummary(

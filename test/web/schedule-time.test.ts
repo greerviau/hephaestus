@@ -22,6 +22,9 @@ describe("parseCron", () => {
     "1-70 * * * *",
     "0 0 * * 6#6",
     "0 0 * * mon#2,fri",
+    "constructor",
+    "__proto__",
+    "toString",
   ])("cannot read %s, as croniter cannot", (schedule) => {
     expect(parseCron(schedule)).toBeUndefined();
   });
@@ -165,7 +168,7 @@ describe("nextRun", () => {
   });
 
   it("moves a run on a later day by the change of offset since now, as croniter does", () => {
-    // Saturday 22:00 EST: croniter keeps the Monday run at EST, 08:00 EDT.
+    // Saturday 22:00 EST: the clocks gain an hour before Monday, so croniter moves 09:00 back to 08:00 EDT.
     expect(next("0 9 * * MON", "America/New_York", "2026-03-08T03:00:00Z")).toBe(
       "2026-03-09T12:00:00.000Z",
     );
