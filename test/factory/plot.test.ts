@@ -254,6 +254,28 @@ describe("plotData", () => {
     ]);
   });
 
+  it("keeps a recorded value named other apart from the series that hold the overflow", () => {
+    const { db, finish, run } = setup();
+    const task = finish({ doneAt: "2026-11-24T12:00:00Z" });
+    for (const model of ["other", "a", "b", "c", "d", "e", "f", "g", "h"]) {
+      run({ taskId: task, at: "2026-11-24T08:00:00Z", model, cost: 1 });
+    }
+    const figure = plot(db, {
+      dataset: "threads",
+      x: "started_at",
+      y: "cost_usd",
+      x_bucket: "day",
+      series: "model",
+      window: "2d",
+    });
+    const names = figure.series.map((s) => s.name);
+    expect(new Set(names).size).toBe(names.length);
+    const total = figure.series
+      .flatMap((s) => s.points)
+      .reduce((sum, point) => sum + (point.y ?? 0), 0);
+    expect(total).toBe(9);
+  });
+
   it("groups by week from Monday, and keeps only rows that match the filters", () => {
     const { db, finish } = setup();
     finish({ doneAt: "2026-11-16T01:00:00Z" }); // a Monday

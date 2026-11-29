@@ -147,7 +147,7 @@ A task's `cost_usd`, `tokens`, and `threads` add up all of its engineer and revi
 
 - `x` is the field on the x axis. A time field is grouped with `x_bucket` (`hour`, `day`, `week`, or `month`, in UTC, with weeks starting on Monday), and every bucket in the window gets a place, including empty ones. When a row's time falls outside the window, such as the `started_at` of a task done in it, the axis stretches to hold it. A number field can be binned with `x_bins` (2 to 50 equal bins), which makes a histogram.
 - `y` is a number field, and `aggregate` says how the rows at one x combine: `count` (the default without `y`), `sum` (the default with `y`), `mean`, `median`, `min`, or `max`. `none` plots each row as a point on a number or time axis, as in a scatter of cost against cycle time.
-- `series` splits the chart by a category field, one color and legend entry each. Eight series at most keep their own color; the rest share `other`.
+- `series` splits the chart by a category field, one color and legend entry each. Eight series at most keep their own color; the rest share one series named `other`, or `+N more` when a kept value is itself named `other`.
 - `filters` keep only the rows that match every filter (`eq`, `ne`, `gt`, `gte`, `lt`, or `lte`).
 - `mark` is `bar` (the default), `line`, or `point`, and `title` replaces the title made from the description.
 

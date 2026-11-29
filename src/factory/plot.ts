@@ -377,9 +377,15 @@ export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotRes
   const limit = SERIES_COLORS.length;
   const ranked = [...frequency].sort((a, b) => b[1] - a[1]).map(([name]) => name);
   const kept = new Set(ranked.length <= limit ? ranked : ranked.slice(0, limit - 1));
-  const names = [...kept].sort();
-  if (ranked.length > limit) names.push("other");
-  const seriesName = (row: Row): string => (kept.has(seriesOf(row)) ? seriesOf(row) : "other");
+  // A symbol, so a recorded value named "other" keeps its own series.
+  const OTHER = Symbol("other");
+  const names: (string | typeof OTHER)[] = [...kept].sort();
+  if (ranked.length > limit) names.push(OTHER);
+  const seriesName = (row: Row): string | typeof OTHER =>
+    kept.has(seriesOf(row)) ? seriesOf(row) : OTHER;
+  // A kept value named "other" keeps that label, so the overflow says how many it holds instead.
+  const otherLabel = kept.has("other") ? `+${String(ranked.length - kept.size)} more` : "other";
+  const label = (name: string | typeof OTHER): string => (name === OTHER ? otherLabel : name);
 
   const yValue = (row: Row): number => (spec.y === undefined ? 1 : Number(row[spec.y]));
   const notes: string[] = [];
@@ -399,7 +405,7 @@ export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotRes
       max: Math.max(...values),
     };
     series = names.map((name) => ({
-      name,
+      name: label(name),
       points: rows
         .filter((row) => seriesName(row) === name)
         .map((row) => ({ x: asNumber(row[spec.x] ?? null, xKind), y: yValue(row) })),
@@ -471,7 +477,7 @@ export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotRes
         if (at >= 0) groups[at]?.push(yValue(row));
       }
       return {
-        name,
+        name: label(name),
         points: groups.map((values, i) => ({ x: i, y: aggregateOf(values, aggregate) })),
       };
     });
