@@ -1,7 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { projectFor, projectKey, type FactoryConfig } from "../config/document.js";
 import { resolvePolicy } from "../config/policy.js";
-import type { Task, TaskStore } from "./tasks.js";
+import { sameText, type IssueText, type Task, type TaskStore } from "./tasks.js";
 import {
   readAttachments,
   recordAttachments,
@@ -31,12 +31,6 @@ interface PendingAttachment {
   commit: string;
   sha256: string;
   bytes: number;
-}
-
-/** Issue text as GitHub may hand it back: line endings and the trailing space can change. */
-function sameText(a: string, b: string): boolean {
-  const norm = (text: string): string => text.replace(/\r\n/g, "\n").trim();
-  return norm(a) === norm(b);
 }
 
 interface Candidate {
@@ -249,7 +243,7 @@ export class Intake {
         recordAttachments(this.db, repo, number, stored);
         this.dropPending(repo, title);
       })();
-      await this.admitFiled(repo, number);
+      await this.admitFiled(repo, number, { title, body });
       const issue = this.issue(repo, number);
       if (issue === undefined) throw new Error(`Issue ${repo}#${String(number)} was not recorded.`);
       return issue;
@@ -308,6 +302,7 @@ export class Intake {
         filedBy: null,
       });
     }
+    this.options.tasks.recordGitHubText(repo, open);
     await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads, seenOpen);
   }
 
@@ -381,7 +376,7 @@ export class Intake {
         }
         this.dropPending(repo, row.title);
       })();
-      await this.admitFiled(repo, match.number);
+      await this.admitFiled(repo, match.number, { title: row.title, body: row.body });
       if (row.title === title) found = match.number;
     }
     return found;
@@ -492,7 +487,7 @@ export class Intake {
       }
       const current = await this.options.github.issue(repo, number);
       if (current.state !== "OPEN") throw new Error(`${repo}#${String(number)} is closed.`);
-      return this.admit(issue);
+      return this.admit(issue, { title: current.title, body: current.body });
     });
   }
 
@@ -525,13 +520,13 @@ export class Intake {
     ).n;
   }
 
-  private async admitFiled(repo: string, number: number): Promise<void> {
+  private async admitFiled(repo: string, number: number, text: IssueText): Promise<void> {
     const issue = this.issue(repo, number);
     if (issue === undefined || issue.provenance !== "factory") return;
     if (issue.state !== "awaiting-owner") return;
     // The project was removed while GitHub filed the issue; it waits for the owner instead.
     if (projectFor(this.options.config()?.projects, repo) === undefined) return;
-    await this.admit(issue);
+    await this.admit(issue, text);
   }
 
   /**
@@ -560,11 +555,16 @@ export class Intake {
     }
   }
 
-  private async admit(issue: TrackedIssue): Promise<Task> {
+  /**
+   * Gives the issue a task that keeps `text` for its engineer, so a later edit on GitHub does not
+   * reach the engineer unless the owner accepts it. Without text, the task keeps its next launch's.
+   */
+  private async admit(issue: TrackedIssue, text?: IssueText): Promise<Task> {
     const task = this.options.tasks.create({
       repo: issue.repo,
       issueNumber: issue.number,
-      title: issue.title,
+      title: text?.title ?? issue.title,
+      ...(text === undefined ? {} : { issue: text }),
     });
     this.db
       .prepare(

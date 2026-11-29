@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { installPrefix } from "../config.js";
 import type { PolicySettings } from "../config/policy.js";
 import type { Database } from "better-sqlite3";
@@ -89,6 +90,15 @@ export interface Task {
    * can be parked.
    */
   ownerQuestion: boolean;
+  /**
+   * The issue's title and body as kept for the task, which every implement thread gets: the text
+   * the owner admitted, or changed text they accepted later. Null until it is kept.
+   */
+  issueTitle: string | null;
+  issueBody: string | null;
+  /** The issue's title and body as intake last read them from GitHub; null until it reads them. */
+  githubTitle: string | null;
+  githubBody: string | null;
   /** Counts every change, so a form from an earlier state of the task is refused. */
   version: number;
   createdAt: string;
@@ -178,6 +188,10 @@ interface Row {
   defer_until: string | null;
   owner_question: number;
   defer_mark: number | null;
+  issue_title: string | null;
+  issue_body: string | null;
+  github_title: string | null;
+  github_body: string | null;
   triage_since: string | null;
   triage_alerted: number;
   park_pending: number;
@@ -229,6 +243,10 @@ const COLUMNS: Record<keyof Omit<Task, "id" | "createdAt" | "updatedAt" | "versi
   triageSince: "triage_since",
   triageAlerted: "triage_alerted",
   parkPending: "park_pending",
+  issueTitle: "issue_title",
+  issueBody: "issue_body",
+  githubTitle: "github_title",
+  githubBody: "github_body",
 };
 
 function toTask(row: Row): Task {
@@ -278,10 +296,45 @@ function toTask(row: Row): Task {
     triageSince: row.triage_since,
     triageAlerted: row.triage_alerted === 1,
     parkPending: row.park_pending === 1,
+    issueTitle: row.issue_title,
+    issueBody: row.issue_body,
+    githubTitle: row.github_title,
+    githubBody: row.github_body,
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+/** An issue's title and body. */
+export interface IssueText {
+  title: string;
+  body: string;
+}
+
+/** Issue text as GitHub may hand it back: line endings and the trailing space can change. */
+export function sameText(a: string, b: string): boolean {
+  const norm = (text: string): string => text.replace(/\r\n/g, "\n").trim();
+  return norm(a) === norm(b);
+}
+
+/** The issue's text on GitHub when it differs from the text the task keeps for its engineer. */
+export function changedIssueText(
+  task: Pick<Task, "issueTitle" | "issueBody" | "githubTitle" | "githubBody">,
+): IssueText | undefined {
+  if (task.issueTitle === null || task.issueBody === null) return undefined;
+  if (task.githubTitle === null || task.githubBody === null) return undefined;
+  if (sameText(task.issueTitle, task.githubTitle) && sameText(task.issueBody, task.githubBody)) {
+    return undefined;
+  }
+  return { title: task.githubTitle, body: task.githubBody };
+}
+
+/** Names one exact title and body, so accepting changed text takes only the text the owner was shown. */
+export function issueTextDigest(text: IssueText): string {
+  return createHash("sha256")
+    .update(JSON.stringify([text.title, text.body]))
+    .digest("hex");
 }
 
 /** Hephaestus's record of every task: its stage, threads, PR, and a log of what happened. */
@@ -291,14 +344,28 @@ export class TaskStore {
     private readonly now: () => Date = () => new Date(),
   ) {}
 
-  create(task: { repo: string; issueNumber: number | null; title: string }): Task {
+  create(task: {
+    repo: string;
+    issueNumber: number | null;
+    title: string;
+    /** The issue's text the task keeps for its engineer. */
+    issue?: IssueText;
+  }): Task {
     const at = this.now().toISOString();
     const result = this.db
       .prepare(
-        `INSERT INTO tasks (repo, issue_number, title, stage, created_at, updated_at)
-         VALUES (?, ?, ?, 'Admitted', ?, ?)`,
+        `INSERT INTO tasks (repo, issue_number, title, stage, issue_title, issue_body, created_at, updated_at)
+         VALUES (?, ?, ?, 'Admitted', ?, ?, ?, ?)`,
       )
-      .run(task.repo, task.issueNumber, task.title, at, at);
+      .run(
+        task.repo,
+        task.issueNumber,
+        task.title,
+        task.issue?.title ?? null,
+        task.issue?.body ?? null,
+        at,
+        at,
+      );
     const id = Number(result.lastInsertRowid);
     this.event(
       id,
@@ -460,6 +527,44 @@ export class TaskStore {
         .run(...(values as (string | number | null)[]), this.now().toISOString(), id);
     }
     return this.get(id);
+  }
+
+  /**
+   * Records the text GitHub lists for open issues on the tasks that keep their issue's text.
+   * It changes no version, so a form the owner has open still goes through.
+   */
+  recordGitHubText(repo: string, issues: readonly (IssueText & { number: number })[]): void {
+    const write = this.db.prepare(
+      `UPDATE tasks SET github_title = ?, github_body = ?
+       WHERE repo = ? COLLATE NOCASE AND issue_number = ? AND stage NOT IN ('Done', 'Abandoned')
+         AND issue_body IS NOT NULL
+         AND (github_title IS NOT ? OR github_body IS NOT ?)`,
+    );
+    this.db.transaction(() => {
+      for (const issue of issues) {
+        write.run(issue.title, issue.body, repo, issue.number, issue.title, issue.body);
+      }
+    })();
+  }
+
+  /**
+   * The owner's acceptance of the issue's changed text, which threads that start afterwards
+   * get. `digest` names the text the owner was shown; text that changed again is refused.
+   */
+  acceptIssueText(id: number, digest: string): Task {
+    return this.db.transaction(() => {
+      const changed = changedIssueText(this.get(id));
+      if (changed === undefined || issueTextDigest(changed) !== digest) {
+        throw new Error(`The issue of task ${String(id)} does not have the text you were shown.`);
+      }
+      this.update(id, {
+        title: changed.title,
+        issueTitle: changed.title,
+        issueBody: changed.body,
+      });
+      this.event(id, "issue-text", "the owner accepted the issue's changed text");
+      return this.get(id);
+    })();
   }
 
   /** Moves a task to `to` if the stage diagram allows it, and logs why. */
