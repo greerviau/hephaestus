@@ -158,8 +158,8 @@ function sessionScopedT3(): { started: { threadId: string; title: string }[] } {
 }
 
 /** A launch whose reply never arrives, then a connection that has to sign in again. */
-async function loseLaunchReplyThenRenew(): Promise<void> {
-  const launching = threads.launch(launch, record).catch(() => undefined);
+async function loseLaunchReplyThenRenew(options = launch): Promise<void> {
+  const launching = threads.launch(options, record).catch(() => undefined);
   await delay(100);
   await connection.close();
   await launching;
@@ -212,6 +212,49 @@ describe("FactoryThreads after a sign-in change", () => {
 
     expect(threadId).toBe("t1");
     expect(started).toHaveLength(1);
+  });
+
+  it("review regression: adopts a retried launch on the settings of the retry, not of the refused attempt", async () => {
+    // The first attempt, on Claude, is refused.
+    fake.tools.set("t3_thread_launch", () => {
+      throw new FakeFailure("invalid_request", "No such instance");
+    });
+    await expect(threads.launch(launch, record)).rejects.toThrow(/No such instance/);
+    expect(events.launch(launch.clientRequestId)?.status).toBe("failed");
+
+    // The retry goes to Codex, starts its thread, and its reply is lost.
+    const { started } = sessionScopedT3();
+    const launchTool = fake.tools.get("t3_thread_launch");
+    if (launchTool === undefined) throw new Error("no launch tool");
+    fake.tools.set("t3_thread_launch", async (args) => {
+      await launchTool(args);
+      return new Promise(() => undefined);
+    });
+    const retried = {
+      ...launch,
+      providerInstanceId: "factory-codex",
+      model: "gpt-6.2-sol",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    };
+    await loseLaunchReplyThenRenew(retried);
+    fake.tools.set("t3_thread_launch", launchTool);
+    expect(events.launch(launch.clientRequestId)).toMatchObject({
+      status: "pending",
+      providerInstanceId: "factory-codex",
+      model: "gpt-6.2-sol",
+      effort: "high",
+    });
+
+    // A replay with other settings adopts the thread the retry started, on the retry's settings.
+    const threadId = await threads.launch(launch, record);
+
+    expect(threadId).toBe("t1");
+    expect(started).toHaveLength(1);
+    expect(events.thread("w1", "t1")).toMatchObject({
+      providerInstanceId: "factory-codex",
+      model: "gpt-6.2-sol",
+      effort: "high",
+    });
   });
 
   it("does not launch while T3 cannot list threads, and keeps the launch pending", async () => {

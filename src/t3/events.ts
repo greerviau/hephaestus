@@ -276,6 +276,9 @@ export class ThreadEvents {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
          ON CONFLICT (client_request_id) DO UPDATE SET status = 'pending', error = NULL,
            environment_id = CASE WHEN factory_launches.status = 'failed' THEN excluded.environment_id ELSE factory_launches.environment_id END,
+           provider_instance_id = CASE WHEN factory_launches.status = 'failed' THEN excluded.provider_instance_id ELSE factory_launches.provider_instance_id END,
+           model = CASE WHEN factory_launches.status = 'failed' THEN excluded.model ELSE factory_launches.model END,
+           effort = CASE WHEN factory_launches.status = 'failed' THEN excluded.effort ELSE factory_launches.effort END,
            updated_at = excluded.updated_at`,
       )
       .run(
