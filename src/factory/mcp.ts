@@ -35,6 +35,15 @@ import { chartData, CHART_METRICS } from "./chart.js";
 import { renderBarChart } from "./chart-image.js";
 import { ChatChanges, type Deploy } from "./chat-changes.js";
 import type { Intake } from "./intake.js";
+import {
+  ISSUE_SHAPES,
+  ISSUE_TOOLS,
+  ProjectIssues,
+  registerIssueTools,
+  type IssueApi,
+  type IssueRegister,
+  type IssueTool,
+} from "./issue-tools.js";
 import { DEFAULT_PARK_HOURS, MAX_PARK_HOURS, type Pipeline } from "./pipeline.js";
 import { factoryStats, formatFactoryStats, formatUsageStats, usageStats } from "./stats.js";
 import { ProjectContext, type ProjectDocsSource } from "./project-context.js";
@@ -67,6 +76,8 @@ export interface FactoryMcpOptions {
   health?: (window: string | undefined) => HostHealth;
   /** Reads each project's README and docs from GitHub; without it, project context is unavailable. */
   projectDocs?: ProjectDocsSource;
+  /** Reads and changes the issues of factory projects; without it, the issue tools fail. */
+  issues?: IssueApi;
   /** Reads each project's code from GitHub; without it, the code tools are unavailable. */
   projectCode?: ProjectCodeSource;
 }
@@ -87,6 +98,7 @@ type Tool =
   | "read_thread"
   | "get_config"
   | ChangeTool
+  | IssueTool
   | ControlTool
   | "get_factory_stats"
   | "get_usage_stats"
@@ -98,6 +110,7 @@ type Tool =
 /** Each tool's argument schema, shared by its handler and the check at the request boundary. */
 const TOOL_SHAPES = {
   ...CHANGE_SHAPES,
+  ...ISSUE_SHAPES,
   ...CONTROL_SHAPES,
   ...CODE_SHAPES,
   file_issue: {
@@ -241,6 +254,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
   communicator: [
     "file_issue",
     "comment_issue",
+    ...ISSUE_TOOLS,
     "park_task",
     "unpark_task",
     "get_status",
@@ -367,12 +381,17 @@ export class FactoryMcp {
   private readonly now: () => Date;
   private readonly changes: ChatChanges;
   private readonly projectContext: ProjectContext | undefined;
+  private readonly issues: ProjectIssues;
   private readonly confirmations: Confirmations;
   private readonly projectCode: ProjectCode | undefined;
 
   constructor(private readonly options: FactoryMcpOptions) {
     this.now = options.now ?? (() => new Date());
     this.changes = new ChatChanges({ ...options, now: this.now });
+    this.issues = new ProjectIssues(
+      options.issues,
+      () => options.store.list().find((version) => version.state === "deployed")?.document.projects,
+    );
     this.confirmations = new Confirmations(this.now);
     const projects = (): string[] =>
       Object.keys(
@@ -860,6 +879,7 @@ export class FactoryMcp {
       },
     );
     registerChangeTools(register as ChangeRegister, this.changes);
+    registerIssueTools(register as IssueRegister, this.issues);
     registerControlTools(register as ControlRegister, {
       pipeline,
       intake,

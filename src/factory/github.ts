@@ -118,6 +118,65 @@ export interface Issue {
   state: "OPEN" | "CLOSED";
 }
 
+/** An issue as the REST API gives it; `pull_request` is set when the number belongs to a PR. */
+interface RestIssue {
+  number: number;
+  title: string;
+  body?: string | null;
+  state: "open" | "closed";
+  state_reason?: string | null;
+  labels?: { name: string }[];
+  user?: { login: string } | null;
+  html_url: string;
+  comments: number;
+  updated_at: string;
+  pull_request?: unknown;
+  repository_url?: string;
+}
+
+interface RestComment {
+  body?: string | null;
+  user?: { login: string } | null;
+  html_url: string;
+  created_at: string;
+}
+
+/** The most items one list, search, or comments read asks GitHub for. */
+const LIST_PAGE = 100;
+
+/** The most pages one unfiltered issue list reads, so a repo with thousands of open PRs cannot stall it. */
+const LIST_PAGES = 10;
+
+export interface IssueSummary {
+  number: number;
+  title: string;
+  state: "open" | "closed";
+  labels: string[];
+  author: string;
+  url: string;
+  commentCount: number;
+  updatedAt: string;
+}
+
+export interface IssueDetail extends IssueSummary {
+  body: string;
+  stateReason: string | null;
+  comments: { author: string; body: string; url: string; createdAt: string }[];
+}
+
+function summarize(issue: RestIssue): IssueSummary {
+  return {
+    number: issue.number,
+    title: issue.title,
+    state: issue.state,
+    labels: (issue.labels ?? []).map((label) => label.name),
+    author: issue.user?.login ?? "",
+    url: issue.html_url,
+    commentCount: issue.comments,
+    updatedAt: issue.updated_at,
+  };
+}
+
 export interface PullRequest {
   number: number;
   url: string;
@@ -380,23 +439,11 @@ export class GitHub {
    */
   async commentOnIssue(repo: string, number: number, body: string): Promise<string> {
     const label = `${repo}#${String(number)}`;
-    let found: { pull_request?: unknown };
-    try {
-      found = await this.json<{ pull_request?: unknown }>(
-        ["api", `repos/${repo}/issues/${String(number)}`],
-        INTAKE_READ_TIMEOUT_MS,
-      );
-    } catch (error) {
-      if (/\(HTTP 404\)/.test(error instanceof Error ? error.message : String(error))) {
-        throw new Error(`Issue ${label} does not exist.`, { cause: error });
-      }
-      throw error;
-    }
-    if (found.pull_request !== undefined) {
-      throw new Error(
-        `${label} is a pull request, not an issue. Comments on pull requests are not supported.`,
-      );
-    }
+    await this.issueOnly(
+      repo,
+      number,
+      `${label} is a pull request, not an issue. Comments on pull requests are not supported.`,
+    );
     // The body goes on stdin, so its text never reaches a command line.
     const url = await this.gh(
       [
@@ -419,6 +466,249 @@ export class GitHub {
       );
     });
     return url.trim();
+  }
+
+  /**
+   * One issue as the REST API gives it. The issues API also answers for a pull request's
+   * number, so a PR is refused with `pullRequestRefusal`, and a missing number with its own error.
+   */
+  private async issueOnly(
+    repo: string,
+    number: number,
+    pullRequestRefusal = `${repo}#${String(number)} is a pull request, not an issue. These tools work on issues only.`,
+  ): Promise<RestIssue> {
+    let found: RestIssue;
+    try {
+      found = await this.json<RestIssue>(
+        ["api", `repos/${repo}/issues/${String(number)}`],
+        INTAKE_READ_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (/\(HTTP 404\)/.test(error instanceof Error ? error.message : String(error))) {
+        throw new Error(`Issue ${repo}#${String(number)} does not exist.`, { cause: error });
+      }
+      throw error;
+    }
+    if (found.pull_request !== undefined) throw new Error(pullRequestRefusal);
+    return found;
+  }
+
+  /**
+   * Open issues, newest first, never pull requests. With a search term or labels the search API
+   * finds them, every label required; without, the issues list does. `more` says some were left out.
+   */
+  async listIssues(
+    repo: string,
+    filter: { search?: string; labels?: readonly string[]; limit: number },
+  ): Promise<{ issues: IssueSummary[]; more: boolean }> {
+    const labels = filter.labels ?? [];
+    const search = filter.search?.trim() ?? "";
+    if (search === "" && labels.length === 0) {
+      // The issues list mixes in open PRs, so one page can hold too few issues or none.
+      const issues: IssueSummary[] = [];
+      for (let page = 1; page <= LIST_PAGES; page++) {
+        const found = await this.json<RestIssue[]>(
+          [
+            "api",
+            "-X",
+            "GET",
+            `repos/${repo}/issues`,
+            "-f",
+            "state=open",
+            "-f",
+            `per_page=${String(LIST_PAGE)}`,
+            "-f",
+            `page=${String(page)}`,
+          ],
+          INTAKE_READ_TIMEOUT_MS,
+        );
+        issues.push(...found.filter((issue) => issue.pull_request === undefined).map(summarize));
+        const last = found.length < LIST_PAGE;
+        if (issues.length > filter.limit || last) {
+          return { issues: issues.slice(0, filter.limit), more: issues.length > filter.limit };
+        }
+      }
+      return { issues: issues.slice(0, filter.limit), more: true };
+    }
+    const query = [
+      `repo:${repo}`,
+      "is:issue",
+      "is:open",
+      ...labels.map((name) => `label:"${name}"`),
+      search,
+    ]
+      .filter((part) => part !== "")
+      .join(" ");
+    const result = await this.json<{ total_count: number; items: RestIssue[] }>(
+      [
+        "api",
+        "-X",
+        "GET",
+        "search/issues",
+        "-f",
+        `q=${query}`,
+        "-f",
+        "sort=created",
+        "-f",
+        "order=desc",
+        "-f",
+        `per_page=${String(LIST_PAGE)}`,
+      ],
+      INTAKE_READ_TIMEOUT_MS,
+    );
+    const own = `/repos/${repo.toLowerCase()}`;
+    const found = result.items.filter(
+      (issue) =>
+        issue.state === "open" && issue.repository_url?.toLowerCase().endsWith(own) !== false,
+    );
+    const total = result.total_count - (result.items.length - found.length);
+    const issues = found.filter((issue) => issue.pull_request === undefined).map(summarize);
+    const pulls = found.length - issues.length;
+    return {
+      issues: issues.slice(0, filter.limit),
+      more: issues.length > filter.limit || total - pulls > issues.length,
+    };
+  }
+
+  /** One issue with up to 100 of its comments, oldest first; a PR or a missing number is refused. */
+  async readIssue(repo: string, number: number): Promise<IssueDetail> {
+    const issue = await this.issueOnly(repo, number);
+    const comments =
+      issue.comments === 0
+        ? []
+        : await this.json<RestComment[]>(
+            [
+              "api",
+              "-X",
+              "GET",
+              `repos/${repo}/issues/${String(number)}/comments`,
+              "-f",
+              `per_page=${String(LIST_PAGE)}`,
+            ],
+            INTAKE_READ_TIMEOUT_MS,
+          );
+    return {
+      ...summarize(issue),
+      body: issue.body ?? "",
+      stateReason: issue.state_reason ?? null,
+      comments: comments.map((comment) => ({
+        author: comment.user?.login ?? "",
+        body: comment.body ?? "",
+        url: comment.html_url,
+        createdAt: comment.created_at,
+      })),
+    };
+  }
+
+  async editIssue(
+    repo: string,
+    number: number,
+    changes: { title?: string; body?: string },
+  ): Promise<IssueSummary> {
+    await this.issueOnly(repo, number);
+    return this.patchIssue(repo, number, changes);
+  }
+
+  async setIssueState(
+    repo: string,
+    number: number,
+    state: "open" | "closed",
+    reason?: "completed" | "not_planned",
+  ): Promise<{ issue: IssueSummary; changed: boolean }> {
+    const current = await this.issueOnly(repo, number);
+    if (current.state === state) return { issue: summarize(current), changed: false };
+    const issue = await this.patchIssue(repo, number, {
+      state,
+      ...(state === "closed" ? { state_reason: reason ?? "completed" } : {}),
+    });
+    return { issue, changed: true };
+  }
+
+  /**
+   * Adds and removes labels on an issue. An added label must already exist on the repo, so a
+   * typo is refused instead of creating a label; a removed label the issue lacks is skipped.
+   */
+  async labelIssue(
+    repo: string,
+    number: number,
+    add: readonly string[],
+    remove: readonly string[],
+  ): Promise<{ issue: IssueSummary; notOnIssue: string[] }> {
+    const current = await this.issueOnly(repo, number);
+    const label = `${repo}#${String(number)}`;
+    const known =
+      add.length === 0
+        ? []
+        : (
+            await this.gh(
+              ["api", `repos/${repo}/labels`, "--paginate", "--jq", ".[].name"],
+              INTAKE_READ_TIMEOUT_MS,
+            )
+          )
+            .split("\n")
+            .filter((name) => name !== "");
+    const spelled = (name: string, among: readonly string[]): string | undefined =>
+      among.find((other) => other.toLowerCase() === name.toLowerCase());
+    const unknown = add.filter((name) => spelled(name, known) === undefined);
+    if (unknown.length > 0) {
+      throw new Error(
+        `${repo} has no label named ${unknown.map((name) => `"${name}"`).join(", ")}. Nothing was changed on ${label}.`,
+      );
+    }
+    const on = (current.labels ?? []).map((entry) => entry.name);
+    const adding = add
+      .map((name) => spelled(name, known) ?? name)
+      .filter((name) => spelled(name, on) === undefined);
+    const removing = remove.flatMap((name) => spelled(name, on) ?? []);
+    const notOnIssue = remove.filter((name) => spelled(name, on) === undefined);
+    let labels = on;
+    if (adding.length > 0) {
+      const after = await this.gh(
+        [
+          "api",
+          "--method",
+          "POST",
+          `repos/${repo}/issues/${String(number)}/labels`,
+          "--input",
+          "-",
+        ],
+        undefined,
+        JSON.stringify({ labels: adding }),
+      );
+      labels = (JSON.parse(after) as { name: string }[]).map((entry) => entry.name);
+    }
+    for (const name of removing) {
+      try {
+        const after = await this.gh([
+          "api",
+          "--method",
+          "DELETE",
+          `repos/${repo}/issues/${String(number)}/labels/${encodeURIComponent(name)}`,
+        ]);
+        labels = (JSON.parse(after) as { name: string }[]).map((entry) => entry.name);
+      } catch (error) {
+        // Someone else removed it first.
+        if (!/\(HTTP 404\)/.test(error instanceof Error ? error.message : String(error))) {
+          throw error;
+        }
+        labels = labels.filter((other) => other !== name);
+      }
+    }
+    return { issue: { ...summarize(current), labels }, notOnIssue };
+  }
+
+  /** PATCHes an issue with fields sent on stdin, so issue text never reaches a command line. */
+  private async patchIssue(
+    repo: string,
+    number: number,
+    fields: Record<string, string>,
+  ): Promise<IssueSummary> {
+    const after = await this.gh(
+      ["api", "--method", "PATCH", `repos/${repo}/issues/${String(number)}`, "--input", "-"],
+      undefined,
+      JSON.stringify(fields),
+    );
+    return summarize(JSON.parse(after) as RestIssue);
   }
 
   async reopenIssue(repo: string, number: number, comment: string): Promise<void> {

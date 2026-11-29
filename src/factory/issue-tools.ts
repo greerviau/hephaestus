@@ -1,0 +1,269 @@
+import { z } from "zod";
+import { projectKey, type ProjectConfig } from "../config/document.js";
+import type { GitHub, IssueDetail, IssueSummary } from "./github.js";
+import { NotAFactoryProjectError } from "./intake.js";
+
+/** The tools for finding and managing the issues of factory projects from a chat. */
+export const ISSUE_TOOLS = [
+  "list_issues",
+  "read_issue",
+  "edit_issue",
+  "set_issue_state",
+  "label_issue",
+] as const;
+
+export type IssueTool = (typeof ISSUE_TOOLS)[number];
+
+/** The most issues `list_issues` returns, and how many it returns when no limit is given. */
+export const MAX_LISTED_ISSUES = 100;
+const DEFAULT_LISTED_ISSUES = 30;
+
+/** An issue's body or a comment's text longer than this is cut, so one long issue cannot fill the chat agent's context. */
+export const MAX_ISSUE_TEXT = 8_000;
+
+const repo = z.string().describe("owner/repo of a factory project");
+const issueNumber = z.number().int().positive();
+const labelList = z.array(z.string().trim().min(1)).max(20);
+
+export const ISSUE_SHAPES = {
+  list_issues: {
+    repo,
+    search: z
+      .string()
+      .optional()
+      .describe("words to look for in the title, body, or comments, in GitHub search syntax"),
+    labels: labelList.optional().describe("labels every listed issue must have"),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_LISTED_ISSUES)
+      .optional()
+      .describe(
+        `how many issues to return, 1 to ${String(MAX_LISTED_ISSUES)}; default ${String(DEFAULT_LISTED_ISSUES)}`,
+      ),
+  },
+  read_issue: { repo, issue_number: issueNumber },
+  edit_issue: {
+    repo,
+    issue_number: issueNumber,
+    title: z.string().optional().describe("the new title; leave it out to keep the title"),
+    body: z.string().optional().describe("the whole new body; leave it out to keep the body"),
+  },
+  set_issue_state: {
+    repo,
+    issue_number: issueNumber,
+    state: z.enum(["open", "closed"]).describe("closed to close the issue, open to reopen it"),
+    reason: z
+      .enum(["completed", "not_planned"])
+      .optional()
+      .describe("why it is closed; default completed. Only for closing"),
+  },
+  label_issue: {
+    repo,
+    issue_number: issueNumber,
+    add: labelList.optional().describe("labels to add; each must already exist on the repo"),
+    remove: labelList.optional().describe("labels to remove"),
+  },
+} satisfies Record<IssueTool, z.ZodRawShape>;
+
+export type IssueRegister = <T extends IssueTool>(
+  tool: T,
+  description: string,
+  run: (args: z.infer<z.ZodObject<(typeof ISSUE_SHAPES)[T]>>) => unknown,
+) => void;
+
+export type IssueApi = Pick<
+  GitHub,
+  "listIssues" | "readIssue" | "editIssue" | "setIssueState" | "labelIssue"
+>;
+
+function cut(text: string): string {
+  if (text.length <= MAX_ISSUE_TEXT) return text;
+  return `${text.slice(0, MAX_ISSUE_TEXT)}\n[cut: ${String(text.length - MAX_ISSUE_TEXT)} more characters]`;
+}
+
+function present(issue: IssueSummary): Record<string, unknown> {
+  return {
+    issue: issue.number,
+    url: issue.url,
+    title: issue.title,
+    state: issue.state,
+    labels: issue.labels,
+    author: issue.author,
+    comments: issue.commentCount,
+    updated_at: issue.updatedAt,
+  };
+}
+
+function presentDetail(issue: IssueDetail): Record<string, unknown> {
+  const shown = issue.comments.length;
+  return {
+    ...present(issue),
+    state_reason: issue.stateReason,
+    body: cut(issue.body),
+    comments: issue.comments.map((comment) => ({
+      author: comment.author,
+      created_at: comment.createdAt,
+      url: comment.url,
+      body: cut(comment.body),
+    })),
+    ...(issue.commentCount > shown
+      ? { comments_note: `The first ${String(shown)} of ${String(issue.commentCount)} comments.` }
+      : {}),
+  };
+}
+
+/**
+ * The issue actions on factory projects. Each checks the repo against the deployed config first,
+ * so no repo outside it is read or changed, and passes the config's spelling to GitHub.
+ */
+export class ProjectIssues {
+  constructor(
+    private readonly api: IssueApi | undefined,
+    private readonly projects: () => Record<string, ProjectConfig> | undefined,
+  ) {}
+
+  private target(repo: string): { api: IssueApi; repo: string } {
+    const key = projectKey(this.projects(), repo);
+    if (key === undefined) throw new NotAFactoryProjectError(repo);
+    if (this.api === undefined) throw new Error("GitHub is not available.");
+    return { api: this.api, repo: key };
+  }
+
+  async list(
+    repo: string,
+    search: string | undefined,
+    labels: readonly string[] = [],
+    limit = DEFAULT_LISTED_ISSUES,
+  ): Promise<Record<string, unknown>> {
+    const target = this.target(repo);
+    // GitHub search ORs repeated scope qualifiers, so one in the term would reach other repos.
+    const scoped = /(^|[\s(])-?(repo|org|user|owner):/i.exec(search ?? "");
+    if (scoped !== null) {
+      throw new Error(
+        `A search cannot name a repo, org, or user (${scoped[2] ?? ""}:); it always covers ${target.repo} only.`,
+      );
+    }
+    // A second state or kind qualifier widens the search past open issues.
+    const kind = /(^|[\s(])-?(is|state|type):/i.exec(search ?? "");
+    if (kind !== null) {
+      throw new Error(
+        `A search cannot name a state or kind (${kind[2] ?? ""}:); it always lists open issues only.`,
+      );
+    }
+    const quoted = labels.filter((name) => name.includes('"'));
+    if (quoted.length > 0) {
+      throw new Error(`A label to filter by cannot contain a double quote: ${quoted.join(", ")}.`);
+    }
+    const { issues, more } = await target.api.listIssues(target.repo, {
+      ...(search === undefined ? {} : { search }),
+      labels,
+      limit,
+    });
+    return {
+      repo: target.repo,
+      issues: issues.map(present),
+      ...(more ? { more: "More open issues match; narrow the search or raise the limit." } : {}),
+    };
+  }
+
+  async read(repo: string, number: number): Promise<Record<string, unknown>> {
+    const target = this.target(repo);
+    return presentDetail(await target.api.readIssue(target.repo, number));
+  }
+
+  async edit(
+    repo: string,
+    number: number,
+    title: string | undefined,
+    body: string | undefined,
+  ): Promise<Record<string, unknown>> {
+    const target = this.target(repo);
+    if (title === undefined && body === undefined) {
+      throw new Error("Pass a new title, a new body, or both; nothing was changed.");
+    }
+    if (title !== undefined && title.trim() === "") {
+      throw new Error("An issue needs a title; the new title is empty.");
+    }
+    const issue = await target.api.editIssue(target.repo, number, {
+      ...(title === undefined ? {} : { title: title.trim() }),
+      ...(body === undefined ? {} : { body }),
+    });
+    return present(issue);
+  }
+
+  async setState(
+    repo: string,
+    number: number,
+    state: "open" | "closed",
+    reason: "completed" | "not_planned" | undefined,
+  ): Promise<Record<string, unknown>> {
+    const target = this.target(repo);
+    if (state === "open" && reason !== undefined) {
+      throw new Error("A reason is only for closing; leave it out to reopen.");
+    }
+    const { issue, changed } = await target.api.setIssueState(target.repo, number, state, reason);
+    return {
+      ...present(issue),
+      ...(changed ? {} : { note: `The issue was already ${state}; nothing was changed.` }),
+    };
+  }
+
+  async label(
+    repo: string,
+    number: number,
+    add: readonly string[] = [],
+    remove: readonly string[] = [],
+  ): Promise<Record<string, unknown>> {
+    const target = this.target(repo);
+    if (add.length === 0 && remove.length === 0) {
+      throw new Error("Pass labels to add, labels to remove, or both; nothing was changed.");
+    }
+    const both = add.filter((name) =>
+      remove.some((other) => other.toLowerCase() === name.toLowerCase()),
+    );
+    if (both.length > 0) {
+      throw new Error(`A label cannot be added and removed at once: ${both.join(", ")}.`);
+    }
+    const { issue, notOnIssue } = await target.api.labelIssue(target.repo, number, add, remove);
+    return {
+      ...present(issue),
+      ...(notOnIssue.length === 0 ? {} : { not_on_issue: notOnIssue }),
+    };
+  }
+}
+
+const AFTER_ASKED =
+  "Use it only when a person asks in the conversation for this change to this issue, and do what they asked.";
+const ISSUES_ONLY =
+  "It works on issues of factory projects only: it refuses a repo that is not a factory project, a number that does not exist, and a pull request's number.";
+
+/** Registers the issue tools. The descriptions say when to use each, because they are all the agent reads. */
+export function registerIssueTools(register: IssueRegister, issues: ProjectIssues): void {
+  register(
+    "list_issues",
+    `List the open issues of a factory project, newest first, with each one's URL, labels, and number of comments. Pass search for words to look for, without repo, org, user, is, state, or type qualifiers, and labels for labels every issue must have. Use it before filing to find an issue that already covers the request. It reads only. Pull requests are never listed. ${ISSUES_ONLY}`,
+    ({ repo, search, labels, limit }) => issues.list(repo, search, labels, limit),
+  );
+  register(
+    "read_issue",
+    `Read one issue of a factory project: its title, body, state, labels, and up to 100 comments, oldest first. It reads only. ${ISSUES_ONLY}`,
+    ({ repo, issue_number }) => issues.read(repo, issue_number),
+  );
+  register(
+    "edit_issue",
+    `Replace an issue's title, body, or both, and return the issue's URL. Read the issue first and pass the whole new body, since it replaces the old one. ${AFTER_ASKED} It changes nothing else on the issue. ${ISSUES_ONLY}`,
+    ({ repo, issue_number, title, body }) => issues.edit(repo, issue_number, title, body),
+  );
+  register(
+    "set_issue_state",
+    `Close an issue, as completed or not_planned, or reopen it, and return the issue's URL. Closing an issue the factory admitted abandons its task when no thread has started it. ${AFTER_ASKED} ${ISSUES_ONLY}`,
+    ({ repo, issue_number, state, reason }) => issues.setState(repo, issue_number, state, reason),
+  );
+  register(
+    "label_issue",
+    `Add labels to an issue, remove labels from it, or both, and return the issue's URL and its labels. A label to add must already exist on the repo; it is never created. ${AFTER_ASKED} ${ISSUES_ONLY}`,
+    ({ repo, issue_number, add, remove }) => issues.label(repo, issue_number, add, remove),
+  );
+}
