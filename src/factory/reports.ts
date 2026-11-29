@@ -297,7 +297,14 @@ export class ScheduledReports {
     const now = this.now();
     const options = { window: request.window, repo: request.repo, now };
     if (request.kind === "factory_stats") {
-      return { text: formatFactoryStats(factoryStats(db, options)), attachments: false };
+      const stats = factoryStats(db, options);
+      const byTarget: Record<string, number> = {};
+      for (const [to, n] of Object.entries(stats.escalations.byTarget)) {
+        const target = ROLE_WORDS.test(to) ? "factory" : to;
+        byTarget[target] = (byTarget[target] ?? 0) + n;
+      }
+      const escalations = { ...stats.escalations, byTarget };
+      return { text: formatFactoryStats({ ...stats, escalations }), attachments: false };
     }
     if (request.kind === "usage_stats") {
       return { text: formatUsageStats(usageStats(db, options)), attachments: false };
@@ -431,7 +438,9 @@ export class ScheduledReports {
         await send(
           platform,
           chat,
-          `${heading} failed: ${reason.replace(/\.?$/, ".")} It runs again at ${utcMinute(Date.parse(next))}.`,
+          withoutRoleNames(
+            `${heading} failed: ${reason.replace(/\.?$/, ".")} It runs again at ${utcMinute(Date.parse(next))}.`,
+          ),
           false,
         );
       } catch (sendError) {
@@ -440,7 +449,7 @@ export class ScheduledReports {
       return reason;
     }
     try {
-      await send(platform, chat, `${heading}\n${body.text}`, body.attachments);
+      await send(platform, chat, withoutRoleNames(`${heading}\n${body.text}`), body.attachments);
       return null;
     } catch (error) {
       // The chat itself may be gone, so the failure is only recorded; list_reports shows it.
@@ -448,6 +457,28 @@ export class ScheduledReports {
       return `Posting failed: ${short(error)}`;
     }
   }
+}
+
+/** The factory's role names, and the chat role's former name, which posted text never shows. */
+const ROLE_WORDS = /^(lead|communicator|improver|planner)$/i;
+
+/**
+ * Text with each role name, which escalation reasons and errors can carry, said as "the factory".
+ * A `MEDIA:` line is kept as is, since it is the attached file's path.
+ */
+export function withoutRoleNames(text: string): string {
+  return text
+    .split("\n")
+    .map((line) =>
+      line.startsWith("MEDIA:")
+        ? line
+        : line.replace(
+            /\b(?:(the)\s+)?(lead|communicator|improver|planner)\b/gi,
+            (_match, the: string | undefined) =>
+              the?.startsWith("T") === true ? "The factory" : "the factory",
+          ),
+    )
+    .join("\n");
 }
 
 function short(error: unknown): string {

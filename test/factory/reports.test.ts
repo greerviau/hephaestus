@@ -340,17 +340,59 @@ describe("running scheduled reports", () => {
 
   it("waits with due reports until it can post", async () => {
     const db = openStore(":memory:");
-    const reports = new ScheduledReports({ db, now: () => new Date(SUNDAY) });
+    const clock = { now: SUNDAY };
+    const reports = new ScheduledReports({ db, now: () => new Date(clock.now) });
     reports.create(
       parseConversation(SLACK_THREAD),
       { kind: "factory_stats" },
       makeSchedule({ time: "10:30", timeZone: "UTC" }),
     );
+    clock.now = Date.parse("2026-11-29T10:30:10Z");
     await reports.tick();
-    expect(db.prepare("SELECT next_run_at FROM scheduled_reports").get()).toEqual({
+    expect(db.prepare("SELECT next_run_at, last_run_at FROM scheduled_reports").get()).toEqual({
       next_run_at: "2026-11-29T10:30:00.000Z",
+      last_run_at: null,
+    });
+    const sent: string[] = [];
+    reports.setSender((_platform, chat, text) => {
+      sent.push(`${chat} ${text.split("\n")[0] ?? ""}`);
+      return Promise.resolve();
+    });
+    clock.now = Date.parse("2026-11-29T10:31:00Z");
+    await reports.tick();
+    expect(sent).toEqual([
+      "C0123ABCD:1700000000.000100 Scheduled report 1: factory stats for the last 7d",
+    ]);
+    expect(db.prepare("SELECT next_run_at FROM scheduled_reports").get()).toEqual({
+      next_run_at: "2026-11-30T10:30:00.000Z",
     });
     db.close();
+  });
+
+  it("posts no internal role name, even where an escalation or its reason names one", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    const tasks = new TaskStore(db, () => new Date(clock.now));
+    const escalate = (title: string, detail: string): void => {
+      const id = tasks.create({ repo: "octo/app", issueNumber: tasks.list().length + 1, title }).id;
+      tasks.transition(id, "Escalated", detail);
+    };
+    escalate("a", "to the lead: the implement thread asked a question");
+    escalate("b", "to the owner: the lead's brief and the Communicator's note disagree");
+    escalate("c", "to the improver: the planner asked for a change");
+    await call("schedule_report", WEEKDAY_STATS);
+    vi.spyOn(reports, "render").mockImplementationOnce(() => {
+      throw new Error("the lead could not be reached");
+    });
+    clock.now = Date.parse("2026-11-30T08:00:10Z");
+    await reports.tick();
+    clock.now = Date.parse("2026-12-01T08:00:10Z");
+    await reports.tick();
+    expect(sent).toHaveLength(2);
+    const posted = sent.map((each) => each.text).join("\n");
+    expect(posted).toContain("could not be reached");
+    expect(posted).toMatch(/- Escalations: 3 \(.*\)\./);
+    expect(posted).toContain("1 to the owner");
+    expect(posted).not.toMatch(/\b(lead|communicator|improver|planner)\b/i);
   });
 
   it("keeps schedules and their next run across a restart", async () => {
