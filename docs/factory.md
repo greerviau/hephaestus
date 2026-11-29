@@ -82,15 +82,15 @@ After a merge, Hephaestus watches the merge commit's checks on the default branc
 
 The factory profiles reach Hephaestus through an MCP server on `127.0.0.1`, on the port after the dashboard's. Each profile has its own bearer token, kept in `~/.hephaestus/secrets.json` and in the profile's `.env`, and each role gets only its tools:
 
-| Role         | Tools                                                                                                                                                                                                                       |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| communicator | `file_issue`, `comment_issue`, the issue tools above, `park_task`, `unpark_task`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the code tools below, the stats tools below, and the change tools below |
-| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`                                                                                                               |
-| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`                                                                                                                                  |
+| Role         | Tools                                                                                                                                                                                                                                                |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| communicator | `file_issue`, `comment_issue`, the issue tools above, `park_task`, `unpark_task`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the code tools below, the stats tools below, the change tools below, and the control tools below |
+| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`                                                                                                                                        |
+| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`                                                                                                                                                           |
 
 `read_thread` finds a thread by its id. It needs `environment_id`, which `get_status` and `list_tasks` give as a task's `worker`, only when threads in two environments have the same id.
 
-The communicator is the factory's chat agent. It is general-purpose: it talks, answers questions about the factory from `get_status`, `list_tasks`, and `read_thread` (a task carries `merged_at`, its recorded merge time, which is not its last update), uses `file_issue` only when the user asks for work, uses `comment_issue` only when the user asks for a comment on an existing issue, finds issues with `list_issues` and `read_issue`, changes one with `edit_issue`, `set_issue_state`, or `label_issue` only when the user asks for that change, and uses `park_task` and `unpark_task` only when the owner asks to set a task aside or gives their answer to a parked one. Besides those its only write tools are the change tools below.
+The communicator is the factory's chat agent. It is general-purpose: it talks, answers questions about the factory from `get_status`, `list_tasks`, and `read_thread` (a task carries `merged_at`, its recorded merge time, which is not its last update), uses `file_issue` only when the user asks for work, uses `comment_issue` only when the user asks for a comment on an existing issue, finds issues with `list_issues` and `read_issue`, changes one with `edit_issue`, `set_issue_state`, or `label_issue` only when the user asks for that change, and uses `park_task` and `unpark_task` only when the owner asks to set a task aside or gives their answer to a parked one. Besides those its only write tools are the change tools and the control tools below.
 
 ### Project context
 
@@ -114,6 +114,25 @@ The communicator answers questions about a project's code, such as where somethi
 To check it by hand, ask the chat agent "what is the Lead?" about a project whose README defines it. The agent reads the project's context and answers from the README, instead of saying it lacks the context.
 
 Every call is recorded with the calling role, including calls to a tool the role does not have. `propose_version` creates a draft config version authored by the improver, with a short title of at most 72 characters, a message that describes the change, and the factory threads it cites as evidence; a longer title is refused. It also refuses a proposal that adds a skill the deployed version lacks when nothing in the proposed config loads it, neither `factory.threadSkills`, any project's `skills`, nor any role's `skills`; the refusal names the skill and says to load it from one of them. The improver's instructions say to keep a proposal's message under 150 words, and to choose a project's `skills` for a mistake that comes from one repo, and `factory.threadSkills` only for one that threads on several projects make. A skill the deployed version already has may stay unloaded, since the owner may unload one on purpose. It changes nothing until the owner approves it.
+
+### Controlling the factory from chat
+
+The communicator's control tools do what the owner's dashboard buttons do, through the same pipeline and intake calls, so the same rules apply and a refusal carries the same reason. They are in `src/factory/chat-control-tools.ts`, and only the communicator has them, which Hermes lets only the allowed users reach.
+
+| Tool             | Dashboard action | What it does                                                                                  |
+| ---------------- | ---------------- | --------------------------------------------------------------------------------------------- |
+| `pause_factory`  | Pause            | No factory thread starts or resumes until the factory is resumed; running threads finish.     |
+| `resume_factory` | Resume           | Tasks start and resume as caps allow.                                                         |
+| `retry_task`     | Send to lead     | A task that waits on the owner is restarted from the owner's note, with its branch and PR.    |
+| `cancel_task`    | Abandon          | The task moves to Abandoned and no more threads start for it.                                 |
+| `admit_issue`    | Admit            | An issue that waits for the owner, named by repo and number, is admitted and gets a task.     |
+| `reject_issue`   | Reject           | An issue that waits for the owner, named by repo and number, is rejected and stays on GitHub. |
+
+`get_status` gives `paused`, and each project's count of held issues.
+
+- Each tool acts only after the person confirms. A call without `confirmation_id` does nothing: it returns the action in one line and a `confirmation_id`. The agent asks the person, and once they confirm, calls again with the same arguments, the `confirmation_id`, and the person's reply quoted as `confirmation`.
+- A `confirmation_id` runs only the action it was given for, once, within an hour. One for another tool or other arguments is refused, and so is a task action when the task changed since it was described, even within its stage, as the dashboard refuses a stale form.
+- `cancel_task` refuses a task whose stage cannot move to Abandoned, such as a Done task, on its first call, before the person is asked.
 
 ### Changes agreed in chat
 

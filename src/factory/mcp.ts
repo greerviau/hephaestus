@@ -23,6 +23,14 @@ import {
   type ChangeRegister,
   type ChangeTool,
 } from "./chat-change-tools.js";
+import {
+  CONTROL_SHAPES,
+  CONTROL_TOOLS,
+  Confirmations,
+  registerControlTools,
+  type ControlRegister,
+  type ControlTool,
+} from "./chat-control-tools.js";
 import { chartData, CHART_METRICS } from "./chart.js";
 import { renderBarChart } from "./chart-image.js";
 import { ChatChanges, type Deploy } from "./chat-changes.js";
@@ -91,6 +99,7 @@ type Tool =
   | "get_config"
   | ChangeTool
   | IssueTool
+  | ControlTool
   | "get_factory_stats"
   | "get_usage_stats"
   | "get_factory_chart"
@@ -102,6 +111,7 @@ type Tool =
 const TOOL_SHAPES = {
   ...CHANGE_SHAPES,
   ...ISSUE_SHAPES,
+  ...CONTROL_SHAPES,
   ...CODE_SHAPES,
   file_issue: {
     repo: z.string().describe("owner/repo of a factory project"),
@@ -257,6 +267,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "get_project_context",
     ...CODE_TOOLS,
     ...CHANGE_TOOLS,
+    ...CONTROL_TOOLS,
   ],
   lead: [
     "queue_work",
@@ -371,6 +382,7 @@ export class FactoryMcp {
   private readonly changes: ChatChanges;
   private readonly projectContext: ProjectContext | undefined;
   private readonly issues: ProjectIssues;
+  private readonly confirmations: Confirmations;
   private readonly projectCode: ProjectCode | undefined;
 
   constructor(private readonly options: FactoryMcpOptions) {
@@ -380,6 +392,7 @@ export class FactoryMcp {
       options.issues,
       () => options.store.list().find((version) => version.state === "deployed")?.document.projects,
     );
+    this.confirmations = new Confirmations(this.now);
     const projects = (): string[] =>
       Object.keys(
         options.store.list().find((version) => version.state === "deployed")?.document.projects ??
@@ -867,6 +880,13 @@ export class FactoryMcp {
     );
     registerChangeTools(register as ChangeRegister, this.changes);
     registerIssueTools(register as IssueRegister, this.issues);
+    registerControlTools(register as ControlRegister, {
+      pipeline,
+      intake,
+      tasks,
+      confirmations: this.confirmations,
+      summary: (task) => summary(task),
+    });
     registerCodeTools(register as CodeRegister, this.projectCode);
     return server;
   }
