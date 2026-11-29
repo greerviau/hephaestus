@@ -359,6 +359,10 @@ export function issueActions(
 
 /** Why an issue waits for the owner, as text. */
 export function issueWhy(issue: TrackedIssue): string {
+  // A factory-filed issue waits only when its project was removed before it could be admitted.
+  if (issue.provenance === "factory") {
+    return `${issue.filedBy === "owner" ? "You requested it" : "Filed by the factory"}. Its project was removed, so it waits for you.`;
+  }
   return `Opened by ${issue.author} outside Hephaestus.`;
 }
 
