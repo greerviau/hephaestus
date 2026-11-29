@@ -231,16 +231,24 @@ function nextBucket(t: number, by: PlotBucket): number {
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
 }
 
-/** Every bucket from the window's start to its end, with labels. */
-function timeBuckets(window: StatsWindow, by: PlotBucket): { keys: number[]; labels: string[] } {
-  const first = bucketStart(Date.parse(window.since), by);
-  const last = bucketStart(Date.parse(window.until), by);
+/**
+ * Every bucket from the window's start to its end, with labels. A row's x can
+ * fall outside the window, such as the start of a task done in it, so the
+ * buckets stretch to hold every time in `times`.
+ */
+function timeBuckets(
+  window: StatsWindow,
+  by: PlotBucket,
+  times: readonly number[],
+): { keys: number[]; labels: string[] } {
+  const first = bucketStart(Math.min(Date.parse(window.since), ...times), by);
+  const last = bucketStart(Math.max(Date.parse(window.until), ...times), by);
   const keys: number[] = [];
   for (let t = first; t <= last; t = nextBucket(t, by)) {
     keys.push(t);
     if (keys.length > MAX_PLOT_CATEGORIES) {
       throw new Error(
-        `Grouping the last ${window.label} by ${by} gives more than the ${String(MAX_PLOT_CATEGORIES)} bars a chart can show. Use a shorter window or a longer x_bucket.`,
+        `Grouping ${new Date(first).toISOString().slice(0, 10)} to ${new Date(last).toISOString().slice(0, 10)} by ${by} gives more than the ${String(MAX_PLOT_CATEGORIES)} bars a chart can show. Use a shorter window, a filter, or a longer x_bucket.`,
       );
     }
   }
@@ -288,12 +296,8 @@ const asNumber = (value: Value, kind: FieldKind): number =>
   kind === "time" ? Date.parse(String(value)) : Number(value);
 
 /**
- * Any chart of recorded factory data, described as data, never as code: a
- * dataset of recorded rows, an x field, an optional y field with an aggregate,
- * time buckets or numeric bins for x, a field to split into series, and
- * filters. Rows come from the records the stats and task tools read. When
- * nothing in the window fits, the result is `no-data` and no figure. A
- * description that does not fit the dataset throws, saying what does.
+ * A chart of recorded factory data, described as data rather than code, because
+ * factory profiles may not run code on the host. Nothing in the window gives `no-data`.
  */
 export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotResult {
   const { dataset } = spec;
@@ -406,7 +410,11 @@ export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotRes
     let categoryOf: (row: Row) => number;
     if (spec.x_bucket !== undefined) {
       const by = spec.x_bucket;
-      const buckets = timeBuckets(window, by);
+      const buckets = timeBuckets(
+        window,
+        by,
+        rows.map((row) => Date.parse(String(row[spec.x]))),
+      );
       const index = new Map(buckets.keys.map((key, i) => [key, i]));
       labels = buckets.labels;
       categoryOf = (row) => index.get(bucketStart(Date.parse(String(row[spec.x])), by)) ?? -1;

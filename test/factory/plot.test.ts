@@ -149,6 +149,17 @@ describe("plotData", () => {
     expect(blue(renderPlot(figure))).toBeGreaterThan(1000);
   });
 
+  it("keeps a row whose x falls before the window, stretching the axis to hold it", () => {
+    const { db, finish } = setup();
+    finish({ startedAt: "2026-11-01T09:00:00Z", doneAt: "2026-11-25T09:00:00Z" });
+    const figure = plot(db, { dataset: "tasks", x: "started_at", x_bucket: "day" });
+    const shown = bars(figure);
+    expect(shown[0]).toEqual({ label: "11-01", value: 1 });
+    expect(shown.at(-1)?.label).toBe("11-25");
+    expect(shown.reduce((sum, bar) => sum + (bar.value ?? 0), 0)).toBe(1);
+    expect(figure.caption).toContain("1 row for all projects");
+  });
+
   it("plots cost per day, leaving out threads with no recorded cost", () => {
     const { db, finish, run } = setup();
     const task = finish({ doneAt: "2026-11-24T12:00:00Z" });
@@ -350,6 +361,14 @@ describe("renderPlot", () => {
     const asLine = blue(renderPlot({ ...figure, mark: "line" }));
     expect(asLine).toBeGreaterThan(0);
     expect(asLine).toBeLessThan(asBars / 3);
+    // Segments join the points, so blue runs across the plot, not only in three dots.
+    const { rows, width } = decode(renderPlot({ ...figure, mark: "line" }));
+    let columns = 0;
+    for (let x = 0; x < width; x++) {
+      if (rows.some((row) => row[x * 3] === 37 && row[x * 3 + 1] === 125 && row[x * 3 + 2] === 224))
+        columns += 1;
+    }
+    expect(columns).toBeGreaterThan(400);
   });
 
   it("draws a scatter on a numeric axis, with a second series in its own color", () => {

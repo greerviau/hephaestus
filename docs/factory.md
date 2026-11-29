@@ -145,7 +145,7 @@ When someone asks for a chart, graph, or plot, the chat agent calls `get_factory
 
 A task's `cost_usd`, `tokens`, and `threads` add up all of its engineer and reviewer threads. The rest of the description says how to draw the rows:
 
-- `x` is the field on the x axis. A time field is grouped with `x_bucket` (`hour`, `day`, `week`, or `month`, in UTC, with weeks starting on Monday), and every bucket in the window gets a place, including empty ones. A number field can be binned with `x_bins` (2 to 50 equal bins), which makes a histogram.
+- `x` is the field on the x axis. A time field is grouped with `x_bucket` (`hour`, `day`, `week`, or `month`, in UTC, with weeks starting on Monday), and every bucket in the window gets a place, including empty ones. When a row's time falls outside the window, such as the `started_at` of a task done in it, the axis stretches to hold it. A number field can be binned with `x_bins` (2 to 50 equal bins), which makes a histogram.
 - `y` is a number field, and `aggregate` says how the rows at one x combine: `count` (the default without `y`), `sum` (the default with `y`), `mean`, `median`, `min`, or `max`. `none` plots each row as a point on a number or time axis, as in a scatter of cost against cycle time.
 - `series` splits the chart by a category field, one color and legend entry each. Eight series at most keep their own color; the rest share `other`.
 - `filters` keep only the rows that match every filter (`eq`, `ne`, `gt`, `gte`, `lt`, or `lte`).
