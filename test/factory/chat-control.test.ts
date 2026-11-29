@@ -217,6 +217,45 @@ describe("controlling the factory from chat", () => {
     await c.close();
   });
 
+  it("refuses a stale confirmation when the task changed without changing stage", async () => {
+    const { h, c } = await start();
+    const id = await askedOwner(h);
+    const retry = await call(c, "retry_task", { task_id: id, note: "Use JSON." });
+    const cancel = await call(c, "cancel_task", { task_id: id, reason: "Not needed." });
+    // A new question for the owner, while the task stays Escalated with the owner.
+    await h.pipeline.escalateToOwner(id, "Which encoding?");
+    const before = h.tasks.get(id);
+    expect(before).toMatchObject({ stage: "Escalated", escalatedTo: "owner" });
+    const dashboard = await h.pipeline
+      .sendToLead(id, "Use JSON.", String(before.version - 1))
+      .catch((error: unknown) => error as Error);
+
+    const retried = await call(c, "retry_task", {
+      task_id: id,
+      note: "Use JSON.",
+      confirmation_id: retry.body.confirmation_id,
+      confirmation: "Yes.",
+    });
+    const cancelled = await call(c, "cancel_task", {
+      task_id: id,
+      reason: "Not needed.",
+      confirmation_id: cancel.body.confirmation_id,
+      confirmation: "Yes.",
+    });
+
+    expect(retried.isError).toBe(true);
+    expect(retried.body.error).toBe((dashboard as Error).message);
+    expect(retried.body.error).toBe(`Task ${String(id)} changed since the page was loaded.`);
+    expect(cancelled.isError).toBe(true);
+    expect(cancelled.body.error).toBe(`Task ${String(id)} changed since the page was loaded.`);
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Escalated",
+      escalatedTo: "owner",
+      reason: "Which encoding?",
+    });
+    await c.close();
+  });
+
   it("refuses to retry a task that does not wait on the owner, with the dashboard's reason", async () => {
     const { h, c } = await start();
     const id = h.tasks.create({ repo: "octo/app", issueNumber: 3, title: "Fresh" }).id;

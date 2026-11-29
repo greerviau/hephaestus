@@ -73,6 +73,8 @@ export const CONFIRMATION_TTL_MS = 60 * 60 * 1000;
 interface Pending {
   tool: ControlTool;
   action: string;
+  /** The task's version when the action was described, for a task action. */
+  version: string | undefined;
   expires: number;
 }
 
@@ -85,16 +87,19 @@ export class Confirmations {
 
   constructor(private readonly now: () => Date) {}
 
-  ask(tool: ControlTool, action: string): string {
+  ask(tool: ControlTool, action: string, version?: string): string {
     const at = this.now().getTime();
     for (const [id, entry] of this.pending) if (entry.expires <= at) this.pending.delete(id);
     const id = randomBytes(8).toString("hex");
-    this.pending.set(id, { tool, action, expires: at + CONFIRMATION_TTL_MS });
+    this.pending.set(id, { tool, action, version, expires: at + CONFIRMATION_TTL_MS });
     return id;
   }
 
-  /** Uses up a confirmation; throws unless it is for this very action and still fresh. */
-  take(id: string, tool: ControlTool, action: string): void {
+  /**
+   * Uses up a confirmation and returns the task version it was described at; throws unless it
+   * is for this very action and still fresh.
+   */
+  take(id: string, tool: ControlTool, action: string): string | undefined {
     const entry = this.pending.get(id);
     this.pending.delete(id);
     if (
@@ -107,6 +112,7 @@ export class Confirmations {
         "That confirmation is not for this action, was used already, or expired. Nothing was done. Call again without confirmation_id, and ask the person again.",
       );
     }
+    return entry.version;
   }
 }
 
@@ -138,18 +144,20 @@ export function registerControlTools(register: ControlRegister, deps: ControlDep
     tool: ControlTool,
     args: { confirmation_id?: string | undefined; confirmation?: string | undefined },
     action: string,
-    run: () => Promise<unknown>,
+    run: (version: string | undefined) => Promise<unknown>,
+    version?: string,
   ): Promise<unknown> => {
     if (args.confirmation_id === undefined) {
-      return { done: false, action, confirmation_id: confirmations.ask(tool, action), next: NEXT };
+      const id = confirmations.ask(tool, action, version);
+      return { done: false, action, confirmation_id: id, next: NEXT };
     }
     if (args.confirmation === undefined) {
       throw new Error(
         "Quote the person's message confirming the action as confirmation. Nothing was done.",
       );
     }
-    confirmations.take(args.confirmation_id, tool, action);
-    return { done: true, action, result: await run() };
+    const described = confirmations.take(args.confirmation_id, tool, action);
+    return { done: true, action, result: await run(described) };
   };
 
   const taskLabel = (task: Task): string =>
@@ -192,7 +200,9 @@ export function registerControlTools(register: ControlRegister, deps: ControlDep
         "retry_task",
         args,
         `Retry ${taskLabel(task)}, restarting the work with the note: ${args.note}`,
-        async () => summary(await pipeline.sendToLead(task.id, args.note)),
+        // The version the person was shown, so a task changed since is refused as the dashboard refuses a stale form.
+        async (version) => summary(await pipeline.sendToLead(task.id, args.note, version)),
+        String(task.version),
       );
     },
   );
@@ -209,8 +219,11 @@ export function registerControlTools(register: ControlRegister, deps: ControlDep
         "cancel_task",
         args,
         `Cancel ${taskLabel(task)}: it is abandoned and no more threads start for it. Reason: ${args.reason}`,
-        async () =>
-          summary(await pipeline.abandon(task.id, `The owner abandoned it: ${args.reason}`)),
+        async (version) =>
+          summary(
+            await pipeline.abandon(task.id, `The owner abandoned it: ${args.reason}`, version),
+          ),
+        String(task.version),
       );
     },
   );

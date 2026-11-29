@@ -109,7 +109,7 @@ The communicator's control tools do what the owner's dashboard buttons do, throu
 `get_status` gives `paused`, and each project's count of held issues.
 
 - Each tool acts only after the person confirms. A call without `confirmation_id` does nothing: it returns the action in one line and a `confirmation_id`. The agent asks the person, and once they confirm, calls again with the same arguments, the `confirmation_id`, and the person's reply quoted as `confirmation`.
-- A `confirmation_id` runs only the action it was given for, once, within an hour. One for another tool or other arguments is refused, and so is a task action when the task's stage changed since it was described.
+- A `confirmation_id` runs only the action it was given for, once, within an hour. One for another tool or other arguments is refused, and so is a task action when the task changed since it was described, even within its stage, as the dashboard refuses a stale form.
 - `cancel_task` refuses a task whose stage cannot move to Abandoned, such as a Done task, on its first call, before the person is asked.
 
 ### Changes agreed in chat
