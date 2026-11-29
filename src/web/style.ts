@@ -426,6 +426,9 @@ ol.setup .subline { display: block; color: var(--muted); font-size: 13px; }
   .choices, .choices.two { grid-template-columns: minmax(0, 1fr); }
   button, .btn, .nav-group a, select, input[type=text], input[type=number], input[type=password], input[type=url], input[type=search], input[type=email], input[type=file], details.menu > summary, details.menu .pop a, details.menu .pop button { min-height: 44px; }
   .icon-btn, details.menu > summary { min-width: 44px; }
+  /* Rows wrap on a phone and put the button at the left, where a popup pinned to its right edge runs off the screen, so the menu opens as a sheet across the bottom instead. */
+  details.menu .pop { position: fixed; top: auto; left: 8px; right: 8px; bottom: 8px; min-width: 0; max-height: calc(100dvh - 16px); overflow-y: auto; }
+  details.menu .pop a, details.menu .pop button { white-space: normal; text-align: left; }
   .link, .seg a, .tabs a { min-height: 44px; }
   .tabs a { display: inline-flex; align-items: center; }
   select, input, textarea { font-size: 16px !important; }
