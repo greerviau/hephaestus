@@ -57,7 +57,7 @@ function unstarted(row: Pick<Candidate, "taskId" | "startedAt" | "stage">): bool
   );
 }
 
-export type IssueState = "admitted" | "awaiting-owner" | "held-cap" | "rejected";
+export type IssueState = "admitted" | "awaiting-owner" | "rejected";
 
 export interface TrackedIssue {
   repo: string;
@@ -129,9 +129,8 @@ function toIssue(row: Row): TrackedIssue {
 
 /**
  * Decides which GitHub issues the factory may work on. An issue Hephaestus
- * filed through `file_issue` is admitted unless the project's cap on open
- * factory-filed issues awaiting work is reached; any other issue waits for
- * the owner. Every admitted issue gets a task.
+ * filed through `file_issue` is admitted when it is filed; any other issue
+ * waits for the owner. Every admitted issue gets a task.
  */
 export class Intake {
   private readonly now: () => Date;
@@ -179,7 +178,7 @@ export class Intake {
   }
 
   /**
-   * Files an issue for a factory role and admits it when the project's cap allows.
+   * Files an issue for a factory role and admits it.
    * Attachments are paths of files in the role's chat cache: every one is checked before anything is
    * written, then committed to the repo's attachments branch, and the issue
    * body links them. A failure leaves no issue.
@@ -194,7 +193,7 @@ export class Intake {
     attachmentRoots: readonly string[] = [],
   ): Promise<TrackedIssue> {
     return this.serial(async () => {
-      // The config's spelling, so the same repo under another casing shares its cap and record.
+      // The config's spelling, so the same repo under another casing shares its record.
       repo = projectKey(this.options.config()?.projects, repo) ?? repo;
       this.policy(repo);
       let stored: StoredAttachment[] = [];
@@ -250,7 +249,7 @@ export class Intake {
         recordAttachments(this.db, repo, number, stored);
         this.dropPending(repo, title);
       })();
-      await this.admitIfRoom(repo, number);
+      await this.admitFiled(repo, number);
       const issue = this.issue(repo, number);
       if (issue === undefined) throw new Error(`Issue ${repo}#${String(number)} was not recorded.`);
       return issue;
@@ -259,8 +258,8 @@ export class Intake {
 
   /**
    * Comments on an existing issue of a factory project and returns the comment's URL. It only
-   * posts: it records no issue, makes no task, and does not count toward the cap, so it
-   * skips the admission path and the queue that filing uses.
+   * posts: it records no issue and makes no task, so it skips the admission path and the
+   * queue that filing uses.
    */
   async commentOnIssue(repo: string, number: number, body: string): Promise<string> {
     repo = projectKey(this.options.config()?.projects, repo) ?? repo;
@@ -269,27 +268,33 @@ export class Intake {
     return this.options.github.commentOnIssue(repo, number, body);
   }
 
-  /** Records open issues nobody has seen. Issues the cap held stay for the owner. */
+  /** Records open issues nobody has seen, then admits any open issue an earlier version held at its cap. */
   poll(): Promise<void> {
     return this.serial(async () => {
       const repos = Object.keys(this.options.config()?.projects ?? {});
       // Projects run side by side, so a slow list or read in one delays nothing in another,
       // and each has its own share of the reads, so none goes without.
       const share = Math.max(1, Math.floor(LOOKUPS_PER_POLL / Math.max(1, repos.length)));
+      // Issue numbers GitHub showed open in this poll, by repo in lower case.
+      const seenOpen = new Map<string, Set<number>>();
       await Promise.all(
         repos.map(async (repo) => {
+          const seen = new Set<number>();
+          seenOpen.set(repo.toLowerCase(), seen);
           try {
-            await this.pollRepo(repo, share);
+            await this.pollRepo(repo, share, seen);
           } catch (error) {
             console.error(`Polling the issues of ${repo} failed`, error);
           }
         }),
       );
+      await this.admitLegacyHeld(seenOpen);
     });
   }
 
-  private async pollRepo(repo: string, reads: number): Promise<void> {
+  private async pollRepo(repo: string, reads: number, seenOpen: Set<number>): Promise<void> {
     const open = await this.options.github.openIssues(repo);
+    for (const issue of open) seenOpen.add(issue.number);
     // Before anything is recorded as external, so a filing whose reply was lost is found as ours.
     await this.settlePending(repo, open);
     for (const issue of open) {
@@ -303,7 +308,7 @@ export class Intake {
         filedBy: null,
       });
     }
-    await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads);
+    await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads, seenOpen);
   }
 
   private pendingTitle(repo: string, title: string): boolean {
@@ -376,7 +381,7 @@ export class Intake {
         }
         this.dropPending(repo, row.title);
       })();
-      await this.admitIfRoom(repo, match.number);
+      await this.admitFiled(repo, match.number);
       if (row.title === title) found = match.number;
     }
     return found;
@@ -384,17 +389,22 @@ export class Intake {
 
   /**
    * Follows issues the open list leaves out. An admitted issue closed before
-   * any thread started has its task abandoned, so it holds no place under the
-   * cap. An issue waiting for the owner leaves the queue while it is closed,
+   * any thread started has its task abandoned. An issue waiting for the owner leaves the queue while it is closed,
    * and comes back if reopened. A full list may leave out open issues, so
    * missing issues are read on their own: a few per poll, in the order they
    * joined the line, to stay well inside GitHub's rate limit.
    */
-  private async reconcile(repo: string, open: Set<number>, reads: number): Promise<void> {
+  private async reconcile(
+    repo: string,
+    open: Set<number>,
+    reads: number,
+    seenOpen: Set<number>,
+  ): Promise<void> {
     const mark = this.db.prepare(
       "UPDATE issues SET closed = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
     );
     const complete = open.size < OPEN_ISSUES_LIMIT;
+    // held-cap is an earlier version's state; its closed mark is kept so a reopened one is admitted.
     const rows = this.db
       .prepare(
         `SELECT i.number, i.state, i.closed, i.task_id AS taskId, c.started_at AS startedAt, c.stage
@@ -416,6 +426,7 @@ export class Intake {
     for (const candidate of candidates.slice(0, reads)) {
       try {
         const state = await this.lookup(repo, candidate.number);
+        if (state === "OPEN") seenOpen.add(candidate.number);
         if (candidate.state !== "admitted") {
           if (state === "OPEN" && candidate.closed === 1) mark.run(0, repo, candidate.number);
           if (state === "CLOSED" && candidate.closed === 0) mark.run(1, repo, candidate.number);
@@ -465,7 +476,7 @@ export class Intake {
     }
   }
 
-  /** The owner's approval on Work: the issue is admitted whatever the cap. */
+  /** The owner's approval on Work. */
   approve(repo: string, number: number): Promise<Task> {
     return this.serial(async () => {
       const issue = this.issue(repo, number);
@@ -475,7 +486,7 @@ export class Intake {
         // A reopened issue whose task was abandoned gets a new task.
         const task = this.options.tasks.get(issue.taskId);
         if (task.stage !== "Abandoned") return task;
-      } else if (issue.state !== "awaiting-owner" && issue.state !== "held-cap") {
+      } else if (issue.state !== "awaiting-owner") {
         // A stale form must not undo a rejection.
         throw new Error(`${repo}#${String(number)} is ${issue.state}, not waiting for you.`);
       }
@@ -491,7 +502,7 @@ export class Intake {
       const result = this.db
         .prepare(
           `UPDATE issues SET state = 'rejected', updated_at = ? WHERE repo = ? COLLATE NOCASE AND number = ?
-           AND state IN ('awaiting-owner', 'held-cap')`,
+           AND state = 'awaiting-owner'`,
         )
         .run(this.now().toISOString(), repo, number);
       if (result.changes === 0) {
@@ -501,7 +512,7 @@ export class Intake {
     });
   }
 
-  /** Factory-filed issues admitted and awaiting work, whose task has no thread yet; the cap counts these. */
+  /** Factory-filed issues admitted and awaiting work, whose task has no thread yet. */
   awaitingWork(repo: string): number {
     return (
       this.db
@@ -514,23 +525,39 @@ export class Intake {
     ).n;
   }
 
-  private async admitIfRoom(repo: string, number: number): Promise<void> {
+  private async admitFiled(repo: string, number: number): Promise<void> {
     const issue = this.issue(repo, number);
     if (issue === undefined || issue.provenance !== "factory") return;
-    if (issue.state !== "held-cap" && issue.state !== "awaiting-owner") return;
-    let cap: number;
-    try {
-      cap = this.policy(repo).openIssueCap;
-    } catch (error) {
-      // The project was removed while GitHub filed the issue; it waits for the owner instead.
-      if (error instanceof NotAFactoryProjectError) return;
-      throw error;
-    }
-    if (this.awaitingWork(repo) >= cap) {
-      this.setState(repo, number, "held-cap");
-      return;
-    }
+    if (issue.state !== "awaiting-owner") return;
+    // The project was removed while GitHub filed the issue; it waits for the owner instead.
+    if (projectFor(this.options.config()?.projects, repo) === undefined) return;
     await this.admit(issue);
+  }
+
+  /**
+   * Admits the issues an earlier version held because their project was at its cap of
+   * factory-filed issues, as filing would now. Only an issue GitHub showed open in this
+   * poll is admitted: the stored mark may be stale when a list or read failed or ran out
+   * of reads, and a task for a closed issue would start work nobody wants. Any other keeps
+   * its old state, which the poll still follows, so it is admitted once seen open. One
+   * whose project is gone waits for the owner, as a filing for a removed project does.
+   */
+  private async admitLegacyHeld(seenOpen: Map<string, Set<number>>): Promise<void> {
+    const rows = this.db
+      .prepare("SELECT * FROM issues WHERE state = 'held-cap' ORDER BY read_order")
+      .all() as Row[];
+    for (const row of rows) {
+      if (projectFor(this.options.config()?.projects, row.repo) === undefined) {
+        this.setState(row.repo, row.number, "awaiting-owner");
+        continue;
+      }
+      if (seenOpen.get(row.repo.toLowerCase())?.has(row.number) !== true) continue;
+      try {
+        await this.admit(toIssue({ ...row, state: "awaiting-owner" }));
+      } catch (error) {
+        console.error(`Admitting ${row.repo}#${String(row.number)} failed`, error);
+      }
+    }
   }
 
   private async admit(issue: TrackedIssue): Promise<Task> {

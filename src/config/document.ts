@@ -1,6 +1,11 @@
 import { renameLegacyRole } from "../legacy-planner.js";
 import { PROVIDERS, effortProblem, providerOfInstance, type EffortProvider } from "./effort.js";
-import { POLICY_SETTING_NAMES, PRESET_NAMES, type Policy } from "./policy.js";
+import {
+  POLICY_SETTING_NAMES,
+  PRESET_NAMES,
+  RETIRED_POLICY_SETTINGS,
+  type Policy,
+} from "./policy.js";
 
 export const ROLE_NAMES = ["communicator", "lead", "improver"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
@@ -182,7 +187,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Fills in what a config may leave out: the factory settings' defaults, and
- * for each project the `standard` preset and an empty overrides map.
+ * for each project the `standard` preset and an empty overrides map. It also
+ * drops policy settings Hephaestus no longer has, so an older config still loads.
  */
 export function normalizeConfig(value: unknown): unknown {
   if (!isRecord(value)) return value;
@@ -208,7 +214,17 @@ export function normalizeConfig(value: unknown): unknown {
       continue;
     }
     const policy = isRecord(project.policy) ? project.policy : {};
-    projects[repo] = { ...project, policy: { preset: "standard", overrides: {}, ...policy } };
+    const overrides = isRecord(policy.overrides)
+      ? Object.fromEntries(
+          Object.entries(policy.overrides).filter(
+            ([name]) => !RETIRED_POLICY_SETTINGS.includes(name),
+          ),
+        )
+      : policy.overrides;
+    projects[repo] = {
+      ...project,
+      policy: { preset: "standard", ...policy, overrides: overrides ?? {} },
+    };
   }
   return { ...value, projects };
 }
@@ -325,7 +341,7 @@ export function validateConfig(value: unknown): FactoryConfig {
         if (!Array.isArray(setting) || setting.some((p) => typeof p !== "string")) {
           problems.push(`${path} must be a list of strings`);
         }
-      } else if (name === "maxReviewRounds" || name === "openIssueCap") {
+      } else if (name === "maxReviewRounds") {
         if (!Number.isInteger(setting) || (setting as number) < 0) {
           problems.push(`${path} must be a whole number of 0 or more`);
         }

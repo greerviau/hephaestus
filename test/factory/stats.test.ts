@@ -75,8 +75,8 @@ describe("factoryStats", () => {
       `INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
        VALUES (?, ?, 't', 'o', 'factory', ?, 'x', 'x')`,
     );
-    insert.run("octo/app", 10, "held-cap");
-    insert.run("octo/app", 11, "held-cap");
+    insert.run("octo/app", 10, "admitted");
+    insert.run("octo/app", 11, "rejected");
     insert.run("octo/app", 12, "awaiting-owner");
     insert.run("octo/lib", 13, "admitted");
 
@@ -94,7 +94,7 @@ describe("factoryStats", () => {
       to: "owner",
       reason: "the change touches a protected path",
     });
-    expect(all.heldIssues).toEqual([{ repo: "octo/app", awaitingOwner: 1, heldByCap: 2 }]);
+    expect(all.heldIssues).toEqual([{ repo: "octo/app", awaitingOwner: 1 }]);
 
     const lib = factoryStats(db, { repo: "octo/lib", window: "7d", now: NOW });
     expect(lib.completed).toBe(1);

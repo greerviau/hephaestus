@@ -14,8 +14,6 @@ export interface PolicySettings {
   /** A PR whose Deploy requirements section lists an item, or is missing or unreadable, needs the owner. */
   escalateDeployRequirements: boolean;
   maxReviewRounds: number;
-  /** Open factory-filed issues awaiting work; more wait for the owner. */
-  openIssueCap: number;
   /** Hephaestus reverts a factory merge whose checks fail on the default branch. */
   autoRevert: boolean;
   /** A PR may merge with no checks at all, for a repo without CI. */
@@ -31,7 +29,6 @@ export const POLICY_SETTING_NAMES = [
   "escalationPaths",
   "escalateDeployRequirements",
   "maxReviewRounds",
-  "openIssueCap",
   "autoRevert",
   "allowNoChecks",
   "requiredChecks",
@@ -44,7 +41,6 @@ export interface Policy {
 
 const COMMON = {
   maxReviewRounds: 2,
-  openIssueCap: 5,
   autoRevert: true,
   allowNoChecks: false,
   requiredChecks: [] as string[],
@@ -77,6 +73,9 @@ export const PRESETS: Record<PresetName, PolicySettings> = {
     escalateDeployRequirements: false,
   },
 };
+
+/** Policy settings earlier versions had, which a config may still set and which are ignored. */
+export const RETIRED_POLICY_SETTINGS: readonly string[] = ["openIssueCap"];
 
 /** The preset's settings with the project's overrides applied on top. */
 export function resolvePolicy(policy: Policy): PolicySettings {

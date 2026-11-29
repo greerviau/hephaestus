@@ -39,9 +39,7 @@ export function ownerSources(
   return {
     tasks: read("tasks", () => factory.tasks.list().filter((item) => inProject(item.repo))),
     issues: read("issues", () =>
-      factory.intake
-        .issues(["awaiting-owner", "held-cap"])
-        .filter((issue) => inProject(issue.repo)),
+      factory.intake.issues(["awaiting-owner"]).filter((issue) => inProject(issue.repo)),
     ),
     proposals: read("proposals", () =>
       factory.store.list().filter((version) => isProposal(version) && version.state === "draft"),

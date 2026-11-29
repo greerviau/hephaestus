@@ -125,14 +125,14 @@ describe("Projects", () => {
 
     const response = await dashboard.post(
       "/projects/save",
-      added("octo/lib", base, { requireReview: "off", openIssueCap: "3" }),
+      added("octo/lib", base, { requireReview: "off", maxReviewRounds: "3" }),
     );
 
     expect(response.headers.get("location")).toBe("/projects?notice=added");
     const version = dashboard.store.current();
     expect(version?.message).toBe("Add the project octo/lib");
     expect(version?.document.projects["octo/lib"]).toEqual({
-      policy: { preset: "standard", overrides: { requireReview: false, openIssueCap: 3 } },
+      policy: { preset: "standard", overrides: { requireReview: false, maxReviewRounds: 3 } },
     });
     expect(deployed).toEqual([version?.id]);
     expect((await dashboard.get("/projects?notice=added")).html).toContain("Project added");
@@ -450,7 +450,7 @@ describe("Projects, under concurrent changes", () => {
         repo: "octo/app",
         parentId: String(stale),
         preset: "standard",
-        openIssueCap: "1001",
+        maxReviewRounds: "1001",
         deploy: "on",
       })
     ).text();
@@ -535,7 +535,7 @@ describe("parsePolicy", () => {
       new URLSearchParams({
         preset: "standard",
         autoMerge: "yes",
-        openIssueCap: "9007199254740993",
+        maxReviewRounds: "9007199254740993",
       }),
     );
     expect(errors).toHaveLength(2);
@@ -557,7 +557,7 @@ describe("parsePolicy", () => {
   });
 
   it("refuses an unknown preset and a bad number", () => {
-    const { errors } = parsePolicy(new URLSearchParams({ preset: "wild", openIssueCap: "-1" }));
+    const { errors } = parsePolicy(new URLSearchParams({ preset: "wild", maxReviewRounds: "-1" }));
     expect(errors).toHaveLength(2);
   });
 });

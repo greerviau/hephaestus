@@ -359,9 +359,11 @@ export function issueActions(
 
 /** Why an issue waits for the owner, as text. */
 export function issueWhy(issue: TrackedIssue): string {
-  return issue.state === "held-cap"
-    ? `${issue.filedBy === "owner" ? "You requested it" : `Filed by the ${issue.filedBy ?? "factory"}`}. Held: the project is at its cap of factory-filed issues.`
-    : `Opened by ${issue.author} outside Hephaestus.`;
+  // A factory-filed issue waits only when its project was removed before it could be admitted.
+  if (issue.provenance === "factory") {
+    return `${issue.filedBy === "owner" ? "You requested it" : "Filed by the factory"}. Its project was removed, so it waits for you.`;
+  }
+  return `Opened by ${issue.author} outside Hephaestus.`;
 }
 
 /** What each running thread of a task is: its job, worker, and provider. */
@@ -468,11 +470,6 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     kind: "info",
     title: "Issue filed and admitted",
     text: "It has a task. The lead queues it or defers it, and it starts when its turn in the queue comes.",
-  },
-  "issue-held": {
-    kind: "info",
-    title: "Issue filed, and held at the project's cap",
-    text: "The project already has its limit of factory-filed issues waiting for work. Admit it under Needs you on Work when you want it worked.",
   },
   "issue-waiting": {
     kind: "info",

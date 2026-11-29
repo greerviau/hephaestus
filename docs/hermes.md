@@ -65,7 +65,7 @@ The agent you talk to is a general communicator, not only an issue filer. It rep
 - A suggestion to improve the factory, or a request to change its skills, instructions, or settings: it discusses the idea. When you ask for the change, it shows you the diff and applies it only after you approve in the conversation (see Changes agreed in chat in [Factory](factory.md)). It does not file an issue for such a change.
 - A request for work, such as "add a --json flag to the export command in you/your-repo": it files the issue and replies as described below.
 
-It files an issue only when you ask for work or agree when it offers. It also checks the factory's status first, so it does not file a duplicate or pass a project's cap on open issues.
+It files an issue only when you ask for work or agree when it offers. It also checks the factory's status first, so it does not file a duplicate.
 
 For stats, the factory's task list gives each task's stage, PR, review rounds, and recorded merge time. The agent counts merges by that merge time, never by a task's last update, which moves for other reasons. It lists at most 100 tasks, so when a count reaches the end of the list it says the count is at least that many, and it says so when a task has no recorded merge time.
 
