@@ -147,6 +147,92 @@ describe("Pipeline", () => {
     );
   });
 
+  it("tells the engineer to keep docs and comments current when the owner gave no instructions", async () => {
+    const h = harness((config) => {
+      config.instructions.factory = "";
+    });
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    const message = h.t3.launches[0]?.message ?? "";
+    expect(message).toContain("# Docs and comments");
+    expect(message).toContain("Update every doc and comment the change makes stale");
+    expect(message).toContain("describe the code as it is now, in present tense");
+    expect(message).toContain("Do not reference issues or PRs in code comments or docs");
+    expect(message).toContain("Write a code comment only for a fact the code cannot state");
+    expect(message.indexOf("# Docs and comments")).toBeLessThan(
+      message.indexOf("1. Make the change"),
+    );
+    expect(message.trimEnd()).toMatch(/in the same block instead\.$/);
+  });
+
+  it("tells the engineer to delete what the change makes dead and to add no compatibility code unasked", async () => {
+    const h = harness((config) => {
+      config.instructions.factory = "";
+    });
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    const message = h.t3.launches[0]?.message ?? "";
+    expect(message).toContain("# Deleting code");
+    expect(message).toContain(
+      "Delete the code, tests, config, and docs the change makes dead or redundant",
+    );
+    expect(message).toContain(
+      "Add no compatibility shim, deprecated alias, re-export, or fallback for the old behavior unless the issue, the brief, or the repository's rules ask for one.",
+    );
+    // Callers outside the repo are the exception, and a break of theirs reaches the owner.
+    expect(message).toContain(
+      "Keep an interface that other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, unless the issue asks to change it.",
+    );
+    expect(message).toContain("list the breaking change under Deploy requirements");
+    expect(message.indexOf("# Deleting code")).toBeLessThan(message.indexOf("1. Make the change"));
+  });
+
+  it("has the reviewer never ask for compatibility code the issue did not ask for", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    const review = h.t3.launches[1]?.message ?? "";
+    expect(review).toContain(
+      "Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue or the repository's rules do not ask for.",
+    );
+    expect(review).toContain(
+      "Code the change makes dead and leaves in, and compatibility code nobody asked for, are findings",
+    );
+  });
+
+  it("has the engineer read the repo's standards and map each acceptance criterion before the PR", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    const message = h.t3.launches[0]?.message ?? "";
+    expect(message).toContain("`CONTRIBUTING.md`, `CODING-STANDARDS.md`, and `GLOSSARY.md`");
+    expect(message).toContain("use the glossary's terms as written");
+    // Its own section, before Deploy requirements, so no list follows that section's `none`.
+    const criteria = message.indexOf("add a `## Acceptance criteria` section");
+    expect(criteria).toBeGreaterThan(-1);
+    expect(message).toContain("each criterion with the code and the test that cover it");
+    expect(criteria).toBeLessThan(message.indexOf("must have a `## Deploy requirements` section"));
+  });
+
+  it("has the reviewer block on stale or history-style docs and let wordy comments pass", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    const review = h.t3.launches[1]?.message ?? "";
+    expect(review).toContain("Check the docs and comments the diff adds or makes stale");
+    expect(review).toContain(
+      "Ask for changes when the diff makes a doc or comment false and leaves it",
+    );
+    expect(review).toContain("describes what changed or how the code used to work");
+    expect(review).toContain("references an issue or PR");
+    expect(review).toContain("does not block on its own");
+    // A deployed review-pr skill older than this build must not overrule the message's checks.
+    expect(review).toContain(
+      "When a skill you loaded disagrees with this message about what blocks, follow this message.",
+    );
+  });
+
   it("takes a task from Admitted to Done with review on the other provider and no human step", async () => {
     const h = harness();
     const id = admitted(h);

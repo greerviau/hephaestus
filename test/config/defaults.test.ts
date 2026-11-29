@@ -37,6 +37,7 @@ describe("defaultConfig", () => {
       "resolve-conflicts",
       "review-pr",
       "test-first",
+      "update-docs",
       "write-brief",
       "write-issue",
     ]);
@@ -46,7 +47,9 @@ describe("defaultConfig", () => {
       "find-root-cause",
       "resolve-conflicts",
       "review-pr",
+      "update-docs",
     ]);
+    expect(config.skills["update-docs"]?.["SKILL.md"]).toMatch(/^---\nname: update-docs\n/);
     expect(config.roles.communicator.skills).toEqual(["write-issue"]);
     expect(config.roles.lead.skills).toEqual(["write-brief"]);
     expect(config.roles.improver.skills).toEqual([]);

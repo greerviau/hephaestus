@@ -200,6 +200,21 @@ describe("the communicator's shipped instructions", () => {
     expect(brokenRules(text)).toEqual([]);
   });
 
+  it("tell the communicator to answer like a coworker, briefly, before it reads what to do with each message", () => {
+    const text = collapse(shippedInstructions("communicator"));
+    expect(text).toContain("Talk like a coworker in a team chat. Lead with the answer.");
+    expect(text).toContain("Most replies are one to three sentences");
+    expect(text).toContain("Leave out greetings, preamble, recaps, and offers of more help.");
+    expect(text).toContain("Do not narrate routine tool calls.");
+    expect(text).toContain("such as a diff to approve, a `tracking` line, or a notice");
+    expect(text).toContain(
+      "Ask one question at a time, and only when you cannot go on without the answer.",
+    );
+    expect(text.indexOf("Talk like a coworker")).toBeLessThan(
+      text.indexOf("Decide from each message what they want"),
+    );
+  });
+
   it("reach an install whose persona still holds the old communicator text, which is left out of what the communicator gets", () => {
     expect(ownInstructions(FIRST_PLANNER_TEXT).text).toBe("");
     expect(rolePrompt("communicator", FIRST_PLANNER_TEXT)).toBe(
@@ -221,6 +236,15 @@ describe("rolePrompt", () => {
     expect(improver).toContain("`factory.threadSkills`");
     expect(improver).toContain("`roles.<role>.skills`");
     expect(improver).toContain("The message must say which loads it.");
+  });
+
+  it("tell the lead and the improver to keep what the owner reads short", () => {
+    expect(collapse(shippedInstructions("lead"))).toContain(
+      "Write each reason you give, for an escalation, a deferral, or a move in the queue, in one or two plain sentences",
+    );
+    expect(collapse(shippedInstructions("improver"))).toContain(
+      "Keep the message under 150 words.",
+    );
   });
 
   it("puts the owner's instructions after the shipped ones", () => {

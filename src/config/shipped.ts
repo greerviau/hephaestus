@@ -59,6 +59,12 @@ export const SHIPPED_PARAGRAPHS: readonly string[] = [
   "9278bd4b5153a26ab0f7f99334d6707d31065e83cc08be71d2328f6b7deca179",
   "1807edc77247d1ae186c3b846984e62680d4cd1c23c3888ed813dc8366031da4",
   "0517ef6dc5c7cdad06a278bfebfc08d943740f477be69d65f40102eef01f9004",
+  "3ae7bffe49d61d1a295d994312f40b723094a28c3c9f172c1bd137b8e804a5d5",
+  "0c389c120e1674d1e112f9d3dbd3b37f205437aab583912796dbefc5ab9ab77f",
+  "da76e5d0917e03350ef0036e7d3b9e3796ce2c5736d7a9472ef37cb0b1d07db6",
+  "00d8097276be93cc0e357f3d4302d213fff804c374200fe359e4bdfec2e5ac3f",
+  "c95851d08c248ec0d43f064d79c94346879b098b20c79fc7c2266a5d847efdde",
+  "3ca8ef5219ea0af7161f15300475fc10887e2bc02ae4f385d8b81d7014afd226",
 ];
 
 /**
@@ -98,6 +104,34 @@ When a change affects what a user sees in a UI (components, styles, layout, copy
 
 /** What a review thread checks a PR's evidence against: the same rule {@link FRONTEND_EVIDENCE} gives the engineer. */
 export const FRONTEND_EVIDENCE_CHECK = `When the diff changes what a user sees in a UI (components, styles, layout, copy, pages), check the PR description for screenshots of the changed UI that cover each visual state the change touches. Text descriptions, HTML dumps, and DOM or markup artifacts are not evidence for such a change. When the screenshots are missing, or only text, HTML, or DOM output stands in for them, ask for changes and ask for real screenshots. A PR that says plainly why the app could not be run or a screenshot could not be captured meets this rule: do not block on the missing screenshots then. Changes no user sees in a UI need no screenshots.`;
+
+/**
+ * What an implement thread is told about docs and comments, so an install with empty owner
+ * instructions still keeps them current and free of change history.
+ */
+export const DOCS_RULES = `# Docs and comments
+
+- Update every doc and comment the change makes stale: docstrings, nearby comments, the README, files under \`docs/\`, and examples. Rewrite the passage in place.
+- Docs and comments describe the code as it is now, in present tense. Do not write how it used to work or what changed: that goes in the commit message and the PR body. A changelog, release notes, a decision record, or a migration guide may describe before and after.
+- Do not reference issues or PRs in code comments or docs, by number or by link. Do not put links to outside sources in code comments.
+- Write a code comment only for a fact the code cannot state, such as why it does something, in at most two lines and with no example. Do not write comments that say what the code does.
+- Follow the repository's own documentation rules where they say more.`;
+
+/** What a review thread checks docs and comments against: the rule {@link DOCS_RULES} gives the engineer. */
+export const DOCS_CHECK = `Check the docs and comments the diff adds or makes stale. Ask for changes when the diff makes a doc or comment false and leaves it, when a doc or comment describes what changed or how the code used to work instead of how it works now, or when a code comment or doc references an issue or PR. A changelog, release notes, a decision record, or a migration guide may describe before and after. A comment that only says what the code does, or runs past two lines, does not block on its own: list it after the other findings.`;
+
+/**
+ * What an implement thread is told about removing code, so it replaces old shapes instead of
+ * keeping them beside the new ones, while callers outside the repo stay safe.
+ */
+export const DELETION_RULES = `# Deleting code
+
+- Delete the code, tests, config, and docs the change makes dead or redundant, in the same PR. Do not comment code out or keep it in case it is needed again: git keeps it.
+- When the change gives something a new shape, update its callers and remove the old shape. Add no compatibility shim, deprecated alias, re-export, or fallback for the old behavior unless the issue, the brief, or the repository's rules ask for one.
+- Keep an interface that other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, unless the issue asks to change it. When it does, list the breaking change under Deploy requirements.`;
+
+/** What a review thread holds removed code to: the rule {@link DELETION_RULES} gives the engineer. */
+export const DELETION_CHECK = `Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue or the repository's rules do not ask for. Code the change makes dead and leaves in, and compatibility code nobody asked for, are findings: list them after the blocking findings, since they do not block on their own. A change to an interface other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, that the issue did not ask for is scope the issue did not ask for.`;
 
 /**
  * What an implement thread does when its branch is already on origin before it opened a PR, as
