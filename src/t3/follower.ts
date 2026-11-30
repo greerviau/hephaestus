@@ -129,13 +129,24 @@ export class ThreadFollower {
 
   private async followOnce(thread: StoredThread): Promise<void> {
     const { environmentId, threadId } = thread;
-    const before = this.events.thread(environmentId, threadId)?.status ?? thread.status;
+    const stored = this.events.thread(environmentId, threadId);
+    const before = stored?.status ?? thread.status;
     await this.t3.wait(environmentId, threadId, this.waitMs);
     let last = await this.readAll(environmentId, threadId);
     // A run can end between pages, leaving an item from an earlier page stored
     // as running. One more pass from the oldest open item settles it.
     if (ENDED_STATUSES.has(last.status) && this.hasOpenItems(environmentId, threadId)) {
       last = await this.readAll(environmentId, threadId);
+    }
+    // T3 reports a thread sent a message as ended on its earlier run until the new run starts,
+    // so the thread stays on the list until a run other than the stored one appears.
+    if (
+      before === "starting" &&
+      ENDED_STATUSES.has(last.status) &&
+      stored?.latestRunId != null &&
+      last.latestRunId === stored.latestRunId
+    ) {
+      return;
     }
     // A send may have reset the status to starting while this read ran; that wins.
     this.events.setStatusIf(environmentId, threadId, before, last.status, last.latestRunId);

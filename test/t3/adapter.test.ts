@@ -106,7 +106,7 @@ describe("T3Adapter", () => {
       workspaceRoot: "/work/app",
     }));
 
-    const projectId = await t3.cloneProject("w1", "octo/app", "/work/app");
+    const projectId = await t3.cloneProject("w1", "octo/app", "/work/app", "factory/octo/app");
 
     expect(projectId).toBe("p9");
     expect(fake.calls.map((call) => [call.name, call.args])).toEqual([
@@ -119,7 +119,10 @@ describe("T3Adapter", () => {
           protocol: "https",
         },
       ],
-      ["t3_project_create", { environmentId: "w1", title: "octo/app", workspaceRoot: "/work/app" }],
+      [
+        "t3_project_create",
+        { environmentId: "w1", title: "factory/octo/app", workspaceRoot: "/work/app" },
+      ],
     ]);
   });
 

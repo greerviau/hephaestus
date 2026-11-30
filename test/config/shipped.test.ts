@@ -213,6 +213,18 @@ describe("the communicator's shipped instructions", () => {
     expect(brokenRules(text)).toEqual([]);
   });
 
+  it("tell the communicator to schedule reports into this conversation and confirm the time zone", () => {
+    const text = collapse(shippedInstructions("communicator"));
+
+    for (const tool of ["schedule_report", "list_reports", "delete_report"]) {
+      expect(text).toContain(`\`${tool}\``);
+    }
+    expect(text).toMatch(/Pass the conversation's address/);
+    expect(text).toMatch(/When the time or the days are unclear, ask in one line and do not guess/);
+    expect(text).toMatch(/names the schedule and its time zone/);
+    expect(text).toMatch(/never factory work/);
+  });
+
   it("tell the communicator to draw a chart with the chart tool when one is asked for, and to attach the PNG", () => {
     const text = collapse(shippedInstructions("communicator"));
 
@@ -226,7 +238,29 @@ describe("the communicator's shipped instructions", () => {
     expect(text).toMatch(
       /When the tool returns `no_data`, attach nothing and say there is no data/,
     );
-    expect(text).toMatch(/Say how many Done tasks the caption says were left out/);
+    expect(text).toMatch(/Say what the caption says was left out/);
+    expect(brokenRules(text)).toEqual([]);
+  });
+
+  it("tell the communicator to plot any other chart with plot_factory_data, and to say when one fails", () => {
+    const text = collapse(shippedInstructions("communicator"));
+
+    expect(text).toContain("`plot_factory_data`");
+    expect(text).toMatch(/For any other chart, such as merges per hour, cost per day, a histogram/);
+    for (const option of [
+      "dataset",
+      "x_bucket",
+      "x_bins",
+      "aggregate",
+      "series",
+      "filters",
+      "mark",
+    ]) {
+      expect(text).toContain(`\`${option}\``);
+    }
+    expect(text).toMatch(/it says which fields and options fit/);
+    expect(text).toMatch(/on Slack, Discord, and Telegram alike/);
+    expect(text).toMatch(/When it returns an error, attach nothing/);
     expect(brokenRules(text)).toEqual([]);
   });
 
@@ -266,6 +300,19 @@ describe("rolePrompt", () => {
     expect(improver).toContain("`factory.threadSkills`");
     expect(improver).toContain("`roles.<role>.skills`");
     expect(improver).toContain("The message must say which loads it.");
+  });
+
+  it("tell the lead to read the issue, docs, and code through its read tools before it queues", () => {
+    const lead = collapse(shippedInstructions("lead"));
+    expect(lead).toContain("read its issue with `read_issue`");
+    for (const tool of [
+      "search_project_code",
+      "list_project_files",
+      "read_project_file",
+      "get_project_context",
+    ]) {
+      expect(lead).toContain(`\`${tool}\``);
+    }
   });
 
   it("tell the lead and the improver to keep what the owner reads short", () => {

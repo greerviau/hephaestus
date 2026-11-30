@@ -636,7 +636,7 @@ describe("worker alerts", () => {
       label: "mark-01",
       claude: "limited",
       codex: "signed-out",
-      blocker: "Sign in Factory Codex.",
+      blocker: "Sign in Codex.",
       ownerStep: true,
     };
     const own = new Messaging({
@@ -655,18 +655,18 @@ describe("worker alerts", () => {
     db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('messaging_alerts', 'on')").run();
     calls.length = 0;
     const sends = (): number =>
-      calls.filter((call) => call.input?.includes("Sign in Factory Codex") === true).length;
+      calls.filter((call) => call.input?.includes("Sign in Codex") === true).length;
 
     await own.sendAlerts();
     for (let recheck = 0; recheck < 3; recheck += 1) {
       view = {
         ...view,
         claude: "checking",
-        blocker: "Checking Factory Claude's sign-in.",
+        blocker: "Checking Claude's sign-in.",
         ownerStep: false,
       };
       await own.sendAlerts();
-      view = { ...view, claude: "limited", blocker: "Sign in Factory Codex." };
+      view = { ...view, claude: "limited", blocker: "Sign in Codex." };
       await own.sendAlerts();
     }
     expect(sends()).toBe(1);
@@ -674,7 +674,7 @@ describe("worker alerts", () => {
     // A periodic redeploy is Hephaestus's step, so it keeps the ask too.
     view = { ...view, blocker: "A deploy is running.", ownerStep: false };
     await own.sendAlerts();
-    view = { ...view, blocker: "Sign in Factory Codex.", ownerStep: true };
+    view = { ...view, blocker: "Sign in Codex.", ownerStep: true };
     await own.sendAlerts();
     expect(sends()).toBe(1);
     // Nothing else was sent either, such as the deploy or the check.
@@ -682,7 +682,7 @@ describe("worker alerts", () => {
 
     view = { ...view, codex: "signed-in", blocker: undefined, ownerStep: false };
     await own.sendAlerts();
-    view = { ...view, codex: "signed-out", blocker: "Sign in Factory Codex.", ownerStep: true };
+    view = { ...view, codex: "signed-out", blocker: "Sign in Codex.", ownerStep: true };
     await own.sendAlerts();
     expect(sends()).toBe(2);
   });

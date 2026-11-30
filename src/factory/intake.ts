@@ -1,7 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { projectFor, projectKey, type FactoryConfig } from "../config/document.js";
 import { resolvePolicy } from "../config/policy.js";
-import type { Task, TaskStore } from "./tasks.js";
+import { sameText, type IssueText, type Task, type TaskStore } from "./tasks.js";
 import {
   readAttachments,
   recordAttachments,
@@ -33,12 +33,6 @@ interface PendingAttachment {
   bytes: number;
 }
 
-/** Issue text as GitHub may hand it back: line endings and the trailing space can change. */
-function sameText(a: string, b: string): boolean {
-  const norm = (text: string): string => text.replace(/\r\n/g, "\n").trim();
-  return norm(a) === norm(b);
-}
-
 interface Candidate {
   number: number;
   state: IssueState;
@@ -46,6 +40,8 @@ interface Candidate {
   taskId: number | null;
   startedAt: string | null;
   stage: string | null;
+  /** 1 when the issue's task is unfinished and keeps its issue's text, which GitHub's text is compared with. */
+  keeps: number;
 }
 
 /** An admitted issue's task that no thread has started, which closing the issue abandons. */
@@ -249,7 +245,7 @@ export class Intake {
         recordAttachments(this.db, repo, number, stored);
         this.dropPending(repo, title);
       })();
-      await this.admitFiled(repo, number);
+      await this.admitFiled(repo, number, { title, body });
       const issue = this.issue(repo, number);
       if (issue === undefined) throw new Error(`Issue ${repo}#${String(number)} was not recorded.`);
       return issue;
@@ -308,6 +304,7 @@ export class Intake {
         filedBy: null,
       });
     }
+    this.options.tasks.recordGitHubText(repo, open);
     await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads, seenOpen);
   }
 
@@ -381,7 +378,7 @@ export class Intake {
         }
         this.dropPending(repo, row.title);
       })();
-      await this.admitFiled(repo, match.number);
+      await this.admitFiled(repo, match.number, { title: row.title, body: row.body });
       if (row.title === title) found = match.number;
     }
     return found;
@@ -391,8 +388,9 @@ export class Intake {
    * Follows issues the open list leaves out. An admitted issue closed before
    * any thread started has its task abandoned. An issue waiting for the owner leaves the queue while it is closed,
    * and comes back if reopened. A full list may leave out open issues, so
-   * missing issues are read on their own: a few per poll, in the order they
-   * joined the line, to stay well inside GitHub's rate limit.
+   * missing issues are read on their own, along with every unlisted issue of an unfinished task
+   * whose text is compared, closed ones included: a few per poll, in the order they joined the line, to stay well inside
+   * GitHub's rate limit.
    */
   private async reconcile(
     repo: string,
@@ -407,7 +405,8 @@ export class Intake {
     // held-cap is an earlier version's state; its closed mark is kept so a reopened one is admitted.
     const rows = this.db
       .prepare(
-        `SELECT i.number, i.state, i.closed, i.task_id AS taskId, c.started_at AS startedAt, c.stage
+        `SELECT i.number, i.state, i.closed, i.task_id AS taskId, c.started_at AS startedAt, c.stage,
+           (c.issue_body IS NOT NULL AND c.stage NOT IN ('Done', 'Abandoned')) AS keeps
          FROM issues i LEFT JOIN tasks c ON c.id = i.task_id WHERE i.repo = ? COLLATE NOCASE
          AND i.state IN ('admitted', 'awaiting-owner', 'held-cap') ORDER BY i.read_order`,
       )
@@ -415,7 +414,8 @@ export class Intake {
     const candidates: Candidate[] = [];
     for (const row of rows) {
       if (row.state === "admitted") {
-        if (unstarted(row) && !open.has(row.number)) candidates.push(row);
+        // An issue the list leaves out, open past its limit or closed, can still be edited while its task runs.
+        if ((unstarted(row) || row.keeps === 1) && !open.has(row.number)) candidates.push(row);
       } else if (open.has(row.number)) {
         if (row.closed === 1) mark.run(0, repo, row.number);
       } else if (row.closed === 0 || !complete) {
@@ -425,8 +425,12 @@ export class Intake {
     }
     for (const candidate of candidates.slice(0, reads)) {
       try {
-        const state = await this.lookup(repo, candidate.number);
+        const issue = await this.lookup(repo, candidate.number);
+        const state = issue?.state;
         if (state === "OPEN") seenOpen.add(candidate.number);
+        if (issue !== undefined && candidate.keeps === 1) {
+          this.options.tasks.recordGitHubText(repo, [issue]);
+        }
         if (candidate.state !== "admitted") {
           if (state === "OPEN" && candidate.closed === 1) mark.run(0, repo, candidate.number);
           if (state === "CLOSED" && candidate.closed === 0) mark.run(1, repo, candidate.number);
@@ -461,8 +465,8 @@ export class Intake {
     }
   }
 
-  /** The issue's state on GitHub, or undefined when it could not be read; either way it goes to the back of the line. */
-  private async lookup(repo: string, number: number): Promise<string | undefined> {
+  /** The issue as GitHub has it, or undefined when it could not be read; either way it goes to the back of the line. */
+  private async lookup(repo: string, number: number): Promise<Issue | undefined> {
     this.db
       .prepare(
         `UPDATE issues SET read_order = (SELECT COALESCE(MAX(read_order), 0) + 1 FROM issues)
@@ -470,7 +474,7 @@ export class Intake {
       )
       .run(repo, number);
     try {
-      return (await this.options.github.issue(repo, number, INTAKE_READ_TIMEOUT_MS)).state;
+      return await this.options.github.issue(repo, number, INTAKE_READ_TIMEOUT_MS);
     } catch {
       return undefined;
     }
@@ -492,7 +496,7 @@ export class Intake {
       }
       const current = await this.options.github.issue(repo, number);
       if (current.state !== "OPEN") throw new Error(`${repo}#${String(number)} is closed.`);
-      return this.admit(issue);
+      return this.admit(issue, { title: current.title, body: current.body });
     });
   }
 
@@ -525,13 +529,13 @@ export class Intake {
     ).n;
   }
 
-  private async admitFiled(repo: string, number: number): Promise<void> {
+  private async admitFiled(repo: string, number: number, text: IssueText): Promise<void> {
     const issue = this.issue(repo, number);
     if (issue === undefined || issue.provenance !== "factory") return;
     if (issue.state !== "awaiting-owner") return;
     // The project was removed while GitHub filed the issue; it waits for the owner instead.
     if (projectFor(this.options.config()?.projects, repo) === undefined) return;
-    await this.admit(issue);
+    await this.admit(issue, text);
   }
 
   /**
@@ -560,11 +564,16 @@ export class Intake {
     }
   }
 
-  private async admit(issue: TrackedIssue): Promise<Task> {
+  /**
+   * Gives the issue a task that keeps `text` for its engineer, so a later edit on GitHub does not
+   * reach the engineer unless the owner accepts it. Without text, the task keeps its next launch's.
+   */
+  private async admit(issue: TrackedIssue, text?: IssueText): Promise<Task> {
     const task = this.options.tasks.create({
       repo: issue.repo,
       issueNumber: issue.number,
-      title: issue.title,
+      title: text?.title ?? issue.title,
+      ...(text === undefined ? {} : { issue: text }),
     });
     this.db
       .prepare(

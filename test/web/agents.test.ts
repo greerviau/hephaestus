@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FactoryConfig } from "../../src/config/document.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ROLE_NAMES, ROLES, type FactoryConfig } from "../../src/config/document.js";
+import { ROLE_TOOLS, changeTools } from "../../src/factory/mcp.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -19,6 +20,15 @@ function agentsConfig(): FactoryConfig {
   };
   config.factory.threadSkills = ["triage"];
   return config;
+}
+
+/** The row of the Agents tab that links to an instruction set's page. */
+function agentRow(html: string, name: string): string {
+  const row = new RegExp(
+    `<li class="row">(?:(?!</li>).)*href="/config/agents/${name}"(?:(?!</li>).)*</li>`,
+    "s",
+  ).exec(html);
+  return row?.[0] ?? "";
 }
 
 beforeEach(async () => {
@@ -109,28 +119,6 @@ function editMeanwhile(change: (config: FactoryConfig) => void): number {
   dashboard.store.markDeployed(version.id);
   return version.id;
 }
-
-describe("The old agent name", () => {
-  it("opens and saves the communicator's page under /config/agents/planner, with a warning", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    try {
-      const page = await dashboard.get("/config/agents/planner");
-      expect(page.status).toBe(200);
-      expect(page.html).toContain("Communicator instructions</h1>");
-
-      const saved = await post("/config/agents/planner", {
-        parentId: String(base),
-        text: "Be brief.",
-        message: "Brief",
-      });
-      expect(saved.status).toBe(303);
-      expect(newest().document.roles.communicator.persona).toBe("Be brief.");
-      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/planner.*deprecated/));
-    } finally {
-      warn.mockRestore();
-    }
-  });
-});
 
 describe("A stale editor form", () => {
   it("comes back with the saved skill text, so saving again cannot undo a newer edit", async () => {
@@ -296,10 +284,46 @@ describe("Agents tab", () => {
       ["threads", "Coding threads"],
     ]) {
       expect(html).toContain(`href="/config/agents/${name ?? ""}"`);
-      expect(html).toContain(`<span class="title">${title ?? ""}</span>`);
+      expect(html).toContain(`href="/config/agents/${name ?? ""}">${title ?? ""}</a>`);
     }
     expect(html).toContain("1 skill<");
     expect(html).not.toContain('http-equiv="refresh"');
+  });
+
+  it("says each role's job, what starts it, the tools it changes things with, and its model", async () => {
+    const { html } = await dashboard.get("/config/agents");
+
+    const lead = agentRow(html, "lead");
+    expect(lead).toContain("admitted or returned task");
+    expect(lead).toContain("<code>queue_work</code>");
+    expect(lead).not.toContain("<code>get_status</code>");
+    expect(lead).toContain('href="/config/models/planning"');
+    expect(agentRow(html, "communicator")).toContain("chat message");
+    expect(agentRow(html, "improver")).toContain("nightly job");
+    expect(agentRow(html, "improver")).toContain("<code>propose_version</code>");
+  });
+
+  it("describes every role in the role list from its tools, so a new role needs no page text", async () => {
+    const { html } = await dashboard.get("/config/agents");
+
+    for (const role of ROLE_NAMES) {
+      const row = agentRow(html, role);
+      expect(row).toContain(`>${ROLES[role].title}</a>`);
+      expect(row).toContain(ROLES[role].startedBy);
+      expect(changeTools(role).length).toBeGreaterThan(0);
+      for (const tool of ROLE_TOOLS[role]) {
+        const shown = row.includes(`<code>${tool}</code>`);
+        expect(shown).toBe(changeTools(role).includes(tool));
+      }
+    }
+  });
+
+  it("says coding threads run as T3 threads on workers and links to the coding models", async () => {
+    const { html } = await dashboard.get("/config/agents");
+
+    const threads = agentRow(html, "threads");
+    expect(threads).toContain("T3 threads on workers");
+    expect(threads).toContain('href="/config/models"');
   });
 
   it("lists each skill with its description, which instruction sets load it, and its file count", async () => {
@@ -350,7 +374,7 @@ describe("Instructions editor", () => {
 
     expect(html).not.toContain('<p class="sub">');
     expect(html).toMatch(
-      /<span class="hint"[^>]*>Turns requests into GitHub issues on factory projects\. Your text follows the shipped instructions\./,
+      /<span class="hint"[^>]*>Answers the owner in chat, turns requests into GitHub issues on factory projects, and makes the changes the owner agrees to\. Your text follows the shipped instructions\./,
     );
     const threads = (await dashboard.get("/config/agents/threads")).html;
     expect(threads).toMatch(
@@ -375,6 +399,10 @@ describe("Instructions editor", () => {
     const { html } = await dashboard.get("/config/agents/threads");
 
     expect(html).toContain("Coding threads instructions</h1>");
+    expect(html).toContain(
+      "Written to CLAUDE.md for Claude and AGENTS.md for Codex on each worker.",
+    );
+    expect(html).not.toMatch(/Factory (Claude|Codex)/);
     expect(html).toContain("Shipped with Hephaestus");
     expect(html).toContain("Nobody watches this thread");
     expect(html).toContain("# Evidence for frontend changes");
@@ -508,6 +536,17 @@ describe("Instructions editor", () => {
     expect(
       (await post("/config/agents/nobody", { parentId: String(base), text: "x" })).status,
     ).toBe(404);
+  });
+
+  it("answers 404 for a role name that is not a role, and saves nothing", async () => {
+    expect((await dashboard.get("/config/agents/planner")).status).toBe(404);
+    const saved = await post("/config/agents/planner", {
+      parentId: String(base),
+      text: "Be brief.",
+      message: "Brief",
+    });
+    expect(saved.status).toBe(404);
+    expect(newest().id).toBe(base);
   });
 });
 

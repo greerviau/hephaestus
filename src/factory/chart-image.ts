@@ -1,8 +1,20 @@
+import { randomBytes } from "node:crypto";
+import {
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import type { ChartBar } from "./chart.js";
 
 /*
- * A bar chart drawn straight into a PNG with Node's zlib and a built-in 5x7
+ * A bar, line, or point chart drawn straight into a PNG with Node's zlib and a built-in 5x7
  * pixel font. It needs no native module, no browser, no display, and no font
  * file on the host, so it runs the same wherever Hephaestus runs.
  */
@@ -14,7 +26,6 @@ const INK: Color = [31, 41, 55];
 const MUTED: Color = [75, 85, 99];
 const GRID: Color = [229, 231, 235];
 const AXIS: Color = [156, 163, 175];
-const BAR: Color = [47, 111, 203];
 
 const WIDTH = 900;
 const LEFT = 70;
@@ -75,6 +86,7 @@ const FONT: Record<string, string> = {
   "'": "00100 00100 01000 00000 00000 00000 00000",
   _: "00000 00000 00000 00000 00000 00000 11111",
   "?": "01110 10001 00001 00010 00100 00000 00100",
+  "#": "01010 01010 11111 01010 11111 01010 01010",
 };
 
 class Canvas {
@@ -116,6 +128,15 @@ class Canvas {
         }
       });
       cursor += ADVANCE * scale;
+    }
+  }
+
+  /** A line three pixels thick from one point to another. */
+  line(x0: number, y0: number, x1: number, y1: number, color: Color): void {
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      this.rect(x0 + (x1 - x0) * t - 1, y0 + (y1 - y0) * t - 1, 3, 3, color);
     }
   }
 
@@ -167,62 +188,263 @@ function wrap(value: string, scale: number, width: number): string[] {
   return lines;
 }
 
-/** A step of 1, 2, or 5 times a power of ten that puts at most five gridlines under the top. */
-function niceStep(max: number): number {
-  for (let magnitude = 1; ; magnitude *= 10) {
-    for (const base of [1, 2, 5]) if (max / (base * magnitude) <= 5) return base * magnitude;
+/**
+ * A step of 1, 2, or 5 times a power of ten that puts at most five gridlines
+ * across `span`. Whole-number data never gets a step below 1.
+ */
+function niceStep(span: number, whole: boolean): number {
+  if (!Number.isFinite(span) || span <= 0) return 1;
+  const exponent = Math.floor(Math.log10(span / 5));
+  for (const base of [1, 2, 5, 10]) {
+    const step = Number((base * 10 ** exponent).toPrecision(1));
+    if (span / step <= 5 + 1e-9) return whole ? Math.max(1, step) : step;
   }
+  return whole ? Math.max(1, 10 ** (exponent + 1)) : 10 ** (exponent + 1);
 }
 
-export interface BarChartSpec {
+/** A number as a short label: three significant digits, with K or M for large values. */
+export function formatValue(value: number): string {
+  const size = Math.abs(value);
+  if (size === 0) return "0";
+  if (size >= 1e6) return `${String(Number((value / 1e6).toPrecision(3)))}M`;
+  if (size >= 1e4) return `${String(Number((value / 1e3).toPrecision(3)))}K`;
+  if (size >= 1000) return String(Math.round(value));
+  return String(Number(value.toPrecision(3)));
+}
+
+/** A time on an axis, in UTC, as precise as the axis's span needs. */
+function formatTime(ms: number, span: number): string {
+  const iso = new Date(ms).toISOString();
+  if (span < 86_400_000) return iso.slice(11, 16);
+  return span < 4 * 86_400_000 ? `${iso.slice(5, 10)} ${iso.slice(11, 13)}h` : iso.slice(5, 10);
+}
+
+/** Validated categorical slots for a light surface, in fixed order. */
+export const SERIES_COLORS: readonly Color[] = [
+  [37, 125, 224],
+  [244, 114, 48],
+  [0, 184, 148],
+  [242, 166, 0],
+  [238, 127, 172],
+  [0, 138, 23],
+  [106, 76, 226],
+  [236, 70, 71],
+];
+
+export interface PlotPoint {
+  /** A category's index on a category axis, or the value (a time as epoch ms) on a numeric one. */
+  x: number;
+  /** Null where a series has no value, which a line skips. */
+  y: number | null;
+}
+
+export interface PlotFigure {
+  title: string;
+  caption: string;
+  mark: "bar" | "line" | "point";
+  x:
+    | { kind: "category"; labels: readonly string[] }
+    | { kind: "number" | "time"; min: number; max: number };
+  /** At most `SERIES_COLORS.length` series; a figure with more than one gets a legend. */
+  series: readonly { name: string; points: readonly PlotPoint[] }[];
+  xLabel?: string;
+  yLabel?: string;
+}
+
+/** A PNG of one or more series on a white surface, with a title, axes, a legend, and a caption. */
+export function renderPlot(figure: PlotFigure): Buffer {
+  const values = figure.series.flatMap((series) =>
+    series.points.flatMap((point) => (point.y === null ? [] : [point.y])),
+  );
+  const whole = values.every((value) => Number.isInteger(value));
+  const max = Math.max(0, ...values);
+  const step = max === 0 ? 1 : niceStep(max, whole);
+  const ticks = Math.max(1, Math.ceil(max / step - 1e-9));
+  const top = ticks * step;
+  // The plot starts right of the widest value label, so small fractions are never cut off.
+  const left = Math.max(
+    LEFT,
+    20 +
+      Math.max(...Array.from({ length: ticks + 1 }, (_, i) => textWidth(formatValue(i * step), 2))),
+  );
+  const plotWidth = WIDTH - left - RIGHT;
+  const captionLines = wrap(figure.caption, 2, WIDTH - 2 * 40);
+  const legend = figure.series.length > 1;
+  // Legend entries flow left to right and wrap onto more rows.
+  const entries: { name: string; color: Color; x: number; row: number }[] = [];
+  let cursor = 40;
+  let row = 0;
+  figure.series.forEach((series, i) => {
+    const width = 22 + textWidth(series.name, 2) + 24;
+    if (cursor + width > WIDTH - 40 && cursor > 40) {
+      cursor = 40;
+      row += 1;
+    }
+    entries.push({ name: series.name, color: SERIES_COLORS[i] ?? INK, x: cursor, row });
+    cursor += width;
+  });
+  const plotTop = PLOT_TOP + (legend ? (row + 1) * 24 : 0) + (figure.yLabel === undefined ? 0 : 10);
+  const labelsBottom = plotTop + PLOT_HEIGHT;
+  const xLabelGap = figure.xLabel === undefined ? 0 : 26;
+  const height = labelsBottom + 70 + xLabelGap + captionLines.length * 22 + 24;
+  const canvas = new Canvas(WIDTH, height);
+
+  canvas.text(figure.title, 40, 30, 3, INK);
+  if (legend) {
+    for (const entry of entries) {
+      const top = PLOT_TOP - 30 + entry.row * 24;
+      canvas.rect(entry.x, top, 14, 14, entry.color);
+      canvas.text(entry.name, entry.x + 22, top, 2, INK);
+    }
+  }
+  if (figure.yLabel !== undefined) canvas.text(figure.yLabel, 10, plotTop - 30, 2, MUTED);
+
+  const y = (value: number): number => labelsBottom - (value / top) * PLOT_HEIGHT;
+  for (let i = 0; i <= ticks; i++) {
+    const tick = i * step;
+    canvas.rect(left, y(tick), plotWidth, 1, i === 0 ? AXIS : GRID);
+    const label = formatValue(tick);
+    canvas.text(label, left - 10 - textWidth(label, 2), y(tick) - 7, 2, MUTED);
+  }
+
+  const axis = figure.x;
+  let xOf: (x: number) => number;
+  let slot = 0;
+  if (axis.kind === "category") {
+    slot = plotWidth / Math.max(1, axis.labels.length);
+    xOf = (i) => left + i * slot + slot / 2;
+    const longest = Math.max(1, ...axis.labels.map((label) => label.length));
+    // Draw every label at the larger size when they fit, then the smaller, then every nth.
+    const labelScale = textWidth("0".repeat(longest), 2) + 6 <= slot ? 2 : 1;
+    const every = Math.max(1, Math.ceil((textWidth("0".repeat(longest), labelScale) + 6) / slot));
+    axis.labels.forEach((label, i) => {
+      if (i % every !== 0) return;
+      const at = left + i * slot + (slot - textWidth(label, labelScale)) / 2;
+      canvas.text(label, Math.max(2, at), labelsBottom + 12, labelScale, MUTED);
+    });
+  } else {
+    // Bounds that differ only by rounding, such as 0.3 and 0.1 + 0.2, are drawn as one value.
+    const flat =
+      !(axis.max - axis.min > Math.max(Math.abs(axis.min), Math.abs(axis.max)) * 1e-9) ||
+      !Number.isFinite(axis.max - axis.min);
+    const span = flat ? 1 : axis.max - axis.min;
+    const min = flat ? (axis.min + axis.max) / 2 - 0.5 : axis.min;
+    const pad = 12;
+    xOf = (x) => left + pad + ((x - min) / span) * (plotWidth - 2 * pad);
+    const tickValues: number[] = [];
+    if (axis.kind === "time") {
+      for (let i = 0; i <= 5; i++) tickValues.push(min + (span * i) / 5);
+    } else {
+      const xStep = niceStep(span, false);
+      const first = Math.ceil(min / xStep - 1e-9) * xStep;
+      // Counting ticks, not adding steps, so the loop ends even where a step is lost to rounding.
+      for (let i = 0; i <= 10; i++) {
+        const t = first + i * xStep;
+        if (t > min + span * (1 + 1e-9)) break;
+        tickValues.push(t);
+      }
+    }
+    for (const t of tickValues) {
+      const label = axis.kind === "time" ? formatTime(t, span) : formatValue(t);
+      const at = xOf(t) - textWidth(label, 2) / 2;
+      canvas.rect(xOf(t), labelsBottom, 1, 6, AXIS);
+      canvas.text(
+        label,
+        Math.min(WIDTH - 2 - textWidth(label, 2), Math.max(2, at)),
+        labelsBottom + 12,
+        2,
+        MUTED,
+      );
+    }
+  }
+  if (figure.xLabel !== undefined) {
+    const at = left + (plotWidth - textWidth(figure.xLabel, 2)) / 2;
+    canvas.text(figure.xLabel, at, labelsBottom + 42, 2, MUTED);
+  }
+
+  const count = figure.series.length;
+  const groupWidth = Math.min(slot * 0.8, 64 * count);
+  const per = groupWidth / Math.max(1, count);
+  // Up to a 2px surface gap separates a group's bars; it shrinks first, so the group stays in its bucket.
+  const gap = count > 1 ? Math.min(2, Math.max(0, per - 1)) : 0;
+  const barWidth = per - gap;
+  const single = count === 1 && axis.kind === "category" && axis.labels.length <= 16;
+  figure.series.forEach((series, s) => {
+    const color = SERIES_COLORS[s] ?? INK;
+    if (figure.mark === "line") {
+      const sorted = [...series.points].sort((a, b) => a.x - b.x);
+      for (let i = 1; i < sorted.length; i++) {
+        const a = sorted[i - 1];
+        const b = sorted[i];
+        if (a === undefined || b === undefined || a.y === null || b.y === null) continue;
+        canvas.line(xOf(a.x), y(a.y), xOf(b.x), y(b.y), color);
+      }
+    }
+    for (const point of series.points) {
+      if (point.y === null) continue;
+      if (figure.mark === "bar") {
+        if (point.y <= 0) continue;
+        const barLeft = left + point.x * slot + (slot - groupWidth) / 2 + s * per;
+        canvas.rect(barLeft, y(point.y), barWidth, labelsBottom - y(point.y), color);
+      } else {
+        const size = figure.mark === "point" ? 8 : 6;
+        canvas.rect(xOf(point.x) - size / 2, y(point.y) - size / 2, size, size, color);
+      }
+      if (single && (figure.mark !== "bar" || point.y > 0)) {
+        const label = formatValue(point.y);
+        canvas.text(label, xOf(point.x) - textWidth(label, 2) / 2, y(point.y) - 20, 2, INK);
+      }
+    }
+  });
+
+  captionLines.forEach((line, i) => {
+    canvas.text(line, 40, labelsBottom + 60 + xLabelGap + i * 22, 2, MUTED);
+  });
+  return canvas.png();
+}
+
+export interface ChartSpec {
   title: string;
   caption: string;
   bars: readonly ChartBar[];
 }
 
-/** A PNG of one bar series on a white surface, with a title, a count axis, and a caption. */
-export function renderBarChart(spec: BarChartSpec): Buffer {
-  const plotWidth = WIDTH - LEFT - RIGHT;
-  const captionLines = wrap(spec.caption, 2, WIDTH - 2 * 40);
-  const labelsBottom = PLOT_TOP + PLOT_HEIGHT;
-  const height = labelsBottom + 70 + captionLines.length * 22 + 24;
-  const canvas = new Canvas(WIDTH, height);
+/** A PNG of one bar series, with a title, a value axis, and a caption. */
+export function renderChart(spec: ChartSpec): Buffer {
+  return renderPlot({
+    title: spec.title,
+    caption: spec.caption,
+    mark: "bar",
+    x: { kind: "category", labels: spec.bars.map((bar) => bar.label) },
+    series: [{ name: "", points: spec.bars.map((bar, i) => ({ x: i, y: bar.value })) }],
+  });
+}
 
-  canvas.text(spec.title, 40, 30, 3, INK);
+/** Where chart PNGs are written unless a caller names another folder. */
+export const CHART_DIR = join(tmpdir(), "hephaestus-charts");
 
-  const max = Math.max(1, ...spec.bars.map((bar) => bar.value));
-  const step = niceStep(max);
-  const top = Math.ceil(max / step) * step;
-  const y = (value: number): number => labelsBottom - (value / top) * PLOT_HEIGHT;
-  for (let tick = 0; tick <= top; tick += step) {
-    canvas.rect(LEFT, y(tick), plotWidth, 1, tick === 0 ? AXIS : GRID);
-    const label = String(tick);
-    canvas.text(label, LEFT - 10 - textWidth(label, 2), y(tick) - 7, 2, MUTED);
+/** The newest chart files kept in the chart folder; older ones are removed when a new chart is written. */
+const MAX_CHARTS = 20;
+
+/**
+ * Writes a chart PNG into `dir`, first removing the oldest charts so the folder never holds more
+ * than `MAX_CHARTS`. The PNG gets its name only once it is whole, so a failed write leaves no image.
+ */
+export function writeChart(dir: string, metric: string, png: Buffer): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const charts = readdirSync(dir)
+    .filter((name) => name.endsWith(".png"))
+    .map((name) => ({ path: join(dir, name), at: statSync(join(dir, name)).mtimeMs }))
+    .sort((a, b) => b.at - a.at);
+  for (const old of charts.slice(MAX_CHARTS - 1)) unlinkSync(old.path);
+  const path = join(dir, `${metric}-${randomBytes(6).toString("hex")}.png`);
+  const partial = `${path}.part`;
+  try {
+    writeFileSync(partial, png, { mode: 0o600 });
+    renameSync(partial, path);
+  } catch (error) {
+    rmSync(partial, { force: true });
+    throw error;
   }
-
-  const slot = plotWidth / Math.max(1, spec.bars.length);
-  const barWidth = Math.min(slot * 0.7, 64);
-  const longest = Math.max(1, ...spec.bars.map((bar) => bar.label.length));
-  // Draw every label at the larger size when they fit, then the smaller, then every nth.
-  const labelScale = textWidth("0".repeat(longest), 2) + 6 <= slot ? 2 : 1;
-  const every = Math.max(1, Math.ceil((textWidth("0".repeat(longest), labelScale) + 6) / slot));
-  spec.bars.forEach((bar, i) => {
-    const x = LEFT + i * slot + (slot - barWidth) / 2;
-    if (bar.value > 0) {
-      canvas.rect(x, y(bar.value), barWidth, labelsBottom - y(bar.value), BAR);
-      if (spec.bars.length <= 16) {
-        const value = String(bar.value);
-        canvas.text(value, x + (barWidth - textWidth(value, 2)) / 2, y(bar.value) - 20, 2, INK);
-      }
-    }
-    if (i % every === 0) {
-      const at = LEFT + i * slot + (slot - textWidth(bar.label, labelScale)) / 2;
-      canvas.text(bar.label, Math.max(2, at), labelsBottom + 12, labelScale, MUTED);
-    }
-  });
-
-  captionLines.forEach((line, i) => {
-    canvas.text(line, 40, labelsBottom + 60 + i * 22, 2, MUTED);
-  });
-  return canvas.png();
+  return path;
 }

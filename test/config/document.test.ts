@@ -3,6 +3,7 @@ import {
   ConfigValidationError,
   DEFAULT_FACTORY,
   normalizeConfig,
+  t3ProjectTitle,
   validateConfig,
 } from "../../src/config/document.js";
 import {
@@ -23,6 +24,18 @@ function problems(value: unknown): string[] {
   }
   return [];
 }
+
+describe("roles", () => {
+  it("refuses a role key that names no role, and keeps the roles it names as they are", () => {
+    const config = sampleConfig() as unknown as { roles: Record<string, unknown> };
+    config.roles.planner = { persona: "old", skills: [] };
+    expect(problems(config)).toEqual(["roles.planner is not a role"]);
+    const { communicator, ...others } = config.roles;
+    expect(problems({ ...config, roles: { ...others, planner: communicator } })).toContain(
+      "roles.planner is not a role",
+    );
+  });
+});
 
 describe("skill files", () => {
   it("refuses a file whose path needs another file to be a folder", () => {
@@ -240,6 +253,33 @@ describe("project skills", () => {
     expect(problems(config)).toEqual([
       "projects.octo/lib.skills must be a list of skill names",
       "projects.octo/app.skills names unknown skill missing",
+    ]);
+  });
+});
+
+describe("project T3 titles", () => {
+  it("gives same-named repos of different owners different default titles", () => {
+    expect(t3ProjectTitle("octo/app", undefined)).toBe("factory/octo/app");
+    expect(t3ProjectTitle("other/app", undefined)).toBe("factory/other/app");
+  });
+
+  it("accepts a title of text up to the limit and refuses a longer one or one that is not text", () => {
+    const config = sampleConfig();
+    config.projects["octo/app"] = {
+      policy: { preset: "standard", overrides: {} },
+      t3Title: "a".repeat(200),
+    };
+    config.projects["octo/site"] = {
+      policy: { preset: "standard", overrides: {} },
+      t3Title: "a".repeat(201),
+    };
+    config.projects["octo/lib"] = {
+      policy: { preset: "standard", overrides: {} },
+      t3Title: 7 as never,
+    };
+    expect(problems(config)).toEqual([
+      "projects.octo/site.t3Title must be text of at most 200 characters",
+      "projects.octo/lib.t3Title must be text of at most 200 characters",
     ]);
   });
 });

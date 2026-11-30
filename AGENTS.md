@@ -13,7 +13,7 @@ Hephaestus installs a systemd user service on the owner's machine and changes T3
 
 ## Checks
 
-Run these before you open a PR. CI runs the same checks, plus the container test.
+Run these before you open a PR. CI runs the same checks, plus the container test and the Hermes test (`npm run test:hermes`).
 
 ```sh
 npm ci
@@ -31,6 +31,7 @@ The repo needs Node 22.13 or later and npm 11 or later, as `package.json` requir
 ## Code and docs
 
 - Title PRs as `type(scope): summary`, such as `fix(factory): keep in-flight tasks on their branch`.
+- Do not add code that upgrades data earlier Hephaestus builds wrote, such as a rewrite of stored rows or files, a fallback for an old config key, or an old route or role name, unless the owner asks for it. The schema migrations in `src/store.ts` still build a fresh install's database, so add new ones after them and never remove or reorder them.
 - Build behavior changes test-first. A new test must fail on the base branch for the reason the change fixes.
 - Keep `docs/` and `README.md` true to the code. Describe current behavior in present tense, in plain sentences.
 - Code comments explain why, not what. Do not use markdown in code comments or commit messages.

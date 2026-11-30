@@ -365,6 +365,15 @@ describe("worker scripts", () => {
     ]);
   });
 
+  it("set-claude-token.sh names Claude alone when the instance is not set up", () => {
+    const secret = join(home, "secret");
+    writeFileSync(secret, "sk-ant-oat01-abc\n");
+    const script = /```bash\n([\s\S]*?)```/.exec(claudeSignInMessage())?.[1] ?? "";
+    expect(() => run(script, secret)).toThrow(
+      "TOKEN-FAILED Claude is not set up on this worker; deploy first",
+    );
+  });
+
   it("cleanup.sh fails and keeps ~/.hephaestus when T3's settings cannot be read", () => {
     run(scriptOf(deployMessage(1, sha, remote, "p-v1")), "1", sha, remote, "p-v1");
     writeFileSync(join(home, ".t3/userdata/settings.json"), "{ not json");
@@ -380,6 +389,15 @@ describe("worker scripts", () => {
     expect(JSON.parse(readFileSync(join(home, ".t3/userdata/settings.json"), "utf8"))).toEqual({
       theme: "dark",
     });
+  });
+});
+
+describe("claudeSignInMessage", () => {
+  it("asks the owner for the token in words that name Claude alone", () => {
+    const request = /with label "([^"]*)", reason "([^"]*)"/.exec(claudeSignInMessage());
+    expect(request?.[1]).toBe("Claude token");
+    expect(request?.[2]).toContain("signs in Claude for the factory on this machine");
+    expect(request?.slice(1).join(" ")).not.toMatch(/factory claude/i);
   });
 });
 

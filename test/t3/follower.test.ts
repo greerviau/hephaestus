@@ -335,3 +335,62 @@ describe("ThreadFollower pacing", () => {
     expect(events.thread("w1", "t1")?.status).toBe("starting");
   });
 });
+
+describe("ThreadFollower after a message is sent", () => {
+  const base = { title: "t", providerInstanceId: "i", model: "m", configVersion: 1, taskId: null };
+
+  it("keeps following a thread sent a message until T3 reports the run the message starts", async () => {
+    let run = "r3";
+    fake.tools.set("t3_thread_wait", () => ({ status: "completed", timedOut: false }));
+    fake.tools.set("t3_thread_read", (args) => {
+      const after = Number(args.afterPosition);
+      const items =
+        run === "r4"
+          ? [
+              {
+                itemId: "d",
+                position: 3,
+                type: "assistant_message",
+                status: "completed",
+                text: "Fixed",
+                runId: "r4",
+              },
+            ].filter((item) => item.position > after)
+          : [];
+      return {
+        thread: { status: "completed", latestRunId: run },
+        items,
+        nextPosition: items.at(-1)?.position ?? after,
+        hasMore: false,
+      };
+    });
+    const events = new ThreadEvents(openStore(":memory:"));
+    events.recordThread({ ...base, environmentId: "w1", threadId: "t1" });
+    events.setStatusIf("w1", "t1", "starting", "completed", "r3");
+    // A send puts the thread back on the list; T3 still reports the earlier run until it starts.
+    events.setStatus("w1", "t1", "starting");
+    const follower = new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 });
+
+    await follower.followAll();
+    expect(events.thread("w1", "t1")).toMatchObject({ status: "starting", latestRunId: "r3" });
+
+    run = "r4";
+    await follower.followAll();
+    expect(events.thread("w1", "t1")).toMatchObject({ status: "completed", latestRunId: "r4" });
+    expect(events.items("w1", "t1").map((item) => item.itemId)).toEqual(["d"]);
+  });
+
+  it("takes an ended status for a new thread T3 reports no earlier run for", async () => {
+    fake.tools.set("t3_thread_wait", () => ({ status: "completed", timedOut: false }));
+    fake.tools.set("t3_thread_read", () => ({
+      thread: { status: "completed", latestRunId: "r1" },
+      items: [],
+      nextPosition: -1,
+      hasMore: false,
+    }));
+    const events = new ThreadEvents(openStore(":memory:"));
+    events.recordThread({ ...base, environmentId: "w1", threadId: "t1" });
+    await new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 }).followAll();
+    expect(events.thread("w1", "t1")).toMatchObject({ status: "completed", latestRunId: "r1" });
+  });
+});

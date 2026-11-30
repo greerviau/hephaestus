@@ -1,13 +1,8 @@
-import { PROVIDERS } from "../config/effort.js";
+import { PROVIDERS, PROVIDER_LABELS } from "../config/effort.js";
 import { namedProviders } from "../config/jobs.js";
 import type { InstanceState, Provider, WorkerView } from "../workers/manager.js";
 import { read, type FactoryPages } from "./factory.js";
 import { buttonLink, escapeHtml } from "./html.js";
-
-const INSTANCE_NAMES: Record<Provider, string> = {
-  claude: "Factory Claude",
-  codex: "Factory Codex",
-};
 
 interface Step {
   title: string;
@@ -85,8 +80,8 @@ function setupSteps(factory: FactoryPages, workers: WorkerView[]): Step[] | unde
         waiting?.blocker === undefined
           ? missing.length === 0
             ? // No worker yet, so nothing is missing on one: either provider will do.
-              "Sign in Factory Claude or Factory Codex."
-            : `Sign in ${missing.map((provider) => INSTANCE_NAMES[provider]).join(either ? " or " : " and ")}.`
+              "Sign in Claude or Codex."
+            : `Sign in ${missing.map((provider) => PROVIDER_LABELS[provider]).join(either ? " or " : " and ")}.`
           : `${waiting.label}: ${waiting.blocker}`,
       href: "/workers",
       link: "Open workers",

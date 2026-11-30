@@ -18,6 +18,8 @@ the chat agent uses as a hint for which project a person means, and, on
 Slack and Discord, the chat's ID, which the agent's search of the chat's
 earlier messages takes. On every chat turn it reads the Slack and Discord threads the message links to, with
 the connected bot's token, and adds them to that turn as untrusted data.
+Each chat turn also carries the conversation's address, which the report
+tools take to post a scheduled report back into that conversation.
 """
 
 import asyncio
@@ -561,8 +563,21 @@ def _channel_context(**kwargs):
         return None
 
 
+def _conversation_address(platform):
+    """Where Hephaestus posts into this conversation, as `platform:chat`; a Slack thread adds its timestamp."""
+    chat_id = _session_value("HERMES_SESSION_CHAT_ID")
+    if platform not in CHANNEL_LOOKUPS or not chat_id:
+        return None
+    address = f"{platform}:{chat_id}"
+    # A Discord thread is a channel of its own, and Telegram topics are not posted to.
+    thread_id = _session_value("HERMES_SESSION_THREAD_ID")
+    if platform == "slack" and re.fullmatch(r"\d+\.\d+", thread_id or ""):
+        address += f":{thread_id}"
+    return f"[This conversation's address, for the report tools: {address}]"
+
+
 def _turn_context(**kwargs):
-    """pre_llm_call: channel metadata on a session's first turn, and the threads the message links to."""
+    """pre_llm_call: channel metadata on a session's first turn, the threads the message links to, and the conversation's address."""
     platform = (kwargs.get("platform") or _session_value("HERMES_SESSION_PLATFORM") or "").lower()
     parts = [_channel_context(**kwargs)]
     if platform in CHANNEL_LOOKUPS:
@@ -570,6 +585,10 @@ def _turn_context(**kwargs):
             parts.append(_linked_threads(str(kwargs.get("user_message") or "")))
         except Exception as error:
             logger.warning("Reading linked threads failed; the turn goes on without them: %s", _scrub(str(error)))
+    try:
+        parts.append(_conversation_address(platform))
+    except Exception as error:
+        logger.warning("Reading the conversation's address failed; the turn goes on without it: %s", error)
     text = "\n\n".join(part for part in parts if part)
     return {"context": text} if text else None
 

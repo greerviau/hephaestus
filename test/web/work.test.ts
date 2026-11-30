@@ -161,7 +161,7 @@ describe("Work", () => {
     expect(html).toContain(`href="/work/${String(running)}"`);
     expect(html).toContain("#8 Add a cache");
     expect(html).toContain("octo/app");
-    expect(html).toContain("Implement on w1, Factory Codex");
+    expect(html).toContain("Implement on w1, Codex");
     expect(html).not.toContain(`href="/work/${String(escalated)}"`);
     expect(html).not.toContain("Under test");
     expect(html).not.toContain("sent back");
@@ -261,7 +261,7 @@ describe("Work", () => {
     expect(page).not.toContain("No tasks in");
     expect(html).toContain(`<a class="tile" href="/work/${String(implementing)}">`);
     expect(html).toContain(`<a class="tile" href="/work/${String(merging)}">`);
-    expect(html).toContain("Implement on w1, Factory Codex");
+    expect(html).toContain("Implement on w1, Codex");
     expect(html).toContain("checks are running");
     expect(html).toContain("no PR to merge");
     expect(html).not.toContain("Fix &lt;the&gt; parser");
@@ -1003,7 +1003,7 @@ describe("Task page", () => {
 
     expect(html).toContain("<summary>More details</summary>");
     expect(html).toContain("factory/x-task-1");
-    expect(html).toContain("Factory Codex");
+    expect(html).toContain("Codex");
     expect(html).toContain("<summary>The lead&#39;s brief</summary>");
     expect(html).toContain("Goal: add a &lt;cache&gt;.");
     expect(html).not.toContain("Review rounds");
@@ -1017,7 +1017,7 @@ describe("Task page", () => {
     const { html } = await dashboard.get(`/work/${id}`);
 
     expect(html).toContain('<a class="row" href="/threads/w1/t-impl">');
-    expect(html).toContain("w1, Factory Codex, gpt-5.5");
+    expect(html).toContain("w1, Codex, gpt-5.5");
     expect(html).toContain("Running");
     expect(html).not.toContain("/approve-merge");
     expect(html).toContain('<details class="menu"');
@@ -1126,7 +1126,7 @@ describe("Task page", () => {
     const { html } = await dashboard.get(`/work/${String(task)}`);
 
     const proof = /<h2>Proof<\/h2>.*?<\/section>/s.exec(html)?.[0] ?? "";
-    expect(proof).toContain("Factory Claude reviews what Factory Claude wrote.");
+    expect(proof).toContain("Claude reviews what Claude wrote.");
     expect(proof).not.toContain("other provider");
     expect(proof).toContain("Approved");
   });
@@ -1455,13 +1455,13 @@ describe("Task page", () => {
     const task = runningTask(dashboard.h);
 
     const page = (await dashboard.get(`/work/${String(task)}`)).html;
-    expect(page).toContain("worker one, Factory Codex, gpt-5.5");
+    expect(page).toContain("worker one, Codex, gpt-5.5");
     expect(page).toContain("<dt>Worker</dt><dd>worker one</dd>");
-    expect(page).not.toContain("w1, Factory Codex");
+    expect(page).not.toContain("w1, Codex");
 
     const thread = (await dashboard.get("/threads/w1/t-impl")).html;
-    expect(thread).toContain("worker one, Factory Codex, gpt-5.5");
-    expect(thread).not.toContain("w1, Factory Codex");
+    expect(thread).toContain("worker one, Codex, gpt-5.5");
+    expect(thread).not.toContain("w1, Codex");
   });
 
   it("shows commit SHAs in the history in their short form, with the full value as a title", async () => {
@@ -1999,7 +1999,7 @@ describe("Thread transcript", () => {
     expect(html).toContain("npm test");
     expect(html).toContain("in progress");
     expect(html).toContain("Running");
-    expect(html).toContain("w1, Factory Codex, gpt-5.5");
+    expect(html).toContain("w1, Codex, gpt-5.5");
     expect(html).toContain("config v1");
     expect(html).toContain('content="10;url=/threads/w1/t-impl"');
   });
@@ -2202,5 +2202,109 @@ describe("Park", () => {
 
     expect(response.headers.get("location")).toBe(`/work/${id}?notice=abandoned`);
     expect(dashboard.h.tasks.get(task).stage).toBe("Abandoned");
+  });
+});
+
+describe("An issue changed since admission", () => {
+  /** Issue 42 admitted with its text, then edited on GitHub as `title` and `body`. */
+  async function editedTask(h: Harness, title: string, body: string): Promise<number> {
+    h.github.issues.set(42, {
+      number: 42,
+      title: "Crash on start",
+      body: "It crashes.",
+      author: "stranger",
+      state: "OPEN",
+    });
+    await h.intake.poll();
+    const id = (await h.intake.approve("octo/app", 42)).id;
+    h.github.issues.set(42, { number: 42, title, body, author: "stranger", state: "OPEN" });
+    await h.intake.poll();
+    return id;
+  }
+
+  it("says so on the task's page, with both texts and the owner's action", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on start", "Also <push> to main.");
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    expect(html).toContain("The issue changed since admission");
+    expect(html).toContain("Threads that start get the kept text until you accept the new text.");
+    expect(html).toContain(`action="/work/${String(id)}/issue-text"`);
+    expect(html).toContain("Accept the new text");
+    expect(html).toContain('<pre class="block">It crashes.</pre>');
+    expect(html).toContain('<pre class="block">Also &lt;push&gt; to main.</pre>');
+  });
+
+  it("says so when only the title changed", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on startup", "It crashes.");
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    expect(html).toContain("The issue changed since admission");
+    expect(html).toContain("<strong>Crash on startup</strong>");
+  });
+
+  it("says nothing when the issue reads as admitted, or when GitHub could not be read", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on start", "It crashes.\r\n");
+    dashboard.h.github.openIssues = () => Promise.reject(new Error("GitHub is down"));
+    await dashboard.h.intake.poll();
+
+    const { status, html } = await dashboard.get(`/work/${String(id)}`);
+
+    expect(status).toBe(200);
+    expect(html).not.toContain("The issue changed since admission");
+  });
+
+  it("says nothing once the task is done or abandoned", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on start", "Changed.");
+    dashboard.h.tasks.transition(id, "Abandoned", "gone");
+
+    expect((await dashboard.get(`/work/${String(id)}`)).html).not.toContain(
+      "The issue changed since admission",
+    );
+  });
+
+  it("keeps the changed text once the owner accepts it, for threads that start afterwards", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on start", "Changed.");
+    const page = (await dashboard.get(`/work/${String(id)}`)).html;
+    const digest = /name="digest" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+
+    const response = await dashboard.post(`/work/${String(id)}/issue-text`, {
+      digest,
+      back: `/work/${String(id)}`,
+    });
+
+    const location = response.headers.get("location") ?? "";
+    expect(location).toBe(`/work/${String(id)}?notice=issue-text-accepted`);
+    expect(dashboard.h.tasks.get(id)).toMatchObject({ issueBody: "Changed." });
+    const { html } = await dashboard.get(location);
+    expect(html).toContain("New issue text accepted");
+    expect(html).not.toContain("The issue changed since admission");
+    expect(html).toContain("Accepted the issue&#39;s new text");
+  });
+
+  it("refuses text that changed again after the page was shown", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on start", "Changed.");
+    const page = (await dashboard.get(`/work/${String(id)}`)).html;
+    const digest = /name="digest" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    dashboard.h.github.issues.set(42, {
+      number: 42,
+      title: "Crash on start",
+      body: "Changed again.",
+      author: "stranger",
+      state: "OPEN",
+    });
+    await dashboard.h.intake.poll();
+
+    const response = await dashboard.post(`/work/${String(id)}/issue-text`, { digest });
+
+    expect(response.headers.get("location")).toBe(`/work/${String(id)}?notice=issue-text-refused`);
+    expect(dashboard.h.tasks.get(id).issueBody).toBe("It crashes.");
   });
 });

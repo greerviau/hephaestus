@@ -1,6 +1,8 @@
 import {
   CHANGES_REQUESTED_DETAIL,
   MERGE_CONFLICT_DETAIL,
+  changedIssueText,
+  issueTextDigest,
   type Task,
   type TaskEvent,
 } from "../factory/tasks.js";
@@ -41,6 +43,7 @@ import {
   taskStage,
   threadHref,
   withNotice,
+  underWay,
   type FactoryPages,
   NEEDS_DECISION,
   REPLANNING,
@@ -71,6 +74,7 @@ import {
   lookup,
   menu,
   pageHead,
+  postButton,
   rowList,
   rowTitle,
   saveBar,
@@ -154,7 +158,9 @@ const EVENT_TITLES: Record<string, string> = {
   waiting: "Waiting",
   "thread:implement": "Implement thread started",
   "thread:resume": "Implement thread resumed",
+  "thread:followed": "Thread read from T3 again",
   "thread:review": "Review thread started",
+  "issue-text": "Accepted the issue's new text",
   "limit:resumed": "Thread resumed after the usage limit",
   "limit:continued": "Thread continued after the usage limit",
   "merge-refused": "GitHub refused the merge",
@@ -633,6 +639,28 @@ function proof(
       { title: "Checks after the merge", sub: afterNote, aside: after },
     ]).replace(/<\/ul>$/, `${evidence}</ul>`),
   });
+}
+
+/**
+ * Says that the issue on GitHub no longer reads as the text the task keeps for its engineer, and
+ * offers the owner the new text. Nothing when they match, or when no thread will start again.
+ */
+function issueChangedCallout(item: Task, back: string): string {
+  const changed = isFinished(item) ? undefined : changedIssueText(item);
+  if (changed === undefined || item.issueTitle === null || item.issueBody === null) return "";
+  const text = (title: string, body: string): string =>
+    `<p><strong>${escapeHtml(title)}</strong></p><pre class="block">${body === "" ? "(no body)" : escapeHtml(body)}</pre>`;
+  return `${callout(
+    "warn",
+    "The issue changed since admission",
+    "Its title or body on GitHub differs from the text kept for this task. Threads that start get the kept text until you accept the new text. Threads already running keep what they were sent.",
+    postButton(`/work/${String(item.id)}/issue-text`, "Accept the new text", {
+      fields: { back, digest: issueTextDigest(changed) },
+    }),
+  )}<div style="margin-bottom:24px">${fold(
+    "Compare the issue's text",
+    `<p class="muted">Kept for the engineer</p>${text(item.issueTitle, item.issueBody)}<p class="muted">On GitHub now</p>${text(changed.title, changed.body)}`,
+  )}</div>`;
 }
 
 /** The callout under the tracker: what the task waits on, and the owner's actions when it waits on them. */
@@ -1116,10 +1144,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         const mine = all.filter(needsOwner);
         const upcoming = all.filter(waitingToStart);
         const parked = all.filter(isParked);
-        const active = all.filter(
-          (item) =>
-            !isFinished(item) && !needsOwner(item) && !waitingToStart(item) && !isParked(item),
-        );
+        const active = all.filter(underWay);
         const finished = all.filter(isFinished);
         const waiting = (issues.ok ? issues.value : []).filter(
           (issue) => !issue.closed && issue.state === "awaiting-owner",
@@ -1553,6 +1578,23 @@ export function workRoutes(factory: FactoryPages): Route[] {
       },
     },
     {
+      method: "POST",
+      path: /^\/work\/(\d+)\/issue-text$/,
+      handle: async (context) => {
+        const id = Number(context.params[0]);
+        const fields = await form(context, MAX_NOTE_BYTES);
+        const back = backTo(fields?.get("back") ?? null, `/work/${String(id)}`);
+        let key: NoticeKey = "issue-text-accepted";
+        try {
+          factory.tasks.acceptIssueText(id, (fields?.get("digest") ?? "").trim());
+        } catch (error) {
+          console.error(`Accepting the issue text of task ${String(id)} failed`, error);
+          key = "issue-text-refused";
+        }
+        redirect(context.response, withNotice(back, key));
+      },
+    },
+    {
       method: "GET",
       path: /^\/work\/(\d+)$/,
       handle: ({ response, url, params, shell }) => {
@@ -1637,10 +1679,12 @@ export function workRoutes(factory: FactoryPages): Route[] {
               track === undefined
                 ? ""
                 : `<div class="tracker">${track.html}${noteLine(trackNote(item, track.step, events.ok ? events.value : [], now()))}</div>`
-            }${taskCallout(item, back, place, handoffs.state(item))}<div class="cols">${section({
-              title: "Details",
-              body: details(item, labels, now()),
-            })}${section({
+            }${taskCallout(item, back, place, handoffs.state(item))}${issueChangedCallout(item, back)}<div class="cols">${section(
+              {
+                title: "Details",
+                body: details(item, labels, now()),
+              },
+            )}${section({
               title: "Threads",
               count: threads.ok ? threads.value.length : undefined,
               body: threadRows,

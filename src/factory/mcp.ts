@@ -1,8 +1,6 @@
 import { trackingLine } from "../request-threads.js";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { homedir } from "node:os";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -32,7 +30,17 @@ import {
   type ControlTool,
 } from "./chat-control-tools.js";
 import { chartData, CHART_METRICS } from "./chart.js";
-import { renderBarChart } from "./chart-image.js";
+import { CHART_DIR, renderChart, renderPlot, writeChart } from "./chart-image.js";
+import {
+  plotData,
+  PLOT_AGGREGATES,
+  PLOT_BUCKETS,
+  PLOT_DATASET_ROWS,
+  PLOT_DATASETS,
+  PLOT_FIELDS,
+  PLOT_FILTER_OPS,
+  PLOT_MARKS,
+} from "./plot.js";
 import { ChatChanges, type Deploy } from "./chat-changes.js";
 import type { Intake } from "./intake.js";
 import {
@@ -44,6 +52,15 @@ import {
   type IssueRegister,
   type IssueTool,
 } from "./issue-tools.js";
+import {
+  PR_SHAPES,
+  PR_TOOLS,
+  ProjectPulls,
+  registerPrTools,
+  type PrApi,
+  type PrRegister,
+  type PrTool,
+} from "./pr-tools.js";
 import { DEFAULT_PARK_HOURS, MAX_PARK_HOURS, type Pipeline } from "./pipeline.js";
 import { factoryStats, formatFactoryStats, formatUsageStats, usageStats } from "./stats.js";
 import { ProjectContext, type ProjectDocsSource } from "./project-context.js";
@@ -65,6 +82,14 @@ import {
 import { MAX_CHAT_FILE_BYTES, readChatFile } from "./chat-files.js";
 import { ChatSearch, type SearchPlatform } from "./chat-search.js";
 import type { Fetch } from "../discord.js";
+import {
+  REPORT_SHAPES,
+  REPORT_TOOLS,
+  registerReportTools,
+  type ReportRegister,
+  type ReportTool,
+} from "./chat-report-tools.js";
+import { ScheduledReports } from "./reports.js";
 
 export interface FactoryMcpOptions {
   db: Database;
@@ -88,6 +113,8 @@ export interface FactoryMcpOptions {
   projectDocs?: ProjectDocsSource;
   /** Reads and changes the issues of factory projects; without it, the issue tools fail. */
   issues?: IssueApi;
+  /** Reads and comments on the pull requests of factory projects; without it, the pull request tools fail. */
+  pulls?: PrApi;
   /** Reads each project's code from GitHub; without it, the code tools are unavailable. */
   projectCode?: ProjectCodeSource;
   /** The connected chat bot's token on a platform, for searching a chat's earlier messages. */
@@ -96,6 +123,8 @@ export interface FactoryMcpOptions {
   chatFetch?: Fetch;
   /** The largest file whose text the chat agent may read; `MAX_CHAT_FILE_BYTES` by default. */
   maxChatFileBytes?: number;
+  /** The chat's scheduled reports; defaults to ones kept in `db`, which nothing posts. */
+  reports?: ScheduledReports;
 }
 
 type Tool =
@@ -115,22 +144,27 @@ type Tool =
   | "get_config"
   | ChangeTool
   | IssueTool
+  | PrTool
   | ControlTool
   | "get_factory_stats"
   | "get_usage_stats"
   | "get_factory_chart"
+  | "plot_factory_data"
   | "get_host_health"
   | "get_project_context"
   | CodeTool
-  | ChatTool;
+  | ChatTool
+  | ReportTool;
 
 /** Each tool's argument schema, shared by its handler and the check at the request boundary. */
 const TOOL_SHAPES = {
   ...CHANGE_SHAPES,
   ...ISSUE_SHAPES,
+  ...PR_SHAPES,
   ...CONTROL_SHAPES,
   ...CODE_SHAPES,
   ...CHAT_SHAPES,
+  ...REPORT_SHAPES,
   file_issue: {
     repo: z.string().describe("owner/repo of a factory project"),
     title: z.string().min(1),
@@ -221,6 +255,63 @@ const TOOL_SHAPES = {
     window: z.string().optional().describe("a time window such as 24h, 7d, or 30d; default 7d"),
     repo: z.string().optional().describe("owner/repo to limit the chart to one project"),
   },
+  plot_factory_data: {
+    dataset: z.enum(PLOT_DATASETS).describe(
+      `the recorded rows to plot. ${PLOT_DATASETS.map(
+        (dataset) =>
+          `${dataset}: one row is ${PLOT_DATASET_ROWS[dataset]}; fields ${Object.entries(
+            PLOT_FIELDS[dataset],
+          )
+            .map(([field, kind]) => `${field} (${kind})`)
+            .join(", ")}`,
+      ).join(". ")}`,
+    ),
+    x: z.string().describe("the field on the x axis"),
+    y: z
+      .string()
+      .optional()
+      .describe("a number field to aggregate or plot; leave it out to count rows"),
+    aggregate: z
+      .enum(PLOT_AGGREGATES)
+      .optional()
+      .describe(
+        "how rows that share an x value combine: count (the default without y), sum (the default with y), mean, median, min, max, or none to plot each row as a point (a scatter, such as cost_usd against cycle_time_hours)",
+      ),
+    x_bucket: z
+      .enum(PLOT_BUCKETS)
+      .optional()
+      .describe("for a time x field: group rows by UTC hour, day, week, or month"),
+    x_bins: z
+      .number()
+      .int()
+      .min(2)
+      .max(50)
+      .optional()
+      .describe("for a number x field: group rows into this many equal bins, for a histogram"),
+    series: z
+      .string()
+      .optional()
+      .describe("a category field to split into series, one color each, such as project or model"),
+    filters: z
+      .array(
+        z.object({
+          field: z.string(),
+          op: z.enum(PLOT_FILTER_OPS),
+          value: z.union([z.string(), z.number()]),
+        }),
+      )
+      .max(10)
+      .optional()
+      .describe("keep only rows that match every filter"),
+    mark: z.enum(PLOT_MARKS).optional().describe("bar (the default), line, or point"),
+    title: z
+      .string()
+      .max(80)
+      .optional()
+      .describe("a title; leave it out for one made from the spec"),
+    window: z.string().optional().describe("a time window such as 24h, 7d, or 30d; default 7d"),
+    repo: z.string().optional().describe("owner/repo to limit the plot to one project"),
+  },
   get_host_health: {
     window: z
       .string()
@@ -273,6 +364,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "file_issue",
     "comment_issue",
     ...ISSUE_TOOLS,
+    ...PR_TOOLS,
     "park_task",
     "unpark_task",
     "get_status",
@@ -281,12 +373,14 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "get_factory_stats",
     "get_usage_stats",
     "get_factory_chart",
+    "plot_factory_data",
     "get_host_health",
     "get_project_context",
     ...CODE_TOOLS,
     ...CHAT_TOOLS,
     ...CHANGE_TOOLS,
     ...CONTROL_TOOLS,
+    ...REPORT_TOOLS,
   ],
   lead: [
     "queue_work",
@@ -297,6 +391,10 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "get_status",
     "list_tasks",
     "read_thread",
+    "list_issues",
+    "read_issue",
+    "get_project_context",
+    ...CODE_TOOLS,
   ],
   improver: [
     "propose_version",
@@ -307,6 +405,65 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "read_thread",
   ],
 };
+
+/** Whether each tool only reads, so the config pages can list the tools a role changes things with. */
+const READS_ONLY: Record<Tool, boolean> = {
+  file_issue: false,
+  comment_issue: false,
+  queue_work: false,
+  defer_work: false,
+  start_work: false,
+  get_status: true,
+  escalate: false,
+  park_task: false,
+  unpark_task: false,
+  propose_version: false,
+  list_tasks: true,
+  list_threads: true,
+  read_thread: true,
+  get_config: true,
+  list_targets: true,
+  read_target: true,
+  propose_change: false,
+  apply_change: false,
+  decline_change: false,
+  list_changes: true,
+  revert_change: false,
+  list_issues: true,
+  read_issue: true,
+  edit_issue: false,
+  set_issue_state: false,
+  label_issue: false,
+  read_pull_request: true,
+  read_pull_request_diff: true,
+  list_pull_request_comments: true,
+  comment_pull_request: false,
+  pause_factory: false,
+  resume_factory: false,
+  retry_task: false,
+  cancel_task: false,
+  admit_issue: false,
+  reject_issue: false,
+  get_factory_stats: true,
+  get_usage_stats: true,
+  get_factory_chart: true,
+  plot_factory_data: true,
+  get_host_health: true,
+  get_project_context: true,
+  list_project_files: true,
+  read_project_file: true,
+  search_project_code: true,
+  read_chat_file: true,
+  search_chat_messages: true,
+  schedule_report: false,
+  list_reports: true,
+  delete_report: false,
+};
+
+/** The tools a role changes things with: its tools that do more than read. */
+export function changeTools(role: RoleName): readonly Tool[] {
+  return ROLE_TOOLS[role].filter((tool) => !READS_ONLY[tool]);
+}
 
 /** Every tool the server has, as it registers them. */
 export const TOOL_NAMES = Object.keys(TOOL_SHAPES) as readonly Tool[];
@@ -322,22 +479,6 @@ export function roleToolsDigest(tools: Record<RoleName, readonly Tool[]> = ROLE_
     [...tools[role]].sort().map((tool) => [tool, Object.keys(TOOL_SHAPES[tool]).sort()]),
   ]);
   return createHash("sha256").update(JSON.stringify(surface)).digest("hex");
-}
-
-/** The newest chart files kept in the chart folder; older ones are removed when a new chart is written. */
-const MAX_CHARTS = 20;
-
-/** Writes a chart PNG into `dir`, first removing the oldest charts so the folder never holds more than `MAX_CHARTS`. */
-function writeChart(dir: string, metric: string, png: Buffer): string {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const charts = readdirSync(dir)
-    .filter((name) => name.endsWith(".png"))
-    .map((name) => ({ path: join(dir, name), at: statSync(join(dir, name)).mtimeMs }))
-    .sort((a, b) => b.at - a.at);
-  for (const old of charts.slice(MAX_CHARTS - 1)) unlinkSync(old.path);
-  const path = join(dir, `${metric}-${randomBytes(6).toString("hex")}.png`);
-  writeFileSync(path, png, { mode: 0o600 });
-  return path;
 }
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -401,9 +542,11 @@ export class FactoryMcp {
   private readonly changes: ChatChanges;
   private readonly projectContext: ProjectContext | undefined;
   private readonly issues: ProjectIssues;
+  private readonly pulls: ProjectPulls;
   private readonly confirmations: Confirmations;
   private readonly projectCode: ProjectCode | undefined;
   private readonly chatSearch: ChatSearch;
+  private readonly reports: ScheduledReports;
 
   constructor(private readonly options: FactoryMcpOptions) {
     this.now = options.now ?? (() => new Date());
@@ -412,7 +555,30 @@ export class FactoryMcp {
       options.issues,
       () => options.store.list().find((version) => version.state === "deployed")?.document.projects,
     );
+    this.pulls = new ProjectPulls(
+      options.pulls,
+      () => options.store.list().find((version) => version.state === "deployed")?.document.projects,
+      (repo, number, headSha) => {
+        // A task's revert PR is reviewed under the task too.
+        const task = options.tasks
+          .list()
+          .find(
+            (each) =>
+              each.repo.toLowerCase() === repo.toLowerCase() &&
+              (each.prNumber === number || each.revertPr === number),
+          );
+        if (task === undefined) return undefined;
+        return {
+          task: task.id,
+          stage: task.stage,
+          approvedAtHead: options.tasks.approvedAt(task.id, headSha),
+        };
+      },
+    );
     this.confirmations = new Confirmations(this.now);
+    this.reports =
+      options.reports ??
+      new ScheduledReports({ db: options.db, now: this.now, chartDir: options.chartDir });
     const projects = (): string[] =>
       Object.keys(
         options.store.list().find((version) => version.state === "deployed")?.document.projects ??
@@ -811,18 +977,50 @@ export class FactoryMcp {
             report: `${chart.message} There is nothing to chart, so do not attach an image: tell the person this.`,
           };
         }
-        const png = renderBarChart(chart);
-        const path = writeChart(
-          this.options.chartDir ?? join(tmpdir(), "hephaestus-charts"),
-          metric,
-          png,
-        );
+        const png = renderChart(chart);
+        const path = writeChart(this.options.chartDir ?? CHART_DIR, metric, png);
         return {
           path,
           title: chart.title,
           caption: chart.caption,
           bars: chart.bars,
           report: `${chart.title}. ${chart.caption}\nMEDIA:${path}`,
+        };
+      },
+    );
+    register(
+      "plot_factory_data",
+      "Draw any chart of recorded factory data as a PNG, described as data, not code: pick a dataset of recorded rows (tasks, merges, threads, or stage_changes), an x field, and optionally a y field with an aggregate, time buckets or numeric bins for x, a series field, filters, and a bar, line, or point mark. That covers trends (merges by hour), histograms (cycle time in bins), comparisons (cost by project), and scatter plots (cost against cycle time). The rows are the records the stats and task tools read. Returns the PNG's path and a caption; attach the PNG to the reply with the MEDIA line in the report. When nothing is recorded in the window it returns no_data and no image; when the chart cannot be drawn it returns an error and no image.",
+      (spec) => {
+        const plot = plotData(this.options.db, { ...spec, now: this.now() });
+        if (plot.kind === "no-data") {
+          return {
+            no_data: true,
+            report: `${plot.message} There is nothing to plot, so do not attach an image: tell the person this.`,
+          };
+        }
+        const { figure } = plot;
+        let path: string;
+        try {
+          path = writeChart(
+            this.options.chartDir ?? CHART_DIR,
+            `plot-${spec.dataset}`,
+            renderPlot(figure),
+          );
+        } catch (error) {
+          throw new Error(
+            `The chart could not be drawn, so there is no image: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        }
+        return {
+          path,
+          title: figure.title,
+          caption: figure.caption,
+          rows: plot.rows,
+          x: figure.x,
+          series: figure.series,
+          report: `${figure.title}. ${figure.caption}\nMEDIA:${path}`,
         };
       },
     );
@@ -904,6 +1102,7 @@ export class FactoryMcp {
     );
     registerChangeTools(register as ChangeRegister, this.changes);
     registerIssueTools(register as IssueRegister, this.issues);
+    registerPrTools(register as PrRegister, this.pulls);
     registerControlTools(register as ControlRegister, {
       pipeline,
       intake,
@@ -919,6 +1118,7 @@ export class FactoryMcp {
       search: (platform, chat, query) => this.chatSearch.search(platform, chat, query),
       maxFileBytes,
     });
+    registerReportTools(register as ReportRegister, this.reports);
     return server;
   }
 }

@@ -355,6 +355,8 @@ describe("worker setup", () => {
     expect(html).toContain('<input type="hidden" name="back" value="/workers?open=w1">');
     expect(html).toContain('<a class="btn" href="/workers?open=w1">Cancel</a>');
     expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(html).toContain('<h1 id="page-title">Sign in Claude</h1>');
+    for (const text of [list, html]) expect(text).not.toMatch(/Factory (Claude|Codex)/i);
   });
 
   it("starts the Claude sign-in and returns to where the form was opened from", async () => {
@@ -372,7 +374,7 @@ describe("worker setup", () => {
     expect(response.headers.get("location")).toBe("/workers?open=w1");
     expect(outside.headers.get("location")).toBe("/workers?open=w1");
     expect(launches).toHaveLength(before + 1);
-    expect(await page(base, cookie)).toContain("Hephaestus: sign in Factory Claude");
+    expect(await page(base, cookie)).toContain("Hephaestus: sign in Claude");
   });
 
   it("answers 404 for the Claude sign-in page of a machine T3 does not link", async () => {

@@ -126,6 +126,25 @@ export const ACTIVE_STAGES: readonly Stage[] = [
   "Validating",
   "Reverting",
 ];
+/**
+ * A task with work under way, as Home and the Work page's In progress tab both list it: started,
+ * not finished, not parked, and not waiting on the owner.
+ */
+export function underWay(item: Task): boolean {
+  switch (item.stage) {
+    case "Admitted":
+    case "Queued":
+    case "Parked":
+    case "Done":
+    case "Abandoned":
+      return false;
+    case "Escalated":
+      return item.escalatedTo !== "owner";
+    default:
+      return true;
+  }
+}
+
 /** Task stages the owner can abandon from, as the stage diagram allows. */
 const ABANDONABLE: readonly Stage[] = [
   "Admitted",
@@ -244,8 +263,8 @@ export function isRunning(thread: StoredThread): boolean {
 }
 
 export function providerName(providerInstanceId: string): string {
-  if (providerInstanceId === "hephaestus-claude") return "Factory Claude";
-  if (providerInstanceId === "hephaestus-codex") return "Factory Codex";
+  if (providerInstanceId === "hephaestus-claude") return "Claude";
+  if (providerInstanceId === "hephaestus-codex") return "Codex";
   return providerInstanceId;
 }
 
@@ -455,6 +474,16 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     text: "Its stage no longer allows it. The page shows its current state.",
   },
   admitted: { kind: "info", title: "Issue admitted", text: "It has a task now." },
+  "issue-text-accepted": {
+    kind: "info",
+    title: "New issue text accepted",
+    text: "Threads that start from now on get the issue's text as the page showed it.",
+  },
+  "issue-text-refused": {
+    kind: "err",
+    title: "The new issue text was not accepted",
+    text: "The issue changed again, or the task's kept text already matches it. The page shows its current state.",
+  },
   admitting: {
     kind: "info",
     title: "Admitting the issue",

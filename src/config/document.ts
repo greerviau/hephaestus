@@ -1,4 +1,3 @@
-import { renameLegacyRole } from "../legacy-planner.js";
 import { PROVIDERS, effortProblem, providerOfInstance, type EffortProvider } from "./effort.js";
 import {
   POLICY_SETTING_NAMES,
@@ -9,6 +8,31 @@ import {
 
 export const ROLE_NAMES = ["communicator", "lead", "improver"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
+
+/** What each role is for, as the config pages describe it; the tools each role has are `ROLE_TOOLS`. */
+export const ROLES: Record<
+  RoleName,
+  { title: string; job: string; does: string; startedBy: string }
+> = {
+  communicator: {
+    title: "Communicator",
+    job: "chat",
+    does: "Answers the owner in chat, turns requests into GitHub issues on factory projects, and makes the changes the owner agrees to.",
+    startedBy: "a chat message",
+  },
+  lead: {
+    title: "Lead",
+    job: "task planning",
+    does: "Queues, defers, and briefs admitted tasks, and handles escalations.",
+    startedBy: "an admitted or returned task, or an escalation",
+  },
+  improver: {
+    title: "Improver",
+    job: "the nightly review",
+    does: "Reads the day's factory threads and proposes config changes.",
+    startedBy: "the nightly job",
+  },
+};
 
 export interface RoleConfig {
   /** The owner's instructions for the role, which its Hermes profile gets after the shipped ones. */
@@ -36,6 +60,11 @@ export interface ProjectConfig {
    * `FactorySettings.threadSkills`. Absent means none.
    */
   skills?: string[];
+  /**
+   * The title a worker's T3 lists the project's factory clone under, set when the clone is
+   * registered. Absent or blank means `t3ProjectTitle`'s default.
+   */
+  t3Title?: string;
 }
 
 export interface ModelChoice {
@@ -126,6 +155,18 @@ export function projectKey(
   return Object.keys(projects).find((name) => name.toLowerCase() === repo.toLowerCase());
 }
 
+/** The longest `ProjectConfig.t3Title`, in characters. */
+export const MAX_T3_TITLE = 200;
+
+/**
+ * The title a new factory clone of `repo` is registered under in T3. The default keeps the
+ * owner, so it differs from the owner's own project of the repo and from a same-named repo.
+ */
+export function t3ProjectTitle(repo: string, project: ProjectConfig | undefined): string {
+  const title = project?.t3Title?.trim() ?? "";
+  return title === "" ? `factory/${repo}` : title;
+}
+
 /**
  * The folder a worker keeps a project's factory clone and skills under: the repo as
  * `owner__repo`, in lower case, since GitHub repo names are not case-sensitive.
@@ -192,14 +233,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function normalizeConfig(value: unknown): unknown {
   if (!isRecord(value)) return value;
-  const renamed = renameLegacyRole(value);
   // Only what is missing gets its default; a value of the wrong type stays for validation to refuse.
-  if (renamed.factory !== undefined && !isRecord(renamed.factory)) return value;
-  const factory = renamed.factory ?? {};
+  if (value.factory !== undefined && !isRecord(value.factory)) return value;
+  const factory = value.factory ?? {};
   if (factory.limits !== undefined && !isRecord(factory.limits)) return value;
   const limits = factory.limits ?? {};
   value = {
-    ...renamed,
+    ...value,
     factory: {
       ...structuredClone(DEFAULT_FACTORY),
       ...factory,
@@ -326,6 +366,14 @@ export function validateConfig(value: unknown): FactoryConfig {
       (!Array.isArray(entry.skills) || entry.skills.some((skill) => typeof skill !== "string"))
     ) {
       problems.push(`projects.${repo}.skills must be a list of skill names`);
+    }
+    if (
+      entry?.t3Title !== undefined &&
+      (typeof entry.t3Title !== "string" || entry.t3Title.length > MAX_T3_TITLE)
+    ) {
+      problems.push(
+        `projects.${repo}.t3Title must be text of at most ${String(MAX_T3_TITLE)} characters`,
+      );
     }
     const policy = object(`projects.${repo}.policy`, entry?.policy);
     if (policy === undefined) continue;
