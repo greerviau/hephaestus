@@ -24,6 +24,18 @@ function problems(value: unknown): string[] {
   return [];
 }
 
+describe("roles", () => {
+  it("refuses a role key that names no role, and keeps the roles it names as they are", () => {
+    const config = sampleConfig() as unknown as { roles: Record<string, unknown> };
+    config.roles.planner = { persona: "old", skills: [] };
+    expect(problems(config)).toEqual(["roles.planner is not a role"]);
+    const { communicator, ...others } = config.roles;
+    expect(problems({ ...config, roles: { ...others, planner: communicator } })).toContain(
+      "roles.planner is not a role",
+    );
+  });
+});
+
 describe("skill files", () => {
   it("refuses a file whose path needs another file to be a folder", () => {
     const config = sampleConfig();

@@ -540,6 +540,7 @@ describe("ChatChanges", () => {
       "secret:hermes-mcp-token-communicator",
       "file:/home/owner/.hermes/.env",
       "persona:owner",
+      "persona:planner",
       "instruction:../escape",
       "skill:triage",
       "skill:triage/",

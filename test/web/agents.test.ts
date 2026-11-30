@@ -487,6 +487,17 @@ describe("Instructions editor", () => {
       (await post("/config/agents/nobody", { parentId: String(base), text: "x" })).status,
     ).toBe(404);
   });
+
+  it("answers 404 for a role name that is not a role, and saves nothing", async () => {
+    expect((await dashboard.get("/config/agents/planner")).status).toBe(404);
+    const saved = await post("/config/agents/planner", {
+      parentId: String(base),
+      text: "Be brief.",
+      message: "Brief",
+    });
+    expect(saved.status).toBe(404);
+    expect(newest().id).toBe(base);
+  });
 });
 
 describe("Skill editor", () => {
