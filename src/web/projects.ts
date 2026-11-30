@@ -1,5 +1,10 @@
 import { skillDescription } from "../config/agents.js";
-import { ConfigValidationError, type FactoryConfig } from "../config/document.js";
+import {
+  ConfigValidationError,
+  MAX_T3_TITLE,
+  t3ProjectTitle,
+  type FactoryConfig,
+} from "../config/document.js";
 import {
   POLICY_SETTING_NAMES,
   PRESETS,
@@ -126,6 +131,11 @@ const NOTICES: Record<string, { kind: "info" | "err"; title: string; text: strin
     title: "Skills saved",
     text: "The new version is deploying; the project's next factory threads load them.",
   },
+  title: {
+    kind: "info",
+    title: "T3 title saved",
+    text: "The new version is deploying; workers that clone the project from now on register it under this title.",
+  },
   removed: {
     kind: "info",
     title: "Project removed",
@@ -144,6 +154,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     },
     { method: "POST", path: /^\/projects\/save$/, handle: (context) => save(context) },
     { method: "POST", path: /^\/projects\/skills$/, handle: (context) => saveSkills(context) },
+    { method: "POST", path: /^\/projects\/title$/, handle: (context) => saveTitle(context) },
     { method: "POST", path: /^\/projects\/remove$/, handle: (context) => remove(context) },
   ];
 
@@ -286,6 +297,14 @@ ${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
         problem?.deploy,
       ),
     })}${section({
+      title: "T3 title",
+      body: titleControls(
+        repo,
+        parentId,
+        problem?.t3Title ?? project.t3Title ?? "",
+        problem?.deploy,
+      ),
+    })}${section({
       title: "Remove project",
       body: `<div class="row"><div class="main"><span class="subline">Stops new work on the repo. The repo itself is not changed.</span></div><div class="aside">${dialogButton(removeId, "Remove project", { variant: "danger" })}</div></div>`,
     })}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined)}`;
@@ -404,6 +423,50 @@ ${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
     if (skills.length === 0) delete project.skills;
     else project.skills = skills;
     await publish(context, form, document, base.id, `Change the skills of ${repo}`, "skills", back);
+  }
+
+  async function saveTitle(context: RouteContext): Promise<void> {
+    const form = await fields(context);
+    if (form === undefined) return;
+    const repo = form.get("repo") ?? "";
+    const title = (form.get("t3Title") ?? "").trim();
+    const base = current();
+    const back = (errors: string[], shown: string = title): Promise<void> =>
+      editPage(context, {
+        repo,
+        policy: current()?.document.projects[repo]?.policy ?? { preset: "standard", overrides: {} },
+        t3Title: shown,
+        errors,
+        deploy: form.get("deploy") === "on",
+      });
+    if (base?.document.projects[repo] === undefined) {
+      redirect(context.response, "/projects");
+      return;
+    }
+    if (String(base.id) !== (form.get("parentId") ?? "")) {
+      // The field comes back with the title in force, so a second submit cannot undo a change made meanwhile.
+      await back(
+        [
+          "The config changed since the page was loaded. The form now shows the T3 title in force; make your change again.",
+        ],
+        base.document.projects[repo].t3Title ?? "",
+      );
+      return;
+    }
+    const document = structuredClone(base.document);
+    const project = document.projects[repo];
+    if (project === undefined) return;
+    if (title === "") delete project.t3Title;
+    else project.t3Title = title;
+    await publish(
+      context,
+      form,
+      document,
+      base.id,
+      `Change the T3 title of ${repo}`,
+      "title",
+      back,
+    );
   }
 
   async function remove(context: RouteContext): Promise<void> {
@@ -538,6 +601,8 @@ interface Problem {
   policy: Policy;
   /** The skills the project's skills form held, when that form was refused. */
   skills?: string[];
+  /** The title the project's T3 title form held, when that form was refused. */
+  t3Title?: string;
   errors: string[];
   /** Whether the owner asked to approve and deploy, so an error page keeps that choice. */
   deploy?: boolean;
@@ -640,6 +705,30 @@ function skillControls(
 }
 
 /** The settings that let a PR merge without the owner, in a few words. */
+/** The form that names the project's factory clone in T3; blank leaves the default. */
+function titleControls(
+  repo: string,
+  parentId: number | undefined,
+  title: string,
+  deploy: boolean | undefined,
+): string {
+  const fallback = t3ProjectTitle(repo, undefined);
+  return `<form class="sec-body" method="post" action="/projects/title"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${input(
+    "t3Title",
+    "Title in T3",
+    {
+      value: title,
+      placeholder: fallback,
+      maxlength: MAX_T3_TITLE,
+      autocomplete: "off",
+      required: false,
+      hint: `The name a worker's T3 lists the factory's clone under. Leave it blank for ${fallback}. A worker that already has the clone keeps the title it was registered under.`,
+    },
+  )}${saveBar(
+    `<button type="submit" class="primary">Save title</button>${deployChoice(deploy)}<span class="hint">${escapeHtml(savingHint(parentId))}</span>`,
+  )}</form>`;
+}
+
 function summary(settings: PolicySettings): string {
   if (!settings.autoMerge || settings.ownerApprovesEveryMerge)
     return "nothing; every merge waits for you";

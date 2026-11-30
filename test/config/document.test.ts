@@ -3,6 +3,7 @@ import {
   ConfigValidationError,
   DEFAULT_FACTORY,
   normalizeConfig,
+  t3ProjectTitle,
   validateConfig,
 } from "../../src/config/document.js";
 import {
@@ -252,6 +253,33 @@ describe("project skills", () => {
     expect(problems(config)).toEqual([
       "projects.octo/lib.skills must be a list of skill names",
       "projects.octo/app.skills names unknown skill missing",
+    ]);
+  });
+});
+
+describe("project T3 titles", () => {
+  it("gives same-named repos of different owners different default titles", () => {
+    expect(t3ProjectTitle("octo/app", undefined)).toBe("factory/octo/app");
+    expect(t3ProjectTitle("other/app", undefined)).toBe("factory/other/app");
+  });
+
+  it("accepts a title of text up to the limit and refuses a longer one or one that is not text", () => {
+    const config = sampleConfig();
+    config.projects["octo/app"] = {
+      policy: { preset: "standard", overrides: {} },
+      t3Title: "a".repeat(200),
+    };
+    config.projects["octo/site"] = {
+      policy: { preset: "standard", overrides: {} },
+      t3Title: "a".repeat(201),
+    };
+    config.projects["octo/lib"] = {
+      policy: { preset: "standard", overrides: {} },
+      t3Title: 7 as never,
+    };
+    expect(problems(config)).toEqual([
+      "projects.octo/site.t3Title must be text of at most 200 characters",
+      "projects.octo/lib.t3Title must be text of at most 200 characters",
     ]);
   });
 });

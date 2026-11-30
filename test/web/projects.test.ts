@@ -306,6 +306,64 @@ describe("Projects", () => {
     });
   });
 
+  it("sets a project's T3 title, keeps it on a policy save, and clears it when left blank", async () => {
+    const live = await startDashboard({ github, deploy: markDeployed });
+    dashboard = live;
+    const latest = (): number => live.store.current()?.id ?? 0;
+
+    const page = (await dashboard.get("/projects/octo/app")).html;
+    expect(page).toContain('action="/projects/title"');
+    expect(page).toContain('placeholder="factory/octo/app"');
+
+    const saved = await dashboard.post("/projects/title", {
+      repo: "octo/app",
+      parentId: String(latest()),
+      t3Title: "  App (factory)  ",
+      deploy: "on",
+    });
+    expect(saved.headers.get("location")).toBe("/projects?notice=title");
+    expect(dashboard.store.current()?.message).toBe("Change the T3 title of octo/app");
+    expect(dashboard.store.current()?.document.projects["octo/app"]?.t3Title).toBe("App (factory)");
+    expect((await dashboard.get("/projects/octo/app")).html).toContain('value="App (factory)"');
+
+    await dashboard.post("/projects/save", {
+      mode: "edit",
+      repo: "octo/app",
+      parentId: String(latest()),
+      preset: "strict",
+      deploy: "on",
+    });
+    expect(dashboard.store.current()?.document.projects["octo/app"]?.t3Title).toBe("App (factory)");
+
+    const stale = await dashboard.post("/projects/title", {
+      repo: "octo/app",
+      parentId: String(latest() - 1),
+      t3Title: "Other",
+      deploy: "on",
+    });
+    expect(stale.status).toBe(400);
+    expect(dashboard.store.current()?.document.projects["octo/app"]?.t3Title).toBe("App (factory)");
+
+    const long = await dashboard.post("/projects/title", {
+      repo: "octo/app",
+      parentId: String(latest()),
+      t3Title: "a".repeat(201),
+      deploy: "on",
+    });
+    expect(long.status).toBe(400);
+    expect(await long.text()).toContain("t3Title must be text of at most 200 characters");
+
+    await dashboard.post("/projects/title", {
+      repo: "octo/app",
+      parentId: String(latest()),
+      t3Title: "   ",
+      deploy: "on",
+    });
+    expect(dashboard.store.current()?.document.projects["octo/app"]).toEqual({
+      policy: { preset: "strict", overrides: {} },
+    });
+  });
+
   it("shows in the sidebar when the approved version could not be deployed", async () => {
     dashboard = await startDashboard({
       github,
