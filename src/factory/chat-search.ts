@@ -240,8 +240,9 @@ export class ChatSearch {
       throw error;
     };
     const here = await api.channel(chat).catch(unavailable);
-    // Without the intent Discord still gives the text of a message that mentions the bot, so the text cannot tell.
-    if (((await api.applicationFlags()) & DISCORD_MESSAGE_CONTENT) === 0) {
+    const direct = DISCORD_DIRECT.has(here.type);
+    // Without the intent Discord still gives the text of a mention and of a direct chat, so the text cannot tell.
+    if (!direct && ((await api.applicationFlags()) & DISCORD_MESSAGE_CONTENT) === 0) {
       throw new SearchUnavailable(
         "Search is not available in this chat: the Discord app lacks the Message Content intent, so Discord gives messages that do not mention the bot without their text. Turn the intent on for the bot in the Discord Developer Portal. Tell the person this.",
       );
@@ -269,7 +270,6 @@ export class ChatSearch {
     const messages = top.slice(0, MAX_SEARCHED_MESSAGES);
     const listed = new Set<string>();
     // A direct chat has no threads, and Discord refuses to list them for one.
-    const direct = DISCORD_DIRECT.has(here.type);
     if (guild !== undefined && !direct) {
       for (const thread of await api.activeThreads(guild).catch(unavailable)) {
         if (thread.parent_id === channelId) listed.add(thread.id);

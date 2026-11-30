@@ -387,6 +387,18 @@ describe("ChatSearch on Discord", () => {
     );
   });
 
+  it("searches a direct chat without the Message Content intent, since Discord gives its text anyway", async () => {
+    const { chat } = search({
+      [APPLICATION]: { body: { flags: 0 } },
+      [`${DISCORD}/channels/700`]: { body: { id: "700", type: 1 } },
+      [`${DISCORD}/channels/700/messages?limit=100`]: {
+        body: [message("701", "The export fails", "2026-11-20T10:00:00.000Z")],
+      },
+    });
+    const result = await chat.search("discord", "700", "export");
+    expect(result.matches.map((match) => match.text)).toEqual(["The export fails"]);
+  });
+
   it("searches when the app has the full or the limited Message Content intent", async () => {
     for (const flags of [MESSAGE_CONTENT, MESSAGE_CONTENT_LIMITED]) {
       const { chat } = search({
