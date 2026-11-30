@@ -2246,6 +2246,83 @@ describe("Pipeline usage-limit waits", () => {
     expect(h.tasks.get(older).waiting).toMatch(/limit of 1 running factory threads/);
   });
 
+  it("takes the verdict of a review thread T3 resumed before its usage limit's reset time", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.t3.states.set("t2", {
+      status: "failed",
+      latestRunId: "r1",
+      snoozedUntil: "2026-12-04T16:27:00.000Z",
+    });
+    h.limit("t2", undefined, "r1");
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).waiting).toMatch(/^Codex reached its usage limit, which resets at/);
+
+    // The owner restores the limit days early, and T3 runs the thread again.
+    h.t3.states.set("t2", { status: "running", latestRunId: "r2", snoozedUntil: null });
+    h.setClock(Date.parse("2026-11-30T09:00:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Reviewing", waiting: null, limitUntil: null });
+    expect(h.events.thread("w1", "t2")?.status).toBe("running");
+
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).stage).not.toBe("Reviewing");
+    expect(h.tasks.get(id).escalatedTo).toBeNull();
+    expect(h.t3.sends).toHaveLength(0);
+  });
+
+  it("waits on a new reset time when a thread T3 resumed early hits the usage limit again", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.t3.states.set("t2", {
+      status: "failed",
+      latestRunId: "r1",
+      snoozedUntil: "2026-12-04T16:27:00.000Z",
+    });
+    h.limit("t2", undefined, "r1");
+    await h.pipeline.tick();
+    h.t3.states.set("t2", { status: "running", latestRunId: "r2", snoozedUntil: null });
+    h.setClock(Date.parse("2026-11-30T09:00:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).waiting).toBeNull();
+
+    h.t3.states.set("t2", {
+      status: "failed",
+      latestRunId: "r2",
+      snoozedUntil: "2026-11-30T14:00:00.000Z",
+    });
+    h.limit("t2", undefined, "r2");
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Reviewing", escalatedTo: null });
+    expect(h.tasks.get(id).waiting).toMatch(/resets at 2026-11-30 14:00 UTC/);
+  });
+
+  it("keeps a thread T3 has not run again waiting until its usage limit's reset time", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    const limited = {
+      status: "failed",
+      latestRunId: "r1",
+      snoozedUntil: "2026-12-04T16:27:00.000Z",
+    };
+    h.t3.states.set("t2", limited);
+    h.limit("t2", undefined, "r1");
+    await h.pipeline.tick();
+    const waiting = h.tasks.get(id).waiting;
+    const until = h.tasks.get(id).limitUntil;
+    h.setClock(Date.parse("2026-11-30T09:00:00Z"));
+    await h.pipeline.tick();
+    h.setClock(Date.parse("2026-12-04T16:20:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Reviewing", waiting, limitUntil: until });
+    expect(h.events.thread("w1", "t2")?.status).toBe("failed");
+    expect(h.t3.sends).toHaveLength(0);
+  });
+
   it("follows a thread T3 resumed and finished after the read about its usage limit failed", async () => {
     const h = harness();
     const id = admitted(h);

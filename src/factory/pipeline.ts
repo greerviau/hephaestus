@@ -154,6 +154,8 @@ const LIMIT_RECHECK_MS = 30 * 60_000;
 const LIMIT_READ_RETRY_MS = 60_000;
 /** How long after a usage limit resets T3 gets to resume the thread itself, before Hephaestus does. */
 const LIMIT_GRACE_MS = 5 * 60_000;
+/** How often T3 is read, before the reset time, for a thread stopped on a usage limit. */
+const LIMIT_RESUME_CHECK_MS = 60_000;
 /** A completed reply this short that reports a usage limit is the provider's, not the agent's. */
 const LIMIT_REPLY_CHARS = 300;
 /** The task events of a message sent to a thread. */
@@ -260,6 +262,8 @@ export class Pipeline {
   private launches: Promise<unknown> = Promise.resolve();
   /** When T3 was last read for each thread that shows no run for its message. */
   private readonly resumeCheckedAt = new Map<string, number>();
+  /** When T3 was last read for each thread that waits for its usage limit to reset. */
+  private readonly limitCheckedAt = new Map<string, number>();
 
   constructor(private readonly options: PipelineOptions) {
     this.now = options.now ?? (() => new Date());
@@ -1658,15 +1662,20 @@ export class Pipeline {
   }
 
   /**
-   * Once a thread stopped on a usage limit is due, follows it again if T3 resumed it, and
-   * otherwise continues it, under the same checks as any resume.
+   * Follows a thread stopped on a usage limit again once T3 runs it, even before the reset
+   * time, since the owner can restore the limit early. Once the thread is due and T3 has not
+   * resumed it, continues it, under the same checks as any resume.
    */
   private async afterLimit(task: Task, threadId: string): Promise<void> {
     const env = task.workerEnv;
     const due = task.limitUntil;
     if (env === null || due === null) return;
     const now = this.now().getTime();
-    if (Date.parse(due) > now) return;
+    if (Date.parse(due) > now) {
+      await this.checkLimitResumed(task, env, threadId, now);
+      return;
+    }
+    this.limitCheckedAt.delete(`${env}\n${threadId}`);
     let state: ThreadState;
     try {
       state = await this.options.t3.threadState(env, threadId);
@@ -1754,8 +1763,34 @@ export class Pipeline {
     });
   }
 
+  /** Reads T3, at most once a minute, for a run of a limited thread before its reset time. */
+  private async checkLimitResumed(
+    task: Task,
+    env: string,
+    threadId: string,
+    now: number,
+  ): Promise<void> {
+    const key = `${env}\n${threadId}`;
+    if (now - (this.limitCheckedAt.get(key) ?? Number.NEGATIVE_INFINITY) < LIMIT_RESUME_CHECK_MS) {
+      return;
+    }
+    this.limitCheckedAt.set(key, now);
+    let state: ThreadState;
+    try {
+      state = await this.options.t3.threadState(env, threadId);
+    } catch (error) {
+      // The wait goes on; a lost thread is escalated once the thread is due.
+      console.error(`Reading thread ${threadId} during its usage limit failed`, error);
+      return;
+    }
+    const current = this.tasks.get(task.id);
+    if (current.limitUntil !== task.limitUntil || stoppedOnLimit(state, current.limitRun)) return;
+    this.followResumed(task.id, env, threadId);
+  }
+
   /** Follows a thread T3 resumed after its usage limit, instead of continuing it. */
   private followResumed(taskId: number, env: string, threadId: string): void {
+    this.limitCheckedAt.delete(`${env}\n${threadId}`);
     // The follower stops at a failed run, so the thread goes back on its list to pick up T3's.
     // Running, not starting, since the run is one T3 has and no message waits for a new one.
     this.options.events.setStatus(env, threadId, "running");
