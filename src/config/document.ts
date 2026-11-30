@@ -9,6 +9,31 @@ import {
 export const ROLE_NAMES = ["communicator", "lead", "improver"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
 
+/** What each role is for, as the config pages describe it; the tools each role has are `ROLE_TOOLS`. */
+export const ROLES: Record<
+  RoleName,
+  { title: string; job: string; does: string; startedBy: string }
+> = {
+  communicator: {
+    title: "Communicator",
+    job: "chat",
+    does: "Answers the owner in chat, turns requests into GitHub issues on factory projects, and makes the changes the owner agrees to.",
+    startedBy: "a chat message",
+  },
+  lead: {
+    title: "Lead",
+    job: "task planning",
+    does: "Queues, defers, and briefs admitted tasks, and handles escalations.",
+    startedBy: "an admitted or returned task, or an escalation",
+  },
+  improver: {
+    title: "Improver",
+    job: "the nightly review",
+    does: "Reads the day's factory threads and proposes config changes.",
+    startedBy: "the nightly job",
+  },
+};
+
 export interface RoleConfig {
   /** The owner's instructions for the role, which its Hermes profile gets after the shipped ones. */
   persona: string;

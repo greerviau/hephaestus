@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Database } from "better-sqlite3";
 import { hashPassword, writePasswordHash } from "../../src/auth.js";
+import { ROLE_NAMES } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { analytics } from "../../src/factory/analytics.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
@@ -19,6 +20,9 @@ import { handoffsFor } from "../../src/web/handoffs.js";
 import type { Deploy } from "../../src/web/settings.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { SHA, harness, pr, type Harness } from "../factory/harness.js";
+
+/** Matches any factory role's name, for pages that must never name one. Built from the role list, so a new role is checked too. */
+export const ROLE_NAME = new RegExp(`\\b(${ROLE_NAMES.join("|")})\\b`, "i");
 
 export const PASSWORD = "correct horse battery";
 export const NOW = Date.parse("2026-11-25T12:00:00Z");

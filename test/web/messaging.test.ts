@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Messaging } from "../../src/messaging.js";
-import { startDashboard, type Dashboard } from "./dashboard.js";
+import { ROLE_NAME, startDashboard, type Dashboard } from "./dashboard.js";
 
 const TOKEN = `${"M".repeat(24)}.${"G".repeat(6)}.${"x".repeat(27)}`;
 
@@ -67,7 +67,7 @@ describe("Chat page", () => {
     expect(html).toContain("Connect a platform first.");
     expect(html).not.toContain('<form method="post" action="/chat/discord/connect"');
     expect(html).not.toContain('http-equiv="refresh"');
-    expect(html).not.toMatch(/communicator|lead|improver/i);
+    expect(html).not.toMatch(ROLE_NAME);
     expect((await dashboard.get("/messaging")).status).toBe(404);
   });
 
@@ -99,7 +99,7 @@ describe("Chat page", () => {
       expect(html).toContain("Where to find these");
       expect(html.match(/<ol class="steps">.*?<\/ol>/s)?.[0].match(/<li>/g)).toHaveLength(3);
       expect(html).not.toContain('http-equiv="refresh"');
-      expect(html).not.toMatch(/communicator|lead|improver/i);
+      expect(html).not.toMatch(ROLE_NAME);
     },
   );
 
@@ -140,7 +140,7 @@ describe("Chat page", () => {
     expect(html).toMatch(/<div class="access-list">.*?name="reads"(?![^>]* required)/s);
     expect(html).toContain("only when mentioned");
     expect(html.match(/<ol class="steps">.*?<\/ol>/s)?.[0].match(/<li>/g)).toHaveLength(3);
-    expect(html).not.toMatch(/communicator|lead|improver/i);
+    expect(html).not.toMatch(ROLE_NAME);
   });
 
   it("connects, shows the stored IDs, sends a test message, turns alerts on, and never shows the token", async () => {
@@ -160,7 +160,7 @@ describe("Chat page", () => {
     expect(page).toContain("Send test message");
     expect(page).not.toContain('href="/chat/connect/discord"');
     expect(page).toContain('href="/chat/connect/telegram"');
-    expect(page).not.toMatch(/communicator|lead|improver/i);
+    expect(page).not.toMatch(ROLE_NAME);
 
     await dashboard.post("/chat/discord/test");
     // The status channel takes no request, so the test says how to ask.
@@ -208,7 +208,7 @@ describe("Chat page", () => {
     expect(form.html).toContain("2234567890123456789</textarea>");
     expect(form.html).not.toContain('name="token"');
     expect(form.html).not.toContain(TOKEN);
-    expect(form.html).not.toMatch(/communicator|lead|improver/i);
+    expect(form.html).not.toMatch(ROLE_NAME);
 
     const refused = await dashboard.post("/chat/discord/channels", {
       status: "1234567890123456789",
@@ -290,7 +290,7 @@ describe("Chat page", () => {
       expect(html).toContain("Not ready yet");
       expect(html).toContain('<a href="/config/versions">Config</a>');
       expect(html).not.toContain('<form class="form"');
-      expect(html).not.toMatch(/communicator|lead|improver/i);
+      expect(html).not.toMatch(ROLE_NAME);
     }
   });
 
@@ -349,7 +349,7 @@ describe("Chat page, Slack", () => {
     expect(page).toContain('href="/chat/slack/channels"');
     expect(page).toContain("Remove the Slack bot's credentials from this host?");
     expect(page).not.toContain('href="/chat/connect/slack"');
-    expect(page).not.toMatch(/communicator|lead|improver/i);
+    expect(page).not.toMatch(ROLE_NAME);
 
     await dashboard.post("/chat/slack/test");
     expect(sent).toEqual(["Hephaestus is connected. Ask for work here."]);
