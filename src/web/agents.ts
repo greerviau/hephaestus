@@ -394,7 +394,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
           "Your instructions",
           kept === undefined ? saved.text : formText(kept, "text"),
           name === "threads"
-            ? `${escapeHtml(does)} Written to Factory Claude's CLAUDE.md and Factory Codex's AGENTS.md on each worker. Leave it empty to use the shipped rules alone.`
+            ? `${escapeHtml(does)} Written to CLAUDE.md for Claude and AGENTS.md for Codex on each worker. Leave it empty to use the shipped rules alone.`
             : `${escapeHtml(does)} Your text follows the shipped instructions. Leave it empty to use them alone.`,
         )}<fieldset class="sec"><legend>Skills it loads</legend><div class="checks">${
           choices === ""

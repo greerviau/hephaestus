@@ -161,7 +161,7 @@ describe("Work", () => {
     expect(html).toContain(`href="/work/${String(running)}"`);
     expect(html).toContain("#8 Add a cache");
     expect(html).toContain("octo/app");
-    expect(html).toContain("Implement on w1, Factory Codex");
+    expect(html).toContain("Implement on w1, Codex");
     expect(html).not.toContain(`href="/work/${String(escalated)}"`);
     expect(html).not.toContain("Under test");
     expect(html).not.toContain("sent back");
@@ -261,7 +261,7 @@ describe("Work", () => {
     expect(page).not.toContain("No tasks in");
     expect(html).toContain(`<a class="tile" href="/work/${String(implementing)}">`);
     expect(html).toContain(`<a class="tile" href="/work/${String(merging)}">`);
-    expect(html).toContain("Implement on w1, Factory Codex");
+    expect(html).toContain("Implement on w1, Codex");
     expect(html).toContain("checks are running");
     expect(html).toContain("no PR to merge");
     expect(html).not.toContain("Fix &lt;the&gt; parser");
@@ -1003,7 +1003,7 @@ describe("Task page", () => {
 
     expect(html).toContain("<summary>More details</summary>");
     expect(html).toContain("factory/x-task-1");
-    expect(html).toContain("Factory Codex");
+    expect(html).toContain("Codex");
     expect(html).toContain("<summary>The lead&#39;s brief</summary>");
     expect(html).toContain("Goal: add a &lt;cache&gt;.");
     expect(html).not.toContain("Review rounds");
@@ -1017,7 +1017,7 @@ describe("Task page", () => {
     const { html } = await dashboard.get(`/work/${id}`);
 
     expect(html).toContain('<a class="row" href="/threads/w1/t-impl">');
-    expect(html).toContain("w1, Factory Codex, gpt-5.5");
+    expect(html).toContain("w1, Codex, gpt-5.5");
     expect(html).toContain("Running");
     expect(html).not.toContain("/approve-merge");
     expect(html).toContain('<details class="menu"');
@@ -1126,7 +1126,7 @@ describe("Task page", () => {
     const { html } = await dashboard.get(`/work/${String(task)}`);
 
     const proof = /<h2>Proof<\/h2>.*?<\/section>/s.exec(html)?.[0] ?? "";
-    expect(proof).toContain("Factory Claude reviews what Factory Claude wrote.");
+    expect(proof).toContain("Claude reviews what Claude wrote.");
     expect(proof).not.toContain("other provider");
     expect(proof).toContain("Approved");
   });
@@ -1455,13 +1455,13 @@ describe("Task page", () => {
     const task = runningTask(dashboard.h);
 
     const page = (await dashboard.get(`/work/${String(task)}`)).html;
-    expect(page).toContain("worker one, Factory Codex, gpt-5.5");
+    expect(page).toContain("worker one, Codex, gpt-5.5");
     expect(page).toContain("<dt>Worker</dt><dd>worker one</dd>");
-    expect(page).not.toContain("w1, Factory Codex");
+    expect(page).not.toContain("w1, Codex");
 
     const thread = (await dashboard.get("/threads/w1/t-impl")).html;
-    expect(thread).toContain("worker one, Factory Codex, gpt-5.5");
-    expect(thread).not.toContain("w1, Factory Codex");
+    expect(thread).toContain("worker one, Codex, gpt-5.5");
+    expect(thread).not.toContain("w1, Codex");
   });
 
   it("shows commit SHAs in the history in their short form, with the full value as a title", async () => {
@@ -1999,7 +1999,7 @@ describe("Thread transcript", () => {
     expect(html).toContain("npm test");
     expect(html).toContain("in progress");
     expect(html).toContain("Running");
-    expect(html).toContain("w1, Factory Codex, gpt-5.5");
+    expect(html).toContain("w1, Codex, gpt-5.5");
     expect(html).toContain("config v1");
     expect(html).toContain('content="10;url=/threads/w1/t-impl"');
   });

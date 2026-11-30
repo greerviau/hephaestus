@@ -61,7 +61,7 @@ function ownerStepWorker(): WorkerView {
     runnable: [],
     jobs: { implement: "claude", review: "codex" },
     ready: false,
-    blocker: "Sign in Factory Claude.",
+    blocker: "Sign in Claude.",
     ownerStep: true,
   };
 }

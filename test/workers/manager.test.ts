@@ -244,7 +244,7 @@ describe("WorkerManager", () => {
       ready: false,
       ownerStep: false,
     });
-    expect(view.blocker).toMatch(/Factory Codex reached its provider's usage limit/);
+    expect(view.blocker).toMatch(/Codex reached its provider's usage limit/);
     expect(view.blocker).toMatch(/Try again at 8:02 AM/);
 
     // Before 30 minutes nothing reruns; after them the check runs again.
@@ -279,7 +279,7 @@ describe("WorkerManager", () => {
     await manager.tick();
     expect(viewOf("env-1").codex).toBe("limited");
     expect(viewOf("env-1").blocker).toMatch(
-      /Factory Codex reached its provider's usage limit, so its check could not run\. Hephaestus checks again at 2026-11-25 12:11 UTC\./,
+      /Codex reached its provider's usage limit, so its check could not run\. Hephaestus checks again at 2026-11-25 12:11 UTC\./,
     );
 
     const launches = t3.launches.length;
@@ -331,7 +331,7 @@ describe("WorkerManager", () => {
     expect(viewOf("env-1")).toMatchObject({
       claude: "limited",
       codex: "signed-out",
-      blocker: "Sign in Factory Codex.",
+      blocker: "Sign in Codex.",
       ownerStep: true,
     });
   });
@@ -418,7 +418,7 @@ describe("WorkerManager", () => {
     await manager.tick();
     expect(viewOf("env-1")).toMatchObject({
       jobs: { implement: "claude", review: "codex" },
-      blocker: "Checking Factory Codex's sign-in.",
+      blocker: "Checking Codex's sign-in.",
     });
     finishThread("t5", "FACTORY-READY");
     await manager.tick();
@@ -628,7 +628,7 @@ describe("WorkerManager", () => {
     const launched = t3.launches.length;
     await manager.tick();
     expect(t3.launches).toHaveLength(launched);
-    expect(viewOf("env-1")).toMatchObject({ blocker: `Factory Codex: ${broken}`, ownerStep: true });
+    expect(viewOf("env-1")).toMatchObject({ blocker: `Codex: ${broken}`, ownerStep: true });
   });
 
   it("repairs an instance again when it breaks after a repair made it work", async () => {
@@ -900,7 +900,7 @@ describe("WorkerManager", () => {
       claude: "signed-out",
       codex: "signed-out",
       ready: false,
-      blocker: "Sign in Factory Claude or Factory Codex. The factory needs at least one provider.",
+      blocker: "Sign in Claude or Codex. The factory needs at least one provider.",
       ownerStep: true,
     });
   });
@@ -923,7 +923,7 @@ describe("WorkerManager", () => {
       codex: "signed-out",
       jobs: { implement: "claude", review: "codex" },
       ready: false,
-      blocker: "Sign in Factory Codex.",
+      blocker: "Sign in Codex.",
     });
   });
 
@@ -938,7 +938,7 @@ describe("WorkerManager", () => {
     finishThread("t2", "Not logged in");
     finishThread("t3", "Not logged in");
     await manager.tick();
-    expect(viewOf("env-1")).toMatchObject({ ready: false, blocker: "Sign in Factory Codex." });
+    expect(viewOf("env-1")).toMatchObject({ ready: false, blocker: "Sign in Codex." });
 
     // Codex alone makes the worker ready: Implement, left on its default, follows it.
     await manager.startCodexSignIn("env-1");
@@ -995,7 +995,7 @@ describe("WorkerManager", () => {
     await manager.tick();
     expect(viewOf("env-1")).toMatchObject({ claude: "signed-in", codex: "disabled" });
     expect(viewOf("env-1").blocker).toBe(
-      "Factory Codex is disabled on this worker. Hephaestus deploys again to repair it.",
+      "Codex is disabled on this worker. Hephaestus deploys again to repair it.",
     );
     await finishRepair();
 
@@ -1118,21 +1118,21 @@ describe("WorkerManager", () => {
     // Hephaestus's own check of the sign-in is its step, not the owner's.
     expect(viewOf("env-1")).toMatchObject({
       claude: "checking",
-      blocker: "Checking Factory Claude's sign-in.",
+      blocker: "Checking Claude's sign-in.",
       ownerStep: false,
     });
     finishThread("t2", "Not logged in");
     finishThread("t3", "Not logged in");
     await manager.tick();
     expect(viewOf("env-1")).toMatchObject({
-      blocker: "Sign in Factory Claude or Factory Codex. The factory needs at least one provider.",
+      blocker: "Sign in Claude or Codex. The factory needs at least one provider.",
       ownerStep: true,
     });
     // A sign-in the owner started stays the owner's step while it runs.
     await manager.startClaudeSignIn("env-1");
     expect(viewOf("env-1")).toMatchObject({
       claude: "checking",
-      blocker: "Sign in Factory Claude.",
+      blocker: "Sign in Claude.",
       ownerStep: true,
     });
   });

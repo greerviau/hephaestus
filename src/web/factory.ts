@@ -263,8 +263,8 @@ export function isRunning(thread: StoredThread): boolean {
 }
 
 export function providerName(providerInstanceId: string): string {
-  if (providerInstanceId === "hephaestus-claude") return "Factory Claude";
-  if (providerInstanceId === "hephaestus-codex") return "Factory Codex";
+  if (providerInstanceId === "hephaestus-claude") return "Claude";
+  if (providerInstanceId === "hephaestus-codex") return "Codex";
   return providerInstanceId;
 }
 

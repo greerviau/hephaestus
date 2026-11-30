@@ -472,7 +472,7 @@ describe("Pipeline", () => {
     await h.pipeline.tick();
     expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", escalatedTo: null });
     expect(h.tasks.get(id).waiting).toMatch(
-      /Factory Claude reached its usage limit, which resets at 2026-11-25 14:00 UTC/,
+      /^Claude reached its usage limit, which resets at 2026-11-25 14:00 UTC/,
     );
 
     // T3 resumes the thread itself once the limit resets, so Hephaestus sends nothing.
@@ -495,11 +495,11 @@ describe("Pipeline", () => {
     const h = harness();
     const id = admitted(h);
     await toReview(h, id);
-    // The review thread runs on Factory Codex. T3 reports no snooze, so the reset time is unknown.
+    // The review thread runs on Codex. T3 reports no snooze, so the reset time is unknown.
     h.limit("t2");
     await h.pipeline.tick();
     expect(h.tasks.get(id)).toMatchObject({ stage: "Reviewing", escalatedTo: null });
-    expect(h.tasks.get(id).waiting).toMatch(/Factory Codex reached its usage limit.*30 minutes/);
+    expect(h.tasks.get(id).waiting).toMatch(/^Codex reached its usage limit.*30 minutes/);
 
     h.setClock(Date.parse("2026-11-25T12:20:00Z"));
     await h.pipeline.tick();

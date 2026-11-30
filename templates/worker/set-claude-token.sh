@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stores a Claude setup token in the Factory Claude instance on this worker.
+# Stores a Claude setup token in the factory's Claude instance (hephaestus-claude) on this worker.
 # Usage: set-claude-token.sh <file that holds the token>
 set -euo pipefail
 secret_file=$1
@@ -41,7 +41,7 @@ if not re.fullmatch(r"[A-Za-z0-9_\-]+", token):
 def change(settings):
     entry = settings.get("providerInstances", {}).get("hephaestus-claude")
     if entry is None:
-        print("TOKEN-FAILED Factory Claude is not set up; deploy first")
+        print("TOKEN-FAILED Claude is not set up on this worker; deploy first")
         sys.exit(1)
     env = [e for e in entry.get("environment", []) if e.get("name") != "CLAUDE_CODE_OAUTH_TOKEN"]
     env.append({"name": "CLAUDE_CODE_OAUTH_TOKEN", "value": token, "sensitive": True})

@@ -1627,7 +1627,7 @@ export class Pipeline {
     const now = this.now().getTime();
     const reset = state?.snoozedUntil == null ? Number.NaN : Date.parse(state.snoozedUntil);
     const known = Number.isFinite(reset) && reset > now;
-    const name = provider === "claude" ? "Factory Claude" : "Factory Codex";
+    const name = provider === "claude" ? "Claude" : "Codex";
     const why = known
       ? `${name} reached its usage limit, which resets at ${utcMinute(reset)}; the thread goes on after that.`
       : `${name} reached its usage limit; Hephaestus tries the thread again every ${String(LIMIT_RECHECK_MS / 60_000)} minutes until the limit resets.`;
