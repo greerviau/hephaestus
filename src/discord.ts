@@ -64,6 +64,11 @@ export class DiscordApi {
     return (await response.json()) as T;
   }
 
+  /** The bot's own application flags, which say which privileged intents it may use. */
+  async applicationFlags(): Promise<number> {
+    return (await this.get<{ flags?: number }>("/applications/@me")).flags ?? 0;
+  }
+
   async botId(): Promise<string> {
     return (await this.get<{ id: string }>("/users/@me")).id;
   }

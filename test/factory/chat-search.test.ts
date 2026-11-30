@@ -8,6 +8,10 @@ import {
   type SearchPlatform,
 } from "../../src/factory/chat-search.js";
 
+const APPLICATION = "https://discord.com/api/v10/applications/@me";
+const MESSAGE_CONTENT = 1 << 18;
+const MESSAGE_CONTENT_LIMITED = 1 << 19;
+
 type Answers = Record<string, { status?: number; body: unknown }>;
 
 /** Answers each URL from fixtures and records the calls; an unknown URL fails the test. */
@@ -33,7 +37,8 @@ function search(
   answers: Answers,
   tokens: Partial<Record<SearchPlatform, string>> = { slack: "xoxb-1", discord: "d-1" },
 ) {
-  const api = fake(answers);
+  // The Discord app has the Message Content intent unless a test says otherwise.
+  const api = fake({ [APPLICATION]: { body: { flags: MESSAGE_CONTENT_LIMITED } }, ...answers });
   return {
     api,
     chat: new ChatSearch({ token: (platform) => tokens[platform], fetcher: api.fetcher }),
@@ -363,15 +368,38 @@ describe("ChatSearch on Discord", () => {
     );
   });
 
-  it("names the Message Content intent when every person's message comes without text", async () => {
+  it("names the Message Content intent when the app lacks it, though a mention of the bot keeps its text", async () => {
     const { chat } = search({
+      [APPLICATION]: { body: { flags: 0 } },
       [`${DISCORD}/channels/200`]: { body: { id: "200", type: 0 } },
       [`${DISCORD}/channels/200/messages?limit=100`]: {
-        body: [message("201", "", "2026-11-20T10:00:00.000Z")],
+        body: [
+          message("202", "<@99> where is the login bug?", "2026-11-21T10:00:00.000Z"),
+          message("201", "", "2026-11-20T10:00:00.000Z"),
+        ],
       },
       [`${DISCORD}/channels/200/threads/archived/public?limit=50`]: { body: { threads: [] } },
     });
-    await expect(chat.search("discord", "200", "x")).rejects.toThrow(/Message Content intent/);
+    const refusal = chat.search("discord", "200", "export");
+    await expect(refusal).rejects.toBeInstanceOf(SearchUnavailable);
+    await expect(refusal).rejects.toThrow(
+      "Search is not available in this chat: the Discord app lacks the Message Content intent, so Discord gives messages that do not mention the bot without their text. Turn the intent on for the bot in the Discord Developer Portal. Tell the person this.",
+    );
+  });
+
+  it("searches when the app has the full or the limited Message Content intent", async () => {
+    for (const flags of [MESSAGE_CONTENT, MESSAGE_CONTENT_LIMITED]) {
+      const { chat } = search({
+        [APPLICATION]: { body: { flags } },
+        [`${DISCORD}/channels/200`]: { body: { id: "200", type: 0 } },
+        [`${DISCORD}/channels/200/messages?limit=100`]: {
+          body: [message("201", "The export fails", "2026-11-20T10:00:00.000Z")],
+        },
+        [`${DISCORD}/channels/200/threads/archived/public?limit=50`]: { body: { threads: [] } },
+      });
+      const result = await chat.search("discord", "200", "export");
+      expect(result.matches.map((match) => match.text)).toEqual(["The export fails"]);
+    }
   });
 });
 

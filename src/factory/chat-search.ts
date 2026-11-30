@@ -18,6 +18,8 @@ const MATCH_CHARS = 500;
 const DISCORD_THREADS = new Set([10, 11, 12]);
 const DISCORD_DIRECT = new Set([1, 3]);
 const DISCORD_WRONG_CHANNEL_TYPE = 50024;
+// The application flags for the Message Content intent: a verified app's, and an unverified app's.
+const DISCORD_MESSAGE_CONTENT = (1 << 18) | (1 << 19);
 
 /** Search cannot run in this chat; the message says why and, for a missing scope or permission, names it. */
 export class SearchUnavailable extends Error {}
@@ -85,9 +87,9 @@ function slackSeconds(ts: string): number {
 /**
  * Searches the earlier messages of the chat a conversation is in, with the
  * connected bot's token: the channel's newest top-level messages and the
- * replies in its newest threads. Neither bot can use its platform's own
- * search, so the messages are read and matched here. A scope or permission
- * the bot lacks makes the search unavailable, with a message that names it.
+ * replies in its newest threads, read through the history endpoints and
+ * matched here, within fixed bounds. A scope, permission, or intent the bot
+ * lacks makes the search unavailable, with a message that names it.
  */
 export class ChatSearch {
   constructor(private readonly options: ChatSearchOptions) {}
@@ -238,6 +240,12 @@ export class ChatSearch {
       throw error;
     };
     const here = await api.channel(chat).catch(unavailable);
+    // Without the intent Discord still gives the text of a message that mentions the bot, so the text cannot tell.
+    if (((await api.applicationFlags()) & DISCORD_MESSAGE_CONTENT) === 0) {
+      throw new SearchUnavailable(
+        "Search is not available in this chat: the Discord app lacks the Message Content intent, so Discord gives messages that do not mention the bot without their text. Turn the intent on for the bot in the Discord Developer Portal. Tell the person this.",
+      );
+    }
     // A request runs in its own thread, so the earlier messages are in the channel and its other threads.
     const channelId =
       DISCORD_THREADS.has(here.type) && typeof here.parent_id === "string" ? here.parent_id : chat;
@@ -288,12 +296,6 @@ export class ChatSearch {
     if (read.length === 0) {
       throw new SearchUnavailable(
         "Search is not available in this chat: Discord gave no messages, which it does when the bot lacks the Read Message History permission in this channel. Give it that permission. Tell the person this.",
-      );
-    }
-    const people = read.filter(({ message }) => message.author.bot !== true);
-    if (people.length > 0 && people.every(({ message }) => message.content === "")) {
-      throw new SearchUnavailable(
-        "Search is not available in this chat: Discord gave the messages without their text, which it does when the bot lacks the Message Content intent. Turn it on for the bot in the Discord Developer Portal. Tell the person this.",
       );
     }
     const found: Found[] = [];
