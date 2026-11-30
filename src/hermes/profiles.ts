@@ -121,12 +121,13 @@ function listedJobs(output: string): Map<string, string> {
 
 /**
  * Keeps the communicator, lead, and improver profiles in the factory Hermes root
- * in line with a config version. Each role's instructions, the shipped ones
- * followed by the owner's persona, and its skills arrive in SOUL.md in a profile
- * distribution; toolsets, the MCP entry, and cron jobs go through the CLI,
- * because `config.yaml` also holds the model settings the owner chose. The
- * MCP token is written straight to the profile's `.env`, so it never appears
- * in a command line.
+ * in line with a config version. A profile distribution creates a missing
+ * profile and owns only its manifest. Each role's instructions, the shipped
+ * ones followed by the owner's persona, and its skills are written straight to
+ * the profile's SOUL.md, so Hermes treats the file as the profile's own. The
+ * MCP token is written straight to the profile's `.env`, so it never appears in
+ * a command line. Toolsets, the MCP entry, and cron jobs go through the CLI,
+ * because `config.yaml` also holds the model settings the owner chose.
  */
 export class FactoryProfiles {
   constructor(
