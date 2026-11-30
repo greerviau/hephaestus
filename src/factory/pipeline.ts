@@ -1,5 +1,5 @@
 import type { Database } from "better-sqlite3";
-import { projectFor, type FactoryConfig } from "../config/document.js";
+import { projectFor, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
 import { launchModel, providerOfInstance } from "../config/effort.js";
 import { jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
 import { resolvePolicy, type PolicySettings } from "../config/policy.js";
@@ -1215,9 +1215,10 @@ export class Pipeline {
       .get(environmentId, repo) as { id: string } | undefined;
     if (known !== undefined) return { id: known.id, held: false };
     const path = `${home}/.hephaestus/projects/${repo.replace("/", "__")}`;
+    const title = t3ProjectTitle(repo, projectFor(this.options.config()?.document.projects, repo));
     let projectId: string;
     try {
-      projectId = await this.options.t3.cloneProject(environmentId, repo, path);
+      projectId = await this.options.t3.cloneProject(environmentId, repo, path, title);
     } catch (error) {
       // A clone from an earlier attempt is reused.
       const existing = (await this.options.t3.projects(environmentId)).find(

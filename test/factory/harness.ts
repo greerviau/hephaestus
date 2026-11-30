@@ -255,7 +255,9 @@ export class FakeT3 {
       this.states.get(threadId) ?? { status: "failed", latestRunId: "r1", snoozedUntil: null },
     );
   }
-  cloneProject(): Promise<string> {
+  clones: { repo: string; path: string; title: string }[] = [];
+  cloneProject(_environmentId: string, repo: string, path: string, title: string): Promise<string> {
+    this.clones.push({ repo, path, title });
     return Promise.resolve("proj");
   }
   projects(): Promise<{ projectId: string; workspaceRoot: string }[]> {

@@ -60,6 +60,11 @@ export interface ProjectConfig {
    * `FactorySettings.threadSkills`. Absent means none.
    */
   skills?: string[];
+  /**
+   * The title a worker's T3 lists the project's factory clone under, set when the clone is
+   * registered. Absent or blank means `t3ProjectTitle`'s default.
+   */
+  t3Title?: string;
 }
 
 export interface ModelChoice {
@@ -148,6 +153,18 @@ export function projectKey(
   if (projects === undefined) return undefined;
   if (projects[repo] !== undefined) return repo;
   return Object.keys(projects).find((name) => name.toLowerCase() === repo.toLowerCase());
+}
+
+/** The longest `ProjectConfig.t3Title`, in characters. */
+export const MAX_T3_TITLE = 200;
+
+/**
+ * The title a new factory clone of `repo` is registered under in T3. The default keeps the
+ * owner, so it differs from the owner's own project of the repo and from a same-named repo.
+ */
+export function t3ProjectTitle(repo: string, project: ProjectConfig | undefined): string {
+  const title = project?.t3Title?.trim() ?? "";
+  return title === "" ? `factory/${repo}` : title;
 }
 
 /**
@@ -349,6 +366,14 @@ export function validateConfig(value: unknown): FactoryConfig {
       (!Array.isArray(entry.skills) || entry.skills.some((skill) => typeof skill !== "string"))
     ) {
       problems.push(`projects.${repo}.skills must be a list of skill names`);
+    }
+    if (
+      entry?.t3Title !== undefined &&
+      (typeof entry.t3Title !== "string" || entry.t3Title.length > MAX_T3_TITLE)
+    ) {
+      problems.push(
+        `projects.${repo}.t3Title must be text of at most ${String(MAX_T3_TITLE)} characters`,
+      );
     }
     const policy = object(`projects.${repo}.policy`, entry?.policy);
     if (policy === undefined) continue;

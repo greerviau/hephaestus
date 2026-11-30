@@ -258,11 +258,12 @@ export class T3Adapter {
     return { status: String(result.status), timedOut: result.timedOut === true };
   }
 
-  /** Clones `owner/repo` from GitHub into `destinationPath` and registers it as a project. */
+  /** Clones `owner/repo` from GitHub into `destinationPath` and registers it as a project titled `title`. */
   async cloneProject(
     environmentId: string,
     repo: string,
     destinationPath: string,
+    title: string,
   ): Promise<string> {
     await this.connection.call("t3_project_clone", {
       environmentId,
@@ -272,7 +273,7 @@ export class T3Adapter {
     });
     const project = await this.connection.call("t3_project_create", {
       environmentId,
-      title: repo,
+      title,
       workspaceRoot: destinationPath,
     });
     return String(project.id);

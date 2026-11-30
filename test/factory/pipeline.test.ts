@@ -113,6 +113,34 @@ describe("Pipeline", () => {
     });
   });
 
+  it("registers a new clone in T3 as factory/<owner>/<repo> when the project sets no title", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    expect(h.t3.clones.map((clone) => clone.title)).toEqual(["factory/octo/app"]);
+  });
+
+  it("registers a new clone in T3 under the project's own title", async () => {
+    const h = harness((config) => {
+      config.projects["octo/app"] = {
+        policy: { preset: "standard", overrides: {} },
+        t3Title: "  App (factory)  ",
+      };
+    });
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    expect(h.t3.clones.map((clone) => clone.title)).toEqual(["App (factory)"]);
+  });
+
+  it("registers a new clone under the default title when the project's title is blank", async () => {
+    const h = harness((config) => {
+      config.projects["octo/app"] = {
+        policy: { preset: "standard", overrides: {} },
+        t3Title: "   ",
+      };
+    });
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    expect(h.t3.clones.map((clone) => clone.title)).toEqual(["factory/octo/app"]);
+  });
+
   it("tells the engineer to show UI changes with screenshots when the owner gave no instructions", async () => {
     const h = harness((config) => {
       config.instructions.factory = "";
