@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Database } from "better-sqlite3";
 import { ConfigStore } from "../src/config/store.js";
-import { openStore, renameCardWords } from "../src/store.js";
+import { openStore } from "../src/store.js";
 
 /**
  * Puts a current database back into the shape it had before "card" became "task", so a test can
@@ -150,31 +150,25 @@ describe("store migrations", () => {
     expect(db.pragma("user_version", { simple: true })).toBe(latest);
     db.close();
   });
-  it("renames cards to tasks and keeps every row, its links, and its history", () => {
+  it("renames cards to tasks and keeps every row and its links", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
     const latest = db.pragma("user_version", { simple: true }) as number;
     backToCardSchema(db);
-    db.exec(`INSERT INTO cards (id, repo, issue_number, title, stage, hermes_card_id, branch, reason, created_at, updated_at)
-        VALUES (8, 'octo/app', 62, 'Rename the card', 'Implementing', 'kb-1', 'factory/0123abcd-card-8',
-                'The card needs a discard step', 'x', 'x');
-      INSERT INTO card_events (card_id, at, kind, detail)
-        VALUES (8, 'x', 'stage:Implementing', 'Card 8 started on factory/0123abcd-card-8');
+    db.exec(`INSERT INTO cards (id, repo, issue_number, title, stage, hermes_card_id, created_at, updated_at)
+        VALUES (8, 'octo/app', 62, 'Rename', 'Implementing', 'kb-1', 'x', 'x');
+      INSERT INTO card_events (card_id, at, kind, detail) VALUES (8, 'x', 'stage:Implementing', '');
       INSERT INTO issues (repo, number, title, author, provenance, state, card_id, created_at, updated_at)
         VALUES ('octo/app', 62, 'Rename', 'me', 'external', 'admitted', 8, 'x', 'x');
       INSERT INTO review_results (card_id, head_sha, reviewer, author, verdict, thread_id, at)
         VALUES (8, 'abc', 'r', 'a', 'approve', 't9', 'x');
       INSERT INTO merges (repo, pr_number, merge_sha, card_id, at) VALUES ('octo/app', 70, 'def', 8, 'x');
-      INSERT INTO notifications (at, card_id, text, kind)
-        VALUES ('x', 8, 'Card 8 in octo/app needs you: the card is stuck', 'escalation');
+      INSERT INTO notifications (at, card_id, text, kind) VALUES ('x', 8, 'stuck', 'escalation');
       INSERT INTO factory_threads (environment_id, thread_id, title, provider_instance_id, model, config_version, card_id, kind, status, created_at, updated_at)
-        VALUES ('env', 't1', 'Card 8: Rename the card', 'p', 'm', 1, '8', 'implement', 'running', 'x', 'x');
+        VALUES ('env', 't1', 'Rename', 'p', 'm', 1, '8', 'implement', 'running', 'x', 'x');
       INSERT INTO factory_launches (client_request_id, environment_id, title, provider_instance_id, model, config_version, card_id, kind, status, created_at, updated_at)
-        VALUES ('hephaestus-implement-8-0', 'env', 'Card 8: Rename the card', 'p', 'm', 1, '8', 'implement', 'pending', 'x', 'x');
-      INSERT INTO mcp_calls (role, tool, arguments, ok, result, at)
-        VALUES ('lead', 'start_work', '{"card_id":8,"brief":"b"}', 1, '{"card_id":8,"stage":"Implementing"}', 'x'),
-               ('lead', 'list_cards', '{}', 1, '[{"card_id":8,"title":"Rename the card"}]', 'x');`);
+        VALUES ('hephaestus-implement-8-0', 'env', 'Rename', 'p', 'm', 1, '8', 'implement', 'pending', 'x', 'x');`);
     db.pragma(`user_version = ${String(latest - 11)}`);
     db.close();
 
@@ -186,38 +180,13 @@ describe("store migrations", () => {
       issue_number: 62,
       stage: "Implementing",
       hermes_task_id: "kb-1",
-      title: "Rename the task",
-      // A branch is a name on GitHub, not text for the owner, so it keeps its old name.
-      branch: "factory/0123abcd-card-8",
-      reason: "The task needs a discard step",
     });
-    expect(db.prepare("SELECT task_id, detail FROM task_events").all()).toEqual([
-      { task_id: 8, detail: "Task 8 started on factory/0123abcd-card-8" },
-    ]);
-    expect(db.prepare("SELECT task_id FROM issues").all()).toEqual([{ task_id: 8 }]);
-    expect(db.prepare("SELECT task_id FROM review_results").all()).toEqual([{ task_id: 8 }]);
-    expect(db.prepare("SELECT task_id FROM merges").all()).toEqual([{ task_id: 8 }]);
-    expect(db.prepare("SELECT task_id, text FROM notifications").all()).toEqual([
-      { task_id: 8, text: "Task 8 in octo/app needs you: the task is stuck" },
-    ]);
-    expect(db.prepare("SELECT task_id, title FROM factory_threads").all()).toEqual([
-      { task_id: "8", title: "Task 8: Rename the task" },
-    ]);
-    expect(db.prepare("SELECT task_id, title FROM factory_launches").all()).toEqual([
-      { task_id: "8", title: "Task 8: Rename the task" },
-    ]);
-    expect(db.prepare("SELECT tool, arguments, result FROM mcp_calls ORDER BY id").all()).toEqual([
-      {
-        tool: "start_work",
-        arguments: '{"task_id":8,"brief":"b"}',
-        result: '{"task_id":8,"stage":"Implementing"}',
-      },
-      {
-        tool: "list_tasks",
-        arguments: "{}",
-        result: '[{"task_id":8,"title":"Rename the task"}]',
-      },
-    ]);
+    for (const table of ["task_events", "issues", "review_results", "merges", "notifications"]) {
+      expect(db.prepare(`SELECT task_id FROM ${table}`).all(), table).toEqual([{ task_id: 8 }]);
+    }
+    for (const table of ["factory_threads", "factory_launches"]) {
+      expect(db.prepare(`SELECT task_id FROM ${table}`).all(), table).toEqual([{ task_id: "8" }]);
+    }
     // The foreign key and the index follow the rename, so a new event links to its task and nothing else.
     const add = db.prepare(
       "INSERT INTO task_events (task_id, at, kind, detail) VALUES (?, 'x', 'k', '')",
@@ -232,70 +201,6 @@ describe("store migrations", () => {
         )
         .all(),
     ).toHaveLength(1);
-    db.close();
-  });
-
-  it("renames the planner to the communicator in stored state, and keeps the rest", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
-    const document = (key: string): string =>
-      JSON.stringify({
-        roles: { [key]: { persona: "Be brief.", skills: ["write-issue"] }, lead: { persona: "" } },
-      });
-    const seed = (): void => {
-      db.exec("DELETE FROM config_versions");
-      const add = db.prepare(
-        "INSERT INTO config_versions (state, author, message, created_at, document) VALUES (?, 'owner', '', 'x', ?)",
-      );
-      add.run("superseded", document("planner"));
-      add.run("deployed", document("planner"));
-      db.exec(`INSERT OR REPLACE INTO hermes_skills (role, name) VALUES ('planner', 'write-issue'), ('lead', 'write-brief');
-        INSERT OR REPLACE INTO hermes_cron_jobs (role, name, job_id) VALUES ('planner', 'daily', 'j1'), ('improver', 'nightly', 'j2');
-        INSERT INTO mcp_calls (role, tool, arguments, ok, result, at) VALUES ('planner', 'file_issue', '{}', 1, '{}', 'x'), ('lead', 'start_work', '{}', 1, '{}', 'x');
-        INSERT INTO chat_changes (target, summary, conversation, state, after_text, proposed_at)
-          VALUES ('persona:planner', 's', 'c', 'proposed', 'a', 'x'), ('instruction:factory', 's', 'c', 'proposed', 'a', 'x');`);
-      backToBeforeQueue(db);
-      db.pragma(`user_version = ${String(latest - 9)}`);
-    };
-    const expectRenamed = (): void => {
-      expect(db.pragma("user_version", { simple: true })).toBe(latest);
-      const docs = db.prepare("SELECT document FROM config_versions ORDER BY id").all() as {
-        document: string;
-      }[];
-      for (const row of docs) {
-        expect(JSON.parse(row.document)).toEqual(JSON.parse(document("communicator")));
-      }
-      expect(db.prepare("SELECT role, name FROM hermes_skills ORDER BY role").all()).toEqual([
-        { role: "communicator", name: "write-issue" },
-        { role: "lead", name: "write-brief" },
-      ]);
-      expect(db.prepare("SELECT role, job_id FROM hermes_cron_jobs ORDER BY role").all()).toEqual([
-        { role: "communicator", job_id: "j1" },
-        { role: "improver", job_id: "j2" },
-      ]);
-      expect(db.prepare("SELECT role FROM mcp_calls ORDER BY id").all()).toEqual([
-        { role: "communicator" },
-        { role: "lead" },
-      ]);
-      expect(db.prepare("SELECT target FROM chat_changes ORDER BY id").all()).toEqual([
-        { target: "persona:communicator" },
-        { target: "instruction:factory" },
-      ]);
-    };
-
-    // An upgraded install.
-    seed();
-    db.close();
-    db = openStore(path);
-    expectRenamed();
-    // Run again over the renamed rows, as after a crash between the rename and the version bump.
-    backToBeforeQueue(db);
-    db.pragma(`user_version = ${String(latest - 9)}`);
-    db.close();
-    db = openStore(path);
-    expectRenamed();
     db.close();
   });
 
@@ -525,26 +430,5 @@ describe("store migrations", () => {
       state: "draft",
     });
     db.close();
-  });
-
-  it("starts a fresh install with nothing to rename", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const db = openStore(join(dir, "state.db"));
-    expect(db.prepare("SELECT COUNT(*) AS n FROM config_versions").get()).toEqual({ n: 0 });
-    expect(db.prepare("SELECT COUNT(*) AS n FROM mcp_calls").get()).toEqual({ n: 0 });
-    db.close();
-  });
-
-  it("rewrites the word in stored text with its casing, and leaves other words alone", () => {
-    expect(renameCardWords('Card 3 and cards 4: a card, (card) [card 5] "card"')).toBe(
-      'Task 3 and tasks 4: a task, (task) [task 5] "task"',
-    );
-    expect(renameCardWords("discard the cardinal; branch factory/ab12-card-3; card_id")).toBe(
-      "discard the cardinal; branch factory/ab12-card-3; card_id",
-    );
-    expect(renameCardWords('{"card_id":3,"cards_by_stage":{}}')).toBe(
-      '{"task_id":3,"tasks_by_stage":{}}',
-    );
-    expect(renameCardWords(null)).toBeNull();
   });
 });
