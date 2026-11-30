@@ -271,7 +271,7 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE thread_items ADD COLUMN run_id TEXT;`,
   // The run T3 last reported for each factory thread, so a run that wrote no item is still told apart.
   `ALTER TABLE factory_threads ADD COLUMN latest_run_id TEXT;`,
-  // "Card" became "Task" everywhere.
+  // Gives the tables and columns the first migrations create their current names.
   `ALTER TABLE cards RENAME TO tasks;
    ALTER TABLE card_events RENAME TO task_events;
    ALTER TABLE tasks RENAME COLUMN hermes_card_id TO hermes_task_id;
