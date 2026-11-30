@@ -126,6 +126,25 @@ export const ACTIVE_STAGES: readonly Stage[] = [
   "Validating",
   "Reverting",
 ];
+/**
+ * A task with work under way, as Home and the Work page's In progress tab both list it: started,
+ * not finished, not parked, and not waiting on the owner.
+ */
+export function underWay(item: Task): boolean {
+  switch (item.stage) {
+    case "Admitted":
+    case "Queued":
+    case "Parked":
+    case "Done":
+    case "Abandoned":
+      return false;
+    case "Escalated":
+      return item.escalatedTo !== "owner";
+    default:
+      return true;
+  }
+}
+
 /** Task stages the owner can abandon from, as the stage diagram allows. */
 const ABANDONABLE: readonly Stage[] = [
   "Admitted",

@@ -184,26 +184,113 @@ describe("Home", () => {
     dashboard = await startDashboard(setUp());
     const { h } = dashboard;
     const running = runningTask(h);
-    const waiting = h.tasks.create({ repo: "octo/app", issueNumber: 9, title: "Queued work" }).id;
-    h.tasks.transition(waiting, "Queued", "the lead queued the work", {
-      waiting: "The limit of 2 running factory threads is reached.",
-    });
     const done = h.tasks.create({ repo: "octo/app", issueNumber: 10, title: "Shipped work" }).id;
     h.tasks.transition(done, "Abandoned", "not needed");
 
     const { html } = await dashboard.get("/");
 
     expect(html).toContain('<h2>Needs you<span class="n">0</span></h2>');
-    expect(html).toContain('<span class="muted">1 running, 1 waiting</span>');
+    expect(html).toContain('<span class="muted">1 running, 0 waiting</span>');
     expect(html).not.toContain('<p class="sub">');
     expect(html).not.toContain("the T3 link expires");
     expect(html).toContain(`<a class="row" href="/work/${String(running)}">`);
     expect(html).toContain("Implement on worker one, Codex");
-    expect(html).toContain("The limit of 2 running factory threads is reached.");
     expect(html).toContain(`<a class="row" href="/work/${String(done)}">`);
     expect(html).toContain("#10 Shipped work");
     expect(html).toContain('<a href="/work?tab=finished">All 1 finished</a>');
     expect(html).toContain('<a href="/work">Open work</a>');
+  });
+
+  it("leaves queued and admitted tasks out of In progress and out of its counts", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    const running = runningTask(h);
+    const held = h.tasks.create({ repo: "octo/app", issueNumber: 9, title: "Held by a limit" }).id;
+    h.tasks.transition(held, "Queued", "the lead queued the work", {
+      waiting: "The limit of 2 running factory threads is reached.",
+    });
+    const queued = h.tasks.create({ repo: "octo/app", issueNumber: 10, title: "Next up" }).id;
+    h.tasks.transition(queued, "Queued", "the lead queued the work");
+    const admitted = h.tasks.create({
+      repo: "octo/app",
+      issueNumber: 11,
+      title: "Just admitted",
+    }).id;
+    const resumed = h.tasks.create({ repo: "octo/app", issueNumber: 12, title: "Resuming" }).id;
+    h.tasks.transition(resumed, "Queued", "the lead queued the work");
+    h.tasks.transition(resumed, "Implementing", "work started", {
+      waiting: "The limit of 1 thread on worker one is reached.",
+    });
+
+    const { html } = await dashboard.get("/");
+
+    expect(html).toContain('<h2>In progress<span class="n">2</span></h2>');
+    expect(html).toContain('<span class="muted">1 running, 1 waiting</span>');
+    expect(html).toContain(`<a class="row" href="/work/${String(running)}">`);
+    expect(html).toContain(`<a class="row" href="/work/${String(resumed)}">`);
+    expect(html).toContain("The limit of 1 thread on worker one is reached.");
+    for (const id of [held, queued, admitted]) {
+      expect(html).not.toContain(`href="/work/${String(id)}"`);
+    }
+    expect(html).not.toContain("The limit of 2 running factory threads is reached.");
+  });
+
+  it("shows the empty In progress state when tasks are only queued, and lists one once it starts", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    const id = h.tasks.create({ repo: "octo/app", issueNumber: 9, title: "Queued work" }).id;
+    h.tasks.transition(id, "Queued", "the lead queued the work", {
+      waiting: "The limit of 1 thread on worker one is reached.",
+    });
+
+    const queued = (await dashboard.get("/")).html;
+    expect(queued).toContain("No tasks in progress.");
+    expect(queued).toContain('<h2>In progress<span class="n">0</span></h2>');
+    expect(queued).not.toContain("running, ");
+
+    h.tasks.transition(id, "Implementing", "work started", { waiting: null });
+    const started = (await dashboard.get("/")).html;
+    expect(started).not.toContain("No tasks in progress.");
+    expect(started).toContain(`<a class="row" href="/work/${String(id)}">`);
+    expect(started).toContain('<span class="muted">1 running, 0 waiting</span>');
+  });
+
+  it("lists the same tasks in progress as the Work page's In progress tab", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    runningTask(h);
+    escalatedTask(h);
+    const queued = h.tasks.create({ repo: "octo/app", issueNumber: 9, title: "Queued work" }).id;
+    h.tasks.transition(queued, "Queued", "the lead queued the work");
+    h.tasks.create({ repo: "octo/app", issueNumber: 10, title: "Just admitted" });
+    const lead = h.tasks.create({ repo: "octo/other", issueNumber: 3, title: "With the lead" }).id;
+    h.tasks.transition(lead, "Queued", "the lead queued the work");
+    h.tasks.transition(lead, "Implementing", "work started");
+    h.tasks.transition(lead, "Escalated", "needs the lead", {
+      escalatedTo: "lead",
+      reason: "Stuck",
+    });
+
+    const ids = (html: string): string[] =>
+      [
+        ...new Set([...html.matchAll(/href="\/work\/(\d+)"/g)].map((match) => match[1] ?? "")),
+      ].sort();
+    const homeRows = (html: string): string[] =>
+      ids(html.slice(html.indexOf("<h2>In progress"), html.indexOf("<h2>Recently finished")));
+    const workRows = (html: string): string[] => ids(html.slice(html.indexOf("<main")));
+
+    const home = homeRows((await dashboard.get("/")).html);
+    expect(home).toEqual(workRows((await dashboard.get("/work?tab=active")).html));
+    expect(home).toHaveLength(2);
+
+    const response = await fetch(`${dashboard.base}/work?tab=active`, {
+      headers: {
+        cookie: `${dashboard.cookie}; ${PROJECT_COOKIE}=${encodeURIComponent("octo/app")}`,
+      },
+    });
+    const app = homeRows(await getFor(dashboard, "octo/app"));
+    expect(app).toEqual(workRows(await response.text()));
+    expect(app).toHaveLength(1);
   });
 
   it("says when nothing needs the owner and nothing is running", async () => {
