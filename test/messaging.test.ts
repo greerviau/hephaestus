@@ -243,6 +243,90 @@ describe("Messaging", () => {
     });
   });
 
+  it("loads a Discord bot saved with a request channel, drops it, and keeps its read list", () => {
+    writeFileSync(
+      join(root, "profiles", "communicator", ".env"),
+      [
+        "HEPHAESTUS_MCP_TOKEN=keep-me",
+        `DISCORD_BOT_TOKEN=${DISCORD_TOKEN}`,
+        `DISCORD_ALLOWED_USERS=${USER}`,
+        `HEPHAESTUS_DISCORD_REQUEST_CHANNEL=${CHANNEL}`,
+        "HEPHAESTUS_DISCORD_STATUS_CHANNEL=",
+        `DISCORD_HOME_CHANNEL=${CHANNEL}`,
+        `DISCORD_ALLOWED_CHANNELS=${CHANNEL},${OTHER}`,
+        `DISCORD_FREE_RESPONSE_CHANNELS=${CHANNEL}`,
+        "DISCORD_AUTO_THREAD=true",
+        "DISCORD_FREE_RESPONSE_AUTO_THREAD=true",
+        "",
+      ].join("\n"),
+    );
+    const before = messaging.states().find((state) => state.platform === "discord");
+    expect(before).toMatchObject({ request: undefined, readAll: false, reads: [OTHER] });
+
+    expect(messaging.upgrade()).toBe(true);
+    // The request channel is no longer read on its own, and no channel answers without a mention.
+    expect(env()).toContain(`DISCORD_ALLOWED_CHANNELS=${OTHER}\n`);
+    expect(env()).toContain("DISCORD_REQUIRE_MENTION=true\n");
+    expect(env()).not.toContain("FREE_RESPONSE");
+    expect(env()).not.toContain("REQUEST_CHANNEL");
+    expect(env()).toContain("HEPHAESTUS_MCP_TOKEN=keep-me");
+    expect(env()).toContain(`DISCORD_BOT_TOKEN=${DISCORD_TOKEN}`);
+    // Posts still go where they went.
+    expect(env()).toContain(`DISCORD_HOME_CHANNEL=${CHANNEL}\n`);
+    expect(messaging.states().find((state) => state.platform === "discord")).toMatchObject({
+      readAll: false,
+      reads: [OTHER],
+      status: CHANNEL,
+      home: CHANNEL,
+    });
+    // Once upgraded, nothing is left to change.
+    expect(messaging.upgrade()).toBe(false);
+  });
+
+  it("upgrades a Discord bot that read only its request channel to read no channel", () => {
+    writeFileSync(
+      join(root, "profiles", "communicator", ".env"),
+      `DISCORD_BOT_TOKEN=${DISCORD_TOKEN}\nDISCORD_ALLOWED_USERS=${USER}\nHEPHAESTUS_DISCORD_REQUEST_CHANNEL=${CHANNEL}\nHEPHAESTUS_DISCORD_STATUS_CHANNEL=${OTHER}\nDISCORD_HOME_CHANNEL=${OTHER}\nDISCORD_ALLOWED_CHANNELS=${CHANNEL}\nDISCORD_FREE_RESPONSE_CHANNELS=${CHANNEL}\n`,
+    );
+    expect(messaging.upgrade()).toBe(true);
+    expect(env()).not.toContain("DISCORD_ALLOWED_CHANNELS");
+    expect(env()).toContain("DISCORD_IGNORED_CHANNELS=*\n");
+    expect(env()).not.toContain(CHANNEL);
+    expect(messaging.states().find((state) => state.platform === "discord")).toMatchObject({
+      readAll: false,
+      reads: [],
+      status: OTHER,
+    });
+  });
+
+  it("upgrades a Discord bot that read every channel to keep reading them all, only when mentioned", () => {
+    writeFileSync(
+      join(root, "profiles", "communicator", ".env"),
+      `DISCORD_BOT_TOKEN=${DISCORD_TOKEN}\nDISCORD_ALLOWED_USERS=${USER}\nHEPHAESTUS_DISCORD_REQUEST_CHANNEL=${CHANNEL}\nDISCORD_HOME_CHANNEL=${CHANNEL}\nDISCORD_FREE_RESPONSE_CHANNELS=${CHANNEL}\n`,
+    );
+    expect(messaging.upgrade()).toBe(true);
+    expect(env()).not.toContain("DISCORD_ALLOWED_CHANNELS");
+    expect(env()).not.toContain("DISCORD_IGNORED_CHANNELS");
+    expect(env()).not.toContain("FREE_RESPONSE");
+    expect(env()).toContain("DISCORD_REQUIRE_MENTION=true\n");
+    expect(messaging.states().find((state) => state.platform === "discord")).toMatchObject({
+      readAll: true,
+    });
+  });
+
+  it("upgrades nothing when no Discord bot has a request channel", async () => {
+    expect(messaging.upgrade()).toBe(false);
+    await messaging.connect("slack", {
+      token: `xoxb-${"1".repeat(24)}`,
+      appToken: `xapp-${"1".repeat(24)}`,
+      users: "U0123ABCDE",
+      home: "C0123ABCDEF",
+    });
+    const before = env();
+    expect(messaging.upgrade()).toBe(false);
+    expect(env()).toBe(before);
+  });
+
   it("keeps Telegram groups to the chats it is given, and leaves the direct chat open", async () => {
     await messaging.connect("telegram", {
       token: `123456789:${"A".repeat(35)}`,
