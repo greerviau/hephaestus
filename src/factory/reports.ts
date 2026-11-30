@@ -459,8 +459,8 @@ export class ScheduledReports {
   }
 }
 
-/** The factory's role names, and the chat role's former name, which posted text never shows. */
-const ROLE_WORDS = /^(lead|communicator|improver|planner)$/i;
+/** The factory's role names, which posted text never shows. */
+const ROLE_WORDS = /^(lead|communicator|improver)$/i;
 
 /**
  * Text with each role name, which escalation reasons and errors can carry, said as "the factory".
@@ -473,7 +473,7 @@ export function withoutRoleNames(text: string): string {
       line.startsWith("MEDIA:")
         ? line
         : line.replace(
-            /\b(?:(the)\s+)?(lead|communicator|improver|planner)\b/gi,
+            /\b(?:(the)\s+)?(lead|communicator|improver)\b/gi,
             (_match, the: string | undefined) =>
               the?.startsWith("T") === true ? "The factory" : "the factory",
           ),

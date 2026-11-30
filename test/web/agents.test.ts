@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FactoryConfig } from "../../src/config/document.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
@@ -109,28 +109,6 @@ function editMeanwhile(change: (config: FactoryConfig) => void): number {
   dashboard.store.markDeployed(version.id);
   return version.id;
 }
-
-describe("The old agent name", () => {
-  it("opens and saves the communicator's page under /config/agents/planner, with a warning", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    try {
-      const page = await dashboard.get("/config/agents/planner");
-      expect(page.status).toBe(200);
-      expect(page.html).toContain("Communicator instructions</h1>");
-
-      const saved = await post("/config/agents/planner", {
-        parentId: String(base),
-        text: "Be brief.",
-        message: "Brief",
-      });
-      expect(saved.status).toBe(303);
-      expect(newest().document.roles.communicator.persona).toBe("Be brief.");
-      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/planner.*deprecated/));
-    } finally {
-      warn.mockRestore();
-    }
-  });
-});
 
 describe("A stale editor form", () => {
   it("comes back with the saved skill text, so saving again cannot undo a newer edit", async () => {
@@ -508,6 +486,17 @@ describe("Instructions editor", () => {
     expect(
       (await post("/config/agents/nobody", { parentId: String(base), text: "x" })).status,
     ).toBe(404);
+  });
+
+  it("answers 404 for a role name that is not a role, and saves nothing", async () => {
+    expect((await dashboard.get("/config/agents/planner")).status).toBe(404);
+    const saved = await post("/config/agents/planner", {
+      parentId: String(base),
+      text: "Be brief.",
+      message: "Brief",
+    });
+    expect(saved.status).toBe(404);
+    expect(newest().id).toBe(base);
   });
 });
 

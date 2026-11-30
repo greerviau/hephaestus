@@ -31,7 +31,6 @@ import {
   type FactoryConfig,
 } from "../config/document.js";
 import type { ConfigVersion } from "../config/store.js";
-import { currentRoleName } from "../legacy-planner.js";
 import {
   MAX_FORM_BYTES,
   STALE,
@@ -363,7 +362,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
   }
 
   function showSet(context: RouteContext, refused?: Refused): void {
-    const name = currentRoleName(context.params[0] ?? "");
+    const name = context.params[0] ?? "";
     const current = store.current();
     if (!isInstructionSet(name) || current === undefined) {
       notFound(context, "agent");
@@ -419,7 +418,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
   }
 
   async function saveSet(context: RouteContext): Promise<void> {
-    const name = currentRoleName(context.params[0] ?? "");
+    const name = context.params[0] ?? "";
     if (!isInstructionSet(name) || store.current() === undefined) {
       notFound(context, "agent");
       return;
