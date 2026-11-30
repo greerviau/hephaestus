@@ -383,6 +383,63 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
   ],
 };
 
+/** Whether each tool only reads, so the config pages can list the tools a role changes things with. */
+const READS_ONLY: Record<Tool, boolean> = {
+  file_issue: false,
+  comment_issue: false,
+  queue_work: false,
+  defer_work: false,
+  start_work: false,
+  get_status: true,
+  escalate: false,
+  park_task: false,
+  unpark_task: false,
+  propose_version: false,
+  list_tasks: true,
+  list_threads: true,
+  read_thread: true,
+  get_config: true,
+  list_targets: true,
+  read_target: true,
+  propose_change: false,
+  apply_change: false,
+  decline_change: false,
+  list_changes: true,
+  revert_change: false,
+  list_issues: true,
+  read_issue: true,
+  edit_issue: false,
+  set_issue_state: false,
+  label_issue: false,
+  read_pull_request: true,
+  read_pull_request_diff: true,
+  list_pull_request_comments: true,
+  comment_pull_request: false,
+  pause_factory: false,
+  resume_factory: false,
+  retry_task: false,
+  cancel_task: false,
+  admit_issue: false,
+  reject_issue: false,
+  get_factory_stats: true,
+  get_usage_stats: true,
+  get_factory_chart: true,
+  plot_factory_data: true,
+  get_host_health: true,
+  get_project_context: true,
+  list_project_files: true,
+  read_project_file: true,
+  search_project_code: true,
+  schedule_report: false,
+  list_reports: true,
+  delete_report: false,
+};
+
+/** The tools a role changes things with: its tools that do more than read. */
+export function changeTools(role: RoleName): readonly Tool[] {
+  return ROLE_TOOLS[role].filter((tool) => !READS_ONLY[tool]);
+}
+
 /** Every tool the server has, as it registers them. */
 export const TOOL_NAMES = Object.keys(TOOL_SHAPES) as readonly Tool[];
 

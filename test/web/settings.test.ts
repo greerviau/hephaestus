@@ -613,6 +613,18 @@ describe("Models tab", () => {
     expect(html).not.toContain('name="limits.threads"');
   });
 
+  it("says which jobs the shared Hermes model covers and links to the Agents tab", async () => {
+    await start();
+
+    const { html } = await dashboard.get("/config/models");
+
+    expect(html).not.toContain("Plan, brief, and chat");
+    expect(html).toContain(
+      '<span class="title">Chat, task planning, and the nightly review</span>',
+    );
+    expect(html).toContain('<a href="/config/agents">Agents</a>');
+  });
+
   it("saves the coding models and their options, and keeps the limits", async () => {
     await start();
     const tuned = sampleConfig();

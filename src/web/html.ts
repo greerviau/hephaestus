@@ -483,6 +483,12 @@ export interface Row {
   wholeRow?: boolean;
 }
 
+/** "A", "A and B", or "A, B, and C". */
+export function sentenceList(items: readonly string[]): string {
+  if (items.length <= 2) return items.join(" and ");
+  return `${items.slice(0, -1).join(", ")}, and ${items.at(-1) ?? ""}`;
+}
+
 /** A hairline list of rows: a title with a line under it, and content at the right. */
 export function rowList(rows: readonly Row[]): string {
   return `<ul class="rows">${rows

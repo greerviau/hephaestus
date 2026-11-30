@@ -8,10 +8,11 @@ import {
   savedNotice,
   versionSaveBar,
 } from "./config-page.js";
+import { ROLE_NAMES, ROLES } from "../config/document.js";
 import { PROVIDERS, type EffortProvider } from "../config/effort.js";
 import { applyCodingModels, codingModelsFields, unavailableProviders } from "./factory-settings.js";
 import { read, type FactoryPages } from "./factory.js";
-import { buttonLink, empty, escapeHtml, section, statusText } from "./html.js";
+import { buttonLink, empty, escapeHtml, section, sentenceList, statusText } from "./html.js";
 import { sendHtml, type Route, type RouteContext } from "./http.js";
 import { LAZY_SCRIPT_TAG } from "./lazy.js";
 import { PROVIDER_CHOICE_SCRIPT_TAG } from "./provider-choice.js";
@@ -112,6 +113,9 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
  * Without a ready Hermes there is nothing to wait for and the row says so now.
  */
 function planning(factory: FactoryPages): string {
+  const jobs = ROLE_NAMES.map((role) => ROLES[role].job);
+  const listed = sentenceList(jobs);
+  const sharedJobs = `${listed.charAt(0).toUpperCase()}${listed.slice(1)}`;
   const { model } = factory;
   const ready = model !== undefined && model.ready();
   const aside = ready
@@ -119,7 +123,7 @@ function planning(factory: FactoryPages): string {
     : `<div class="aside">${planningAside({ state: model === undefined ? "absent" : "not-ready" })}</div>`;
   return section({
     title: "Planning and chat",
-    body: `<ul class="rows"><li class="row job"><div class="main"><span class="title">Plan, brief, and chat</span><span class="subline">Runs on this host. Takes effect at once, outside config versions.</span></div>${aside}</li></ul>`,
+    body: `<ul class="rows"><li class="row job"><div class="main"><span class="title">${escapeHtml(sharedJobs)}</span><span class="subline">The model every Hermes role on this host runs on; see <a href="/config/agents">Agents</a>. Takes effect at once, outside config versions.</span></div>${aside}</li></ul>`,
   });
 }
 

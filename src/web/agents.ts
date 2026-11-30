@@ -15,6 +15,8 @@ import {
   type InstructionSetName,
 } from "../config/agents.js";
 import { MAX_SKILL_FILE_BYTES } from "../config/defaults.js";
+import { ROLES } from "../config/document.js";
+import { changeTools } from "../factory/mcp.js";
 import {
   DELETION_RULES,
   DOCS_RULES,
@@ -60,28 +62,31 @@ import {
   rowList,
   section,
   segmented,
+  sentenceList,
   type Crumb,
 } from "./html.js";
+import { PLANNING_PATH } from "./model.js";
 import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
 
 const SETS: Record<InstructionSetName, { title: string; does: string }> = {
-  communicator: {
-    title: "Communicator",
-    does: "Turns requests into GitHub issues on factory projects.",
-  },
-  lead: {
-    title: "Lead",
-    does: "Queues, defers, and briefs admitted tasks, and handles escalations.",
-  },
-  improver: {
-    title: "Improver",
-    does: "Reads the day's factory threads each night and proposes config changes.",
-  },
+  ...ROLES,
   threads: {
     title: "Coding threads",
     does: "Added to every implement and review thread.",
   },
 };
+
+/** An instruction set's line on the Agents tab: what the agent does, what starts it, and the model it runs on. */
+function agentLine(name: InstructionSetName): string {
+  if (name === "threads") {
+    return `The engineer and the reviewer. Each task's implement and review threads run as T3 threads on workers, not on this host's Hermes. ${escapeHtml(SETS.threads.does)} Runs on <a href="/config/models">the coding models</a>.`;
+  }
+  const { does, startedBy } = ROLES[name];
+  const tools = changeTools(name)
+    .map((tool) => `<code>${tool}</code>`)
+    .join(", ");
+  return `${escapeHtml(does)} Started by ${escapeHtml(startedBy)}. Changes things with ${tools}. Runs on <a href="${PLANNING_PATH}">the planning and chat model</a>.`;
+}
 
 const SEP = " &middot; ";
 const AGENTS = "/config/agents";
@@ -104,18 +109,12 @@ function count(n: number, one: string): string {
   return `${String(n)} ${one}${n === 1 ? "" : "s"}`;
 }
 
-/** "A", "A and B", or "A, B, and C". */
 /** What loads a skill: each instruction set, then each project's threads. */
 function loadedBy(config: FactoryConfig, skill: string): string[] {
   return [
     ...skillUsers(config, skill).map((user) => SETS[user].title),
     ...skillProjects(config, skill).map((repo) => `threads for ${repo}`),
   ];
-}
-
-function sentenceList(items: readonly string[]): string {
-  if (items.length <= 2) return items.join(" and ");
-  return `${items.slice(0, -1).join(", ")}, and ${items.at(-1) ?? ""}`;
 }
 
 function skillHref(name: string, file: string = SKILL_FILE): string {
@@ -298,8 +297,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
       return {
         title: SETS[name].title,
         href: `${AGENTS}/${name}`,
-        wholeRow: true,
-        sub: SETS[name].does,
+        sub: agentLine(name),
         ...(loaded === 0 ? {} : { aside: `<span class="muted">${count(loaded, "skill")}</span>` }),
       };
     });
