@@ -407,6 +407,29 @@ describe("FactoryMcp", () => {
       await c.close();
     });
 
+    it("let the lead read a project's code and docs for its brief", async () => {
+      const { url, mcp } = await start();
+      const c = await client(url, TOKENS.lead);
+      expect(
+        json(
+          await c.callTool({
+            name: "read_project_file",
+            arguments: { repo: "octo/app", path: "src/merge.ts" },
+          }),
+        ),
+      ).toMatchObject({ path: "src/merge.ts", text: "merge();\n" });
+      expect(
+        json(await c.callTool({ name: "get_project_context", arguments: { repo: "octo/app" } })),
+      ).toMatchObject({ projects: [{ repo: "octo/app", readme: APP_FILES["README.md"] }] });
+      expect(mcp.calls().map((call) => [call.role, call.tool, call.ok])).toEqual(
+        expect.arrayContaining([
+          ["lead", "read_project_file", true],
+          ["lead", "get_project_context", true],
+        ]),
+      );
+      await c.close();
+    });
+
     it("refuse a repo that is not a factory project and a missing path", async () => {
       const { url } = await start();
       const c = await client(url, TOKENS.communicator);
@@ -427,14 +450,14 @@ describe("FactoryMcp", () => {
       await c.close();
     });
 
-    it("are offered to the communicator only, and say they only read", async () => {
+    it("are offered to the communicator and the lead, and say they only read", async () => {
       const { url } = await start();
       for (const [role, token] of Object.entries(TOKENS)) {
         const c = await client(url, token);
         const { tools } = await c.listTools();
         for (const name of ["list_project_files", "read_project_file", "search_project_code"]) {
           const tool = tools.find((entry) => entry.name === name);
-          expect(tool !== undefined, `${role} ${name}`).toBe(role === "communicator");
+          expect(tool !== undefined, `${role} ${name}`).toBe(role !== "improver");
           if (tool !== undefined) expect(tool.description).toMatch(/^Read-only/);
         }
         await c.close();
@@ -488,13 +511,13 @@ describe("FactoryMcp", () => {
       await c.close();
     });
 
-    it("is offered to the communicator only, and says it only reads", async () => {
+    it("is offered to the communicator and the lead, and says it only reads", async () => {
       const { url } = await start();
       for (const [role, token] of Object.entries(TOKENS)) {
         const c = await client(url, token);
         const { tools } = await c.listTools();
         const tool = tools.find((entry) => entry.name === "get_project_context");
-        expect(tool !== undefined).toBe(role === "communicator");
+        expect(tool !== undefined, role).toBe(role !== "improver");
         if (tool !== undefined) {
           expect(tool.description).toMatch(/^Read-only/);
           expect(tool.description).toMatch(/cannot change a repo or run its code/);

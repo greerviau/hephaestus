@@ -13,7 +13,7 @@ Hephaestus installs a systemd user service on the owner's machine and changes T3
 
 ## Checks
 
-Run these before you open a PR. CI runs the same checks, plus the container test.
+Run these before you open a PR. CI runs the same checks, plus the container test and the Hermes test (`npm run test:hermes`).
 
 ```sh
 npm ci

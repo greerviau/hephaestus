@@ -19,7 +19,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
-    "test:container": "sh test/container/run.sh"
+    "test:container": "sh test/container/run.sh",
+    "test:hermes": "sh test/container/hermes.sh"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

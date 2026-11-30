@@ -98,12 +98,14 @@ The factory profiles reach Hephaestus through an MCP server on `127.0.0.1`, on t
 | Role         | Tools                                                                                                                                                                                                                                                                                                      |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | communicator | `file_issue`, `comment_issue`, the issue tools above, the pull request tools above, `park_task`, `unpark_task`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the code tools below, the stats tools below, the change tools below, the control tools below, and the report tools below |
-| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`                                                                                                                                                                                              |
+| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`, `list_issues`, `read_issue`, `get_project_context`, and the code tools below                                                                                                                |
 | improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`                                                                                                                                                                                                                 |
 
 `read_thread` finds a thread by its id. It needs `environment_id`, which `get_status` and `list_tasks` give as a task's `worker`, only when threads in two environments have the same id.
 
 The communicator is the factory's chat agent. It is general-purpose: it talks, answers questions about the factory from `get_status`, `list_tasks`, and `read_thread` (a task carries `merged_at`, its recorded merge time, which is not its last update), uses `file_issue` only when the user asks for work, uses `comment_issue` only when the user asks for a comment on an existing issue, finds issues with `list_issues` and `read_issue`, changes one with `edit_issue`, `set_issue_state`, or `label_issue` only when the user asks for that change, reads pull requests with `read_pull_request`, `read_pull_request_diff`, and `list_pull_request_comments`, uses `comment_pull_request` only when the user asks for a comment on a pull request, and uses `park_task` and `unpark_task` only when the owner asks to set a task aside or gives their answer to a parked one. Besides those its only write tools are the change tools and the control tools below.
+
+The lead has no file or web tools (see [Role toolsets](hermes.md#role-toolsets)), so it reads what a brief needs through the server: the issue and its acceptance criteria with `read_issue`, related issues with `list_issues`, and the project's docs and code with `get_project_context` and the code tools. It has none of the tools that change an issue.
 
 ### Project context
 
@@ -116,7 +118,7 @@ The communicator answers questions about what a project is, its parts, and its t
 
 ### Project code
 
-The communicator answers questions about a project's code, such as where something is implemented or what a function does, with three read-only tools that read a factory project's default branch. Each takes `repo` and refuses a repo that is not a factory project.
+The communicator answers questions about a project's code, such as where something is implemented or what a function does, and the lead reads the code a brief touches, with three read-only tools that read a factory project's default branch. Each takes `repo` and refuses a repo that is not a factory project.
 
 - `list_project_files` lists one directory, the root when `path` is left out: each entry's path, its type, and a file's size. A file's path is refused, with a pointer to `read_project_file`.
 - `read_project_file` gives one file's text from `start_line` and `start_column`, each 1 by default. A read gives at most 24,000 characters of whole lines; a longer file is cut, its text ends with a note naming the lines shown, and `next_start_line` is the `start_line` that reads on. A line longer than that is cut inside it, and `next_start_line` with `next_start_column` is where the next read starts, so every character of the file can be read. A directory's path is refused, with a pointer to `list_project_files`, and so is a binary file or one over 10 MB.

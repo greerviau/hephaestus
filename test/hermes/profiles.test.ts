@@ -22,7 +22,7 @@ let root: string;
 let db: Database;
 let hermes: FakeHermes;
 let profiles: FactoryProfiles;
-let installed: { dir: string; soul: string; manifest: string; skills: string[]; mode: number }[];
+let installed: { dir: string; manifest: string; skills: string[]; mode: number }[];
 
 const mcp = {
   url: "http://127.0.0.1:7701/mcp",
@@ -48,7 +48,6 @@ beforeEach(() => {
       const dir = args[2] ?? "";
       installed.push({
         dir,
-        soul: readFileSync(join(dir, "SOUL.md"), "utf8"),
         manifest: readFileSync(join(dir, "distribution.yaml"), "utf8"),
         skills: existsSync(join(dir, "skills")) ? [...new Set(readSkills(dir))] : [],
         mode: statSync(dir).mode & 0o777,
@@ -85,10 +84,8 @@ describe("FactoryProfiles.sync", () => {
 
     expect(hermes.lines().some((line) => line.startsWith("profile create"))).toBe(false);
     const communicator = installed.find((entry) => entry.manifest.includes("name: communicator"));
-    expect(communicator?.soul).toBe(rolePrompt("communicator", "Plan the work."));
     expect(communicator?.manifest).toContain("name: communicator");
     expect(communicator?.manifest).toContain("version: 0.0.3");
-    expect(communicator?.skills).toEqual(["triage"]);
     expect(communicator?.dir.startsWith(root)).toBe(true);
     expect(communicator?.mode).toBe(0o755);
     expect(hermes.lines()).toContain(
@@ -97,25 +94,49 @@ describe("FactoryProfiles.sync", () => {
     for (const entry of installed) expect(existsSync(entry.dir)).toBe(false);
   });
 
+  it("puts each skill a role loads in its SOUL.md instead of installing it as a Hermes skill", async () => {
+    await profiles.sync(sampleConfig(), 1, mcp);
+
+    const soul = (role: string) => readFileSync(join(root, "profiles", role, "SOUL.md"), "utf8");
+    const communicator = soul("communicator");
+    expect(communicator.startsWith(rolePrompt("communicator", "Plan the work."))).toBe(true);
+    expect(communicator).toContain("## Skills");
+    expect(communicator).toContain("### triage\n\n# Triage\n");
+    expect(soul("lead")).toBe(rolePrompt("lead", "Lead the work."));
+    for (const entry of installed) {
+      expect(entry.skills).toEqual([]);
+      expect(existsSync(join(entry.dir, "skills"))).toBe(false);
+    }
+  });
+
   it("records the shipped instructions it applied, so a build that ships new ones syncs again", async () => {
     expect(shippedInstructionsChanged(db)).toBe(true);
     await profiles.sync(sampleConfig(), 3, mcp);
     expect(shippedInstructionsChanged(db)).toBe(false);
   });
 
-  it("turns off terminal, code execution and cron tools on every platform, and adds the MCP entry", async () => {
+  it("allows each role only its toolsets on every platform it runs on, and adds the MCP entry", async () => {
     await profiles.sync(sampleConfig(), 1, mcp);
 
-    const lead = hermes.lines().filter((line) => line.startsWith("-p lead "));
-    expect(lead).toEqual(
-      expect.arrayContaining([
-        "-p lead tools disable terminal code_execution cronjob",
-        "-p lead tools enable kanban",
-        "-p lead config set agent.disabled_toolsets [terminal, code_execution, cronjob]",
-        "-p lead config set mcp_servers.hephaestus.url http://127.0.0.1:7701/mcp",
-        "-p lead config set mcp_servers.hephaestus.headers.Authorization Bearer ${HEPHAESTUS_MCP_TOKEN}",
-      ]),
-    );
+    const allowed = {
+      communicator: "[hephaestus]",
+      lead: "[hephaestus, kanban]",
+      improver: "[hephaestus]",
+    };
+    for (const [role, toolsets] of Object.entries(allowed)) {
+      const lines = hermes.lines().filter((line) => line.startsWith(`-p ${role} `));
+      for (const platform of ["cli", "cron", "discord", "slack", "telegram"]) {
+        expect(lines).toContain(`-p ${role} config set platform_toolsets.${platform} ${toolsets}`);
+      }
+      expect(lines).toEqual(
+        expect.arrayContaining([
+          `-p ${role} config set agent.disabled_toolsets [terminal, code_execution, cronjob]`,
+          `-p ${role} config set mcp_servers.hephaestus.url http://127.0.0.1:7701/mcp`,
+          `-p ${role} config set mcp_servers.hephaestus.headers.Authorization Bearer \${HEPHAESTUS_MCP_TOKEN}`,
+        ]),
+      );
+      expect(lines.some((line) => / tools (enable|disable) /.test(line))).toBe(false);
+    }
   });
 
   it("keeps tool names out of every role's chat replies", async () => {
@@ -240,38 +261,52 @@ describe("FactoryProfiles.sync", () => {
     await expect(profiles.sync(config, 3, mcp)).resolves.toBeUndefined();
   });
 
-  it("removes a skill directory that the config no longer lists", async () => {
+  it("writes SOUL.md into the profile itself, never as a file the distribution owns", async () => {
     await profiles.sync(sampleConfig(), 1, mcp);
-    mkdirSync(join(root, "profiles", "communicator", "skills", "triage"), { recursive: true });
-    const config = sampleConfig();
-    config.roles.communicator.skills = [];
 
-    await profiles.sync(config, 2, mcp);
-
-    expect(existsSync(join(root, "profiles", "communicator", "skills", "triage"))).toBe(false);
+    for (const entry of installed) {
+      expect(entry.manifest).not.toContain("SOUL.md");
+      expect(existsSync(join(entry.dir, "SOUL.md"))).toBe(false);
+    }
+    const path = join(root, "profiles", "lead", "SOUL.md");
+    expect(readFileSync(path, "utf8")).toBe(rolePrompt("lead", "Lead the work."));
+    expect(statSync(path).mode & 0o777).toBe(0o644);
   });
 
-  it("does not claim a skill whose install failed", async () => {
-    const failing = new FakeHermes();
-    failing.answer(
-      (args) => args[1] === "install",
-      () => {
-        throw new Error("install failed");
-      },
-    );
-    const broken = new FactoryProfiles({ root, run: failing.run }, db);
-    await expect(broken.sync(sampleConfig(), 1, mcp)).rejects.toThrow(/install failed/);
-    mkdirSync(join(root, "profiles", "communicator", "skills", "triage"), { recursive: true });
+  it("raises each profile's context-file cap to its SOUL.md, so Hermes loads it whole", async () => {
     const config = sampleConfig();
-    config.roles.communicator.skills = [];
+    config.skills.triage = { "SKILL.md": `# Triage\n${"x".repeat(40_000)}\n` };
+    await profiles.sync(config, 1, mcp);
 
-    await profiles.sync(config, 2, mcp);
+    for (const role of ["communicator", "lead", "improver"] as const) {
+      const soul = readFileSync(join(root, "profiles", role, "SOUL.md"), "utf8");
+      const cap = hermes
+        .lines()
+        .find((line) => line.startsWith(`-p ${role} config set context_file_max_chars `));
+      const value = Number(cap?.split(" ").at(-1));
+      expect(value).toBeGreaterThanOrEqual(Math.max(soul.length, 20_000));
+    }
+  });
 
-    expect(existsSync(join(root, "profiles", "communicator", "skills", "triage"))).toBe(true);
+  it("removes the skill folders an earlier sync installed in a profile", async () => {
+    mkdirSync(join(root, "profiles", "communicator", "skills", "triage"), { recursive: true });
+    mkdirSync(join(root, "profiles", "communicator", "skills", "owned-by-hermes"), {
+      recursive: true,
+    });
+    db.prepare("INSERT INTO hermes_skills (role, name) VALUES ('communicator', 'triage')").run();
+
+    await profiles.sync(sampleConfig(), 2, mcp);
+
+    expect(existsSync(join(root, "profiles", "communicator", "skills", "triage"))).toBe(false);
+    expect(existsSync(join(root, "profiles", "communicator", "skills", "owned-by-hermes"))).toBe(
+      true,
+    );
+    expect(db.prepare("SELECT COUNT(*) AS n FROM hermes_skills").get()).toEqual({ n: 0 });
   });
 
   it("refuses to delete a skill through a symlink that leaves the factory root", async () => {
-    await profiles.sync(sampleConfig(), 1, mcp);
+    db.prepare("INSERT INTO hermes_skills (role, name) VALUES ('communicator', 'triage')").run();
+    mkdirSync(join(root, "profiles", "communicator"), { recursive: true });
     const outside = mkdtempSync(join(tmpdir(), "hephaestus-outside-"));
     try {
       mkdirSync(join(outside, "triage"));

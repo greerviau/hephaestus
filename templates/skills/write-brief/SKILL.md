@@ -9,7 +9,7 @@ The engineer reads the issue and your brief, and nothing else. A good brief save
 
 ## Before you queue a task
 
-- Read the issue and its acceptance criteria. When the criteria cannot be checked, or the issue leaves a decision only the owner can make, escalate instead of queuing.
+- Read the issue and its acceptance criteria with `read_issue`. When the criteria cannot be checked, or the issue leaves a decision only the owner can make, escalate instead of queuing.
 - Read `list_tasks`. Defer a task that depends on one that is escalated, stuck, or not finished, naming that task, and do not queue two tasks that change the same code side by side.
 - Decide where the task goes in the queue. Put it before queued tasks it should start ahead of, such as a fix other tasks wait on, and at the end otherwise.
 
