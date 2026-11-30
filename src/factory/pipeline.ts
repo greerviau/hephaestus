@@ -156,8 +156,8 @@ const LIMIT_READ_RETRY_MS = 60_000;
 const LIMIT_GRACE_MS = 5 * 60_000;
 /** A completed reply this short that reports a usage limit is the provider's, not the agent's. */
 const LIMIT_REPLY_CHARS = 300;
-/** The task events of a message sent to a thread, or of a thread put back on the follower's list. */
-const SENT_EVENTS: readonly string[] = ["thread:resume", "limit:continued", "limit:resumed"];
+/** The task events of a message sent to a thread. */
+const SENT_EVENTS: readonly string[] = ["thread:resume", "limit:continued"];
 const RESUME_STALL_MS = 30 * 60_000;
 /** How often T3 is read for one thread that shows no run for the message it was sent. */
 const RESUME_CHECK_MS = 60_000;
@@ -1756,7 +1756,8 @@ export class Pipeline {
   /** Follows a thread T3 resumed after its usage limit, instead of continuing it. */
   private followResumed(taskId: number, env: string, threadId: string): void {
     // The follower stops at a failed run, so the thread goes back on its list to pick up T3's.
-    this.options.events.setStatus(env, threadId, "starting");
+    // Running, not starting, since the run is one T3 has and no message waits for a new one.
+    this.options.events.setStatus(env, threadId, "running");
     this.tasks.update(taskId, { limitUntil: null, limitRun: null, waiting: null });
     this.tasks.event(taskId, "limit:resumed", threadId);
   }
@@ -1808,7 +1809,7 @@ export class Pipeline {
     }
     if (!ENDED_STATUSES.has(state.status) || state.latestRunId !== stored.latestRunId) {
       if (ended) {
-        this.options.events.setStatus(env, threadId, "starting");
+        this.options.events.setStatus(env, threadId, "running");
         this.tasks.event(task.id, "thread:followed", threadId);
       }
       return;

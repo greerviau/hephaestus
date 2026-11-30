@@ -6,6 +6,8 @@ import {
 } from "../../src/factory/github.js";
 import type { LaunchOptions } from "../../src/t3/adapter.js";
 import { T3ToolError } from "../../src/t3/connection.js";
+import type { T3Adapter, ThreadPage } from "../../src/t3/adapter.js";
+import { ThreadFollower } from "../../src/t3/follower.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX } from "../../src/workers/manager.js";
 import { PRESETS } from "../../src/config/policy.js";
 import { changedIssueText, issueTextDigest } from "../../src/factory/tasks.js";
@@ -499,7 +501,7 @@ describe("Pipeline", () => {
     await h.pipeline.tick();
     expect(h.t3.sends).toHaveLength(0);
     expect(h.tasks.get(id).waiting).toBeNull();
-    expect(h.events.thread("w1", "t1")?.status).toBe("starting");
+    expect(h.events.thread("w1", "t1")?.status).toBe("running");
 
     h.github.prs.set(5, pr(5, SHA));
     h.finish("t1", implementResult(5, SHA));
@@ -2229,7 +2231,7 @@ describe("Pipeline usage-limit waits", () => {
     h.setClock(Date.parse("2026-11-25T12:31:00Z"));
     await h.pipeline.tick();
     expect(h.t3.sends).toHaveLength(0);
-    expect(h.events.thread("w1", "t1")?.status).toBe("starting");
+    expect(h.events.thread("w1", "t1")?.status).toBe("running");
   });
 
   it("follows a thread T3 had already resumed when the pipeline first read it", async () => {
@@ -2243,7 +2245,7 @@ describe("Pipeline usage-limit waits", () => {
     h.setClock(Date.parse("2026-11-25T12:31:00Z"));
     await h.pipeline.tick();
     expect(h.t3.sends).toHaveLength(0);
-    expect(h.events.thread("w1", "t1")?.status).toBe("starting");
+    expect(h.events.thread("w1", "t1")?.status).toBe("running");
   });
 
   it("does not continue a thread T3 resumed while the continue waited in the launch queue", async () => {
@@ -2931,7 +2933,7 @@ describe("Pipeline with a resumed implement thread", () => {
 
     const restarted = h.restart();
     await restarted.tick();
-    expect(h.events.thread("w1", "t1")?.status).toBe("starting");
+    expect(h.events.thread("w1", "t1")?.status).toBe("running");
     expect(h.tasks.events(id).at(-1)).toMatchObject({ kind: "thread:followed", detail: "t1" });
 
     // The follower reads the run T3 had, as it does for any run.
@@ -2946,7 +2948,7 @@ describe("Pipeline with a resumed implement thread", () => {
         runId: "r2",
       },
     ]);
-    h.events.setStatusIf("w1", "t1", "starting", "completed", "r2");
+    h.events.setStatusIf("w1", "t1", "running", "completed", "r2");
     await restarted.tick();
     expect(h.tasks.get(id)).toMatchObject({ stage: "Reviewing", headSha: SHA2 });
     expect(h.t3.sends).toHaveLength(sends);
@@ -3028,5 +3030,58 @@ describe("Pipeline with a resumed implement thread", () => {
     await h.pipeline.tick();
     expect(h.tasks.get(id)).toMatchObject({ stage: "Reviewing", headSha: SHA2 });
     expect(h.t3.sends).toHaveLength(sends);
+  });
+
+  it("processes a completed limit continue whose send reply was lost", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.limit("t1", undefined, "r1");
+    h.events.setStatusIf("w1", "t1", "failed", "failed", "r1");
+    h.t3.states.set("t1", { status: "failed", latestRunId: "r1", snoozedUntil: null });
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).limitUntil).not.toBeNull();
+
+    // The continue reaches T3, but its reply is lost, so no continue is recorded.
+    h.setClock(Date.parse("2026-11-25T12:31:00Z"));
+    h.t3.sendLostReplies = 1;
+    await h.pipeline.tick();
+    expect(h.tasks.events(id).some((event) => event.kind === "limit:continued")).toBe(false);
+
+    // T3 runs the continue to the end, and the follower stores it before the next pass.
+    h.github.prs.set(5, pr(5, SHA));
+    const page: ThreadPage = {
+      status: "completed",
+      latestRunId: "r2",
+      items: [
+        {
+          itemId: "done",
+          position: 50,
+          type: "assistant_message",
+          status: "completed",
+          text: implementResult(5, SHA),
+          runId: "r2",
+        },
+      ],
+      nextPosition: 50,
+      hasMore: false,
+    };
+    const t3 = {
+      wait: () => Promise.resolve({ status: "completed", timedOut: false }),
+      read: () => Promise.resolve(page),
+    } as unknown as T3Adapter;
+    const follower = new ThreadFollower(t3, h.events, { waitMs: 10 });
+    await follower.followAll();
+    expect(h.events.thread("w1", "t1")).toMatchObject({ status: "completed", latestRunId: "r2" });
+    h.t3.states.set("t1", { status: "completed", latestRunId: "r2", snoozedUntil: null });
+
+    // The pass finds T3 past the limit and follows the run it has, which the follower then ends.
+    h.setClock(Date.parse("2026-11-25T13:02:00Z"));
+    await h.pipeline.tick();
+    await follower.followAll();
+    expect(h.events.thread("w1", "t1")?.status).toBe("completed");
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Reviewing", headSha: SHA });
+    expect(h.t3.sends).toHaveLength(1);
   });
 });
