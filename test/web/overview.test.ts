@@ -36,7 +36,7 @@ function signInWorker(): WorkerView {
     runnable: [],
     jobs: { implement: "claude", review: "codex" },
     ready: false,
-    blocker: "Sign in Factory Claude.",
+    blocker: "Sign in Claude.",
     ownerStep: true,
   };
 }
@@ -119,7 +119,7 @@ describe("Home", () => {
     expect(html).toContain("Proposal v2: Tighten the review skill");
     expect(html).toContain('href="/proposals/2"');
     expect(html).toContain("worker one: the T3 link expires in 3 days");
-    expect(html).toContain("Sign in Factory Claude.");
+    expect(html).toContain("Sign in Claude.");
     expect(html).toContain('href="/workers"');
     expect(html).toContain("Reverted PR #9 in octo/app");
     expect(html).toContain("/dismiss");
@@ -198,7 +198,7 @@ describe("Home", () => {
     expect(html).not.toContain('<p class="sub">');
     expect(html).not.toContain("the T3 link expires");
     expect(html).toContain(`<a class="row" href="/work/${String(running)}">`);
-    expect(html).toContain("Implement on worker one, Factory Codex");
+    expect(html).toContain("Implement on worker one, Codex");
     expect(html).toContain("The limit of 2 running factory threads is reached.");
     expect(html).toContain(`<a class="row" href="/work/${String(done)}">`);
     expect(html).toContain("#10 Shipped work");
@@ -445,7 +445,7 @@ describe("Home", () => {
 
     dashboard = await startDashboard({ workers: [signInWorker()] });
     const blocked = (await dashboard.get("/")).html;
-    expect(blocked).toContain("worker one: Sign in Factory Claude.");
+    expect(blocked).toContain("worker one: Sign in Claude.");
     // A step the owner must take shows under the checklist too.
     expect(blocked).toContain("Needs you");
     await dashboard.close();
@@ -475,16 +475,16 @@ describe("Home", () => {
       codex: "limited",
       ready: false,
       blocker:
-        "Factory Codex reached its provider's usage limit, so its check could not run. Hephaestus checks again at 09:00 UTC.",
+        "Codex reached its provider's usage limit, so its check could not run. Hephaestus checks again at 09:00 UTC.",
       ownerStep: false,
     };
     dashboard = await startDashboard({ workers: [limited] });
     const html = (await dashboard.get("/")).html;
     expect(html).toContain('<li class="done"><div><strong>Sign the worker in</strong>');
-    expect(html).not.toContain("Sign in Factory Claude and Factory Codex.");
+    expect(html).not.toContain("Sign in Claude and Codex.");
     expect(html).toContain("worker one: usage limit reached");
     expect(html).toContain(
-      "Factory Codex reached its provider&#39;s usage limit, so its check could not run. Hephaestus checks again at 09:00 UTC.",
+      "Codex reached its provider&#39;s usage limit, so its check could not run. Hephaestus checks again at 09:00 UTC.",
     );
     await dashboard.close();
 
@@ -497,20 +497,16 @@ describe("Home", () => {
 
     // A real missing sign-in on the other instance still leaves the step to do.
     dashboard = await startDashboard({
-      workers: [
-        { ...limited, claude: "signed-out", blocker: "Sign in Factory Claude.", ownerStep: true },
-      ],
+      workers: [{ ...limited, claude: "signed-out", blocker: "Sign in Claude.", ownerStep: true }],
     });
     const signedOut = (await dashboard.get("/")).html;
     expect(signedOut).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
-    expect(signedOut).toContain("worker one: Sign in Factory Claude.");
+    expect(signedOut).toContain("worker one: Sign in Claude.");
     await dashboard.close();
 
     // A state the check could not settle is neither signed in nor a usage limit.
     dashboard = await startDashboard({
-      workers: [
-        { ...limited, codex: "unknown", blocker: "Sign in Factory Codex.", ownerStep: true },
-      ],
+      workers: [{ ...limited, codex: "unknown", blocker: "Sign in Codex.", ownerStep: true }],
     });
     const unknown = (await dashboard.get("/")).html;
     expect(unknown).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
@@ -518,8 +514,8 @@ describe("Home", () => {
   });
 
   it.each([
-    ["Claude", "claude", "codex", "Factory Codex"],
-    ["Codex", "codex", "claude", "Factory Claude"],
+    ["Claude", "claude", "codex", "Codex"],
+    ["Codex", "codex", "claude", "Claude"],
   ] as const)(
     "counts a worker as signed in once %s alone works, with the jobs left on their defaults",
     async (_name, provider, unused, unusedName) => {
@@ -558,8 +554,8 @@ describe("Home", () => {
     dashboard.store.markDeployed(named.id);
     const html = (await dashboard.get("/")).html;
     expect(html).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
-    expect(html).toContain("Sign in Factory Codex.");
-    expect(html).not.toContain("Sign in Factory Claude");
+    expect(html).toContain("Sign in Codex.");
+    expect(html).not.toContain("Sign in Claude");
   });
 
   it("names only the provider a job names while nothing is signed in", async () => {
@@ -575,14 +571,14 @@ describe("Home", () => {
     dashboard.store.approve(named.id);
     dashboard.store.markDeployed(named.id);
     const html = (await dashboard.get("/")).html;
-    expect(html).toContain("Sign in Factory Codex.");
-    expect(html).not.toContain("Sign in Factory Claude");
+    expect(html).toContain("Sign in Codex.");
+    expect(html).not.toContain("Sign in Claude");
   });
 
   it("asks for either provider before any worker is added", async () => {
     dashboard = await startDashboard({ workers: [] });
     const html = (await dashboard.get("/")).html;
-    expect(html).toContain("Sign in Factory Claude or Factory Codex.");
+    expect(html).toContain("Sign in Claude or Codex.");
     expect(html).not.toContain("Sign in .");
   });
 
@@ -590,8 +586,8 @@ describe("Home", () => {
     dashboard = await startDashboard({ workers: [{ ...signInWorker(), blocker: undefined }] });
     const html = (await dashboard.get("/")).html;
     expect(html).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
-    expect(html).toContain("Sign in Factory Claude or Factory Codex.");
-    expect(html).not.toContain("Sign in Factory Claude and Factory Codex.");
+    expect(html).toContain("Sign in Claude or Codex.");
+    expect(html).not.toContain("Sign in Claude and Codex.");
   });
 
   it("dismisses a notification", async () => {

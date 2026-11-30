@@ -45,7 +45,7 @@ const DOT = " &middot; ";
 
 function workerStep(view: WorkerView): string {
   if (view.tasks["claude-sign-in"]?.status === "running") {
-    return `Paste the Claude setup token into the thread "Hephaestus: sign in Factory Claude" on ${view.label} in T3.`;
+    return `Paste the Claude setup token into the thread "Hephaestus: sign in Claude" on ${view.label} in T3.`;
   }
   if (view.tasks["codex-sign-in"]?.status === "running") {
     return "Approve the Codex sign-in code shown on the Workers page.";
@@ -60,8 +60,8 @@ function workerStep(view: WorkerView): string {
 function limitNotice(view: WorkerView): string {
   if (!view.enabled) return "";
   const names = [
-    ...(view.claude === "limited" ? ["Factory Claude"] : []),
-    ...(view.codex === "limited" ? ["Factory Codex"] : []),
+    ...(view.claude === "limited" ? ["Claude"] : []),
+    ...(view.codex === "limited" ? ["Codex"] : []),
   ];
   if (names.length === 0) return "";
   const text = names.some((name) => view.blocker?.startsWith(`${name} reached`) === true)
