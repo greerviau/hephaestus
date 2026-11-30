@@ -455,6 +455,16 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     text: "Its stage no longer allows it. The page shows its current state.",
   },
   admitted: { kind: "info", title: "Issue admitted", text: "It has a task now." },
+  "issue-text-accepted": {
+    kind: "info",
+    title: "New issue text accepted",
+    text: "Threads that start from now on get the issue's text as the page showed it.",
+  },
+  "issue-text-refused": {
+    kind: "err",
+    title: "The new issue text was not accepted",
+    text: "The issue changed again, or the task's kept text already matches it. The page shows its current state.",
+  },
   admitting: {
     kind: "info",
     title: "Admitting the issue",

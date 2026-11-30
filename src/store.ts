@@ -412,6 +412,12 @@ const MIGRATIONS: Migration[] = [
      last_error TEXT,
      created_at TEXT NOT NULL
    );`,
+  // The issue's title and body kept for the task, which its engineer gets, and the latest text
+  // intake read from GitHub. A task admitted before has none until its next implement thread starts.
+  `ALTER TABLE tasks ADD COLUMN issue_title TEXT;
+   ALTER TABLE tasks ADD COLUMN issue_body TEXT;
+   ALTER TABLE tasks ADD COLUMN github_title TEXT;
+   ALTER TABLE tasks ADD COLUMN github_body TEXT;`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */

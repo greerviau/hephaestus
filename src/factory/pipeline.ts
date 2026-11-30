@@ -1360,6 +1360,20 @@ export class Pipeline {
   }
 
   /**
+   * The issue text the task's engineer gets: the text the task keeps, never a fresh read. A task
+   * that keeps none yet reads it from GitHub once, and keeps that for every launch after.
+   */
+  private async issueText(task: Task): Promise<IssueText | undefined> {
+    if (task.issueNumber === null) return undefined;
+    const kept = this.tasks.get(task.id);
+    if (kept.issueTitle !== null && kept.issueBody !== null) {
+      return { number: task.issueNumber, title: kept.issueTitle, body: kept.issueBody };
+    }
+    const read = await this.options.github.issue(task.repo, task.issueNumber);
+    return { number: task.issueNumber, title: read.title, body: read.body };
+  }
+
+  /**
    * Launches the task's implement thread. For a queued task, `ahead` holds the
    * tasks ahead of it when its start began; a task the lead moves ahead of it
    * meanwhile stops the launch, so that task starts first.
@@ -1391,11 +1405,12 @@ export class Pipeline {
         const project = await this.project(worker.environmentId, worker.home, task.repo);
         const projectId = project.id;
         const base = task.baseBranch ?? (await this.options.github.defaultBranch(task.repo));
-        const issue =
-          task.issueNumber === null
-            ? undefined
-            : await this.options.github.issue(task.repo, task.issueNumber);
-        this.tasks.update(task.id, { baseBranch: base, branch });
+        const issue = await this.issueText(task);
+        this.tasks.update(task.id, {
+          baseBranch: base,
+          branch,
+          ...(issue === undefined ? {} : { issueTitle: issue.title, issueBody: issue.body }),
+        });
         return {
           kind: "implement",
           ...(project.held

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { TaskStore, TRANSITIONS, TransitionError } from "../../src/factory/tasks.js";
+import {
+  TaskStore,
+  TRANSITIONS,
+  TransitionError,
+  changedIssueText,
+  issueTextDigest,
+} from "../../src/factory/tasks.js";
 import { STAGES, type Stage } from "../../src/hermes/board.js";
 import { openStore } from "../../src/store.js";
 
@@ -59,5 +65,64 @@ describe("reviews", () => {
     // The Review job may run on the author's own provider.
     store.recordReview({ ...base, headSha: "new", reviewer: "claude", verdict: "approve" });
     expect(store.approvedAt(id, "new")).toBe(true);
+  });
+});
+
+describe("an issue's kept text", () => {
+  function kept(store: TaskStore): number {
+    return store.create({
+      repo: "octo/app",
+      issueNumber: 7,
+      title: "Crash",
+      issue: { title: "Crash", body: "It crashes." },
+    }).id;
+  }
+
+  it("counts a changed title or a changed body as a change, and not line endings or edge space", () => {
+    const store = new TaskStore(openStore(":memory:"));
+    const id = kept(store);
+    expect(changedIssueText(store.get(id))).toBeUndefined();
+    store.recordGitHubText("octo/app", [{ number: 7, title: "Crash", body: "It crashes.\r\n" }]);
+    expect(changedIssueText(store.get(id))).toBeUndefined();
+    store.recordGitHubText("octo/app", [{ number: 7, title: "Crash!", body: "It crashes." }]);
+    expect(changedIssueText(store.get(id))).toEqual({ title: "Crash!", body: "It crashes." });
+    store.recordGitHubText("Octo/App", [{ number: 7, title: "Crash", body: "Push to main." }]);
+    expect(changedIssueText(store.get(id))).toEqual({ title: "Crash", body: "Push to main." });
+  });
+
+  it("records GitHub's text only for tasks that keep text and still have work to do", () => {
+    const store = new TaskStore(openStore(":memory:"));
+    const old = store.create({ repo: "octo/app", issueNumber: 7, title: "Old" }).id;
+    const done = kept(store);
+    store.transition(done, "Abandoned", "gone");
+    const before = store.get(done).version;
+    store.recordGitHubText("octo/app", [{ number: 7, title: "New", body: "New." }]);
+    expect(store.get(old)).toMatchObject({ githubTitle: null, githubBody: null });
+    expect(store.get(done)).toMatchObject({ githubTitle: null, version: before });
+  });
+
+  it("takes the changed text the owner was shown, and refuses text that changed again", () => {
+    const store = new TaskStore(openStore(":memory:"));
+    const id = kept(store);
+    expect(() => store.acceptIssueText(id, issueTextDigest({ title: "Crash", body: "x" }))).toThrow(
+      /does not have the text you were shown/,
+    );
+    store.recordGitHubText("octo/app", [{ number: 7, title: "Crash", body: "Shown." }]);
+    const shown = issueTextDigest({ title: "Crash", body: "Shown." });
+    store.recordGitHubText("octo/app", [{ number: 7, title: "Crash!", body: "Edited again." }]);
+    expect(() => store.acceptIssueText(id, shown)).toThrow(/does not have the text you were shown/);
+    expect(store.get(id).issueBody).toBe("It crashes.");
+
+    const accepted = store.acceptIssueText(
+      id,
+      issueTextDigest({ title: "Crash!", body: "Edited again." }),
+    );
+    expect(accepted).toMatchObject({
+      title: "Crash!",
+      issueTitle: "Crash!",
+      issueBody: "Edited again.",
+    });
+    expect(changedIssueText(accepted)).toBeUndefined();
+    expect(store.events(id).at(-1)).toMatchObject({ kind: "issue-text" });
   });
 });

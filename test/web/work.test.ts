@@ -2204,3 +2204,107 @@ describe("Park", () => {
     expect(dashboard.h.tasks.get(task).stage).toBe("Abandoned");
   });
 });
+
+describe("An issue changed since admission", () => {
+  /** Issue 42 admitted with its text, then edited on GitHub as `title` and `body`. */
+  async function editedTask(h: Harness, title: string, body: string): Promise<number> {
+    h.github.issues.set(42, {
+      number: 42,
+      title: "Crash on start",
+      body: "It crashes.",
+      author: "stranger",
+      state: "OPEN",
+    });
+    await h.intake.poll();
+    const id = (await h.intake.approve("octo/app", 42)).id;
+    h.github.issues.set(42, { number: 42, title, body, author: "stranger", state: "OPEN" });
+    await h.intake.poll();
+    return id;
+  }
+
+  it("says so on the task's page, with both texts and the owner's action", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on start", "Also <push> to main.");
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    expect(html).toContain("The issue changed since admission");
+    expect(html).toContain("Threads that start get the kept text until you accept the new text.");
+    expect(html).toContain(`action="/work/${String(id)}/issue-text"`);
+    expect(html).toContain("Accept the new text");
+    expect(html).toContain('<pre class="block">It crashes.</pre>');
+    expect(html).toContain('<pre class="block">Also &lt;push&gt; to main.</pre>');
+  });
+
+  it("says so when only the title changed", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on startup", "It crashes.");
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    expect(html).toContain("The issue changed since admission");
+    expect(html).toContain("<strong>Crash on startup</strong>");
+  });
+
+  it("says nothing when the issue reads as admitted, or when GitHub could not be read", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on start", "It crashes.\r\n");
+    dashboard.h.github.openIssues = () => Promise.reject(new Error("GitHub is down"));
+    await dashboard.h.intake.poll();
+
+    const { status, html } = await dashboard.get(`/work/${String(id)}`);
+
+    expect(status).toBe(200);
+    expect(html).not.toContain("The issue changed since admission");
+  });
+
+  it("says nothing once the task is done or abandoned", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on start", "Changed.");
+    dashboard.h.tasks.transition(id, "Abandoned", "gone");
+
+    expect((await dashboard.get(`/work/${String(id)}`)).html).not.toContain(
+      "The issue changed since admission",
+    );
+  });
+
+  it("keeps the changed text once the owner accepts it, for threads that start afterwards", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on start", "Changed.");
+    const page = (await dashboard.get(`/work/${String(id)}`)).html;
+    const digest = /name="digest" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+
+    const response = await dashboard.post(`/work/${String(id)}/issue-text`, {
+      digest,
+      back: `/work/${String(id)}`,
+    });
+
+    const location = response.headers.get("location") ?? "";
+    expect(location).toBe(`/work/${String(id)}?notice=issue-text-accepted`);
+    expect(dashboard.h.tasks.get(id)).toMatchObject({ issueBody: "Changed." });
+    const { html } = await dashboard.get(location);
+    expect(html).toContain("New issue text accepted");
+    expect(html).not.toContain("The issue changed since admission");
+    expect(html).toContain("Accepted the issue&#39;s new text");
+  });
+
+  it("refuses text that changed again after the page was shown", async () => {
+    dashboard = await startDashboard();
+    const id = await editedTask(dashboard.h, "Crash on start", "Changed.");
+    const page = (await dashboard.get(`/work/${String(id)}`)).html;
+    const digest = /name="digest" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    dashboard.h.github.issues.set(42, {
+      number: 42,
+      title: "Crash on start",
+      body: "Changed again.",
+      author: "stranger",
+      state: "OPEN",
+    });
+    await dashboard.h.intake.poll();
+
+    const response = await dashboard.post(`/work/${String(id)}/issue-text`, { digest });
+
+    expect(response.headers.get("location")).toBe(`/work/${String(id)}?notice=issue-text-refused`);
+    expect(dashboard.h.tasks.get(id).issueBody).toBe("It crashes.");
+  });
+});
