@@ -378,7 +378,7 @@ describe("running scheduled reports", () => {
     };
     escalate("a", "to the lead: the implement thread asked a question");
     escalate("b", "to the owner: the lead's brief and the Communicator's note disagree");
-    escalate("c", "to the improver: the planner asked for a change");
+    escalate("c", "to the improver: the communicator asked for a change");
     await call("schedule_report", WEEKDAY_STATS);
     vi.spyOn(reports, "render").mockImplementationOnce(() => {
       throw new Error("the lead could not be reached");
@@ -392,7 +392,7 @@ describe("running scheduled reports", () => {
     expect(posted).toContain("could not be reached");
     expect(posted).toMatch(/- Escalations: 3 \(.*\)\./);
     expect(posted).toContain("1 to the owner");
-    expect(posted).not.toMatch(/\b(lead|communicator|improver|planner)\b/i);
+    expect(posted).not.toMatch(/\b(lead|communicator|improver)\b/i);
   });
 
   it("keeps schedules and their next run across a restart", async () => {

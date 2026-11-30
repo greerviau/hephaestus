@@ -34,7 +34,6 @@ import { waitForDashboard } from "./ready.js";
 import { createDashboardServer } from "./server.js";
 import { SystemdUserService, runCommand } from "./service.js";
 import { hermesRunner } from "./hermes/cli.js";
-import { migratePlannerFiles } from "./legacy-planner.js";
 import { openStore } from "./store.js";
 import { T3Adapter } from "./t3/adapter.js";
 import {
@@ -580,19 +579,6 @@ async function main(argv: string[]): Promise<number> {
       const config = readConfig(paths.config);
       const db = openStore(paths.state);
       const store = new ConfigStore(db);
-      // The token moves before this returns, ahead of anything that reads it. The profile move
-      // can wait on another caller and on the gateway, so it runs while the dashboard comes up:
-      // an update rolls back a build whose dashboard is not up in 30 seconds.
-      migratePlannerFiles({
-        hermesRoot: paths.hermes,
-        secrets: new SecretsFile(paths.secrets),
-        gateway: new SystemdUserService(join(dirname(config.unitPath), GATEWAY_SERVICE_NAME)),
-        ...(config.hermesPath === undefined
-          ? {}
-          : { run: hermesRunner(config.hermesPath, paths.hermes) }),
-      }).catch((error: unknown) => {
-        console.error("Moving the planner's Hermes profile to the communicator failed", error);
-      });
       mkdirSync(paths.backups, { recursive: true, mode: 0o700 });
       const stopBackups = scheduleBackups(store, paths.backups);
       const { connection, t3 } = t3Client(paths, config);
@@ -688,16 +674,6 @@ async function main(argv: string[]): Promise<number> {
                 ...workerAlerts(workers.views()),
               ],
             });
-      try {
-        // A Discord bot saved with a request channel answered there without a mention.
-        if (messaging?.upgrade() === true) {
-          messaging.restart().catch((error: unknown) => {
-            console.error("Restarting the gateway after the chat upgrade failed", error);
-          });
-        }
-      } catch (error) {
-        console.error("Upgrading the chat settings failed", error);
-      }
       const factoryModel =
         messaging === undefined || config.hermesPath === undefined
           ? undefined

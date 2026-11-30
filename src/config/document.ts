@@ -1,4 +1,3 @@
-import { renameLegacyRole } from "../legacy-planner.js";
 import { PROVIDERS, effortProblem, providerOfInstance, type EffortProvider } from "./effort.js";
 import {
   POLICY_SETTING_NAMES,
@@ -192,14 +191,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function normalizeConfig(value: unknown): unknown {
   if (!isRecord(value)) return value;
-  const renamed = renameLegacyRole(value);
   // Only what is missing gets its default; a value of the wrong type stays for validation to refuse.
-  if (renamed.factory !== undefined && !isRecord(renamed.factory)) return value;
-  const factory = renamed.factory ?? {};
+  if (value.factory !== undefined && !isRecord(value.factory)) return value;
+  const factory = value.factory ?? {};
   if (factory.limits !== undefined && !isRecord(factory.limits)) return value;
   const limits = factory.limits ?? {};
   value = {
-    ...renamed,
+    ...value,
     factory: {
       ...structuredClone(DEFAULT_FACTORY),
       ...factory,

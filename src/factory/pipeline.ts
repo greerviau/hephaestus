@@ -1600,22 +1600,6 @@ export class Pipeline {
   }
 
   /**
-   * Whether T3 still reports a stored waiting thread as waiting. An earlier build stored a
-   * thread that waits on its own background work as waiting, and the follower may not have
-   * read it again yet. When T3 says otherwise, or cannot be read, the result stays unhandled
-   * and the next pass looks again.
-   */
-  private async stillWaiting(task: Task, threadId: string): Promise<boolean> {
-    if (task.workerEnv === null) return false;
-    try {
-      return (await this.options.t3.threadState(task.workerEnv, threadId)).status === "waiting";
-    } catch (error) {
-      console.error(`Reading waiting thread ${threadId} failed`, error);
-      return false;
-    }
-  }
-
-  /**
    * When the thread's result is the provider's usage limit, the task keeps its stage and waits
    * for the limit to reset instead of escalating, and this returns true. T3 can snooze such a
    * thread until the reset and resume it then, so the reset time comes from T3 when it has one.
@@ -1779,7 +1763,6 @@ export class Pipeline {
     if (result === undefined) return;
     const done = this.handled(task, thread, result.itemId);
     if (result.status === "waiting") {
-      if (!(await this.stillWaiting(task, thread))) return;
       return this.escalate(task, "lead", "the implement thread asked a question", done);
     }
     const implementer = task.implementer ?? "claude";
@@ -1909,7 +1892,6 @@ export class Pipeline {
     if (result === undefined) return;
     const done = this.handled(task, thread, result.itemId);
     if (result.status === "waiting") {
-      if (!(await this.stillWaiting(task, thread))) return;
       return this.escalate(task, "lead", "the review thread asked a question", done);
     }
     const reviewer = this.reviewerOf(task, thread);

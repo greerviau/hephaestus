@@ -509,37 +509,6 @@ export class Messaging {
     };
   }
 
-  /**
-   * Rewrites the channel settings of a Discord bot saved with a request
-   * channel, so no channel answers without a mention and the request channel
-   * is no longer read on its own. The read list, or reading every channel,
-   * stays as it was, and posts still go where they went. True when the .env
-   * changed; the gateway must restart for it to take effect.
-   */
-  upgrade(): boolean {
-    const env = this.readEnv();
-    const platform = PLATFORMS.discord;
-    const legacy = [platform.requestKey, "DISCORD_FREE_RESPONSE_CHANNELS"].some((key) =>
-      env.has(key),
-    );
-    const state = this.states().find((entry) => entry.platform === "discord");
-    if (!legacy || state?.connected !== true) return false;
-    this.writeEnv(
-      this.channelEnv(
-        "discord",
-        {
-          request: undefined,
-          status: state.status,
-          alerts: state.alerts,
-          reads: state.reads,
-          readAll: state.readAll,
-        },
-        state.users,
-      ),
-    );
-    return true;
-  }
-
   async disconnect(name: PlatformName): Promise<void> {
     const platform = PLATFORMS[name];
     this.writeEnv({

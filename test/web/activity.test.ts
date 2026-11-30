@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { runningTask, startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -181,23 +181,6 @@ describe("Activity", () => {
 
     const calls = main((await dashboard.get("/activity?show=calls&role=communicator")).html);
     expect(calls).toContain("communicator called file_issue");
-  });
-
-  it("still filters agent calls by the old role name, with a warning", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    try {
-      dashboard = await startDashboard();
-      recordCall(dashboard, "communicator", "file_issue", true, "2026-11-25T10:00:00.000Z");
-      recordCall(dashboard, "lead", "start_work", true, "2026-11-25T10:00:00.000Z");
-
-      const calls = main((await dashboard.get("/activity?show=calls&role=planner")).html);
-
-      expect(calls).toContain("communicator called file_issue");
-      expect(calls).not.toContain("lead called start_work");
-      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/planner.*deprecated/));
-    } finally {
-      warn.mockRestore();
-    }
   });
 
   it("dismisses a notification and comes back to the same view", async () => {
