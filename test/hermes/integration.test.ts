@@ -1,11 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { rolePrompt } from "../../src/config/shipped.js";
 import { FactoryBoard } from "../../src/hermes/board.js";
 import { hermesRunner } from "../../src/hermes/cli.js";
 import { installModelPlugin } from "../../src/hermes/plugin.js";
-import { FactoryProfiles } from "../../src/hermes/profiles.js";
+import { FactoryProfiles, roleSoul } from "../../src/hermes/profiles.js";
 import { openStore } from "../../src/store.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { MODEL_SCRIPT, startFakeMcp, startFakeModel } from "./fake-model.js";
@@ -24,7 +23,6 @@ const enabled =
 
 const ROLES = ["communicator", "lead", "improver"] as const;
 const PLATFORMS = ["cli", "cron", "discord", "slack", "telegram"];
-const SKILL_TOOLS = ["skill_manage", "skill_view", "skills_list"];
 /** Hermes's tool search, which reaches only the deferred tools the session's toolsets allow. */
 const BRIDGE_TOOLS = ["tool_call", "tool_describe", "tool_search"];
 
@@ -62,7 +60,7 @@ describe.runIf(enabled)("Hermes integration", () => {
       ];
       await profiles.sync(config, 1, mcp);
 
-      const allowed = { communicator: ["skills"], lead: ["kanban"], improver: [] as string[] };
+      const allowed = { communicator: [] as string[], lead: ["kanban"], improver: [] as string[] };
       const listToolsets = async (role: string, platform: string) =>
         enabledToolsets(await run(["-p", role, "tools", "list", "--platform", platform]));
       for (const role of ROLES) {
@@ -98,17 +96,18 @@ describe.runIf(enabled)("Hermes integration", () => {
         const allowedTool = (tool: string): boolean =>
           tool.startsWith("mcp__hephaestus__") ||
           BRIDGE_TOOLS.includes(tool) ||
-          (role === "communicator" && SKILL_TOOLS.includes(tool)) ||
           (role === "lead" && tool.startsWith("kanban_"));
         expect(exposed.filter((tool) => !allowedTool(tool))).toEqual([]);
-        if (role === "communicator") expect(exposed).toEqual(expect.arrayContaining(SKILL_TOOLS));
+        // The communicator's skill reaches the model in its instructions, not through skill tools.
+        const system = JSON.stringify(last?.messages.find((message) => message.role === "system"));
+        expect(system.includes("# Triage")).toBe(role === "communicator");
         expect(replies[0]).toMatch(/Tool 'read_file' does not exist in this session/);
         expect(replies[2]).toMatch(/'read_file' is not available/);
       }
 
       for (const role of ROLES) {
         expect(readFileSync(join(factoryRoot, "profiles", role, "SOUL.md"), "utf8")).toBe(
-          rolePrompt(role, config.roles[role].persona),
+          roleSoul(config, role),
         );
         const settings = readFileSync(join(factoryRoot, "profiles", role, "config.yaml"), "utf8");
         expect(settings).toContain(fakeMcp.url);
@@ -122,9 +121,9 @@ describe.runIf(enabled)("Hermes integration", () => {
           "HEPHAESTUS_MCP_TOKEN=test-token",
         );
       }
-      expect(
-        existsSync(join(factoryRoot, "profiles", "communicator", "skills", "triage", "SKILL.md")),
-      ).toBe(true);
+      expect(existsSync(join(factoryRoot, "profiles", "communicator", "skills", "triage"))).toBe(
+        false,
+      );
       expect(await run(["-p", "improver", "cron", "list"])).toContain("hephaestus-nightly");
 
       // A profile set up before the allowlist, or changed by hand, gets the allowlist back.
@@ -142,20 +141,14 @@ describe.runIf(enabled)("Hermes integration", () => {
       changed.roles.improver.cron = [];
       await profiles.sync(changed, 2, mcp);
 
-      expect(readFileSync(join(factoryRoot, "profiles", "lead", "SOUL.md"), "utf8")).toBe(
-        rolePrompt("lead", "Lead carefully."),
-      );
-      expect(existsSync(join(factoryRoot, "profiles", "communicator", "skills", "triage"))).toBe(
-        false,
-      );
+      for (const role of ["lead", "communicator"] as const) {
+        expect(readFileSync(join(factoryRoot, "profiles", role, "SOUL.md"), "utf8")).toBe(
+          roleSoul(changed, role),
+        );
+      }
       expect(await run(["-p", "improver", "cron", "list"])).not.toContain("hephaestus-nightly");
       expect(await listToolsets("lead", "discord")).toEqual({
         builtIn: ["kanban"],
-        mcp: ["hephaestus"],
-      });
-      // The communicator no longer loads a skill, so it loses the skill tools too.
-      expect(await listToolsets("communicator", "slack")).toEqual({
-        builtIn: [],
         mcp: ["hephaestus"],
       });
 

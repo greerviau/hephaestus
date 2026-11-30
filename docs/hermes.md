@@ -10,7 +10,7 @@ node dist/cli.js hermes sync
 
 - It turns off model-driven triage and Hermes's own review dispatch, so tasks move only through Hephaestus.
 - It creates the factory board.
-- It brings each role's profile in line with the current config version: the role's instructions (the shipped ones, then the owner's persona; see [Configuration](configuration.md)) and its skills arrive as a profile distribution, and the Hephaestus MCP entry and the role's cron jobs are set through the CLI; a job with `enabled: false` is removed from Hermes and comes back when it is turned on. Each role gets only the toolsets it needs (see [Role toolsets](#role-toolsets)). Tool-progress messages are off too, a reply to a message sent mid-turn does not name the running tool, and a long turn's heartbeat says only that it is working, so the chat does not show the factory's tool names. A per-platform `display.platforms` override in a profile's `config.yaml` would still win.
+- It brings each role's profile in line with the current config version: the role's instructions (the shipped ones, then the owner's persona; see [Configuration](configuration.md)) and the text of its skills arrive in the profile's `SOUL.md` as a profile distribution, and the Hephaestus MCP entry and the role's cron jobs are set through the CLI; a job with `enabled: false` is removed from Hermes and comes back when it is turned on. Each role gets only the toolsets it needs (see [Role toolsets](#role-toolsets)). Tool-progress messages are off too, a reply to a message sent mid-turn does not name the running tool, and a long turn's heartbeat says only that it is working, so the chat does not show the factory's tool names. A per-platform `display.platforms` override in a profile's `config.yaml` would still win.
 - It installs and enables the `hephaestus` Hermes plugin in the factory root, which the planning model page uses, and which moves a task out of `triage` (see below). It installs and enables the same plugin in the chat profile, whose turns load plugins from the profile's own home, for the channel metadata the chat agent gets (see [Channel metadata](#channel-metadata)).
 - It installs and starts `hephaestus-hermes-gateway.service`, the factory's own gateway, which serves only the factory profiles and the factory board. Hermes lists the Hephaestus MCP server's tools and loads plugins only when the gateway starts, so when the tools a build offers the roles, their arguments, or the plugin's files differ from the ones the running gateway was last started with, the sync restarts it; an install from before Hephaestus recorded them gets one restart. A stopped gateway is started as before.
 
@@ -24,15 +24,16 @@ Task stages map onto the board this way: Admitted is `ready` for the lead, Queue
 
 A Hermes profile is not a sandbox: a built-in tool such as `read_file` or `web_search` reaches any file the Hermes host user can read, or any URL. The communicator reads untrusted text, such as chat messages, issue bodies, and project docs, so no factory profile gets a built-in toolset its role does not use. `hermes sync` writes each role's list to `platform_toolsets` for every platform a role runs on: `cli`, which the board's workers use, `cron`, `discord`, `slack`, and `telegram`. Each sync writes the lists again, so a profile set up before them, or changed by hand, gets them back.
 
-| Role         | Toolsets                                                    |
-| ------------ | ----------------------------------------------------------- |
-| communicator | `hephaestus`, and `skills` while it loads a skill           |
-| lead         | `hephaestus`, `kanban`, and `skills` while it loads a skill |
-| improver     | `hephaestus`, and `skills` while it loads a skill           |
+| Role         | Toolsets               |
+| ------------ | ---------------------- |
+| communicator | `hephaestus`           |
+| lead         | `hephaestus`, `kanban` |
+| improver     | `hephaestus`           |
 
 - `hephaestus` is the Hephaestus MCP server, which gives each role its own tools.
-- `skills` (`skills_list`, `skill_view`, and `skill_manage`) is there only while the role loads a skill, because Hermes lists skills only to a session that has these tools. With the default config, the communicator loads `write-issue` and the lead `write-brief`, and the improver loads none, so it has no skill tools.
 - `kanban` is the lead's, which works the factory board. Hermes also adds the board's lifecycle tools to any worker it starts for a board task.
+
+No role has the `skills` toolset. Hermes shows a skill only to a session with its skill tools, and those tools also write skills, so a role's skills go in its `SOUL.md` instead: after the role's instructions, a `## Skills` section holds the text of every skill the role loads, `SKILL.md` first and then each other file under its path. With the default config, the communicator loads `write-issue` and the lead `write-brief`. Skill folders that earlier builds installed in a profile are removed on the next sync; a skill folder Hephaestus did not install is left alone.
 
 Every other built-in toolset, including `file`, `web`, `browser`, `memory`, `delegation`, `terminal`, and `code_execution`, is off, and Hermes answers a call to one of its tools that the tool does not exist in this session. `agent.disabled_toolsets` also turns off `terminal`, `code_execution`, and `cronjob` on every platform, including one without a list, because a cron job can run a script.
 

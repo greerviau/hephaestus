@@ -38,7 +38,8 @@ function close(server: Server): Promise<void> {
   );
 }
 
-/** The calls the fake model makes in each conversation, one per turn, before it answers in text. */
+// read_file is tried directly and through tool_call, because Hermes's tool search can reach tools
+// that the session's own tool list leaves out.
 export const MODEL_SCRIPT: [string, Record<string, unknown>][] = [
   ["read_file", { path: "/etc/hostname" }],
   ["tool_search", { queries: ["status", "read file"] }],

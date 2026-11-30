@@ -10,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import type { Database } from "better-sqlite3";
 import { ROLE_NAMES, type CronJob, type FactoryConfig, type RoleName } from "../config/document.js";
 import { rolePrompt, shippedDigest } from "../config/shipped.js";
@@ -39,13 +39,36 @@ export const ROLE_PLATFORMS = ["cli", "cron", "discord", "slack", "telegram"];
  */
 export const DISABLED_TOOLSETS = ["terminal", "code_execution", "cronjob"];
 
-/** Hermes lists a role's skills only to a session with the skill tools, so they come only with skills. */
-export function roleToolsets(role: RoleName, skills: readonly string[]): string[] {
-  return [
-    MCP_SERVER_NAME,
-    ...(skills.length > 0 ? ["skills"] : []),
-    ...(role === "lead" ? ["kanban"] : []),
-  ];
+/** The only toolsets a role's profile gets: the Hephaestus MCP server, and the board tools for the lead. */
+export function roleToolsets(role: RoleName): string[] {
+  return role === "lead" ? [MCP_SERVER_NAME, "kanban"] : [MCP_SERVER_NAME];
+}
+
+/**
+ * A role's SOUL.md: its instructions, then the text of every skill it loads. Hermes shows a skill
+ * only to a session with its skill tools, which would also let the role write skills.
+ */
+export function roleSoul(config: FactoryConfig, role: RoleName): string {
+  const prompt = rolePrompt(role, config.roles[role].persona);
+  const skills = config.roles[role].skills;
+  if (skills.length === 0) return prompt;
+  const sections = skills.map((skill) => {
+    const files = Object.entries(config.skills[skill] ?? {}).sort(([a], [b]) =>
+      a === "SKILL.md" ? -1 : b === "SKILL.md" ? 1 : a.localeCompare(b),
+    );
+    const parts = files.map(([path, text]) =>
+      path === "SKILL.md" ? text.trimEnd() : `#### ${skill}/${path}\n\n${text.trimEnd()}`,
+    );
+    return [`### ${skill}`, ...parts].join("\n\n");
+  });
+  return (
+    [
+      prompt.trimEnd(),
+      "## Skills",
+      "These skills are part of your instructions. Follow each one when its description says it applies.",
+      ...sections,
+    ].join("\n\n") + "\n"
+  );
 }
 
 /**
@@ -96,7 +119,7 @@ function listedJobs(output: string): Map<string, string> {
 /**
  * Keeps the communicator, lead, and improver profiles in the factory Hermes root
  * in line with a config version. Each role's instructions, the shipped ones
- * followed by the owner's persona, and its skills arrive as a profile
+ * followed by the owner's persona, and its skills arrive in SOUL.md in a profile
  * distribution; toolsets, the MCP entry, and cron jobs go through the CLI,
  * because `config.yaml` also holds the model settings the owner chose. The
  * MCP token is written straight to the profile's `.env`, so it never appears
@@ -155,17 +178,15 @@ export class FactoryProfiles {
     // `profile install` creates the profile when it is missing. `profile create`
     // would first add Hermes's default persona and skills.
     const profileDir = join(this.hermes.root, "profiles", role);
-    const skills = config.roles[role].skills;
-    this.removeDroppedSkills(role, profileDir, skills);
+    this.removeInstalledSkills(role, profileDir);
     const distribution = this.writeDistribution(config, role, version);
     try {
       await run(["profile", "install", distribution, "--name", role, "--force", "-y"]);
     } finally {
       rmSync(distribution, { recursive: true, force: true });
     }
-    this.recordSkills(role, skills);
 
-    const allowed = `[${roleToolsets(role, skills).join(", ")}]`;
+    const allowed = `[${roleToolsets(role).join(", ")}]`;
     for (const platform of ROLE_PLATFORMS) {
       await run(["-p", role, "config", "set", `platform_toolsets.${platform}`, allowed]);
     }
@@ -195,12 +216,10 @@ export class FactoryProfiles {
     await this.syncCron(role, config.roles[role].cron ?? []);
   }
 
-  /** A profile distribution with the role's persona and skills, in a new directory inside the factory root. */
+  /** A profile distribution with the role's SOUL.md, in a new directory inside the factory root. */
   private writeDistribution(config: FactoryConfig, role: RoleName, version: number): string {
     const dir = mkdtempSync(join(this.hermes.root, `.hephaestus-${role}-`));
     chmodSync(dir, 0o755);
-    const skills = config.roles[role].skills;
-    const owned = ["SOUL.md", ...skills.map((skill) => `skills/${skill}/`)];
     writeFileSync(
       join(dir, "distribution.yaml"),
       [
@@ -208,21 +227,12 @@ export class FactoryProfiles {
         `version: 0.0.${String(version)}`,
         `description: ${yamlString(`Hephaestus ${role}, config version ${String(version)}`)}`,
         "distribution_owned:",
-        ...owned.map((path) => `  - ${path}`),
+        "  - SOUL.md",
         "",
       ].join("\n"),
       { mode: 0o644 },
     );
-    writeFileSync(join(dir, "SOUL.md"), rolePrompt(role, config.roles[role].persona), {
-      mode: 0o644,
-    });
-    for (const skill of skills) {
-      for (const [path, text] of Object.entries(config.skills[skill] ?? {})) {
-        const target = join(dir, "skills", skill, path);
-        mkdirSync(dirname(target), { recursive: true, mode: 0o755 });
-        writeFileSync(target, text, { mode: 0o644 });
-      }
-    }
+    writeFileSync(join(dir, "SOUL.md"), roleSoul(config, role), { mode: 0o644 });
     return dir;
   }
 
@@ -242,27 +252,17 @@ export class FactoryProfiles {
     renameSync(temporary, path);
   }
 
-  /** Deletes skill folders Hephaestus installed before that the role no longer lists. */
-  private removeDroppedSkills(role: RoleName, profileDir: string, skills: string[]): void {
-    const keep = new Set(skills);
+  /** Deletes the skill folders earlier builds installed in the profile, which a role now gets in SOUL.md. */
+  private removeInstalledSkills(role: RoleName, profileDir: string): void {
     const rows = this.db.prepare("SELECT name FROM hermes_skills WHERE role = ?").all(role) as {
       name: string;
     }[];
     for (const { name } of rows) {
-      if (keep.has(name)) continue;
       const target = join(profileDir, "skills", name);
       this.assertInsideRoot(target);
       rmSync(target, { recursive: true, force: true });
       this.db.prepare("DELETE FROM hermes_skills WHERE role = ? AND name = ?").run(role, name);
     }
-  }
-
-  /** Records the skills a successful install put in place, so a later sync may prune them. */
-  private recordSkills(role: RoleName, skills: string[]): void {
-    const insert = this.db.prepare(
-      "INSERT INTO hermes_skills (role, name) VALUES (?, ?) ON CONFLICT DO NOTHING",
-    );
-    for (const name of skills) insert.run(role, name);
   }
 
   /**

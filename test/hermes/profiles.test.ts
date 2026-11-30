@@ -85,16 +85,30 @@ describe("FactoryProfiles.sync", () => {
 
     expect(hermes.lines().some((line) => line.startsWith("profile create"))).toBe(false);
     const communicator = installed.find((entry) => entry.manifest.includes("name: communicator"));
-    expect(communicator?.soul).toBe(rolePrompt("communicator", "Plan the work."));
     expect(communicator?.manifest).toContain("name: communicator");
     expect(communicator?.manifest).toContain("version: 0.0.3");
-    expect(communicator?.skills).toEqual(["triage"]);
     expect(communicator?.dir.startsWith(root)).toBe(true);
     expect(communicator?.mode).toBe(0o755);
     expect(hermes.lines()).toContain(
       `profile install ${communicator?.dir ?? ""} --name communicator --force -y`,
     );
     for (const entry of installed) expect(existsSync(entry.dir)).toBe(false);
+  });
+
+  it("puts each skill a role loads in its SOUL.md instead of installing it as a Hermes skill", async () => {
+    await profiles.sync(sampleConfig(), 1, mcp);
+
+    const soul = (role: string) =>
+      installed.find((entry) => entry.manifest.includes(`name: ${role}`))?.soul ?? "";
+    const communicator = soul("communicator");
+    expect(communicator.startsWith(rolePrompt("communicator", "Plan the work."))).toBe(true);
+    expect(communicator).toContain("## Skills");
+    expect(communicator).toContain("### triage\n\n# Triage\n");
+    expect(soul("lead")).toBe(rolePrompt("lead", "Lead the work."));
+    for (const entry of installed) {
+      expect(entry.skills).toEqual([]);
+      expect(existsSync(join(entry.dir, "skills"))).toBe(false);
+    }
   });
 
   it("records the shipped instructions it applied, so a build that ships new ones syncs again", async () => {
@@ -107,7 +121,7 @@ describe("FactoryProfiles.sync", () => {
     await profiles.sync(sampleConfig(), 1, mcp);
 
     const allowed = {
-      communicator: "[hephaestus, skills]",
+      communicator: "[hephaestus]",
       lead: "[hephaestus, kanban]",
       improver: "[hephaestus]",
     };
@@ -249,38 +263,25 @@ describe("FactoryProfiles.sync", () => {
     await expect(profiles.sync(config, 3, mcp)).resolves.toBeUndefined();
   });
 
-  it("removes a skill directory that the config no longer lists", async () => {
-    await profiles.sync(sampleConfig(), 1, mcp);
+  it("removes the skill folders an earlier sync installed in a profile", async () => {
     mkdirSync(join(root, "profiles", "communicator", "skills", "triage"), { recursive: true });
-    const config = sampleConfig();
-    config.roles.communicator.skills = [];
+    mkdirSync(join(root, "profiles", "communicator", "skills", "owned-by-hermes"), {
+      recursive: true,
+    });
+    db.prepare("INSERT INTO hermes_skills (role, name) VALUES ('communicator', 'triage')").run();
 
-    await profiles.sync(config, 2, mcp);
+    await profiles.sync(sampleConfig(), 2, mcp);
 
     expect(existsSync(join(root, "profiles", "communicator", "skills", "triage"))).toBe(false);
-  });
-
-  it("does not claim a skill whose install failed", async () => {
-    const failing = new FakeHermes();
-    failing.answer(
-      (args) => args[1] === "install",
-      () => {
-        throw new Error("install failed");
-      },
+    expect(existsSync(join(root, "profiles", "communicator", "skills", "owned-by-hermes"))).toBe(
+      true,
     );
-    const broken = new FactoryProfiles({ root, run: failing.run }, db);
-    await expect(broken.sync(sampleConfig(), 1, mcp)).rejects.toThrow(/install failed/);
-    mkdirSync(join(root, "profiles", "communicator", "skills", "triage"), { recursive: true });
-    const config = sampleConfig();
-    config.roles.communicator.skills = [];
-
-    await profiles.sync(config, 2, mcp);
-
-    expect(existsSync(join(root, "profiles", "communicator", "skills", "triage"))).toBe(true);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM hermes_skills").get()).toEqual({ n: 0 });
   });
 
   it("refuses to delete a skill through a symlink that leaves the factory root", async () => {
-    await profiles.sync(sampleConfig(), 1, mcp);
+    db.prepare("INSERT INTO hermes_skills (role, name) VALUES ('communicator', 'triage')").run();
+    mkdirSync(join(root, "profiles", "communicator"), { recursive: true });
     const outside = mkdtempSync(join(tmpdir(), "hephaestus-outside-"));
     try {
       mkdirSync(join(outside, "triage"));
