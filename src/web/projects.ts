@@ -704,7 +704,6 @@ function skillControls(
   )}</form>`;
 }
 
-/** The settings that let a PR merge without the owner, in a few words. */
 /** The form that names the project's factory clone in T3; blank leaves the default. */
 function titleControls(
   repo: string,
@@ -729,6 +728,7 @@ function titleControls(
   )}</form>`;
 }
 
+/** The settings that let a PR merge without the owner, in a few words. */
 function summary(settings: PolicySettings): string {
   if (!settings.autoMerge || settings.ownerApprovesEveryMerge)
     return "nothing; every merge waits for you";
