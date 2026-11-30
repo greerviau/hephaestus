@@ -353,6 +353,10 @@ describe("Instructions editor", () => {
     const { html } = await dashboard.get("/config/agents/threads");
 
     expect(html).toContain("Coding threads instructions</h1>");
+    expect(html).toContain(
+      "Written to CLAUDE.md for Claude and AGENTS.md for Codex on each worker.",
+    );
+    expect(html).not.toMatch(/Factory (Claude|Codex)/);
     expect(html).toContain("Shipped with Hephaestus");
     expect(html).toContain("Nobody watches this thread");
     expect(html).toContain("# Evidence for frontend changes");
