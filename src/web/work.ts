@@ -43,6 +43,7 @@ import {
   taskStage,
   threadHref,
   withNotice,
+  underWay,
   type FactoryPages,
   NEEDS_DECISION,
   REPLANNING,
@@ -1142,10 +1143,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         const mine = all.filter(needsOwner);
         const upcoming = all.filter(waitingToStart);
         const parked = all.filter(isParked);
-        const active = all.filter(
-          (item) =>
-            !isFinished(item) && !needsOwner(item) && !waitingToStart(item) && !isParked(item),
-        );
+        const active = all.filter(underWay);
         const finished = all.filter(isFinished);
         const waiting = (issues.ok ? issues.value : []).filter(
           (issue) => !issue.closed && issue.state === "awaiting-owner",

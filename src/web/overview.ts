@@ -3,7 +3,6 @@ import type { Task } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
 import { expiresIn, expiringSoon, readEnvironments } from "./workers.js";
 import {
-  ACTIVE_STAGES,
   STORE_ERROR,
   taskActions,
   taskLabel,
@@ -15,6 +14,7 @@ import {
   runningThreads,
   stagePill,
   t3Error,
+  underWay,
   type FactoryPages,
 } from "./factory.js";
 import {
@@ -92,13 +92,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           (workers.ok ? workers.value : []).map((view) => [view.environmentId, view.label]),
         );
 
-        const inProgress = tasks.ok
-          ? tasks.value.filter(
-              (item) =>
-                ACTIVE_STAGES.includes(item.stage) ||
-                (item.stage === "Escalated" && item.escalatedTo !== "owner"),
-            )
-          : [];
+        const inProgress = tasks.ok ? tasks.value.filter(underWay) : [];
         const finished = tasks.ok
           ? tasks.value
               .filter((item) => item.stage === "Done" || item.stage === "Abandoned")
@@ -181,10 +175,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         }
 
         const isWaiting = (item: Task): boolean =>
-          item.waiting !== null ||
-          item.stage === "Admitted" ||
-          item.stage === "Queued" ||
-          item.stage === "Escalated";
+          item.waiting !== null || item.stage === "Escalated";
         const running = inProgress.filter((item) => !isWaiting(item)).length;
         const waiting = inProgress.length - running;
 
