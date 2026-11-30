@@ -22,7 +22,7 @@ let root: string;
 let db: Database;
 let hermes: FakeHermes;
 let profiles: FactoryProfiles;
-let installed: { dir: string; soul: string; manifest: string; skills: string[]; mode: number }[];
+let installed: { dir: string; manifest: string; skills: string[]; mode: number }[];
 
 const mcp = {
   url: "http://127.0.0.1:7701/mcp",
@@ -48,7 +48,6 @@ beforeEach(() => {
       const dir = args[2] ?? "";
       installed.push({
         dir,
-        soul: readFileSync(join(dir, "SOUL.md"), "utf8"),
         manifest: readFileSync(join(dir, "distribution.yaml"), "utf8"),
         skills: existsSync(join(dir, "skills")) ? [...new Set(readSkills(dir))] : [],
         mode: statSync(dir).mode & 0o777,
@@ -98,8 +97,7 @@ describe("FactoryProfiles.sync", () => {
   it("puts each skill a role loads in its SOUL.md instead of installing it as a Hermes skill", async () => {
     await profiles.sync(sampleConfig(), 1, mcp);
 
-    const soul = (role: string) =>
-      installed.find((entry) => entry.manifest.includes(`name: ${role}`))?.soul ?? "";
+    const soul = (role: string) => readFileSync(join(root, "profiles", role, "SOUL.md"), "utf8");
     const communicator = soul("communicator");
     expect(communicator.startsWith(rolePrompt("communicator", "Plan the work."))).toBe(true);
     expect(communicator).toContain("## Skills");
@@ -263,13 +261,25 @@ describe("FactoryProfiles.sync", () => {
     await expect(profiles.sync(config, 3, mcp)).resolves.toBeUndefined();
   });
 
+  it("writes SOUL.md into the profile itself, never as a file the distribution owns", async () => {
+    await profiles.sync(sampleConfig(), 1, mcp);
+
+    for (const entry of installed) {
+      expect(entry.manifest).not.toContain("SOUL.md");
+      expect(existsSync(join(entry.dir, "SOUL.md"))).toBe(false);
+    }
+    const path = join(root, "profiles", "lead", "SOUL.md");
+    expect(readFileSync(path, "utf8")).toBe(rolePrompt("lead", "Lead the work."));
+    expect(statSync(path).mode & 0o777).toBe(0o644);
+  });
+
   it("raises each profile's context-file cap to its SOUL.md, so Hermes loads it whole", async () => {
     const config = sampleConfig();
     config.skills.triage = { "SKILL.md": `# Triage\n${"x".repeat(40_000)}\n` };
     await profiles.sync(config, 1, mcp);
 
     for (const role of ["communicator", "lead", "improver"] as const) {
-      const soul = installed.find((entry) => entry.manifest.includes(`name: ${role}`))?.soul ?? "";
+      const soul = readFileSync(join(root, "profiles", role, "SOUL.md"), "utf8");
       const cap = hermes
         .lines()
         .find((line) => line.startsWith(`-p ${role} config set context_file_max_chars `));
