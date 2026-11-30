@@ -3,6 +3,7 @@ import type { FactoryConfig } from "../../src/config/document.js";
 import { EFFORT, MODELS, MODEL_EFFORT } from "../../src/config/effort.js";
 import { jobChoice, jobProvider, providersInUse } from "../../src/config/jobs.js";
 import type { WorkerView } from "../../src/workers/manager.js";
+import { scheduleSummary } from "../../src/web/factory-settings.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { startDashboard, type Dashboard, type DashboardOptions } from "./dashboard.js";
 
@@ -270,7 +271,17 @@ describe("Factory tab", () => {
   });
 });
 
-const HOST_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+/** Runs `body` with the host's time zone set to `zone`, as the Hermes host's would be. */
+async function onHostZone<T>(zone: string, body: () => Promise<T>): Promise<T> {
+  const saved = process.env.TZ;
+  process.env.TZ = zone;
+  try {
+    return await body();
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
+}
 
 /** The Factory tab with the improver's nightly job set to `schedule`, and the job's settings row. */
 async function nightlyRow(job: { schedule: string; enabled?: boolean }): Promise<string> {
@@ -284,9 +295,152 @@ async function nightlyRow(job: { schedule: string; enabled?: boolean }): Promise
   return html.slice(html.lastIndexOf('<div class="setting">', at), html.indexOf("</fieldset>", at));
 }
 
+describe("scheduleSummary", () => {
+  const NOVEMBER = Date.parse("2026-11-29T12:00:00Z");
+  const JULY = Date.parse("2026-07-01T12:00:00Z");
+
+  it("gives a daily time in UTC alone on a host set to UTC", () => {
+    expect(
+      scheduleSummary({ name: "nightly", schedule: "30 2 * * *", prompt: "" }, "UTC", NOVEMBER),
+    ).toBe("Runs every day at 02:30 UTC.");
+  });
+
+  it.each([
+    ["America/New_York", "in November", NOVEMBER, "07:30 UTC"],
+    ["America/New_York", "in July", JULY, "06:30 UTC"],
+    ["Asia/Kolkata", "in November", NOVEMBER, "21:00 UTC"],
+    ["Pacific/Auckland", "in July", JULY, "14:30 UTC"],
+  ])(
+    "converts 02:30 on a host in %s %s to %s and names the host zone",
+    (zone, _season, now, utc) => {
+      expect(
+        scheduleSummary({ name: "nightly", schedule: "30 2 * * *", prompt: "" }, zone, now),
+      ).toBe(`Runs every day at ${utc}, 02:30 Hermes host time (${zone}).`);
+    },
+  );
+
+  it("uses the host's offset at the next run, not the one in force now", () => {
+    // Midnight EST on the day New York moves its clocks forward at 02:00.
+    const beforeChange = Date.parse("2026-03-08T05:00:00Z");
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "30 3 * * *", prompt: "" },
+        "America/New_York",
+        beforeChange,
+      ),
+    ).toBe("Runs every day at 07:30 UTC, 03:30 Hermes host time (America/New_York).");
+  });
+
+  it("treats a zone that keeps UTC's clock all year as UTC", () => {
+    expect(
+      scheduleSummary({ name: "nightly", schedule: "30 2 * * *", prompt: "" }, "Etc/UTC", NOVEMBER),
+    ).toBe("Runs every day at 02:30 UTC.");
+  });
+
+  it("names a zone that matches UTC only in winter", () => {
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "30 2 * * *", prompt: "" },
+        "Europe/London",
+        JULY,
+      ),
+    ).toBe("Runs every day at 01:30 UTC, 02:30 Hermes host time (Europe/London).");
+  });
+
+  it("picks the first of a repeated hour when the host's clocks go back", () => {
+    // Midnight CEST on the night Berlin's 02:00 to 03:00 comes twice.
+    const beforeChange = Date.parse("2026-10-24T22:00:00Z");
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "30 2 * * *", prompt: "" },
+        "Europe/Berlin",
+        beforeChange,
+      ),
+    ).toBe("Runs every day at 00:30 UTC, 02:30 Hermes host time (Europe/Berlin).");
+  });
+
+  it("gives a time the host's clocks jump over the run time Hermes computes", () => {
+    // Midnight EST on the day New York's 02:00 to 03:00 does not happen; Hermes runs at 03:30 EDT.
+    const beforeChange = Date.parse("2026-03-08T05:00:00Z");
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "30 2 * * *", prompt: "" },
+        "America/New_York",
+        beforeChange,
+      ),
+    ).toBe("Runs every day at 07:30 UTC, 02:30 Hermes host time (America/New_York).");
+  });
+
+  it("gives the next day's run once the first pass of a repeated time is over, as Hermes does", () => {
+    // 01:31 EDT on the night New York's 01:00 to 02:00 comes twice: Hermes skips the second 01:30
+    // and, a day off with the offset changed, runs the next one at 02:30 EST.
+    const afterFirst = Date.parse("2026-11-01T05:31:00Z");
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "30 1 * * *", prompt: "" },
+        "America/New_York",
+        afterFirst,
+      ),
+    ).toBe("Runs every day at 07:30 UTC, 01:30 Hermes host time (America/New_York).");
+  });
+
+  it("gives a custom cron schedule's next run in UTC and says which zone it is read in", () => {
+    const job = { name: "nightly", schedule: "0 9 * * 1", prompt: "" };
+    expect(scheduleSummary(job, "UTC", NOVEMBER)).toBe(
+      "Runs on the custom schedule 0 9 * * 1, read in UTC. Next run Mon Nov 30 09:00 UTC.",
+    );
+    expect(scheduleSummary(job, "America/New_York", NOVEMBER)).toBe(
+      "Runs on the custom schedule 0 9 * * 1, read in Hermes host time (America/New_York). Next run Mon Nov 30 14:00 UTC.",
+    );
+  });
+
+  it("names no zone for an every form, which does not depend on one", () => {
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "every 12h", prompt: "" },
+        "Asia/Kolkata",
+        NOVEMBER,
+      ),
+    ).toBe("Runs on the custom schedule every 12h.");
+  });
+
+  it("gives the next run in UTC for cron fields that use names", () => {
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "0 9 * * MON", prompt: "" },
+        "America/New_York",
+        NOVEMBER,
+      ),
+    ).toBe(
+      "Runs on the custom schedule 0 9 * * MON, read in Hermes host time (America/New_York). Next run Mon Nov 30 14:00 UTC.",
+    );
+  });
+
+  it.each(["constructor", "__proto__"])(
+    "reads a schedule named like an object property, %s, as one it cannot read",
+    (schedule) => {
+      expect(scheduleSummary({ name: "nightly", schedule, prompt: "" }, "UTC", NOVEMBER)).toBe(
+        `Runs on the custom schedule ${schedule}, read in UTC.`,
+      );
+    },
+  );
+
+  it("says which zone a cron schedule it cannot read is read in, and gives no next run", () => {
+    expect(
+      scheduleSummary(
+        { name: "nightly", schedule: "0 9 * * FUNDAY", prompt: "" },
+        "America/New_York",
+        NOVEMBER,
+      ),
+    ).toBe(
+      "Runs on the custom schedule 0 9 * * FUNDAY, read in Hermes host time (America/New_York).",
+    );
+  });
+});
+
 describe("Factory tab schedules", () => {
-  it("shows a daily job as an on switch, a time of day, and a summary with the host time zone", async () => {
-    const row = await nightlyRow({ schedule: "30 2 * * *" });
+  it("shows a daily job as an on switch, a time of day, and a summary in UTC", async () => {
+    const row = await onHostZone("UTC", () => nightlyRow({ schedule: "30 2 * * *" }));
 
     expect(row).toContain(
       '<input type="checkbox" name="cron.improver.nightly.on" value="1" checked>',
@@ -295,8 +449,18 @@ describe("Factory tab schedules", () => {
       '<input type="time" id="f-cron-improver-nightly" name="cron.improver.nightly.time" value="02:30"',
     );
     expect(row).toContain('name="cron.improver.nightly.custom" value=""');
-    expect(row).toContain(`Runs every day at 02:30, Hermes host time (${HOST_ZONE}).`);
+    expect(row).toContain("Runs every day at 02:30 UTC.");
     expect(row).not.toContain('value="30 2 * * *"');
+  });
+
+  it("gives a daily job's time in UTC and names the host zone on a host set to another zone", async () => {
+    const { row, zone } = await onHostZone("Asia/Kolkata", async () => ({
+      row: await nightlyRow({ schedule: "30 2 * * *" }),
+      zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }));
+
+    expect(row).toContain('name="cron.improver.nightly.time" value="02:30"');
+    expect(row).toContain(`Runs every day at 21:00 UTC, 02:30 Hermes host time (${zone}).`);
   });
 
   it.each([
@@ -305,21 +469,19 @@ describe("Factory tab schedules", () => {
     ["05 09 * * *", "09:05"],
     ["59 23 * * *", "23:59"],
   ])("shows %s as %s", async (schedule, time) => {
-    const row = await nightlyRow({ schedule });
+    const row = await onHostZone("UTC", () => nightlyRow({ schedule }));
 
     expect(row).toContain(`name="cron.improver.nightly.time" value="${time}"`);
-    expect(row).toContain(`Runs every day at ${time}, Hermes host time`);
+    expect(row).toContain(`Runs every day at ${time} UTC.`);
   });
 
   it("shows any other schedule in the custom field, open, and summarizes it", async () => {
-    const row = await nightlyRow({ schedule: "every 12h" });
+    const row = await onHostZone("UTC", () => nightlyRow({ schedule: "every 12h" }));
 
     expect(row).toContain('name="cron.improver.nightly.custom" value="every 12h"');
     expect(row).toContain('name="cron.improver.nightly.time" value=""');
     expect(row).toContain('<details class="fold" open>');
-    expect(row).toContain(
-      `Runs on the custom schedule every 12h, Hermes host time (${HOST_ZONE}).`,
-    );
+    expect(row).toContain("Runs on the custom schedule every 12h.");
   });
 
   it("shows a job that is off unticked, keeps its time, and says it does not run", async () => {
@@ -360,10 +522,10 @@ describe("Factory tab schedules", () => {
     expect(job).toEqual({ name: "nightly", schedule, prompt: "Improve." });
     dashboard.store.approve(dashboard.store.list()[0]?.id ?? 0);
     dashboard.store.markDeployed(dashboard.store.list()[0]?.id ?? 0);
-    const { html } = await dashboard.get("/config");
+    const { html } = await onHostZone("UTC", () => dashboard.get("/config"));
     const shown = time.padStart(5, "0");
     expect(html).toContain(`name="cron.improver.nightly.time" value="${shown}"`);
-    expect(html).toContain(`Runs every day at ${shown}, Hermes host time`);
+    expect(html).toContain(`Runs every day at ${shown} UTC.`);
   });
 
   it("saves a job turned off, with its time kept", async () => {
@@ -449,6 +611,18 @@ describe("Models tab", () => {
     expect(html).not.toMatch(/<input [^>]*name="(claude|codex|setup)\.model"/);
     expect(html).toContain("<summary>Provider options</summary>");
     expect(html).not.toContain('name="limits.threads"');
+  });
+
+  it("says which jobs the shared Hermes model covers and links to the Agents tab", async () => {
+    await start();
+
+    const { html } = await dashboard.get("/config/models");
+
+    expect(html).not.toContain("Plan, brief, and chat");
+    expect(html).toContain(
+      '<span class="title">Chat, task planning, and the nightly review</span>',
+    );
+    expect(html).toContain('<a href="/config/agents">Agents</a>');
   });
 
   it("saves the coding models and their options, and keeps the limits", async () => {
@@ -1263,7 +1437,7 @@ describe("Models tab providers", () => {
       runnable: [],
       jobs: { implement: "claude", review: "codex" },
       ready: false,
-      blocker: "Sign in Factory Claude.",
+      blocker: "Sign in Claude.",
       ownerStep: true,
     } satisfies WorkerView;
     await start({ workers: [worker] });

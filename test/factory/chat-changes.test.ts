@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { ConfigStore } from "../../src/config/store.js";
 import {
   ChangeError,
@@ -99,20 +99,6 @@ describe("ChatChanges", () => {
       expect(existing).toContain("setting:limits.threads");
       expect(existing).toContain("persona:improver");
       expect(existing.join("\n")).not.toMatch(/secret|projects/);
-    });
-
-    it("reads the communicator's persona under the old target name, with a warning", () => {
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      try {
-        expect(s.changes.read("persona:planner")).toEqual({
-          target: "persona:communicator",
-          exists: true,
-          content: "Plan the work.",
-        });
-        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/planner.*deprecated/));
-      } finally {
-        warn.mockRestore();
-      }
     });
 
     it("says a skill file that does not exist yet does not exist", () => {
@@ -554,6 +540,7 @@ describe("ChatChanges", () => {
       "secret:hermes-mcp-token-communicator",
       "file:/home/owner/.hermes/.env",
       "persona:owner",
+      "persona:planner",
       "instruction:../escape",
       "skill:triage",
       "skill:triage/",

@@ -36,7 +36,7 @@ function signInWorker(): WorkerView {
     runnable: [],
     jobs: { implement: "claude", review: "codex" },
     ready: false,
-    blocker: "Sign in Factory Claude.",
+    blocker: "Sign in Claude.",
     ownerStep: true,
   };
 }
@@ -119,7 +119,7 @@ describe("Home", () => {
     expect(html).toContain("Proposal v2: Tighten the review skill");
     expect(html).toContain('href="/proposals/2"');
     expect(html).toContain("worker one: the T3 link expires in 3 days");
-    expect(html).toContain("Sign in Factory Claude.");
+    expect(html).toContain("Sign in Claude.");
     expect(html).toContain('href="/workers"');
     expect(html).toContain("Reverted PR #9 in octo/app");
     expect(html).toContain("/dismiss");
@@ -184,26 +184,113 @@ describe("Home", () => {
     dashboard = await startDashboard(setUp());
     const { h } = dashboard;
     const running = runningTask(h);
-    const waiting = h.tasks.create({ repo: "octo/app", issueNumber: 9, title: "Queued work" }).id;
-    h.tasks.transition(waiting, "Queued", "the lead queued the work", {
-      waiting: "The limit of 2 running factory threads is reached.",
-    });
     const done = h.tasks.create({ repo: "octo/app", issueNumber: 10, title: "Shipped work" }).id;
     h.tasks.transition(done, "Abandoned", "not needed");
 
     const { html } = await dashboard.get("/");
 
     expect(html).toContain('<h2>Needs you<span class="n">0</span></h2>');
-    expect(html).toContain('<span class="muted">1 running, 1 waiting</span>');
+    expect(html).toContain('<span class="muted">1 running, 0 waiting</span>');
     expect(html).not.toContain('<p class="sub">');
     expect(html).not.toContain("the T3 link expires");
     expect(html).toContain(`<a class="row" href="/work/${String(running)}">`);
-    expect(html).toContain("Implement on worker one, Factory Codex");
-    expect(html).toContain("The limit of 2 running factory threads is reached.");
+    expect(html).toContain("Implement on worker one, Codex");
     expect(html).toContain(`<a class="row" href="/work/${String(done)}">`);
     expect(html).toContain("#10 Shipped work");
     expect(html).toContain('<a href="/work?tab=finished">All 1 finished</a>');
     expect(html).toContain('<a href="/work">Open work</a>');
+  });
+
+  it("leaves queued and admitted tasks out of In progress and out of its counts", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    const running = runningTask(h);
+    const held = h.tasks.create({ repo: "octo/app", issueNumber: 9, title: "Held by a limit" }).id;
+    h.tasks.transition(held, "Queued", "the lead queued the work", {
+      waiting: "The limit of 2 running factory threads is reached.",
+    });
+    const queued = h.tasks.create({ repo: "octo/app", issueNumber: 10, title: "Next up" }).id;
+    h.tasks.transition(queued, "Queued", "the lead queued the work");
+    const admitted = h.tasks.create({
+      repo: "octo/app",
+      issueNumber: 11,
+      title: "Just admitted",
+    }).id;
+    const resumed = h.tasks.create({ repo: "octo/app", issueNumber: 12, title: "Resuming" }).id;
+    h.tasks.transition(resumed, "Queued", "the lead queued the work");
+    h.tasks.transition(resumed, "Implementing", "work started", {
+      waiting: "The limit of 1 thread on worker one is reached.",
+    });
+
+    const { html } = await dashboard.get("/");
+
+    expect(html).toContain('<h2>In progress<span class="n">2</span></h2>');
+    expect(html).toContain('<span class="muted">1 running, 1 waiting</span>');
+    expect(html).toContain(`<a class="row" href="/work/${String(running)}">`);
+    expect(html).toContain(`<a class="row" href="/work/${String(resumed)}">`);
+    expect(html).toContain("The limit of 1 thread on worker one is reached.");
+    for (const id of [held, queued, admitted]) {
+      expect(html).not.toContain(`href="/work/${String(id)}"`);
+    }
+    expect(html).not.toContain("The limit of 2 running factory threads is reached.");
+  });
+
+  it("shows the empty In progress state when tasks are only queued, and lists one once it starts", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    const id = h.tasks.create({ repo: "octo/app", issueNumber: 9, title: "Queued work" }).id;
+    h.tasks.transition(id, "Queued", "the lead queued the work", {
+      waiting: "The limit of 1 thread on worker one is reached.",
+    });
+
+    const queued = (await dashboard.get("/")).html;
+    expect(queued).toContain("No tasks in progress.");
+    expect(queued).toContain('<h2>In progress<span class="n">0</span></h2>');
+    expect(queued).not.toContain("running, ");
+
+    h.tasks.transition(id, "Implementing", "work started", { waiting: null });
+    const started = (await dashboard.get("/")).html;
+    expect(started).not.toContain("No tasks in progress.");
+    expect(started).toContain(`<a class="row" href="/work/${String(id)}">`);
+    expect(started).toContain('<span class="muted">1 running, 0 waiting</span>');
+  });
+
+  it("lists the same tasks in progress as the Work page's In progress tab", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    runningTask(h);
+    escalatedTask(h);
+    const queued = h.tasks.create({ repo: "octo/app", issueNumber: 9, title: "Queued work" }).id;
+    h.tasks.transition(queued, "Queued", "the lead queued the work");
+    h.tasks.create({ repo: "octo/app", issueNumber: 10, title: "Just admitted" });
+    const lead = h.tasks.create({ repo: "octo/other", issueNumber: 3, title: "With the lead" }).id;
+    h.tasks.transition(lead, "Queued", "the lead queued the work");
+    h.tasks.transition(lead, "Implementing", "work started");
+    h.tasks.transition(lead, "Escalated", "needs the lead", {
+      escalatedTo: "lead",
+      reason: "Stuck",
+    });
+
+    const ids = (html: string): string[] =>
+      [
+        ...new Set([...html.matchAll(/href="\/work\/(\d+)"/g)].map((match) => match[1] ?? "")),
+      ].sort();
+    const homeRows = (html: string): string[] =>
+      ids(html.slice(html.indexOf("<h2>In progress"), html.indexOf("<h2>Recently finished")));
+    const workRows = (html: string): string[] => ids(html.slice(html.indexOf("<main")));
+
+    const home = homeRows((await dashboard.get("/")).html);
+    expect(home).toEqual(workRows((await dashboard.get("/work?tab=active")).html));
+    expect(home).toHaveLength(2);
+
+    const response = await fetch(`${dashboard.base}/work?tab=active`, {
+      headers: {
+        cookie: `${dashboard.cookie}; ${PROJECT_COOKIE}=${encodeURIComponent("octo/app")}`,
+      },
+    });
+    const app = homeRows(await getFor(dashboard, "octo/app"));
+    expect(app).toEqual(workRows(await response.text()));
+    expect(app).toHaveLength(1);
   });
 
   it("says when nothing needs the owner and nothing is running", async () => {
@@ -445,7 +532,7 @@ describe("Home", () => {
 
     dashboard = await startDashboard({ workers: [signInWorker()] });
     const blocked = (await dashboard.get("/")).html;
-    expect(blocked).toContain("worker one: Sign in Factory Claude.");
+    expect(blocked).toContain("worker one: Sign in Claude.");
     // A step the owner must take shows under the checklist too.
     expect(blocked).toContain("Needs you");
     await dashboard.close();
@@ -475,16 +562,16 @@ describe("Home", () => {
       codex: "limited",
       ready: false,
       blocker:
-        "Factory Codex reached its provider's usage limit, so its check could not run. Hephaestus checks again at 09:00 UTC.",
+        "Codex reached its provider's usage limit, so its check could not run. Hephaestus checks again at 09:00 UTC.",
       ownerStep: false,
     };
     dashboard = await startDashboard({ workers: [limited] });
     const html = (await dashboard.get("/")).html;
     expect(html).toContain('<li class="done"><div><strong>Sign the worker in</strong>');
-    expect(html).not.toContain("Sign in Factory Claude and Factory Codex.");
+    expect(html).not.toContain("Sign in Claude and Codex.");
     expect(html).toContain("worker one: usage limit reached");
     expect(html).toContain(
-      "Factory Codex reached its provider&#39;s usage limit, so its check could not run. Hephaestus checks again at 09:00 UTC.",
+      "Codex reached its provider&#39;s usage limit, so its check could not run. Hephaestus checks again at 09:00 UTC.",
     );
     await dashboard.close();
 
@@ -497,20 +584,16 @@ describe("Home", () => {
 
     // A real missing sign-in on the other instance still leaves the step to do.
     dashboard = await startDashboard({
-      workers: [
-        { ...limited, claude: "signed-out", blocker: "Sign in Factory Claude.", ownerStep: true },
-      ],
+      workers: [{ ...limited, claude: "signed-out", blocker: "Sign in Claude.", ownerStep: true }],
     });
     const signedOut = (await dashboard.get("/")).html;
     expect(signedOut).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
-    expect(signedOut).toContain("worker one: Sign in Factory Claude.");
+    expect(signedOut).toContain("worker one: Sign in Claude.");
     await dashboard.close();
 
     // A state the check could not settle is neither signed in nor a usage limit.
     dashboard = await startDashboard({
-      workers: [
-        { ...limited, codex: "unknown", blocker: "Sign in Factory Codex.", ownerStep: true },
-      ],
+      workers: [{ ...limited, codex: "unknown", blocker: "Sign in Codex.", ownerStep: true }],
     });
     const unknown = (await dashboard.get("/")).html;
     expect(unknown).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
@@ -518,8 +601,8 @@ describe("Home", () => {
   });
 
   it.each([
-    ["Claude", "claude", "codex", "Factory Codex"],
-    ["Codex", "codex", "claude", "Factory Claude"],
+    ["Claude", "claude", "codex", "Codex"],
+    ["Codex", "codex", "claude", "Claude"],
   ] as const)(
     "counts a worker as signed in once %s alone works, with the jobs left on their defaults",
     async (_name, provider, unused, unusedName) => {
@@ -558,8 +641,8 @@ describe("Home", () => {
     dashboard.store.markDeployed(named.id);
     const html = (await dashboard.get("/")).html;
     expect(html).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
-    expect(html).toContain("Sign in Factory Codex.");
-    expect(html).not.toContain("Sign in Factory Claude");
+    expect(html).toContain("Sign in Codex.");
+    expect(html).not.toContain("Sign in Claude");
   });
 
   it("names only the provider a job names while nothing is signed in", async () => {
@@ -575,14 +658,14 @@ describe("Home", () => {
     dashboard.store.approve(named.id);
     dashboard.store.markDeployed(named.id);
     const html = (await dashboard.get("/")).html;
-    expect(html).toContain("Sign in Factory Codex.");
-    expect(html).not.toContain("Sign in Factory Claude");
+    expect(html).toContain("Sign in Codex.");
+    expect(html).not.toContain("Sign in Claude");
   });
 
   it("asks for either provider before any worker is added", async () => {
     dashboard = await startDashboard({ workers: [] });
     const html = (await dashboard.get("/")).html;
-    expect(html).toContain("Sign in Factory Claude or Factory Codex.");
+    expect(html).toContain("Sign in Claude or Codex.");
     expect(html).not.toContain("Sign in .");
   });
 
@@ -590,8 +673,8 @@ describe("Home", () => {
     dashboard = await startDashboard({ workers: [{ ...signInWorker(), blocker: undefined }] });
     const html = (await dashboard.get("/")).html;
     expect(html).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
-    expect(html).toContain("Sign in Factory Claude or Factory Codex.");
-    expect(html).not.toContain("Sign in Factory Claude and Factory Codex.");
+    expect(html).toContain("Sign in Claude or Codex.");
+    expect(html).not.toContain("Sign in Claude and Codex.");
   });
 
   it("dismisses a notification", async () => {

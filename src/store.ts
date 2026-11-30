@@ -1,26 +1,6 @@
 import BetterSqlite3, { type Database } from "better-sqlite3";
-import { renamePlannerInStore } from "./legacy-planner.js";
 
-/**
- * Rewrites the word "card" to "task" in text an earlier build stored, with the casing kept: the
- * whole word and its plural, and the JSON keys an MCP call recorded. Words that only contain
- * "card", such as "discard", and hyphenated names such as a branch, stay.
- */
-export function renameCardWords(text: string | null): string | null {
-  if (text === null) return null;
-  return text
-    .replace(
-      /(?<![\w-])(Cards?|cards?)(?![\w-])/g,
-      (word) => `${word.startsWith("C") ? "T" : "t"}${word.slice(1).replace("ard", "ask")}`,
-    )
-    .replace(/"card_id"/g, '"task_id"')
-    .replace(/"cards_by_stage"/g, '"tasks_by_stage"')
-    .replace(/"hermes_card_id"/g, '"hermes_task_id"');
-}
-
-type Migration = string | ((db: Database) => void);
-
-const MIGRATIONS: Migration[] = [
+const MIGRATIONS: string[] = [
   `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
    CREATE TABLE sessions (
      token_hash TEXT PRIMARY KEY,
@@ -291,51 +271,25 @@ const MIGRATIONS: Migration[] = [
   `ALTER TABLE thread_items ADD COLUMN run_id TEXT;`,
   // The run T3 last reported for each factory thread, so a run that wrote no item is still told apart.
   `ALTER TABLE factory_threads ADD COLUMN latest_run_id TEXT;`,
-  // "Card" became "Task" everywhere. The rows stay; names change, and so do the words in stored text.
-  (db) => {
-    db.exec(`ALTER TABLE cards RENAME TO tasks;
-      ALTER TABLE card_events RENAME TO task_events;
-      ALTER TABLE tasks RENAME COLUMN hermes_card_id TO hermes_task_id;
-      ALTER TABLE task_events RENAME COLUMN card_id TO task_id;
-      ALTER TABLE review_results RENAME COLUMN card_id TO task_id;
-      ALTER TABLE factory_threads RENAME COLUMN card_id TO task_id;
-      ALTER TABLE factory_launches RENAME COLUMN card_id TO task_id;
-      ALTER TABLE issues RENAME COLUMN card_id TO task_id;
-      ALTER TABLE merges RENAME COLUMN card_id TO task_id;
-      ALTER TABLE notifications RENAME COLUMN card_id TO task_id;
-      DROP INDEX card_events_by_card;
-      CREATE INDEX task_events_by_task ON task_events (task_id, id);
-      UPDATE mcp_calls SET tool = 'list_tasks' WHERE tool = 'list_cards';`);
-    for (const [table, key, columns] of [
-      ["mcp_calls", "id", ["arguments", "result"]],
-      ["notifications", "id", ["text"]],
-      ["task_events", "id", ["detail"]],
-      ["factory_threads", "rowid", ["title"]],
-      ["factory_launches", "rowid", ["title"]],
-      ["tasks", "id", ["title", "reason", "pending_message"]],
-    ] as const) {
-      const update = db.prepare(
-        `UPDATE ${table} SET ${columns.map((column) => `${column} = @${column}`).join(", ")} WHERE ${key} = @key`,
-      );
-      const rows = db
-        .prepare(`SELECT ${key} AS key, ${columns.join(", ")} FROM ${table}`)
-        .all() as ({ key: number } & Record<string, string | null>)[];
-      for (const row of rows) {
-        const next = Object.fromEntries(
-          columns.map((column) => [column, renameCardWords(row[column] ?? null)]),
-        );
-        if (columns.some((column) => next[column] !== row[column])) {
-          update.run({ ...next, key: row.key });
-        }
-      }
-    }
-  },
+  // Gives the tables and columns the first migrations create their current names.
+  `ALTER TABLE cards RENAME TO tasks;
+   ALTER TABLE card_events RENAME TO task_events;
+   ALTER TABLE tasks RENAME COLUMN hermes_card_id TO hermes_task_id;
+   ALTER TABLE task_events RENAME COLUMN card_id TO task_id;
+   ALTER TABLE review_results RENAME COLUMN card_id TO task_id;
+   ALTER TABLE factory_threads RENAME COLUMN card_id TO task_id;
+   ALTER TABLE factory_launches RENAME COLUMN card_id TO task_id;
+   ALTER TABLE issues RENAME COLUMN card_id TO task_id;
+   ALTER TABLE merges RENAME COLUMN card_id TO task_id;
+   ALTER TABLE notifications RENAME COLUMN card_id TO task_id;
+   DROP INDEX card_events_by_card;
+   CREATE INDEX task_events_by_task ON task_events (task_id, id);`,
   // When a task's start was first asked for while its worker had no free task slot, for its place in the queue.
   // A start asked for while paused, before queues existed, keeps its place from when it was asked.
   `ALTER TABLE tasks ADD COLUMN queued_at TEXT;
    UPDATE tasks SET queued_at = updated_at WHERE stage = 'Admitted' AND brief IS NOT NULL;`,
-  // "Planner" became "Communicator". The files move when the factory Hermes root is next synced.
-  renamePlannerInStore,
+  // Empty, so the migrations after it keep their numbers.
+  "",
   // The lead's queue of work waiting to start, in the lead's order, and its deferrals. A task
   // whose start was asked for before the queue existed waited as Admitted with a brief, or in
   // Implementing with no thread; both move to the queue, oldest request first. A task with a
@@ -398,6 +352,26 @@ const MIGRATIONS: Migration[] = [
   // model ran at its own default.
   `ALTER TABLE factory_threads ADD COLUMN effort TEXT;
    ALTER TABLE factory_launches ADD COLUMN effort TEXT;`,
+  // Stats and chart reports the chat agent posts on a schedule. `request` and `schedule` are
+  // JSON; `next_run_at` is saved before a run posts, so a restart never repeats a run, though a
+  // run cut off while posting is lost.
+  `CREATE TABLE scheduled_reports (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     platform TEXT NOT NULL,
+     chat TEXT NOT NULL,
+     request TEXT NOT NULL,
+     schedule TEXT NOT NULL,
+     next_run_at TEXT NOT NULL,
+     last_run_at TEXT,
+     last_error TEXT,
+     created_at TEXT NOT NULL
+   );`,
+  // The issue's title and body kept for the task, which its engineer gets, and the latest text
+  // intake read from GitHub. A task admitted before has none until its next implement thread starts.
+  `ALTER TABLE tasks ADD COLUMN issue_title TEXT;
+   ALTER TABLE tasks ADD COLUMN issue_body TEXT;
+   ALTER TABLE tasks ADD COLUMN github_title TEXT;
+   ALTER TABLE tasks ADD COLUMN github_body TEXT;`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
@@ -408,8 +382,7 @@ export function openStore(path: string): Database {
   for (const [index, sql] of MIGRATIONS.entries()) {
     if (index < applied) continue;
     db.transaction(() => {
-      if (typeof sql === "string") db.exec(sql);
-      else sql(db);
+      db.exec(sql);
       db.pragma(`user_version = ${String(index + 1)}`);
     })();
   }

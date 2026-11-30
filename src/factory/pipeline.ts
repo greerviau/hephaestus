@@ -1360,6 +1360,20 @@ export class Pipeline {
   }
 
   /**
+   * The issue text the task's engineer gets: the text the task keeps, never a fresh read. A task
+   * that keeps none yet reads it from GitHub once, and keeps that for every launch after.
+   */
+  private async issueText(task: Task): Promise<IssueText | undefined> {
+    if (task.issueNumber === null) return undefined;
+    const kept = this.tasks.get(task.id);
+    if (kept.issueTitle !== null && kept.issueBody !== null) {
+      return { number: task.issueNumber, title: kept.issueTitle, body: kept.issueBody };
+    }
+    const read = await this.options.github.issue(task.repo, task.issueNumber);
+    return { number: task.issueNumber, title: read.title, body: read.body };
+  }
+
+  /**
    * Launches the task's implement thread. For a queued task, `ahead` holds the
    * tasks ahead of it when its start began; a task the lead moves ahead of it
    * meanwhile stops the launch, so that task starts first.
@@ -1391,11 +1405,12 @@ export class Pipeline {
         const project = await this.project(worker.environmentId, worker.home, task.repo);
         const projectId = project.id;
         const base = task.baseBranch ?? (await this.options.github.defaultBranch(task.repo));
-        const issue =
-          task.issueNumber === null
-            ? undefined
-            : await this.options.github.issue(task.repo, task.issueNumber);
-        this.tasks.update(task.id, { baseBranch: base, branch });
+        const issue = await this.issueText(task);
+        this.tasks.update(task.id, {
+          baseBranch: base,
+          branch,
+          ...(issue === undefined ? {} : { issueTitle: issue.title, issueBody: issue.body }),
+        });
         return {
           kind: "implement",
           ...(project.held
@@ -1585,22 +1600,6 @@ export class Pipeline {
   }
 
   /**
-   * Whether T3 still reports a stored waiting thread as waiting. An earlier build stored a
-   * thread that waits on its own background work as waiting, and the follower may not have
-   * read it again yet. When T3 says otherwise, or cannot be read, the result stays unhandled
-   * and the next pass looks again.
-   */
-  private async stillWaiting(task: Task, threadId: string): Promise<boolean> {
-    if (task.workerEnv === null) return false;
-    try {
-      return (await this.options.t3.threadState(task.workerEnv, threadId)).status === "waiting";
-    } catch (error) {
-      console.error(`Reading waiting thread ${threadId} failed`, error);
-      return false;
-    }
-  }
-
-  /**
    * When the thread's result is the provider's usage limit, the task keeps its stage and waits
    * for the limit to reset instead of escalating, and this returns true. T3 can snooze such a
    * thread until the reset and resume it then, so the reset time comes from T3 when it has one.
@@ -1628,7 +1627,7 @@ export class Pipeline {
     const now = this.now().getTime();
     const reset = state?.snoozedUntil == null ? Number.NaN : Date.parse(state.snoozedUntil);
     const known = Number.isFinite(reset) && reset > now;
-    const name = provider === "claude" ? "Factory Claude" : "Factory Codex";
+    const name = provider === "claude" ? "Claude" : "Codex";
     const why = known
       ? `${name} reached its usage limit, which resets at ${utcMinute(reset)}; the thread goes on after that.`
       : `${name} reached its usage limit; Hephaestus tries the thread again every ${String(LIMIT_RECHECK_MS / 60_000)} minutes until the limit resets.`;
@@ -1764,7 +1763,6 @@ export class Pipeline {
     if (result === undefined) return;
     const done = this.handled(task, thread, result.itemId);
     if (result.status === "waiting") {
-      if (!(await this.stillWaiting(task, thread))) return;
       return this.escalate(task, "lead", "the implement thread asked a question", done);
     }
     const implementer = task.implementer ?? "claude";
@@ -1894,7 +1892,6 @@ export class Pipeline {
     if (result === undefined) return;
     const done = this.handled(task, thread, result.itemId);
     if (result.status === "waiting") {
-      if (!(await this.stillWaiting(task, thread))) return;
       return this.escalate(task, "lead", "the review thread asked a question", done);
     }
     const reviewer = this.reviewerOf(task, thread);

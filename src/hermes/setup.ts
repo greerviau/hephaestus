@@ -14,13 +14,8 @@ import { FactoryProfiles, shippedInstructionsChanged } from "./profiles.js";
 import { ROLE_NAMES, type RoleName } from "../config/document.js";
 import { roleToolsDigest } from "../factory/mcp.js";
 import { getMeta, setMeta } from "../meta.js";
-import {
-  migratePlannerFiles,
-  withProfileMoveLock,
-  type GatewayControl,
-} from "../legacy-planner.js";
-import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 
 /** Each factory profile's bearer token for Hephaestus's MCP server. */
 export function mcpTokenSecret(role: RoleName): string {
@@ -56,7 +51,7 @@ export interface SyncOptions {
   /** Runs `hermes` against the factory root. */
   run: HermesRun;
   /** The factory gateway's unit, and the path its file lives at. */
-  service: ServiceManager & GatewayControl & { restart(): void };
+  service: ServiceManager & { active(): boolean; start(): void; restart(): void };
   gatewayUnitPath: string;
   /** Where the factory profiles reach Hephaestus's MCP server. */
   mcpUrl: string;
@@ -70,12 +65,6 @@ export interface SyncOptions {
 export async function syncFactoryHermes(options: SyncOptions): Promise<void> {
   const { paths, run } = options;
   mkdirSync(paths.hermes, { recursive: true, mode: 0o700 });
-  const moved = await migratePlannerFiles({
-    hermesRoot: paths.hermes,
-    secrets: options.secrets,
-    gateway: options.service,
-    run,
-  });
   const hermes = { root: paths.hermes, run };
 
   // Tasks move only through Hephaestus: no model-driven triage, and no Hermes
@@ -103,25 +92,17 @@ export async function syncFactoryHermes(options: SyncOptions): Promise<void> {
   // After the profile sync, which can replace the profile's files.
   await installModelPlugin(hermes, CHAT_ROLE);
 
-  // Not while another caller has the gateway down to move the planner's profile.
-  await withProfileMoveLock(paths.hermes, () => {
-    if (!existsSync(options.gatewayUnitPath)) {
-      options.service.install(gatewayUnitFile(options.hermesPath, paths.hermes));
-    } else if (gatewayToolsChanged(options.db) && options.service.active()) {
-      // Hermes lists the MCP tools only when the gateway starts, and keeps them across a
-      // reconnect, so a gateway from before an update that added a tool never offers it.
-      options.service.restart();
-    } else {
-      // A start that failed after the unit was written is retried here.
-      options.service.start();
-    }
-  });
-  recordGatewayTools(options.db);
-  if (!moved) {
-    throw new Error(
-      "The planner's Hermes profile is not fully moved to the communicator; the log says what is left.",
-    );
+  if (!existsSync(options.gatewayUnitPath)) {
+    options.service.install(gatewayUnitFile(options.hermesPath, paths.hermes));
+  } else if (gatewayToolsChanged(options.db) && options.service.active()) {
+    // Hermes lists the MCP tools only when the gateway starts, and keeps them across a
+    // reconnect, so a gateway from before an update that added a tool never offers it.
+    options.service.restart();
+  } else {
+    // A start that failed after the unit was written is retried here.
+    options.service.start();
   }
+  recordGatewayTools(options.db);
 }
 
 /**

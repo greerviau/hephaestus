@@ -1,7 +1,7 @@
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { chartData, type ChartMetric } from "../../src/factory/chart.js";
-import { renderBarChart } from "../../src/factory/chart-image.js";
+import { renderChart } from "../../src/factory/chart-image.js";
 import { TaskStore } from "../../src/factory/tasks.js";
 import { openStore } from "../../src/store.js";
 
@@ -284,9 +284,9 @@ function distinct(image: ReturnType<typeof decode>): Set<string> {
   return new Set(image.pixels.flat().map((pixel) => pixel.join(",")));
 }
 
-describe("renderBarChart", () => {
+describe("renderChart", () => {
   it("draws a valid PNG with the bars in it", () => {
-    const png = renderBarChart({
+    const png = renderChart({
       title: "Merges per day, last 7d",
       caption: "3 merges. 2 Done tasks left out because they have no recorded merge time.",
       bars: [
@@ -306,7 +306,7 @@ describe("renderBarChart", () => {
   it("draws taller bars for bigger values", () => {
     const heights = (values: number[]): number => {
       const image = decode(
-        renderBarChart({
+        renderChart({
           title: "t",
           caption: "c",
           bars: values.map((value, i) => ({ label: String(i), value })),
@@ -328,10 +328,10 @@ describe("renderBarChart", () => {
 
   it("grows taller when the caption wraps onto more lines", () => {
     const short = decode(
-      renderBarChart({ title: "t", caption: "short", bars: [{ label: "a", value: 1 }] }),
+      renderChart({ title: "t", caption: "short", bars: [{ label: "a", value: 1 }] }),
     );
     const long = decode(
-      renderBarChart({
+      renderChart({
         title: "t",
         caption: "a long caption that goes on and on ".repeat(12),
         bars: [{ label: "a", value: 1 }],

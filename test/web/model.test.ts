@@ -8,7 +8,7 @@ import {
 } from "../../src/hermes/factory-model.js";
 import { RestartError } from "../../src/messaging.js";
 import type { FactoryPages } from "../../src/web/factory.js";
-import { startDashboard, type Dashboard } from "./dashboard.js";
+import { ROLE_NAME, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -156,7 +156,7 @@ describe("Planning model page", () => {
     expect(html).toContain("Anthropic");
     expect(html).toContain("claude-sonnet-5");
     expect(html).toContain('<option value="deepseek"');
-    expect(html).not.toMatch(/communicator|improver|\blead\b/i);
+    expect(html).not.toMatch(ROLE_NAME);
     expect(html).toContain("Planning and chat model</h1>");
     expect(html).toContain('<a href="/config/models">Models</a>');
     expect(html).not.toContain('http-equiv="refresh"');

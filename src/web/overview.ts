@@ -3,7 +3,6 @@ import type { Task } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
 import { expiresIn, expiringSoon, readEnvironments } from "./workers.js";
 import {
-  ACTIVE_STAGES,
   STORE_ERROR,
   taskActions,
   taskLabel,
@@ -15,6 +14,7 @@ import {
   runningThreads,
   stagePill,
   t3Error,
+  underWay,
   type FactoryPages,
 } from "./factory.js";
 import {
@@ -45,7 +45,7 @@ const DOT = " &middot; ";
 
 function workerStep(view: WorkerView): string {
   if (view.tasks["claude-sign-in"]?.status === "running") {
-    return `Paste the Claude setup token into the thread "Hephaestus: sign in Factory Claude" on ${view.label} in T3.`;
+    return `Paste the Claude setup token into the thread "Hephaestus: sign in Claude" on ${view.label} in T3.`;
   }
   if (view.tasks["codex-sign-in"]?.status === "running") {
     return "Approve the Codex sign-in code shown on the Workers page.";
@@ -60,8 +60,8 @@ function workerStep(view: WorkerView): string {
 function limitNotice(view: WorkerView): string {
   if (!view.enabled) return "";
   const names = [
-    ...(view.claude === "limited" ? ["Factory Claude"] : []),
-    ...(view.codex === "limited" ? ["Factory Codex"] : []),
+    ...(view.claude === "limited" ? ["Claude"] : []),
+    ...(view.codex === "limited" ? ["Codex"] : []),
   ];
   if (names.length === 0) return "";
   const text = names.some((name) => view.blocker?.startsWith(`${name} reached`) === true)
@@ -92,13 +92,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           (workers.ok ? workers.value : []).map((view) => [view.environmentId, view.label]),
         );
 
-        const inProgress = tasks.ok
-          ? tasks.value.filter(
-              (item) =>
-                ACTIVE_STAGES.includes(item.stage) ||
-                (item.stage === "Escalated" && item.escalatedTo !== "owner"),
-            )
-          : [];
+        const inProgress = tasks.ok ? tasks.value.filter(underWay) : [];
         const finished = tasks.ok
           ? tasks.value
               .filter((item) => item.stage === "Done" || item.stage === "Abandoned")
@@ -181,10 +175,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         }
 
         const isWaiting = (item: Task): boolean =>
-          item.waiting !== null ||
-          item.stage === "Admitted" ||
-          item.stage === "Queued" ||
-          item.stage === "Escalated";
+          item.waiting !== null || item.stage === "Escalated";
         const running = inProgress.filter((item) => !isWaiting(item)).length;
         const waiting = inProgress.length - running;
 

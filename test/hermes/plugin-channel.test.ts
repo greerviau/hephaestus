@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contextOf as context, PYTHON, runHook as start } from "./plugin-hook.js";
+import { contextOf as context, PYTHON, runHook as start, type Outcome } from "./plugin-hook.js";
 
 const SLACK_SESSION = {
   HERMES_SESSION_PLATFORM: "slack",
@@ -16,6 +16,17 @@ const DISCORD_SESSION = {
 };
 const DISCORD_ENV = { DISCORD_BOT_TOKEN: "discord-test" };
 const DISCORD = "https://discord.com/api/v10/channels/";
+
+/** Each turn's context when the turn gets only the conversation's address, else what it got. */
+function onlyAddresses(outcome: Outcome): (string | null)[] {
+  return outcome.results.map((result) =>
+    result === null
+      ? null
+      : /^\[This conversation's address[^\n]*\]$/.test(result.context)
+        ? "address"
+        : result.context,
+  );
+}
 
 const TELEGRAM_SESSION = {
   HERMES_SESSION_PLATFORM: "telegram",
@@ -77,7 +88,7 @@ describe.skipIf(PYTHON === undefined)("the channel metadata the chat agent gets"
         [SLACK_INFO]: { body: { ok: false, error: "missing_scope", needed: "channels:read" } },
       },
     });
-    expect(outcome.results).toEqual([null]);
+    expect(onlyAddresses(outcome)).toEqual(["address"]);
     expect(outcome.warnings.join("\n")).toContain("channels:read");
   });
 
@@ -140,7 +151,7 @@ describe.skipIf(PYTHON === undefined)("the channel metadata the chat agent gets"
         [`${DISCORD}300`]: { status: 403, body: { message: "Missing Access", code: 50001 } },
       },
     });
-    expect(outcome.results).toEqual([null]);
+    expect(onlyAddresses(outcome)).toEqual(["address"]);
     expect(outcome.warnings.join("\n")).toContain("Missing Access");
   });
 
@@ -163,7 +174,7 @@ describe.skipIf(PYTHON === undefined)("the channel metadata the chat agent gets"
     expect(text).toContain('Description: "Work on alpha"');
   });
 
-  it("gives a Telegram direct chat nothing, without asking Telegram", () => {
+  it("gives a Telegram direct chat only its address, without asking Telegram", () => {
     const outcome = start({
       session: {
         ...TELEGRAM_SESSION,
@@ -173,7 +184,7 @@ describe.skipIf(PYTHON === undefined)("the channel metadata the chat agent gets"
       env: TELEGRAM_ENV,
       responses: {},
     });
-    expect(outcome.results).toEqual([null]);
+    expect(onlyAddresses(outcome)).toEqual(["address"]);
     expect(outcome.calls).toEqual([]);
     expect(outcome.warnings).toHaveLength(1);
   });
@@ -193,7 +204,7 @@ describe.skipIf(PYTHON === undefined)("the channel metadata the chat agent gets"
 
   it("starts a Telegram session without metadata when Telegram cannot be reached, and never logs the token", () => {
     const outcome = start({ session: TELEGRAM_SESSION, env: TELEGRAM_ENV, responses: {} });
-    expect(outcome.results).toEqual([null]);
+    expect(onlyAddresses(outcome)).toEqual(["address"]);
     expect(outcome.warnings).toHaveLength(1);
     expect(outcome.warnings.join("\n")).not.toContain("telegram-secret");
   });
@@ -207,9 +218,27 @@ describe.skipIf(PYTHON === undefined)("the channel metadata the chat agent gets"
       },
       turns: [{ at: 0 }, { at: 1, first: false }, { at: 60 }, { at: 1000 }],
     });
-    expect(outcome.results[1]).toBeNull();
+    expect(onlyAddresses(outcome)[1]).toBe("address");
     expect(context(outcome, 2)).toContain('Channel name: "alpha-app"');
     expect(outcome.calls).toEqual([SLACK_INFO, SLACK_INFO]);
+  });
+
+  it("gives every chat turn the conversation's address, with a Slack thread's timestamp", () => {
+    const address = (session: Record<string, string>): string | undefined =>
+      /\[This conversation's address, for the report tools: ([^\]]+)\]/.exec(
+        context(start({ session, env: {}, responses: {}, turns: [{ first: false }] })),
+      )?.[1];
+    expect(address({ ...SLACK_SESSION, HERMES_SESSION_THREAD_ID: "1700000000.000100" })).toBe(
+      "slack:C0123ABCD:1700000000.000100",
+    );
+    expect(address(SLACK_SESSION)).toBe("slack:C0123ABCD");
+    expect(address({ ...SLACK_SESSION, HERMES_SESSION_THREAD_ID: "not-a-ts" })).toBe(
+      "slack:C0123ABCD",
+    );
+    expect(address({ ...DISCORD_SESSION, HERMES_SESSION_THREAD_ID: "300" })).toBe("discord:300");
+    expect(address({ ...TELEGRAM_SESSION, HERMES_SESSION_THREAD_ID: "17" })).toBe(
+      "telegram:-1001234",
+    );
   });
 
   it("adds nothing to a session that is not a chat", () => {

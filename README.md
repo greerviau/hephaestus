@@ -39,7 +39,7 @@ node dist/cli.js install
 Install asks for a dashboard password of 12 or more characters, then starts the service. Open `http://<host>:7700` (the default port), sign in, and finish setup. **Home** links to each required step until setup is done:
 
 1. **Config**: name a private repo to store config versions, such as `you/hephaestus-config`. Hephaestus creates it if needed.
-2. **Workers**: click **Use as a worker** on each machine that should run tasks. Then sign in Factory Claude or Factory Codex, as the page shows. A worker is ready when its checks pass.
+2. **Workers**: click **Use as a worker** on each machine that should run tasks. Then sign in Claude or Codex, as the page shows. A worker is ready when its checks pass.
 3. **Projects**: add each repo and pick a policy preset.
 4. **Config > Versions**: approve and deploy a config version.
 5. **Config > Models > Planning and chat**: pick a provider, sign in, and choose the model the factory plans and chats with.

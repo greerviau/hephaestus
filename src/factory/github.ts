@@ -260,6 +260,85 @@ export function foldChecks(entries: RollupEntry[]): CheckSummary {
   return { state: pending ? "pending" : "success", failed, names, finished };
 }
 
+/** A pull request as the chat tools read it, without its files or comments. */
+export interface PullRequestDetail {
+  number: number;
+  url: string;
+  title: string;
+  body: string;
+  state: "open" | "closed" | "merged";
+  draft: boolean;
+  author: string;
+  headSha: string;
+  headBranch: string;
+  baseBranch: string;
+  /** GitHub's mergeable_state, such as clean, blocked, dirty, or unknown. */
+  mergeState: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  createdAt: string;
+  updatedAt: string;
+  mergedAt: string | null;
+  checks: CheckSummary;
+}
+
+/** A submitted review; `commitId` is the head it was given on. */
+export interface PullRequestReview {
+  author: string;
+  state: string;
+  commitId: string;
+  submittedAt: string;
+  body: string;
+  url: string;
+}
+
+export interface PullRequestFile {
+  path: string;
+  previousPath: string | null;
+  status: string;
+  additions: number;
+  deletions: number;
+  /** The file's unified diff hunks; GitHub gives none for a binary file or a very large one. */
+  patch: string | null;
+}
+
+export interface PullRequestComments {
+  reviews: PullRequestReview[];
+  /** Comments on lines of the diff. */
+  inline: {
+    author: string;
+    path: string;
+    line: number | null;
+    commitId: string;
+    body: string;
+    url: string;
+    createdAt: string;
+  }[];
+  /** Comments on the PR's conversation. */
+  conversation: { author: string; body: string; url: string; createdAt: string }[];
+}
+
+interface RestPull {
+  number: number;
+  html_url: string;
+  title: string;
+  body?: string | null;
+  state: "open" | "closed";
+  draft?: boolean;
+  merged?: boolean;
+  merged_at?: string | null;
+  user?: { login: string } | null;
+  head: { sha: string; ref: string };
+  base: { ref: string };
+  mergeable_state?: string;
+  additions?: number;
+  deletions?: number;
+  changed_files?: number;
+  created_at: string;
+  updated_at: string;
+}
+
 /**
  * GitHub through the `gh` CLI on the Hermes host, signed in as the owner.
  * Hephaestus reads checks itself, so the merge gate works without branch protection.
@@ -442,7 +521,7 @@ export class GitHub {
     await this.issueOnly(
       repo,
       number,
-      `${label} is a pull request, not an issue. Comments on pull requests are not supported.`,
+      `${label} is a pull request, not an issue. Comment on it as a pull request instead.`,
     );
     // The body goes on stdin, so its text never reaches a command line.
     const url = await this.gh(
@@ -709,6 +788,178 @@ export class GitHub {
       JSON.stringify(fields),
     );
     return summarize(JSON.parse(after) as RestIssue);
+  }
+
+  /** One pull request, from the pulls API, which answers 404 for an issue's number too. */
+  private async pullOnly(repo: string, number: number): Promise<RestPull> {
+    try {
+      return await this.json<RestPull>(
+        ["api", `repos/${repo}/pulls/${String(number)}`],
+        INTAKE_READ_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (/\(HTTP 404\)/.test(error instanceof Error ? error.message : String(error))) {
+        throw new Error(`Pull request ${repo}#${String(number)} does not exist.`, {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  }
+
+  /** Every item of a paginated list endpoint, read as one JSON object per line. */
+  private async pages<T>(path: string): Promise<T[]> {
+    const lines = await this.gh(
+      ["api", "--paginate", `${path}?per_page=${String(LIST_PAGE)}`, "--jq", ".[] | @json"],
+      INTAKE_READ_TIMEOUT_MS,
+    );
+    return lines
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as T);
+  }
+
+  /** A pull request with its head commit's checks; a missing number or an issue's is refused. */
+  async pullRequestDetail(repo: string, number: number): Promise<PullRequestDetail> {
+    const pr = await this.pullOnly(repo, number);
+    const checks = await this.commitChecks(repo, pr.head.sha);
+    return {
+      number: pr.number,
+      url: pr.html_url,
+      title: pr.title,
+      body: pr.body ?? "",
+      state: pr.merged === true || (pr.merged_at ?? null) !== null ? "merged" : pr.state,
+      draft: pr.draft === true,
+      author: pr.user?.login ?? "",
+      headSha: pr.head.sha,
+      headBranch: pr.head.ref,
+      baseBranch: pr.base.ref,
+      mergeState: pr.mergeable_state ?? "unknown",
+      additions: pr.additions ?? 0,
+      deletions: pr.deletions ?? 0,
+      changedFiles: pr.changed_files ?? 0,
+      createdAt: pr.created_at,
+      updatedAt: pr.updated_at,
+      mergedAt: pr.merged_at ?? null,
+      checks,
+    };
+  }
+
+  /** Every submitted review of a pull request, oldest first. */
+  async pullRequestReviews(repo: string, number: number): Promise<PullRequestReview[]> {
+    const reviews = await this.pages<{
+      user?: { login: string } | null;
+      state: string;
+      commit_id?: string | null;
+      submitted_at?: string | null;
+      body?: string | null;
+      html_url: string;
+    }>(`repos/${repo}/pulls/${String(number)}/reviews`);
+    return reviews
+      .filter((review) => review.state !== "PENDING")
+      .map((review) => ({
+        author: review.user?.login ?? "",
+        state: review.state,
+        commitId: review.commit_id ?? "",
+        submittedAt: review.submitted_at ?? "",
+        body: review.body ?? "",
+        url: review.html_url,
+      }));
+  }
+
+  /** A pull request's changed files with their diff hunks; GitHub lists at most 3000 files. */
+  async pullRequestFiles(
+    repo: string,
+    number: number,
+  ): Promise<{ pr: PullRequestDetail; files: PullRequestFile[] }> {
+    const pr = await this.pullRequestDetail(repo, number);
+    const files = await this.pages<{
+      filename: string;
+      previous_filename?: string;
+      status: string;
+      additions: number;
+      deletions: number;
+      patch?: string;
+    }>(`repos/${repo}/pulls/${String(number)}/files`);
+    return {
+      pr,
+      files: files.map((file) => ({
+        path: file.filename,
+        previousPath: file.previous_filename ?? null,
+        status: file.status,
+        additions: file.additions,
+        deletions: file.deletions,
+        patch: file.patch ?? null,
+      })),
+    };
+  }
+
+  /** A pull request's reviews, its comments on diff lines, and its conversation comments, oldest first. */
+  async pullRequestComments(repo: string, number: number): Promise<PullRequestComments> {
+    await this.pullOnly(repo, number);
+    const reviews = await this.pullRequestReviews(repo, number);
+    const inline = await this.pages<{
+      user?: { login: string } | null;
+      path: string;
+      line?: number | null;
+      original_line?: number | null;
+      commit_id: string;
+      body?: string | null;
+      html_url: string;
+      created_at: string;
+    }>(`repos/${repo}/pulls/${String(number)}/comments`);
+    const conversation = await this.pages<RestComment>(
+      `repos/${repo}/issues/${String(number)}/comments`,
+    );
+    return {
+      reviews,
+      inline: inline.map((comment) => ({
+        author: comment.user?.login ?? "",
+        path: comment.path,
+        line: comment.line ?? comment.original_line ?? null,
+        commitId: comment.commit_id,
+        body: comment.body ?? "",
+        url: comment.html_url,
+        createdAt: comment.created_at,
+      })),
+      conversation: conversation.map((comment) => ({
+        author: comment.user?.login ?? "",
+        body: comment.body ?? "",
+        url: comment.html_url,
+        createdAt: comment.created_at,
+      })),
+    };
+  }
+
+  /**
+   * Posts a comment on a pull request's conversation and returns its URL. The number is read
+   * first, so nothing is posted on an issue or a number that does not exist.
+   */
+  async commentOnPullRequest(repo: string, number: number, body: string): Promise<string> {
+    const label = `${repo}#${String(number)}`;
+    await this.pullOnly(repo, number);
+    // The body goes on stdin, so its text never reaches a command line.
+    const url = await this.gh(
+      [
+        "api",
+        "--method",
+        "POST",
+        `repos/${repo}/issues/${String(number)}/comments`,
+        "--input",
+        "-",
+        "--jq",
+        ".html_url",
+      ],
+      undefined,
+      JSON.stringify({ body }),
+    ).catch((error: unknown) => {
+      // A call that timed out or lost its reply may have posted, and posting again would repeat it.
+      throw new Error(
+        `Posting the comment on ${label} failed, but GitHub may have posted it; check the pull request before posting again.`,
+        { cause: error },
+      );
+    });
+    return url.trim();
   }
 
   async reopenIssue(repo: string, number: number, comment: string): Promise<void> {

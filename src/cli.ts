@@ -34,7 +34,6 @@ import { waitForDashboard } from "./ready.js";
 import { createDashboardServer } from "./server.js";
 import { SystemdUserService, runCommand } from "./service.js";
 import { hermesRunner } from "./hermes/cli.js";
-import { migratePlannerFiles } from "./legacy-planner.js";
 import { openStore } from "./store.js";
 import { T3Adapter } from "./t3/adapter.js";
 import {
@@ -72,6 +71,7 @@ import { GitHub } from "./factory/github.js";
 import { PullRequestEvidence } from "./factory/pr-evidence.js";
 import { Intake } from "./factory/intake.js";
 import { FactoryMcp } from "./factory/mcp.js";
+import { ScheduledReports } from "./factory/reports.js";
 import { Pipeline } from "./factory/pipeline.js";
 import { FactoryBoard } from "./hermes/board.js";
 import { chatCacheDirs } from "./hermes/cache.js";
@@ -245,7 +245,14 @@ function factoryEngine(
   t3: T3Adapter,
   events: ThreadEvents,
   workers: WorkerManager,
-): { intake: Intake; pipeline: Pipeline; tasks: TaskStore; mcp: FactoryMcp; github: GitHub } {
+): {
+  intake: Intake;
+  pipeline: Pipeline;
+  tasks: TaskStore;
+  mcp: FactoryMcp;
+  github: GitHub;
+  reports: ScheduledReports;
+} {
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
   const github = new GitHub(ghPath);
   const tasks = new TaskStore(db);
@@ -282,6 +289,7 @@ function factoryEngine(
   });
   late.pipeline = pipeline;
   const secrets = new SecretsFile(paths.secrets);
+  const reports = new ScheduledReports({ db });
   const mcp = new FactoryMcp({
     db,
     tasks,
@@ -296,9 +304,11 @@ function factoryEngine(
     attachmentRoots: (role) => chatCacheDirs(join(paths.hermes, "profiles", role)),
     projectDocs: github,
     issues: github,
+    pulls: github,
     projectCode: github,
+    reports,
   });
-  return { intake, pipeline, tasks, mcp, github };
+  return { intake, pipeline, tasks, mcp, github, reports };
 }
 
 /** The worker manager the service and uninstall share. */
@@ -569,19 +579,6 @@ async function main(argv: string[]): Promise<number> {
       const config = readConfig(paths.config);
       const db = openStore(paths.state);
       const store = new ConfigStore(db);
-      // The token moves before this returns, ahead of anything that reads it. The profile move
-      // can wait on another caller and on the gateway, so it runs while the dashboard comes up:
-      // an update rolls back a build whose dashboard is not up in 30 seconds.
-      migratePlannerFiles({
-        hermesRoot: paths.hermes,
-        secrets: new SecretsFile(paths.secrets),
-        gateway: new SystemdUserService(join(dirname(config.unitPath), GATEWAY_SERVICE_NAME)),
-        ...(config.hermesPath === undefined
-          ? {}
-          : { run: hermesRunner(config.hermesPath, paths.hermes) }),
-      }).catch((error: unknown) => {
-        console.error("Moving the planner's Hermes profile to the communicator failed", error);
-      });
       mkdirSync(paths.backups, { recursive: true, mode: 0o700 });
       const stopBackups = scheduleBackups(store, paths.backups);
       const { connection, t3 } = t3Client(paths, config);
@@ -699,6 +696,16 @@ async function main(argv: string[]): Promise<number> {
               restartGateway: () => messaging.restart(),
               startLogin: spawnLogin(config.hermesPath, paths.hermes),
             });
+      if (messaging !== undefined) {
+        engine.reports.setSender((platform, chat, text, attachments) =>
+          messaging.sendTo(platform, chat, text, attachments),
+        );
+      }
+      const reporting = setInterval(() => {
+        engine.reports.tick().catch((error: unknown) => {
+          console.error("Posting scheduled reports failed", error);
+        });
+      }, 30_000);
       const alerting = setInterval(() => {
         messaging?.sendAlerts().catch((error: unknown) => {
           console.error("Sending alerts failed", error);
@@ -787,6 +794,7 @@ async function main(argv: string[]): Promise<number> {
       stopBackups();
       clearInterval(ticking);
       clearInterval(alerting);
+      clearInterval(reporting);
       clearInterval(threading);
       for (const timer of engineTicks) clearInterval(timer);
       await new Promise((resolve) => mcpServer.close(resolve));

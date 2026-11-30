@@ -22,9 +22,9 @@ ${script("deploy.sh")}\`\`\``;
 }
 
 export function claudeSignInMessage(): string {
-  return `Hephaestus sign-in thread for the Factory Claude provider instance on this machine. Do exactly these two steps and nothing else.
+  return `Hephaestus sign-in thread for the factory's Claude provider instance on this machine. Do exactly these two steps and nothing else.
 
-1. Call the \`request_secret\` tool with label "Factory Claude token", reason "Run \`claude setup-token\` on any machine and paste the token it prints. It signs in the Factory Claude instance on this machine.", and delivery "file". Wait for the owner to submit it.
+1. Call the \`request_secret\` tool with label "Claude token", reason "Run \`claude setup-token\` on any machine and paste the token it prints. It signs in Claude for the factory on this machine.", and delivery "file". Wait for the owner to submit it.
 2. Save the script below exactly as \`set-claude-token.sh\` in the current directory and run \`bash set-claude-token.sh <path of the file that request_secret returned>\`. Do not print, read, or inspect the secret file yourself, and do not change the script.
 
 Reply with the script's output in one fenced block, and nothing else.
@@ -37,7 +37,7 @@ ${script("set-claude-token.sh")}\`\`\``;
 const CODEX_WAIT_CHECKS = 115;
 
 export function codexSignInMessage(): string {
-  return `Hephaestus sign-in thread for the Factory Codex provider instance on this machine. Make exactly two shell calls, in this order, in this one turn, without changing the commands. The owner approves the code that the first call prints while the second call waits, so do not end your turn between them.
+  return `Hephaestus sign-in thread for the factory's Codex provider instance on this machine. Make exactly two shell calls, in this order, in this one turn, without changing the commands. The owner approves the code that the first call prints while the second call waits, so do not end your turn between them.
 
 First shell call:
 

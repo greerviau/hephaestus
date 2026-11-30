@@ -1,4 +1,3 @@
-import { renameLegacyRole } from "../legacy-planner.js";
 import { PROVIDERS, effortProblem, providerOfInstance, type EffortProvider } from "./effort.js";
 import {
   POLICY_SETTING_NAMES,
@@ -9,6 +8,31 @@ import {
 
 export const ROLE_NAMES = ["communicator", "lead", "improver"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
+
+/** What each role is for, as the config pages describe it; the tools each role has are `ROLE_TOOLS`. */
+export const ROLES: Record<
+  RoleName,
+  { title: string; job: string; does: string; startedBy: string }
+> = {
+  communicator: {
+    title: "Communicator",
+    job: "chat",
+    does: "Answers the owner in chat, turns requests into GitHub issues on factory projects, and makes the changes the owner agrees to.",
+    startedBy: "a chat message",
+  },
+  lead: {
+    title: "Lead",
+    job: "task planning",
+    does: "Queues, defers, and briefs admitted tasks, and handles escalations.",
+    startedBy: "an admitted or returned task, or an escalation",
+  },
+  improver: {
+    title: "Improver",
+    job: "the nightly review",
+    does: "Reads the day's factory threads and proposes config changes.",
+    startedBy: "the nightly job",
+  },
+};
 
 export interface RoleConfig {
   /** The owner's instructions for the role, which its Hermes profile gets after the shipped ones. */
@@ -192,14 +216,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function normalizeConfig(value: unknown): unknown {
   if (!isRecord(value)) return value;
-  const renamed = renameLegacyRole(value);
   // Only what is missing gets its default; a value of the wrong type stays for validation to refuse.
-  if (renamed.factory !== undefined && !isRecord(renamed.factory)) return value;
-  const factory = renamed.factory ?? {};
+  if (value.factory !== undefined && !isRecord(value.factory)) return value;
+  const factory = value.factory ?? {};
   if (factory.limits !== undefined && !isRecord(factory.limits)) return value;
   const limits = factory.limits ?? {};
   value = {
-    ...renamed,
+    ...value,
     factory: {
       ...structuredClone(DEFAULT_FACTORY),
       ...factory,

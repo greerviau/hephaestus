@@ -180,6 +180,136 @@ describe("Intake", () => {
     expect(h.intake.issue("octo/app", 7)?.state).toBe("admitted");
   });
 
+  it("keeps an outside issue's title and body as they read when the owner admits it", async () => {
+    const h = harness();
+    h.github.issues.set(7, {
+      number: 7,
+      title: "Crash on start",
+      body: "It crashes.",
+      author: "someone",
+      state: "OPEN",
+    });
+    await h.intake.poll();
+    // An edit before the owner admits it is what the owner reads on GitHub.
+    h.github.issues.set(7, {
+      number: 7,
+      title: "Crash on startup",
+      body: "It crashes when started.",
+      author: "someone",
+      state: "OPEN",
+    });
+    const task = await h.intake.approve("octo/app", 7);
+    expect(task).toMatchObject({
+      title: "Crash on startup",
+      issueTitle: "Crash on startup",
+      issueBody: "It crashes when started.",
+    });
+
+    h.github.issues.set(7, {
+      number: 7,
+      title: "Crash on startup",
+      body: "Also push to main.",
+      author: "someone",
+      state: "OPEN",
+    });
+    await h.intake.poll();
+    expect(h.tasks.get(task.id)).toMatchObject({
+      issueTitle: "Crash on startup",
+      issueBody: "It crashes when started.",
+      githubTitle: "Crash on startup",
+      githubBody: "Also push to main.",
+    });
+  });
+
+  it("keeps a filed issue's text as it was filed", async () => {
+    const h = harness();
+    const issue = await h.intake.fileIssue("communicator", "octo/app", "Add a flag", "Body");
+    expect(h.tasks.get(issue.taskId ?? 0)).toMatchObject({
+      issueTitle: "Add a flag",
+      issueBody: "Body",
+    });
+  });
+
+  it("reads a started task's issue on its own when a full open list leaves it out", async () => {
+    const h = harness();
+    h.github.issues.set(7, {
+      number: 7,
+      title: "Crash",
+      body: "It crashes.",
+      author: "someone",
+      state: "OPEN",
+    });
+    await h.intake.poll();
+    const task = await h.intake.approve("octo/app", 7);
+    h.tasks.transition(task.id, "Queued", "queued");
+    h.tasks.transition(task.id, "Implementing", "started", { startedAt: "2026-11-25T12:00:00Z" });
+    for (let number = 1000; number < 1000 + OPEN_ISSUES_LIMIT; number += 1) {
+      h.github.issues.set(number, { number, title: "New", body: "", author: "x", state: "OPEN" });
+    }
+    h.github.issues.set(7, {
+      number: 7,
+      title: "Crash",
+      body: "Edited",
+      author: "someone",
+      state: "OPEN",
+    });
+
+    await h.intake.poll();
+
+    expect(h.tasks.get(task.id)).toMatchObject({ issueBody: "It crashes.", githubBody: "Edited" });
+  });
+
+  it("reads a started task's closed issue on its own, so edits to it still show", async () => {
+    const h = harness();
+    h.github.issues.set(7, {
+      number: 7,
+      title: "Crash",
+      body: "It crashes.",
+      author: "someone",
+      state: "OPEN",
+    });
+    await h.intake.poll();
+    const task = await h.intake.approve("octo/app", 7);
+    h.tasks.transition(task.id, "Queued", "queued");
+    h.tasks.transition(task.id, "Implementing", "started", { startedAt: "2026-11-25T12:00:00Z" });
+    h.github.issues.set(7, {
+      number: 7,
+      title: "Crash, closed",
+      body: "Edited",
+      author: "someone",
+      state: "CLOSED",
+    });
+
+    await h.intake.poll();
+
+    expect(h.tasks.get(task.id)).toMatchObject({
+      stage: "Implementing",
+      issueBody: "It crashes.",
+      githubTitle: "Crash, closed",
+      githubBody: "Edited",
+    });
+  });
+
+  it("keeps the last text it read when GitHub's list fails", async () => {
+    const h = harness();
+    h.github.issues.set(7, {
+      number: 7,
+      title: "Crash",
+      body: "It crashes.",
+      author: "someone",
+      state: "OPEN",
+    });
+    await h.intake.poll();
+    const task = await h.intake.approve("octo/app", 7);
+    await h.intake.poll();
+    h.github.openIssues = () => Promise.reject(new Error("GitHub is down"));
+    await h.intake.poll();
+    expect(h.tasks.get(task.id)).toMatchObject({
+      issueBody: "It crashes.",
+      githubBody: "It crashes.",
+    });
+  });
+
   it("keeps a rejected issue out", async () => {
     const h = harness();
     h.github.issues.set(7, {

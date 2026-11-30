@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "better-sqlite3";
 import { DEFAULT_FACTORY, type FactoryConfig, type ModelChoice } from "../config/document.js";
-import { PROVIDERS, launchModel, providerOfInstance } from "../config/effort.js";
+import { PROVIDERS, PROVIDER_LABELS, launchModel, providerOfInstance } from "../config/effort.js";
 import { jobProvider, modelFor, namedProviders, type FactoryJob } from "../config/jobs.js";
 import type { ConfigStore } from "../config/store.js";
 import { getMeta, setMeta } from "../meta.js";
@@ -26,11 +26,6 @@ import {
 
 export const FACTORY_CLAUDE = "hephaestus-claude";
 export const FACTORY_CODEX = "hephaestus-codex";
-
-const INSTANCE_NAMES: Record<Provider, string> = {
-  claude: "Factory Claude",
-  codex: "Factory Codex",
-};
 
 /**
  * The model a test turn on a provider's factory instance runs: the one a coding job on that
@@ -213,10 +208,10 @@ export interface WorkerManagerOptions {
 
 const KIND_TITLES: Record<TaskKind, string> = {
   deploy: "Hephaestus: deploy config",
-  "claude-sign-in": "Hephaestus: sign in Factory Claude",
-  "codex-sign-in": "Hephaestus: sign in Factory Codex",
-  "test-claude": "Hephaestus: check Factory Claude",
-  "test-codex": "Hephaestus: check Factory Codex",
+  "claude-sign-in": "Hephaestus: sign in Claude",
+  "codex-sign-in": "Hephaestus: sign in Codex",
+  "test-claude": "Hephaestus: check Claude",
+  "test-codex": "Hephaestus: check Codex",
   cleanup: "Hephaestus: remove factory setup",
 };
 
@@ -366,7 +361,7 @@ export class WorkerManager {
     // Each problem as the owner reads it, and as it reads while Hephaestus repairs it.
     const faults = needed.flatMap((provider) => {
       const check = worker.instances[provider];
-      const name = provider === "claude" ? "Factory Claude" : "Factory Codex";
+      const name = PROVIDER_LABELS[provider];
       if (check === undefined) return [];
       const state = !check.exists ? "missing" : !check.enabled ? "disabled" : undefined;
       if (state !== undefined) {
@@ -419,7 +414,7 @@ export class WorkerManager {
       const unsigned = unsignedAll.find((provider) => named.includes(provider)) ?? unsignedAll[0];
       const limited = needed.find((provider) => states[provider] === "limited");
       if (unsigned !== undefined) {
-        const name = INSTANCE_NAMES[unsigned];
+        const name = PROVIDER_LABELS[unsigned];
         automatic =
           states[unsigned] === "checking" && tasks[`${unsigned}-sign-in`]?.status !== "running";
         // With nothing signed in, no sign-in under way, and no job tied to a provider, either
@@ -431,13 +426,13 @@ export class WorkerManager {
         blocker = automatic
           ? `Checking ${name}'s sign-in.`
           : either
-            ? "Sign in Factory Claude or Factory Codex. The factory needs at least one provider."
+            ? "Sign in Claude or Codex. The factory needs at least one provider."
             : `Sign in ${name}.`;
       } else if (limited !== undefined) {
         const task = tasks[`test-${limited}`];
         const when = task === undefined ? "soon" : `at ${utcMinute(limitRecheckAt(task))}`;
         blocker =
-          `${INSTANCE_NAMES[limited]} reached its provider's usage limit, so its check could not run. Hephaestus checks again ${when}. ${typeof task?.detail.reason === "string" ? task.detail.reason : ""}`.trim();
+          `${PROVIDER_LABELS[limited]} reached its provider's usage limit, so its check could not run. Hephaestus checks again ${when}. ${typeof task?.detail.reason === "string" ? task.detail.reason : ""}`.trim();
         automatic = true;
       }
     }

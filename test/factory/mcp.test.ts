@@ -1249,6 +1249,215 @@ describe("get_factory_chart", () => {
   });
 });
 
+describe("plot_factory_data", () => {
+  afterEach(async () => {
+    const dir = caches;
+    caches = undefined;
+    if (dir !== undefined) await rm(dir, { recursive: true, force: true });
+  });
+
+  async function startWithCharts(): Promise<{ h: Harness; url: string; dir: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "hephaestus-plot-test-"));
+    caches = dir;
+    const started = await start();
+    return { ...started, dir: join(dir, "charts") };
+  }
+
+  function merge(h: Harness, issueNumber: number, at: string): void {
+    h.setClock(Date.parse(at));
+    const task = h.tasks.create({ repo: "octo/app", issueNumber, title: "t" });
+    h.tasks.update(task.id, { prNumber: issueNumber });
+    h.tasks.recordMerge("octo/app", issueNumber, "sha", task.id, false);
+  }
+
+  it("gives the communicator a PNG of merges per hour whose bars match the recorded merge times", async () => {
+    const { h, url, dir } = await startWithCharts();
+    merge(h, 1, "2026-11-27T07:10:00Z");
+    merge(h, 2, "2026-11-27T07:50:00Z");
+    merge(h, 3, "2026-11-27T09:20:00Z");
+
+    const c = await client(url, TOKENS.communicator);
+    const listed = json(await c.callTool({ name: "list_tasks", arguments: {} })) as unknown as {
+      merged_at: string | null;
+    }[];
+    const mergedHours = listed
+      .map((task) => task.merged_at?.slice(0, 13))
+      .filter((hour): hour is string => hour !== undefined);
+    const result = json(
+      await c.callTool({
+        name: "plot_factory_data",
+        arguments: { dataset: "merges", x: "merged_at", x_bucket: "hour", window: "4h" },
+      }),
+    );
+    const axis = result.x as { labels: string[] };
+    const series = result.series as { points: { x: number; y: number }[] }[];
+    const bars = (series[0]?.points ?? []).map((point) => ({
+      label: axis.labels[point.x] ?? "",
+      value: point.y,
+    }));
+    expect(bars.map((bar) => bar.label)).toEqual(["06h", "07h", "08h", "09h", "10h"]);
+    for (const bar of bars) {
+      const hour = `2026-11-27T${bar.label.slice(0, 2)}`;
+      expect(bar.value).toBe(mergedHours.filter((merged) => merged === hour).length);
+    }
+    expect(bars.map((bar) => bar.value)).toEqual([0, 2, 0, 1, 0]);
+    expect(String(result.path).startsWith(dir)).toBe(true);
+    // Hermes sends a MEDIA line on a line of its own as an attachment on Slack, Discord, and Telegram.
+    expect(String(result.report).split("\n").at(-1)).toBe(`MEDIA:${String(result.path)}`);
+    const file = await readFile(String(result.path));
+    expect([...file.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    await c.close();
+  });
+
+  it("plots data with no built-in chart, cost per day as a line", async () => {
+    const { h, url } = await startWithCharts();
+    const task = h.tasks.create({ repo: "octo/app", issueNumber: 1, title: "t" });
+    h.setClock(Date.parse("2026-11-26T09:00:00Z"));
+    h.events.recordThread({
+      environmentId: "w1",
+      threadId: "t1",
+      title: "Implement",
+      providerInstanceId: "i",
+      model: "m1",
+      configVersion: 1,
+      taskId: String(task.id),
+      kind: "implement",
+    });
+    h.events.setUsage("w1", "t1", { costUsd: 1.5 });
+    const c = await client(url, TOKENS.communicator);
+    const result = json(
+      await c.callTool({
+        name: "plot_factory_data",
+        arguments: {
+          dataset: "threads",
+          x: "started_at",
+          y: "cost_usd",
+          x_bucket: "day",
+          window: "2d",
+          mark: "line",
+        },
+      }),
+    );
+    expect(result.x).toEqual({ kind: "category", labels: ["11-25", "11-26", "11-27"] });
+    expect((result.series as { points: { y: number }[] }[])[0]?.points.map((p) => p.y)).toEqual([
+      0, 1.5, 0,
+    ]);
+    expect(String(result.report)).toContain("MEDIA:");
+    await c.close();
+  });
+
+  it("draws charts outside any fixed set, a cycle-time histogram and a cost-against-cycle-time scatter", async () => {
+    const { h, url } = await startWithCharts();
+    for (const [n, hours, cost] of [
+      [1, 2, 0.5],
+      [2, 3, 0.75],
+      [3, 20, 4],
+    ] as const) {
+      h.setClock(Date.parse("2026-11-26T00:00:00Z"));
+      const task = h.tasks.create({ repo: "octo/app", issueNumber: n, title: "t" });
+      h.tasks.update(task.id, { startedAt: "2026-11-26T00:00:00.000Z" });
+      h.events.recordThread({
+        environmentId: "w1",
+        threadId: `t${String(n)}`,
+        title: "Implement",
+        providerInstanceId: "i",
+        model: "m1",
+        configVersion: 1,
+        taskId: String(task.id),
+        kind: "implement",
+      });
+      h.events.setUsage("w1", `t${String(n)}`, { costUsd: cost });
+      h.tasks.transition(task.id, "Queued", "the lead queued the work");
+      h.tasks.transition(task.id, "Implementing", "work started");
+      h.setClock(Date.parse("2026-11-26T00:00:00Z") + hours * 3_600_000);
+      h.tasks.transition(task.id, "Done", "merged");
+    }
+    const c = await client(url, TOKENS.communicator);
+    const histogram = json(
+      await c.callTool({
+        name: "plot_factory_data",
+        arguments: { dataset: "tasks", x: "cycle_time_hours", x_bins: 2 },
+      }),
+    );
+    expect(histogram.x).toEqual({ kind: "category", labels: ["2-11", "11-20"] });
+    expect((histogram.series as { points: { y: number }[] }[])[0]?.points.map((p) => p.y)).toEqual([
+      2, 1,
+    ]);
+    const scatter = json(
+      await c.callTool({
+        name: "plot_factory_data",
+        arguments: { dataset: "tasks", x: "cycle_time_hours", y: "cost_usd", mark: "point" },
+      }),
+    );
+    expect((scatter.series as { points: unknown[] }[])[0]?.points).toEqual([
+      { x: 2, y: 0.5 },
+      { x: 3, y: 0.75 },
+      { x: 20, y: 4 },
+    ]);
+    expect(String(scatter.report).split("\n").at(-1)).toBe(`MEDIA:${String(scatter.path)}`);
+    await c.close();
+  });
+
+  it("returns a plain no-data reply and writes no image when the window is empty", async () => {
+    const { h, url, dir } = await startWithCharts();
+    merge(h, 1, "2026-11-20T07:10:00Z");
+    const c = await client(url, TOKENS.communicator);
+    const result = json(
+      await c.callTool({
+        name: "plot_factory_data",
+        arguments: { dataset: "merges", x: "merged_at", x_bucket: "hour", window: "24h" },
+      }),
+    );
+    expect(result).toEqual({
+      no_data: true,
+      report:
+        "No merges are recorded in the last 24h for all projects. There is nothing to plot, so do not attach an image: tell the person this.",
+    });
+    expect(await readdir(dir).catch(() => [])).toEqual([]);
+    await c.close();
+  });
+
+  it("returns a clear error and no image when the chart cannot be drawn or written", async () => {
+    const { h, url, dir } = await startWithCharts();
+    merge(h, 1, "2026-11-27T07:10:00Z");
+    // A file where the chart folder should be, so the PNG cannot be written.
+    await writeFile(dir, "not a folder");
+    const c = await client(url, TOKENS.communicator);
+    const failed = await c.callTool({
+      name: "plot_factory_data",
+      arguments: { dataset: "merges", x: "merged_at", x_bucket: "hour", window: "4h" },
+    });
+    expect(failed.isError).toBe(true);
+    const error = String(json(failed).error);
+    expect(error).toMatch(/^The chart could not be drawn, so there is no image: /);
+    expect(error).not.toContain("MEDIA:");
+    const tooMany = await c.callTool({
+      name: "plot_factory_data",
+      arguments: { dataset: "merges", x: "merged_at", x_bucket: "hour", window: "30d" },
+    });
+    expect(tooMany.isError).toBe(true);
+    expect(String(json(tooMany).error)).toContain("Use a shorter window");
+    const wrongGroup = await c.callTool({
+      name: "plot_factory_data",
+      arguments: { dataset: "merges", x: "model" },
+    });
+    expect(String(json(wrongGroup).error)).toContain('merges has no field "model"');
+    await c.close();
+  });
+
+  it("is offered to the communicator only", async () => {
+    const { url } = await startWithCharts();
+    for (const token of [TOKENS.lead, TOKENS.improver]) {
+      const c = await client(url, token);
+      expect((await c.listTools()).tools.map((tool) => tool.name)).not.toContain(
+        "plot_factory_data",
+      );
+      await c.close();
+    }
+    expect(ROLE_TOOLS.communicator).toContain("plot_factory_data");
+  });
+});
+
 describe("the tools each role's instructions name", () => {
   it("are tools the server offers that role, by the name it registers", async () => {
     const { url } = await start();

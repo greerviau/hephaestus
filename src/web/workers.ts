@@ -195,17 +195,17 @@ export function workersRoutes(
               const crumbs: Crumb[] = [
                 ["Workers", WORKERS_PATH],
                 [environment.label, rowPath(environmentId)],
-                ["Sign in Factory Claude"],
+                ["Sign in Claude"],
               ];
               sendHtml(
                 context.response,
                 200,
                 layout(
-                  "Sign in Factory Claude",
+                  "Sign in Claude",
                   `${pageHead({
-                    title: "Sign in Factory Claude",
+                    title: "Sign in Claude",
                     lede: `On ${escapeHtml(environment.label)}.`,
-                  })}<form method="post" action="${escapeHtml(actionPath(environmentId, "sign-in-claude"))}"><input type="hidden" name="back" value="${escapeHtml(back)}"><ol class="steps"><li>Press Start sign-in. Hephaestus starts a thread on the machine.</li><li>On any machine signed in to Claude, run <code>claude setup-token</code>.</li><li>In T3, open the thread "${CLAUDE_THREAD}" on ${escapeHtml(environment.label)} and paste the token there.</li><li>The Workers page shows Factory Claude as signed in once the token is accepted.</li></ol><div class="savebar"><button type="submit" class="primary">Start sign-in</button>${buttonLink(back, "Cancel")}</div></form>`,
+                  })}<form method="post" action="${escapeHtml(actionPath(environmentId, "sign-in-claude"))}"><input type="hidden" name="back" value="${escapeHtml(back)}"><ol class="steps"><li>Press Start sign-in. Hephaestus starts a thread on the machine.</li><li>On any machine signed in to Claude, run <code>claude setup-token</code>.</li><li>In T3, open the thread "${CLAUDE_THREAD}" on ${escapeHtml(environment.label)} and paste the token there.</li><li>The Workers page shows Claude as signed in once the token is accepted.</li></ol><div class="savebar"><button type="submit" class="primary">Start sign-in</button>${buttonLink(back, "Cancel")}</div></form>`,
                   { section: "/workers", shell: context.shell, crumbs },
                 ),
               );
@@ -356,7 +356,7 @@ export function workersRoutes(
 }
 
 /** The thread the Claude sign-in opens on the worker, as T3 lists it. */
-const CLAUDE_THREAD = "Hephaestus: sign in Factory Claude";
+const CLAUDE_THREAD = "Hephaestus: sign in Claude";
 
 function t3Callout(reason: string): string {
   return callout(
@@ -484,8 +484,8 @@ function machineRow(row: MachineRow): string {
         "Deployed config",
         view.deployedVersion === null ? "none" : `v${String(view.deployedVersion)}`,
       ],
-      ["Factory Claude", instanceState(view.claude, claude, view.tasks["test-claude"])],
-      ["Factory Codex", instanceState(view.codex, codex, view.tasks["test-codex"])],
+      ["Claude", instanceState(view.claude, claude, view.tasks["test-claude"])],
+      ["Codex", instanceState(view.codex, codex, view.tasks["test-codex"])],
     );
 
     const claudePath = `${actionPath(id, "sign-in-claude")}?back=${encodeURIComponent(rowPath(id))}`;
