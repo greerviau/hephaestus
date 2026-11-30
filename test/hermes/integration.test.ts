@@ -1,5 +1,7 @@
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { FactoryBoard } from "../../src/hermes/board.js";
 import { hermesRunner } from "../../src/hermes/cli.js";
@@ -22,6 +24,22 @@ const enabled =
   process.env.HEPHAESTUS_HERMES_INTEGRATION === "1" && bin !== undefined && root !== undefined;
 
 const ROLES = ["communicator", "lead", "improver"] as const;
+/** Past Hermes's default 20,000-character cap on a context file such as SOUL.md. */
+const MARKER = "MARKER-PAST-THE-CAP";
+
+/** What Hermes's own SOUL.md loader gives a profile, with a 32K-token model window. */
+async function loadedSoul(bin: string, profileDir: string): Promise<string> {
+  const python = join(dirname(bin), "python");
+  const script =
+    "import sys; from agent.prompt_builder import load_soul_md; " +
+    "sys.stdout.write(load_soul_md(context_length=32768) or '')";
+  const { stdout } = await promisify(execFile)(python, ["-c", script], {
+    cwd: profileDir,
+    env: { ...process.env, HERMES_HOME: profileDir },
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return stdout;
+}
 const PLATFORMS = ["cli", "cron", "discord", "slack", "telegram"];
 /** Hermes's tool search, which reaches only the deferred tools the session's toolsets allow. */
 const BRIDGE_TOOLS = ["tool_call", "tool_describe", "tool_search"];
@@ -47,6 +65,9 @@ describe.runIf(enabled)("Hermes integration", () => {
     { timeout: 1_800_000 },
     async () => {
       const factoryRoot = root ?? "";
+      // The chat turns below leave a gateway running whose dispatcher would claim the lead's
+      // board tasks once the lead has a model; this test moves those tasks itself.
+      process.env.HERMES_KANBAN_DISPATCH_IN_GATEWAY = "0";
       const run = hermesRunner(bin ?? "", factoryRoot);
       const db = openStore(":memory:");
       const profiles = new FactoryProfiles({ root: factoryRoot, run }, db);
@@ -55,10 +76,20 @@ describe.runIf(enabled)("Hermes integration", () => {
       const mcp = { url: fakeMcp.url, tokenEnv: "HEPHAESTUS_MCP_TOKEN", token: "test-token" };
 
       const config = sampleConfig();
+      config.skills.triage = {
+        "SKILL.md": `# Triage\n\n${"Triage with care. ".repeat(1_400)}\n\n${MARKER}\n\n${"Keep it short. ".repeat(500)}\n`,
+      };
       config.roles.improver.cron = [
         { name: "nightly", schedule: "30 2 * * *", prompt: "Improve the config." },
       ];
       await profiles.sync(config, 1, mcp);
+
+      const communicatorSoul = roleSoul(config, "communicator");
+      expect(communicatorSoul.length).toBeGreaterThan(32_000);
+      expect(communicatorSoul.indexOf(MARKER)).toBeGreaterThan(20_000);
+      const loaded = await loadedSoul(bin ?? "", join(factoryRoot, "profiles", "communicator"));
+      expect(loaded).toContain(MARKER);
+      expect(loaded).toContain("Keep it short.");
 
       const allowed = { communicator: [] as string[], lead: ["kanban"], improver: [] as string[] };
       const listToolsets = async (role: string, platform: string) =>
@@ -100,7 +131,7 @@ describe.runIf(enabled)("Hermes integration", () => {
         expect(exposed.filter((tool) => !allowedTool(tool))).toEqual([]);
         // The communicator's skill reaches the model in its instructions, not through skill tools.
         const system = JSON.stringify(last?.messages.find((message) => message.role === "system"));
-        expect(system.includes("# Triage")).toBe(role === "communicator");
+        expect(system.includes(MARKER)).toBe(role === "communicator");
         expect(replies[0]).toMatch(/Tool 'read_file' does not exist in this session/);
         expect(replies[2]).toMatch(/'read_file' is not available/);
       }

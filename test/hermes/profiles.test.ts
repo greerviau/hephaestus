@@ -263,6 +263,21 @@ describe("FactoryProfiles.sync", () => {
     await expect(profiles.sync(config, 3, mcp)).resolves.toBeUndefined();
   });
 
+  it("raises each profile's context-file cap to its SOUL.md, so Hermes loads it whole", async () => {
+    const config = sampleConfig();
+    config.skills.triage = { "SKILL.md": `# Triage\n${"x".repeat(40_000)}\n` };
+    await profiles.sync(config, 1, mcp);
+
+    for (const role of ["communicator", "lead", "improver"] as const) {
+      const soul = installed.find((entry) => entry.manifest.includes(`name: ${role}`))?.soul ?? "";
+      const cap = hermes
+        .lines()
+        .find((line) => line.startsWith(`-p ${role} config set context_file_max_chars `));
+      const value = Number(cap?.split(" ").at(-1));
+      expect(value).toBeGreaterThanOrEqual(Math.max(soul.length, 20_000));
+    }
+  });
+
   it("removes the skill folders an earlier sync installed in a profile", async () => {
     mkdirSync(join(root, "profiles", "communicator", "skills", "triage"), { recursive: true });
     mkdirSync(join(root, "profiles", "communicator", "skills", "owned-by-hermes"), {

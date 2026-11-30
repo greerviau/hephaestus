@@ -39,6 +39,9 @@ export const ROLE_PLATFORMS = ["cli", "cron", "discord", "slack", "telegram"];
  */
 export const DISABLED_TOOLSETS = ["terminal", "code_execution", "cronjob"];
 
+/** Hermes's own context-file cap when nothing sets one; a lower cap would cut other context files. */
+const CONTEXT_FILE_FLOOR = 20_000;
+
 /** The only toolsets a role's profile gets: the Hephaestus MCP server, and the board tools for the lead. */
 export function roleToolsets(role: RoleName): string[] {
   return role === "lead" ? [MCP_SERVER_NAME, "kanban"] : [MCP_SERVER_NAME];
@@ -179,13 +182,17 @@ export class FactoryProfiles {
     // would first add Hermes's default persona and skills.
     const profileDir = join(this.hermes.root, "profiles", role);
     this.removeInstalledSkills(role, profileDir);
-    const distribution = this.writeDistribution(config, role, version);
+    const soul = roleSoul(config, role);
+    const distribution = this.writeDistribution(role, version, soul);
     try {
       await run(["profile", "install", distribution, "--name", role, "--force", "-y"]);
     } finally {
       rmSync(distribution, { recursive: true, force: true });
     }
 
+    // Hermes cuts a SOUL.md longer than this cap, and a role has no tool to read the rest.
+    const cap = Math.max(soul.length, CONTEXT_FILE_FLOOR);
+    await run(["-p", role, "config", "set", "context_file_max_chars", String(cap)]);
     const allowed = `[${roleToolsets(role).join(", ")}]`;
     for (const platform of ROLE_PLATFORMS) {
       await run(["-p", role, "config", "set", `platform_toolsets.${platform}`, allowed]);
@@ -216,8 +223,7 @@ export class FactoryProfiles {
     await this.syncCron(role, config.roles[role].cron ?? []);
   }
 
-  /** A profile distribution with the role's SOUL.md, in a new directory inside the factory root. */
-  private writeDistribution(config: FactoryConfig, role: RoleName, version: number): string {
+  private writeDistribution(role: RoleName, version: number, soul: string): string {
     const dir = mkdtempSync(join(this.hermes.root, `.hephaestus-${role}-`));
     chmodSync(dir, 0o755);
     writeFileSync(
@@ -232,7 +238,7 @@ export class FactoryProfiles {
       ].join("\n"),
       { mode: 0o644 },
     );
-    writeFileSync(join(dir, "SOUL.md"), roleSoul(config, role), { mode: 0o644 });
+    writeFileSync(join(dir, "SOUL.md"), soul, { mode: 0o644 });
     return dir;
   }
 
