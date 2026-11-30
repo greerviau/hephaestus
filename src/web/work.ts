@@ -158,6 +158,7 @@ const EVENT_TITLES: Record<string, string> = {
   waiting: "Waiting",
   "thread:implement": "Implement thread started",
   "thread:resume": "Implement thread resumed",
+  "thread:followed": "Thread read from T3 again",
   "thread:review": "Review thread started",
   "issue-text": "Accepted the issue's new text",
   "limit:resumed": "Thread resumed after the usage limit",

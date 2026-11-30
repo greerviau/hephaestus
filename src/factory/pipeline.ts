@@ -104,6 +104,8 @@ export interface PipelineOptions {
   now?: () => Date;
   /** How long a new head's checks get to register before a merge; three minutes by default. */
   checksSettleMs?: number;
+  /** How long T3 gets to start a run for a message sent to a task's thread; 30 minutes by default. */
+  resumeStallMs?: number;
 }
 
 const PAUSED_KEY = "factory_paused";
@@ -154,6 +156,11 @@ const LIMIT_READ_RETRY_MS = 60_000;
 const LIMIT_GRACE_MS = 5 * 60_000;
 /** A completed reply this short that reports a usage limit is the provider's, not the agent's. */
 const LIMIT_REPLY_CHARS = 300;
+/** The task events of a message sent to a thread. */
+const SENT_EVENTS: readonly string[] = ["thread:resume", "limit:continued"];
+const RESUME_STALL_MS = 30 * 60_000;
+/** How often T3 is read for one thread that shows no run for the message it was sent. */
+const RESUME_CHECK_MS = 60_000;
 const LIMIT_CONTINUE =
   "The provider's usage limit stopped this run before it finished. Continue the work where it stopped.";
 
@@ -251,6 +258,8 @@ export class Pipeline {
   /** When the board was last read for tasks the lead parked. */
   private parkedReadAt = Number.NEGATIVE_INFINITY;
   private launches: Promise<unknown> = Promise.resolve();
+  /** When T3 was last read for each thread that shows no run for its message. */
+  private readonly resumeCheckedAt = new Map<string, number>();
 
   constructor(private readonly options: PipelineOptions) {
     this.now = options.now ?? (() => new Date());
@@ -1566,14 +1575,19 @@ export class Pipeline {
       .some((event) => event.kind === UNCONFIRMED_SEND && event.detail.endsWith(suffix));
   }
 
-  /** The thread's final message if it ended with one the pipeline has not handled yet. */
+  /**
+   * The thread's final message if it ended with one the pipeline has not handled yet. With
+   * `status`, the stored thread is read as though it had that status.
+   */
   private newResult(
     task: Task,
     threadId: string,
+    status?: string,
   ): { status: string; text: string; itemId: string } | undefined {
     if (task.workerEnv === null) return undefined;
-    const thread = this.options.events.thread(task.workerEnv, threadId);
-    if (thread === undefined) return undefined;
+    const stored = this.options.events.thread(task.workerEnv, threadId);
+    if (stored === undefined) return undefined;
+    const thread = status === undefined ? stored : { ...stored, status };
     let result: { status: string; text: string; itemId: string } | undefined;
     if (thread.status === "waiting") {
       result = { status: "waiting", text: "", itemId: `waiting-${thread.updatedAt}` };
@@ -1743,9 +1757,79 @@ export class Pipeline {
   /** Follows a thread T3 resumed after its usage limit, instead of continuing it. */
   private followResumed(taskId: number, env: string, threadId: string): void {
     // The follower stops at a failed run, so the thread goes back on its list to pick up T3's.
-    this.options.events.setStatus(env, threadId, "starting");
+    // Running, not starting, since the run is one T3 has and no message waits for a new one.
+    this.options.events.setStatus(env, threadId, "running");
     this.tasks.update(taskId, { limitUntil: null, limitRun: null, waiting: null });
     this.tasks.event(taskId, "limit:resumed", threadId);
+  }
+
+  /**
+   * Recovers a thread sent a message that shows no run for it. One the store has as ended is
+   * read from T3 again at once, as after a restart, and the follower takes up a run T3 has. After
+   * a retried send, the run T3 started for the first try ends the wait. A thread T3 still has on
+   * its earlier run once the time allowed is up goes to the owner.
+   */
+  private async checkSent(task: Task, threadId: string, kind: string): Promise<void> {
+    const env = task.workerEnv;
+    if (env === null) return;
+    const stored = this.options.events.thread(env, threadId);
+    if (stored === undefined) return;
+    const ended = ENDED_STATUSES.has(stored.status);
+    // Any other status is a run T3 reported, which the follower goes on reading.
+    if (!ended && stored.status !== "starting") return;
+    const events = this.tasks.events(task.id);
+    const sends = events.flatMap((event, index) =>
+      SENT_EVENTS.includes(event.kind) && event.detail === threadId ? [index] : [],
+    );
+    const last = sends.at(-1);
+    const sent = last === undefined ? undefined : events[last];
+    if (last === undefined || sent === undefined) return;
+    const retried = events
+      .slice((sends.at(-2) ?? -1) + 1, last)
+      .some((event) => event.kind === UNCONFIRMED_SEND);
+    const now = this.now().getTime();
+    const sentAt = Date.parse(sent.at);
+    const overdue = now - sentAt >= (this.options.resumeStallMs ?? RESUME_STALL_MS);
+    // T3 applies a retried send once, so the run it started for the first try is the message's own.
+    const unread = retried && !ended && this.newResult(task, threadId, "completed") !== undefined;
+    if (!ended && !overdue && !unread) return;
+    const key = `${env}\n${threadId}`;
+    if (now - (this.resumeCheckedAt.get(key) ?? Number.NEGATIVE_INFINITY) < RESUME_CHECK_MS) {
+      return;
+    }
+    this.resumeCheckedAt.set(key, now);
+    let state: ThreadState;
+    try {
+      state = await this.options.t3.threadState(env, threadId);
+    } catch (error) {
+      if (error instanceof T3ToolError && error.code === "thread_not_found") {
+        return this.escalate(task, "lead", `T3 no longer has the ${kind} thread`);
+      }
+      console.error(`Reading thread ${threadId} after a message to it failed`, error);
+      return;
+    }
+    if (!ENDED_STATUSES.has(state.status) || state.latestRunId !== stored.latestRunId) {
+      if (ended) {
+        this.options.events.setStatus(env, threadId, "running");
+        this.tasks.event(task.id, "thread:followed", threadId);
+      }
+      return;
+    }
+    if (unread) {
+      // The stored run is the message's, so its result is read on the next pass.
+      this.resumeCheckedAt.delete(key);
+      this.options.events.setStatusIf(env, threadId, "starting", state.status, state.latestRunId);
+      return;
+    }
+    if (!overdue) return;
+    this.resumeCheckedAt.delete(key);
+    // Nothing runs on the thread, so the follower stops reading it.
+    this.options.events.setStatusIf(env, threadId, "starting", state.status, state.latestRunId);
+    return this.escalate(
+      task,
+      "owner",
+      `its ${kind} thread was sent a message at ${utcMinute(sentAt)}, and T3 has run nothing for it since`,
+    );
   }
 
   /** Marks a thread's result handled, as part of the change it caused. */
@@ -1761,7 +1845,7 @@ export class Pipeline {
     const thread = task.implementThread;
     if (thread === null) return;
     const result = this.newResult(task, thread);
-    if (result === undefined) return;
+    if (result === undefined) return this.checkSent(task, thread, "implement");
     const done = this.handled(task, thread, result.itemId);
     if (result.status === "waiting") {
       return this.escalate(task, "lead", "the implement thread asked a question", done);
@@ -1890,7 +1974,7 @@ export class Pipeline {
     const thread = task.reviewThread;
     if (thread === null || task.headSha === null) return;
     const result = this.newResult(task, thread);
-    if (result === undefined) return;
+    if (result === undefined) return this.checkSent(task, thread, "review");
     const done = this.handled(task, thread, result.itemId);
     if (result.status === "waiting") {
       return this.escalate(task, "lead", "the review thread asked a question", done);
