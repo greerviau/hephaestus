@@ -73,6 +73,16 @@ import {
   type CodeTool,
 } from "./chat-code-tools.js";
 import {
+  CHAT_SHAPES,
+  CHAT_TOOLS,
+  registerChatTools,
+  type ChatRegister,
+  type ChatTool,
+} from "./chat-context-tools.js";
+import { MAX_CHAT_FILE_BYTES, readChatFile } from "./chat-files.js";
+import { ChatSearch, type SearchPlatform } from "./chat-search.js";
+import type { Fetch } from "../discord.js";
+import {
   REPORT_SHAPES,
   REPORT_TOOLS,
   registerReportTools,
@@ -107,6 +117,12 @@ export interface FactoryMcpOptions {
   pulls?: PrApi;
   /** Reads each project's code from GitHub; without it, the code tools are unavailable. */
   projectCode?: ProjectCodeSource;
+  /** The connected chat bot's token on a platform, for searching a chat's earlier messages. */
+  chatTokens?: (platform: SearchPlatform) => string | undefined;
+  /** Reaches Slack and Discord; defaults to the global fetch. Tests supply their own. */
+  chatFetch?: Fetch;
+  /** The largest file whose text the chat agent may read; `MAX_CHAT_FILE_BYTES` by default. */
+  maxChatFileBytes?: number;
   /** The chat's scheduled reports; defaults to ones kept in `db`, which nothing posts. */
   reports?: ScheduledReports;
 }
@@ -137,6 +153,7 @@ type Tool =
   | "get_host_health"
   | "get_project_context"
   | CodeTool
+  | ChatTool
   | ReportTool;
 
 /** Each tool's argument schema, shared by its handler and the check at the request boundary. */
@@ -146,6 +163,7 @@ const TOOL_SHAPES = {
   ...PR_SHAPES,
   ...CONTROL_SHAPES,
   ...CODE_SHAPES,
+  ...CHAT_SHAPES,
   ...REPORT_SHAPES,
   file_issue: {
     repo: z.string().describe("owner/repo of a factory project"),
@@ -359,6 +377,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     "get_host_health",
     "get_project_context",
     ...CODE_TOOLS,
+    ...CHAT_TOOLS,
     ...CHANGE_TOOLS,
     ...CONTROL_TOOLS,
     ...REPORT_TOOLS,
@@ -434,6 +453,8 @@ const READS_ONLY: Record<Tool, boolean> = {
   list_project_files: true,
   read_project_file: true,
   search_project_code: true,
+  read_chat_file: true,
+  search_chat_messages: true,
   schedule_report: false,
   list_reports: true,
   delete_report: false,
@@ -524,6 +545,7 @@ export class FactoryMcp {
   private readonly pulls: ProjectPulls;
   private readonly confirmations: Confirmations;
   private readonly projectCode: ProjectCode | undefined;
+  private readonly chatSearch: ChatSearch;
   private readonly reports: ScheduledReports;
 
   constructor(private readonly options: FactoryMcpOptions) {
@@ -571,6 +593,10 @@ export class FactoryMcp {
       options.projectCode === undefined
         ? undefined
         : new ProjectCode(options.projectCode, projects);
+    this.chatSearch = new ChatSearch({
+      token: (platform) => options.chatTokens?.(platform),
+      ...(options.chatFetch === undefined ? {} : { fetcher: options.chatFetch }),
+    });
   }
 
   /** The role a request's bearer token belongs to, or undefined. */
@@ -1085,6 +1111,13 @@ export class FactoryMcp {
       summary: (task) => summary(task),
     });
     registerCodeTools(register as CodeRegister, this.projectCode);
+    const maxFileBytes = this.options.maxChatFileBytes ?? MAX_CHAT_FILE_BYTES;
+    registerChatTools(register as ChatRegister, {
+      readFile: (path) =>
+        readChatFile(path, this.options.attachmentRoots?.(role) ?? [], maxFileBytes),
+      search: (platform, chat, query) => this.chatSearch.search(platform, chat, query),
+      maxFileBytes,
+    });
     registerReportTools(register as ReportRegister, this.reports);
     return server;
   }

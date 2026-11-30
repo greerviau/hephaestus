@@ -22,6 +22,8 @@ const TOKENS = {
 let server: Server | undefined;
 /** The folder holding each role's chat cache, set by a test that attaches files. */
 let caches: string | undefined;
+/** What Slack answers the chat search, by URL. */
+let slackAnswers: Record<string, unknown> = {};
 /** The MCP server's clock, so a test can let time pass between a proposal and its approval. */
 const clock = { now: Date.parse("2026-11-27T10:00:00Z") };
 
@@ -55,6 +57,14 @@ async function start(): Promise<{ h: Harness; url: string; store: ConfigStore; m
     health: () => FAKE_HEALTH,
     projectDocs: PROJECT_DOCS,
     projectCode: PROJECT_CODE,
+    chatTokens: (platform) => (platform === "slack" ? "xoxb-test" : undefined),
+    chatFetch: (url) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(slackAnswers[url] ?? { ok: false, error: "unknown_method" }),
+      }),
+    maxChatFileBytes: 64,
   });
   server = mcp.listen(0);
   await new Promise<void>((resolve) => server?.once("listening", resolve));
@@ -525,6 +535,94 @@ describe("FactoryMcp", () => {
             "doc",
             "repo",
           ]);
+        }
+        await c.close();
+      }
+    });
+  });
+
+  describe("the chat tools", () => {
+    it("read a sent text file for the communicator, and refuse an oversize or binary one by name", async () => {
+      const { url } = await start();
+      const dir = await mkdtemp(join(tmpdir(), "mcp-chat-file-"));
+      caches = dir;
+      try {
+        const documents = join(dir, "communicator", "cache", "documents");
+        await mkdir(documents, { recursive: true });
+        const csv = join(documents, "merges.csv");
+        await writeFile(csv, "day,merges\nmon,4\n");
+        const big = join(documents, "big.log");
+        await writeFile(big, "x".repeat(65));
+        const image = join(documents, "shot.png");
+        await writeFile(image, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        const c = await client(url, TOKENS.communicator);
+        const tool = (await c.listTools()).tools.find((entry) => entry.name === "read_chat_file");
+        expect(tool?.description).toMatch(
+          /^Read-only text of a file a person sent[^.]*up to 64 bytes/,
+        );
+        expect(
+          json(await c.callTool({ name: "read_chat_file", arguments: { path: csv } })),
+        ).toEqual({ file: "merges.csv", bytes: 17, lines: 2, text: "day,merges\nmon,4\n" });
+        const over = await c.callTool({ name: "read_chat_file", arguments: { path: big } });
+        expect(over.isError).toBe(true);
+        expect(json(over)).toEqual({
+          error:
+            "The file big.log was not read: it is 65 bytes, over the limit of 64 bytes. Tell the person which file and why, and do not describe what it holds.",
+        });
+        const binary = await c.callTool({ name: "read_chat_file", arguments: { path: image } });
+        expect(binary.isError).toBe(true);
+        expect(JSON.stringify(binary)).toContain("shot.png was not read: it is not UTF-8 text");
+        await c.close();
+      } finally {
+        caches = undefined;
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("search a Slack channel's earlier messages, and name the missing scope when Slack refuses", async () => {
+      const { url } = await start();
+      const history = "https://slack.com/api/conversations.history?channel=C0123ABCD&limit=200";
+      slackAnswers = {
+        [history]: {
+          ok: true,
+          messages: [{ ts: "1700000000.000000", user: "U1", text: "Export fails on Safari" }],
+        },
+      };
+      const c = await client(url, TOKENS.communicator);
+      const found = json(
+        await c.callTool({
+          name: "search_chat_messages",
+          arguments: { platform: "slack", chat_id: "C0123ABCD", query: "safari" },
+        }),
+      );
+      expect(found.matches).toEqual([
+        { at: "2023-11-14 22:13 UTC", author: "<@U1>", text: "Export fails on Safari" },
+      ]);
+      slackAnswers = {
+        [history]: { ok: false, error: "missing_scope", needed: "channels:history" },
+      };
+      const refused = await c.callTool({
+        name: "search_chat_messages",
+        arguments: { platform: "slack", chat_id: "C0123ABCD", query: "safari" },
+      });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused)).toContain("the Slack app lacks the channels:history scope");
+      const telegram = await c.callTool({
+        name: "search_chat_messages",
+        arguments: { platform: "telegram", chat_id: "-100", query: "safari" },
+      });
+      expect(JSON.stringify(telegram)).toContain("Search is not available on Telegram");
+      slackAnswers = {};
+      await c.close();
+    });
+
+    it("are offered to the communicator only", async () => {
+      const { url } = await start();
+      for (const [role, token] of Object.entries(TOKENS)) {
+        const c = await client(url, token);
+        const names = (await c.listTools()).tools.map((tool) => tool.name);
+        for (const name of ["read_chat_file", "search_chat_messages"]) {
+          expect(names.includes(name), `${role} ${name}`).toBe(role === "communicator");
         }
         await c.close();
       }

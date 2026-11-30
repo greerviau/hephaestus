@@ -12,7 +12,23 @@ export interface SlackMessage {
 
 const API = "https://slack.com/api";
 
-export class SlackError extends Error {}
+export class SlackError extends Error {
+  constructor(
+    message: string,
+    /** Slack's error code, such as `missing_scope`. */
+    readonly code?: string,
+    /** The scope Slack says a `missing_scope` call needs. */
+    readonly needed?: string,
+  ) {
+    super(message);
+  }
+}
+
+/** One page of a channel's or thread's messages, and the cursor of the next page when there is one. */
+export interface SlackHistoryPage {
+  messages: SlackMessage[];
+  next?: string;
+}
 
 /** Reads from Slack as the factory's bot. The token goes only into the request header. */
 export class SlackApi {
@@ -33,9 +49,13 @@ export class SlackApi {
       throw new SlackError(`Slack answered ${String(response.status)} for ${method}`);
     }
     // Slack answers 200 for most failures and says why in the body.
-    const body = (await response.json()) as { ok?: boolean; error?: string } & T;
+    const body = (await response.json()) as { ok?: boolean; error?: string; needed?: string } & T;
     if (body.ok !== true) {
-      throw new SlackError(`Slack refused ${method}: ${body.error ?? "no reason given"}`);
+      throw new SlackError(
+        `Slack refused ${method}: ${body.error ?? "no reason given"}`,
+        body.error,
+        body.needed,
+      );
     }
     return body;
   }
@@ -53,6 +73,31 @@ export class SlackApi {
         limit: String(limit),
       })
     ).messages;
+  }
+
+  /** One page of a channel's top-level messages, newest first, from `cursor` when it is given. */
+  async historyPage(channel: string, cursor?: string, limit = 200): Promise<SlackHistoryPage> {
+    const body = await this.get<{
+      messages: SlackMessage[];
+      response_metadata?: { next_cursor?: string };
+    }>("conversations.history", { channel, cursor, limit: String(limit) });
+    const next = body.response_metadata?.next_cursor;
+    return { messages: body.messages, ...(next === undefined || next === "" ? {} : { next }) };
+  }
+
+  /** One page of a thread's messages, oldest first, from `cursor` when it is given. */
+  async repliesPage(
+    channel: string,
+    ts: string,
+    cursor?: string,
+    limit = 200,
+  ): Promise<SlackHistoryPage> {
+    const body = await this.get<{
+      messages: SlackMessage[];
+      response_metadata?: { next_cursor?: string };
+    }>("conversations.replies", { channel, ts, cursor, limit: String(limit) });
+    const next = body.response_metadata?.next_cursor;
+    return { messages: body.messages, ...(next === undefined || next === "" ? {} : { next }) };
   }
 
   /** A thread's messages, oldest first, or only those after `oldest` when it is given. */

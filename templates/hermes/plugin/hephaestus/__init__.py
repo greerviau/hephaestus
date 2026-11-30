@@ -14,8 +14,9 @@ never lost in stderr. Secrets arrive on stdin and are never printed.
 
 In the chat profile, the plugin also adds the chat channel's name and
 description to the first turn of each chat session, as untrusted metadata
-the chat agent uses as a hint for which project a person means. On every
-chat turn it reads the Slack and Discord threads the message links to, with
+the chat agent uses as a hint for which project a person means, and, on
+Slack and Discord, the chat's ID, which the agent's search of the chat's
+earlier messages takes. On every chat turn it reads the Slack and Discord threads the message links to, with
 the connected bot's token, and adds them to that turn as untrusted data.
 Each chat turn also carries the conversation's address, which the report
 tools take to post a scheduled report back into that conversation.
@@ -533,8 +534,20 @@ def _lookup_channel(platform, chat_id, chat_type):
     return text
 
 
+# Platforms whose earlier messages the chat agent's search tool can read with the bot's token.
+SEARCHABLE = ("slack", "discord")
+
+
+def _chat_note(platform, chat_id):
+    """Where the conversation is, which the agent passes to its search of the chat's earlier messages."""
+    if platform not in SEARCHABLE:
+        return None
+    return (f"[This conversation is in {PLATFORM_TITLES[platform]} chat {json.dumps(chat_id)}. To search this "
+            f"chat's earlier messages, call search_chat_messages with platform \"{platform}\" and that chat_id.]")
+
+
 def _channel_context(**kwargs):
-    """pre_llm_call: on a chat session's first turn, the channel's metadata as context for that turn."""
+    """pre_llm_call: on a chat session's first turn, where the chat is and its metadata, as context for that turn."""
     if not kwargs.get("is_first_turn"):
         return None
     try:
@@ -542,7 +555,8 @@ def _channel_context(**kwargs):
         chat_id = _session_value("HERMES_SESSION_CHAT_ID")
         if platform not in CHANNEL_LOOKUPS or not chat_id:
             return None
-        return _lookup_channel(platform, chat_id, _session_value("HERMES_SESSION_CHAT_TYPE"))
+        metadata = _lookup_channel(platform, chat_id, _session_value("HERMES_SESSION_CHAT_TYPE"))
+        return "\n\n".join(part for part in (_chat_note(platform, chat_id), metadata) if part) or None
     except Exception as error:
         # A hook that raises must never hold up the turn.
         logger.warning("Adding channel metadata failed; the session starts without it: %s", error)
