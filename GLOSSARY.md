@@ -14,7 +14,7 @@ The decision that an issue becomes a task: the owner's for an outside issue, and
 
 ## Hermes role
 
-One of the factory's agents that runs as a Hermes profile on the Hermes host: the communicator, the lead, and the improver. Each role reaches Hephaestus through its own MCP token and gets only the tools in `ROLE_TOOLS` (`src/factory/mcp.ts`). Text on the Chat pages, on the planning model page, and in chat messages never names a role.
+One of the factory's agents that runs as a Hermes profile on the Hermes host: the communicator, the lead, the improver, and the screener. Each role reaches Hephaestus through its own MCP token and gets only the tools in `ROLE_TOOLS` (`src/factory/mcp.ts`). Text on the Chat pages, on the planning model page, and in chat messages never names a role.
 
 ## Communicator
 
@@ -27,6 +27,14 @@ The Hermes role that takes each admitted task once. It reads the issue, then que
 ## Improver
 
 The Hermes role that runs nightly, reads the day's threads, and files config proposals.
+
+## Screener
+
+The Hermes role that reads one outside issue at a time, with its project's docs and code, and stores a suggestion for the owner: admit it, reject it, or ask its author for detail. It only reads, and the owner makes every decision. See `src/factory/screener.ts`.
+
+## Suggestion
+
+The screener's latest verdict on an outside issue, with its reason, size, urgency, related and duplicate issues, a summary of the work, and a question for the author when the verdict is ask. Hephaestus keeps one per issue.
 
 ## Coding thread
 

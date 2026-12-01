@@ -122,6 +122,7 @@ describe("FactoryProfiles.sync", () => {
       communicator: "[hephaestus]",
       lead: "[hephaestus, kanban]",
       improver: "[hephaestus]",
+      screener: "[hephaestus]",
     };
     for (const [role, toolsets] of Object.entries(allowed)) {
       const lines = hermes.lines().filter((line) => line.startsWith(`-p ${role} `));
@@ -137,6 +138,18 @@ describe("FactoryProfiles.sync", () => {
       );
       expect(lines.some((line) => / tools (enable|disable) /.test(line))).toBe(false);
     }
+  });
+
+  it("turns memory off for the screener only, so no issue's text reaches another run", async () => {
+    await profiles.sync(sampleConfig(), 1, mcp);
+
+    const memory = (role: string): string[] =>
+      hermes.lines().filter((line) => line.startsWith(`-p ${role} config set memory.`));
+    expect(memory("screener")).toEqual([
+      "-p screener config set memory.memory_enabled false",
+      "-p screener config set memory.user_profile_enabled false",
+    ]);
+    for (const role of ["communicator", "lead", "improver"]) expect(memory(role)).toEqual([]);
   });
 
   it("keeps tool names out of every role's chat replies", async () => {
@@ -347,6 +360,8 @@ describe("FactoryProfiles.sync", () => {
       "-p communicator config set model.provider anthropic",
       "-p improver config set model.default claude-sonnet-5",
       "-p improver config set model.provider anthropic",
+      "-p screener config set model.default claude-sonnet-5",
+      "-p screener config set model.provider anthropic",
     ]);
   });
 

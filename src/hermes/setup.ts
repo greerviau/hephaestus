@@ -59,7 +59,7 @@ export interface SyncOptions {
 
 /**
  * Brings the factory Hermes root in line with the current config version:
- * root settings, the factory board, the three role profiles, and the
+ * root settings, the factory board, the role profiles, and the
  * factory gateway's unit. Safe to run again; each step checks first.
  */
 export async function syncFactoryHermes(options: SyncOptions): Promise<void> {
@@ -108,8 +108,8 @@ export async function syncFactoryHermes(options: SyncOptions): Promise<void> {
 /**
  * Applies the current config version to the factory Hermes root again when this build ships
  * role instructions the root has not been given, or MCP tools the factory gateway has not
- * loaded, as after an update. A root without the role
- * profiles is not set up yet, and its first deploy brings them. A sync that fails leaves the
+ * loaded, as after an update. A root without any role profile is not set up yet, and its first
+ * deploy brings them. A sync that fails leaves the
  * instructions unrecorded, so the next call tries again. Returns whether it synced; `sync`
  * returns why it failed, if it did.
  */
@@ -119,7 +119,9 @@ export async function applyShippedInstructions(options: {
   hermesRoot: string;
   sync: () => Promise<string | undefined>;
 }): Promise<boolean> {
-  const ready = ROLE_NAMES.every((role) => existsSync(join(options.hermesRoot, "profiles", role)));
+  // Any role's profile means a deploy set the root up; a role a later build added has none yet,
+  // and this sync creates it.
+  const ready = ROLE_NAMES.some((role) => existsSync(join(options.hermesRoot, "profiles", role)));
   // The sync applies the current version, which is an approved one when none is deployed.
   const deployed = options.store.current()?.state === "deployed";
   const changed = shippedInstructionsChanged(options.db) || gatewayToolsChanged(options.db);

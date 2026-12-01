@@ -801,7 +801,7 @@ describe("proposalAlerts", () => {
         path: "proposals/7",
       },
     ]);
-    expect(alerts[0]?.text).not.toMatch(/communicator|lead|improver/i);
+    expect(alerts[0]?.text).not.toMatch(/communicator|lead|improver|screener/i);
   });
 });
 

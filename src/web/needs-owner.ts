@@ -3,7 +3,7 @@ import type { TrackedIssue } from "../factory/intake.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
 import { read, workerNeedsOwner, type FactoryPages, type Read } from "./factory.js";
-import { isOutside } from "./triage.js";
+import { isOutside } from "../factory/intake.js";
 
 type Notification = ReturnType<TaskStore["notifications"]>[number];
 

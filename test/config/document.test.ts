@@ -35,6 +35,16 @@ describe("roles", () => {
       "roles.planner is not a role",
     );
   });
+
+  it("gives a role the config leaves out no instructions or skills of the owner's", () => {
+    const config = sampleConfig() as unknown as { roles: Record<string, unknown> };
+    delete config.roles.screener;
+
+    const normalized = validateConfig(normalizeConfig(config));
+
+    expect(normalized.roles.screener).toEqual({ persona: "", skills: [] });
+    expect(normalized.roles.lead).toEqual({ persona: "Lead the work.", skills: [] });
+  });
 });
 
 describe("skill files", () => {

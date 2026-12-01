@@ -388,6 +388,40 @@ const MIGRATIONS: string[] = [
   // An outside issue's body as intake last read it while the issue waits for the owner, for the
   // Triage page. NULL until a poll reads it.
   `ALTER TABLE issues ADD COLUMN body TEXT;`,
+  // The screener's runs and the latest suggestion for each outside issue. A run is open while
+  // ended_at is NULL, and the MCP server answers the screener only about an open run's issue.
+  // related and duplicates are JSON lists of issue numbers that exist in the project.
+  `CREATE TABLE screener_runs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     repo TEXT NOT NULL,
+     number INTEGER NOT NULL,
+     source_hash TEXT,
+     calls INTEGER NOT NULL DEFAULT 0,
+     submitted INTEGER NOT NULL DEFAULT 0,
+     started_at TEXT NOT NULL,
+     ended_at TEXT,
+     duration_ms INTEGER,
+     outcome TEXT,
+     error TEXT
+   );
+   CREATE TABLE issue_suggestions (
+     repo TEXT NOT NULL COLLATE NOCASE,
+     number INTEGER NOT NULL,
+     verdict TEXT NOT NULL CHECK (verdict IN ('admit', 'reject', 'ask')),
+     reason TEXT NOT NULL,
+     size TEXT NOT NULL CHECK (size IN ('S', 'M', 'L')),
+     urgency TEXT NOT NULL CHECK (urgency IN ('high', 'normal', 'low')),
+     urgency_reason TEXT NOT NULL,
+     related TEXT NOT NULL,
+     duplicates TEXT NOT NULL,
+     summary TEXT NOT NULL,
+     question TEXT,
+     addressed_to_agent INTEGER NOT NULL,
+     source_hash TEXT,
+     run_id INTEGER,
+     created_at TEXT NOT NULL,
+     PRIMARY KEY (repo, number)
+   );`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */

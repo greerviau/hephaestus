@@ -719,7 +719,7 @@ describe("Models tab", () => {
 
     expect(html).not.toContain("Plan, brief, and chat");
     expect(html).toContain(
-      '<span class="title">Chat, task planning, and the nightly review</span>',
+      '<span class="title">Chat, task planning, the nightly review, and issue screening</span>',
     );
     expect(html).toContain('<a href="/config/agents">Agents</a>');
   });

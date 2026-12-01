@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SecretsFile } from "../../src/config/secrets.js";
+import { ROLE_NAMES } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { recordShippedInstructions } from "../../src/hermes/profiles.js";
 import {
@@ -210,7 +211,7 @@ describe("applyShippedInstructions", () => {
     store.approve(version.id);
     store.markDeployed(version.id);
     const hermes = join(home, "factory-hermes");
-    for (const role of ["communicator", "lead", "improver"]) {
+    for (const role of ROLE_NAMES) {
       mkdirSync(join(hermes, "profiles", role), { recursive: true });
     }
     // The instructions are current; only the tools are not.
@@ -250,7 +251,7 @@ describe("applyShippedInstructions", () => {
 
     // No profiles yet: the first deploy sets the root up, so there is nothing to bring up to date.
     expect(await applyShippedInstructions(options)).toBe(false);
-    for (const role of ["communicator", "lead", "improver"]) {
+    for (const role of ROLE_NAMES) {
       mkdirSync(join(hermes, "profiles", role), { recursive: true });
     }
     // An approved version the owner has not deployed is not applied.
@@ -258,6 +259,33 @@ describe("applyShippedInstructions", () => {
     store.markDeployed(version.id);
     expect(await applyShippedInstructions(options)).toBe(true);
     expect(await applyShippedInstructions(options)).toBe(false);
+    expect(syncs).toBe(1);
+    db.close();
+  });
+
+  it("syncs a root set up before a build added a role, so the new role's profile is created", async () => {
+    const db = openStore(":memory:");
+    const store = new ConfigStore(db);
+    const version = store.createVersion({
+      document: sampleConfig(),
+      author: "owner",
+      message: "m",
+    });
+    store.approve(version.id);
+    store.markDeployed(version.id);
+    const hermes = join(home, "factory-hermes");
+    for (const role of ["communicator", "lead", "improver"]) {
+      mkdirSync(join(hermes, "profiles", role), { recursive: true });
+    }
+    let syncs = 0;
+    const sync = (): Promise<string | undefined> => {
+      syncs += 1;
+      recordShippedInstructions(db);
+      recordGatewayTools(db);
+      return Promise.resolve(undefined);
+    };
+
+    expect(await applyShippedInstructions({ db, store, hermesRoot: hermes, sync })).toBe(true);
     expect(syncs).toBe(1);
     db.close();
   });
@@ -273,7 +301,7 @@ describe("applyShippedInstructions", () => {
     store.approve(version.id);
     store.markDeployed(version.id);
     const hermes = join(home, "factory-hermes");
-    for (const role of ["communicator", "lead", "improver"]) {
+    for (const role of ROLE_NAMES) {
       mkdirSync(join(hermes, "profiles", role), { recursive: true });
     }
     let syncs = 0;

@@ -7,7 +7,7 @@ import {
 } from "./policy.js";
 import { researchProblems, type ResearchConfig } from "./research.js";
 
-export const ROLE_NAMES = ["communicator", "lead", "improver"] as const;
+export const ROLE_NAMES = ["communicator", "lead", "improver", "screener"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
 
 /** What each role is for, as the config pages describe it; the tools each role has are `ROLE_TOOLS`. */
@@ -32,6 +32,12 @@ export const ROLES: Record<
     job: "the nightly review",
     does: "Reads the day's factory threads and proposes config changes.",
     startedBy: "the nightly job",
+  },
+  screener: {
+    title: "Screener",
+    job: "issue screening",
+    does: "Reads each outside issue with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail. It only reads; the owner decides.",
+    startedBy: "Hephaestus, for one outside issue at a time",
   },
 };
 
@@ -258,8 +264,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Fills in what a config may leave out: the factory settings' defaults, and
- * for each project the `standard` preset and an empty overrides map. It also
+ * Fills in what a config may leave out: the factory settings' defaults, an
+ * empty entry for each role, and for each project the `standard` preset and an empty overrides map. It also
  * drops policy settings Hephaestus no longer has, so an older config still loads.
  */
 export function normalizeConfig(value: unknown): unknown {
@@ -277,6 +283,17 @@ export function normalizeConfig(value: unknown): unknown {
       limits: { ...DEFAULT_FACTORY.limits, ...limits },
     },
   };
+  // A role a config leaves out, such as one added after the config was saved, starts with no
+  // instructions or skills of the owner's.
+  if (isRecord(value) && isRecord(value.roles)) {
+    value = {
+      ...value,
+      roles: {
+        ...Object.fromEntries(ROLE_NAMES.map((name) => [name, { persona: "", skills: [] }])),
+        ...value.roles,
+      },
+    };
+  }
   if (!isRecord(value) || !isRecord(value.projects)) return value;
   const projects: Record<string, unknown> = {};
   for (const [repo, project] of Object.entries(value.projects)) {

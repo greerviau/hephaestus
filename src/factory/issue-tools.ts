@@ -1,3 +1,4 @@
+import { untrustedNotice, untrustedWrapper } from "./screener.js";
 import { z } from "zod";
 import { projectKey, type ProjectConfig } from "../config/document.js";
 import type { GitHub, IssueDetail, IssueSummary } from "./github.js";
@@ -173,6 +174,33 @@ export class ProjectIssues {
     return presentDetail(await target.api.readIssue(target.repo, number));
   }
 
+  /** Like {@link read}, with the title, body, and comments wrapped and marked as untrusted text. */
+  async readUntrusted(repo: string, number: number): Promise<Record<string, unknown>> {
+    const target = this.target(repo);
+    const issue = await target.api.readIssue(target.repo, number);
+    // GitHub answers a transferred issue's old number with the issue in its new repo.
+    const given = /github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)/.exec(issue.url);
+    const answered = given === null ? issue.url : `${given[1] ?? ""}#${given[2] ?? ""}`;
+    if (answered.toLowerCase() !== `${target.repo}#${String(number)}`.toLowerCase()) {
+      throw new Error(
+        `${target.repo}#${String(number)} now answers as ${answered}; it may have moved, so nothing was read.`,
+      );
+    }
+    const { tag, wrap } = untrustedWrapper();
+    return {
+      notice: untrustedNotice(tag),
+      ...presentDetail(issue),
+      title: wrap(issue.title),
+      body: wrap(cut(issue.body)),
+      comments: issue.comments.map((comment) => ({
+        author: comment.author,
+        created_at: comment.createdAt,
+        url: comment.url,
+        body: wrap(cut(comment.body)),
+      })),
+    };
+  }
+
   async edit(
     repo: string,
     number: number,
@@ -239,8 +267,16 @@ const AFTER_ASKED =
 const ISSUES_ONLY =
   "It works on issues of factory projects only: it refuses a repo that is not a factory project, a number that does not exist, and a pull request's number.";
 
-/** Registers the issue tools. The descriptions say when to use each, because they are all the agent reads. */
-export function registerIssueTools(register: IssueRegister, issues: ProjectIssues): void {
+/**
+ * Registers the issue tools. The descriptions say when to use each, because they are all the agent
+ * reads. `untrusted` marks the text read_issue gives as written outside the factory, for a role that
+ * reads strangers' issues.
+ */
+export function registerIssueTools(
+  register: IssueRegister,
+  issues: ProjectIssues,
+  untrusted = false,
+): void {
   register(
     "list_issues",
     `List the open issues of a factory project, newest first, with each one's URL, labels, and number of comments. Pass search for words to look for, without repo, org, user, is, state, or type qualifiers, and labels for labels every issue must have. Use it before filing to find an issue that already covers the request. It reads only. Pull requests are never listed. ${ISSUES_ONLY}`,
@@ -249,7 +285,8 @@ export function registerIssueTools(register: IssueRegister, issues: ProjectIssue
   register(
     "read_issue",
     `Read one issue of a factory project: its title, body, state, labels, and up to 100 comments, oldest first. It reads only. ${ISSUES_ONLY}`,
-    ({ repo, issue_number }) => issues.read(repo, issue_number),
+    ({ repo, issue_number }) =>
+      untrusted ? issues.readUntrusted(repo, issue_number) : issues.read(repo, issue_number),
   );
   register(
     "edit_issue",

@@ -60,7 +60,7 @@ export class ModelWarning extends ModelError {}
 export class ModelPartial extends ModelError {}
 
 export interface FactoryModelOptions {
-  /** Whether a deploy has installed the Hephaestus plugin and created the three role profiles. */
+  /** Whether a deploy has installed the Hephaestus plugin and created the role profiles. */
   ready: () => boolean;
   /** Runs `hermes` against the factory root. */
   run: HermesRun;
@@ -77,8 +77,8 @@ const OUT_OF_DATE =
 /**
  * Gives the factory Hermes a provider and model through the Hephaestus
  * plugin, which calls the same Hermes code as Hermes's own dashboard. Every
- * change covers the factory root and the communicator, lead, and improver
- * profiles, and restarts the gateway so the chat uses it.
+ * change covers the factory root and every role's profile, and restarts the
+ * gateway so the chat uses it.
  */
 export class FactoryModel {
   private login: DeviceLogin | undefined;
