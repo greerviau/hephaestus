@@ -2,7 +2,7 @@
 
 ## Outside issue
 
-An open GitHub issue on a factory project that Hephaestus did not file. Intake records it with `provenance = 'external'` and state `awaiting-owner`, and it waits for the owner to admit or reject it. See `src/factory/intake.ts`.
+An open GitHub issue on a factory project that Hephaestus did not file. Intake records it with `provenance = 'external'` and state `awaiting-owner`, and it waits for the owner to admit or reject it on the Triage page. See `src/factory/intake.ts`.
 
 ## Factory-filed issue
 
@@ -10,7 +10,7 @@ An issue Hephaestus filed for a role, such as one the communicator files from a 
 
 ## Admission
 
-The decision that an issue becomes a task: the owner's for an outside issue, and intake's for a factory-filed issue. Admitting creates the task and its board task for the lead, and keeps the issue's title and body with the task. Rejecting changes only the issue's state in Hephaestus.
+The decision that an issue becomes a task: the owner's for an outside issue, and intake's for a factory-filed issue. Admitting creates the task and its board task for the lead, and keeps the issue's title and body with the task. Rejecting changes the issue's state in Hephaestus, and on the Triage page can also post the owner's reason as a comment and close the issue on GitHub when the owner asks.
 
 ## Hermes role
 
@@ -38,4 +38,4 @@ Handing a task to the lead or to the owner for a decision. A task's `escalatedTo
 
 ## Triage (Hermes board)
 
-A Hermes kanban status. Hermes moves a task there when it is blocked again after an unblock, and nothing picks it up there, so the Hephaestus plugin moves such tasks out of it (see `docs/hermes.md`). It is unrelated to the owner's decision on outside issues.
+A Hermes kanban status. Hermes moves a task there when it is blocked again after an unblock, and nothing picks it up there, so the Hephaestus plugin moves such tasks out of it (see `docs/hermes.md`). It is unrelated to the owner's decision on outside issues, which the dashboard's Triage page holds.

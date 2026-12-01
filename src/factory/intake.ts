@@ -66,6 +66,8 @@ export interface TrackedIssue {
   taskId: number | null;
   /** Closed on GitHub while it waited for the owner; it returns to the queue if reopened. */
   closed: boolean;
+  /** The body as intake last read it while the issue waited for the owner; null until read. */
+  body: string | null;
   createdAt: string;
 }
 
@@ -79,7 +81,7 @@ export interface IntakeOptions {
   tasks: TaskStore;
   github: Pick<
     GitHub,
-    "createIssue" | "commentOnIssue" | "openIssues" | "issue" | "storeAttachments"
+    "createIssue" | "commentOnIssue" | "openIssues" | "issue" | "storeAttachments" | "setIssueState"
   >;
   /** The config in force: the deployed version. */
   config: () => FactoryConfig | undefined;
@@ -87,6 +89,28 @@ export interface IntakeOptions {
   /** Abandons a task through the pipeline, so it cannot race a launch for the same task. */
   abandon?: (taskId: number, reason: string) => Promise<unknown>;
   now?: () => Date;
+}
+
+/** What the owner asks for on GitHub when rejecting an issue. Hephaestus writes nothing unless asked. */
+export interface RejectOptions {
+  reason?: string;
+  /** Posts the reason as a comment on the issue; only a reason with text is posted. */
+  comment?: boolean;
+  /** Closes the issue on GitHub as not planned. */
+  close?: boolean;
+}
+
+/** The rejection is recorded, but a comment or close the owner asked for failed on GitHub. */
+export class RejectedWithoutGitHubError extends Error {
+  constructor(
+    repo: string,
+    number: number,
+    readonly failed: readonly ("comment" | "close")[],
+  ) {
+    super(
+      `${repo}#${String(number)} is rejected, but GitHub refused the ${failed.join(" and the ")}.`,
+    );
+  }
 }
 
 export class NotAFactoryProjectError extends Error {
@@ -105,6 +129,7 @@ interface Row {
   state: IssueState;
   task_id: number | null;
   closed: number;
+  body: string | null;
   created_at: string;
 }
 
@@ -119,6 +144,7 @@ function toIssue(row: Row): TrackedIssue {
     state: row.state,
     taskId: row.task_id,
     closed: row.closed === 1,
+    body: row.body,
     createdAt: row.created_at,
   };
 }
@@ -304,8 +330,22 @@ export class Intake {
         filedBy: null,
       });
     }
+    this.recordWaitingText(repo, open);
     this.options.tasks.recordGitHubText(repo, open);
     await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads, seenOpen);
+  }
+
+  /** Keeps the text of each issue that waits for the owner current, for the Triage page. */
+  private recordWaitingText(repo: string, open: readonly Issue[]): void {
+    const write = this.db.prepare(
+      `UPDATE issues SET title = ?, body = ? WHERE repo = ? COLLATE NOCASE AND number = ?
+         AND state = 'awaiting-owner' AND (title IS NOT ? OR body IS NOT ?)`,
+    );
+    this.db.transaction(() => {
+      for (const issue of open) {
+        write.run(issue.title, issue.body, repo, issue.number, issue.title, issue.body);
+      }
+    })();
   }
 
   private pendingTitle(repo: string, title: string): boolean {
@@ -500,9 +540,14 @@ export class Intake {
     });
   }
 
-  /** The owner's rejection; it runs in turn with admissions, and only an issue waiting for the owner changes. */
-  reject(repo: string, number: number): Promise<void> {
-    return this.serial(() => {
+  /**
+   * The owner's rejection; it runs in turn with admissions, and only an issue waiting for the
+   * owner changes. Only then, and only when asked, the reason is posted and the issue closed on
+   * GitHub. A write GitHub refuses leaves the rejection in place and throws
+   * `RejectedWithoutGitHubError`.
+   */
+  async reject(repo: string, number: number, options: RejectOptions = {}): Promise<void> {
+    await this.serial(() => {
       const result = this.db
         .prepare(
           `UPDATE issues SET state = 'rejected', updated_at = ? WHERE repo = ? COLLATE NOCASE AND number = ?
@@ -514,6 +559,25 @@ export class Intake {
       }
       return Promise.resolve();
     });
+    const failed: ("comment" | "close")[] = [];
+    const reason = options.reason?.trim() ?? "";
+    if (options.comment === true && reason !== "") {
+      try {
+        await this.options.github.commentOnIssue(repo, number, reason);
+      } catch (error) {
+        console.error(`Posting the rejection reason on ${repo}#${String(number)} failed`, error);
+        failed.push("comment");
+      }
+    }
+    if (options.close === true) {
+      try {
+        await this.options.github.setIssueState(repo, number, "closed", "not_planned");
+      } catch (error) {
+        console.error(`Closing ${repo}#${String(number)} failed`, error);
+        failed.push("close");
+      }
+    }
+    if (failed.length > 0) throw new RejectedWithoutGitHubError(repo, number, failed);
   }
 
   /** Factory-filed issues admitted and awaiting work, whose task has no thread yet. */
@@ -597,7 +661,9 @@ export class Intake {
     return this.options.tasks.get(task.id);
   }
 
-  private record(issue: Omit<TrackedIssue, "state" | "taskId" | "closed" | "createdAt">): void {
+  private record(
+    issue: Omit<TrackedIssue, "state" | "taskId" | "closed" | "body" | "createdAt">,
+  ): void {
     const at = this.now().toISOString();
     this.db
       .prepare(

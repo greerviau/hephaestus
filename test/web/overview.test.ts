@@ -92,9 +92,9 @@ describe("Home", () => {
 
     expect(status).toBe(200);
     expect(html).toContain('<h1 id="page-title">Home</h1>');
-    // Escalated task, external issue, proposal, expiring link, worker sign-in, notification.
+    // Escalated task, the outside issues' one row, proposal, expiring link, worker sign-in, notification.
     expect(html).toContain('<h2>Needs you<span class="n">6</span></h2>');
-    for (const kind of ["merge", "issue", "proposal", "worker", "notice"]) {
+    for (const kind of ["merge", "triage", "proposal", "worker", "notice"]) {
       expect(html).toContain(`<span class="kind">${kind}</span>`);
     }
     expect(html).toContain("#7 Fix &lt;the&gt; parser");
@@ -106,16 +106,10 @@ describe("Home", () => {
     expect(html).toContain(`href="/work/${String(task)}/lead?back=%2F"`);
     expect(html).toContain(`href="/work/${String(task)}/abandon?back=%2F"`);
     expect(html).not.toContain('type="text"');
-    // An issue reads as it does on Work: its number and title link to GitHub, the repo sits underneath.
-    expect(html).toContain(
-      '<span class="title"><a href="https://github.com/octo/app/issues/42" target="_blank" rel="noopener noreferrer">#42 Crash on &lt;empty&gt; input<svg',
-    );
-    expect(html).toContain('<span class="subline">octo/app &middot; Opened by stranger outside');
-    expect(html).not.toContain("octo/app#42");
-    expect(html).not.toContain("Open the issue");
-    expect(html).toContain('action="/work/issues/admit"');
-    expect(html).toContain('action="/work/issues/reject"');
-    expect(html).toContain("https://github.com/octo/app/issues/42");
+    // Outside issues are decided on Triage: Home sums them up in one row.
+    expect(html).toContain('<a class="title" href="/triage">1 issue waits for triage</a>');
+    expect(html).not.toContain("Crash on &lt;empty&gt; input");
+    expect(html).not.toContain('action="/work/issues/admit"');
     expect(html).toContain("Proposal v2: Tighten the review skill");
     expect(html).toContain('href="/proposals/2"');
     expect(html).toContain("worker one: the T3 link expires in 3 days");
@@ -361,7 +355,9 @@ describe("Home", () => {
 
     const mine = await getFor(dashboard, "octo/app");
     expect(mine).toContain('<h2>Needs you<span class="n">2</span></h2>');
-    expect(mine).toContain('<span class="count">2<span class="sr-only"> need you</span></span>');
+    // The outside issue is counted on Triage, not on Home.
+    expect(mine).toContain('<span class="count">1<span class="sr-only"> need you</span></span>');
+    expect(mine).toContain('<span class="count">1<span class="sr-only"> wait</span></span>');
   });
 
   it("leaves out a notification about another project's task, on Home and in the sidebar", async () => {

@@ -495,6 +495,27 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     text: "GitHub could not confirm that the issue is still open. The service log has the error.",
   },
   rejected: { kind: "info", title: "Issue rejected", text: "The factory will not work on it." },
+  "rejected-several": {
+    kind: "info",
+    title: "Issues rejected",
+    text: "The factory will not work on them.",
+  },
+  "rejected-github-failed": {
+    kind: "err",
+    title: "Rejected, but GitHub was not updated",
+    text: "Hephaestus recorded the rejection, but GitHub refused the comment or the close. The service log has the error. Make the change on GitHub if you still want it.",
+  },
+  "admitted-several": { kind: "info", title: "Issues admitted", text: "Each has a task now." },
+  "admitting-several": {
+    kind: "info",
+    title: "Admitting the issues",
+    text: "They get tasks in a moment. Until then the page shows them as admitting.",
+  },
+  "triage-none": {
+    kind: "err",
+    title: "No issue was chosen",
+    text: "Select the issues to admit or reject first.",
+  },
   "issue-filed": {
     kind: "info",
     title: "Issue filed and admitted",

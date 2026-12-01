@@ -8,6 +8,7 @@ import {
   type CheckState,
   type CheckSummary,
   type Issue,
+  type IssueSummary,
   type MergeState,
   type PullRequest,
 } from "../../src/factory/github.js";
@@ -86,6 +87,33 @@ export class FakeGitHub {
     return Promise.resolve(
       `https://github.com/${repo}/issues/${String(number)}#issuecomment-${String(this.comments.length)}`,
     );
+  }
+  /** Issues closed through `setIssueState`, in order. */
+  closed: { number: number; reason: string | undefined }[] = [];
+  setIssueState(
+    _repo: string,
+    number: number,
+    state: "open" | "closed",
+    reason?: "completed" | "not_planned",
+  ): Promise<{ issue: IssueSummary; changed: boolean }> {
+    const issue = this.issues.get(number);
+    if (issue === undefined) return Promise.reject(new Error("no issue"));
+    this.writes.push(state === "closed" ? "close" : "open");
+    if (state === "closed") this.closed.push({ number, reason });
+    issue.state = state === "closed" ? "CLOSED" : "OPEN";
+    return Promise.resolve({
+      issue: {
+        number,
+        title: issue.title,
+        state,
+        labels: [],
+        author: issue.author,
+        url: `https://github.com/octo/app/issues/${String(number)}`,
+        commentCount: 0,
+        updatedAt: "",
+      },
+      changed: true,
+    });
   }
   /** Like gh: the newest open issues, at most the limit. */
   openIssues(): Promise<Issue[]> {

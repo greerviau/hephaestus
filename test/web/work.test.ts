@@ -664,11 +664,11 @@ describe("A slow admission", () => {
     const response = await dashboard.post("/work/issues/admit", {
       repo: "octo/app",
       number: "42",
-      back: "/",
+      back: "/work?tab=needs",
     });
 
-    expect(response.headers.get("location")).toBe("/?notice=admitting");
-    const { html } = await dashboard.get("/?notice=admitting");
+    expect(response.headers.get("location")).toBe("/work?tab=needs&notice=admitting");
+    const { html } = await dashboard.get("/work?tab=needs&notice=admitting");
     expect(html).toContain("Admitting the issue");
     expect(html).toContain("Admitting #42");
     expect(html).not.toContain('action="/work/issues/admit"');
@@ -678,7 +678,7 @@ describe("A slow admission", () => {
     github.open();
     await dashboard.admissionsSettled();
     expect(dashboard.h.intake.issue("octo/app", 42)?.state).toBe("admitted");
-    expect((await dashboard.get("/")).html).not.toContain("Admitting #42");
+    expect((await dashboard.get("/work?tab=needs")).html).not.toContain("Admitting #42");
   });
 
   it("makes one task when Admit is sent twice while it runs", async () => {

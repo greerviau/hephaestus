@@ -3,6 +3,7 @@ import type { TrackedIssue } from "../factory/intake.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
 import { read, workerNeedsOwner, type FactoryPages, type Read } from "./factory.js";
+import { isOutside } from "./triage.js";
 
 type Notification = ReturnType<TaskStore["notifications"]>[number];
 
@@ -20,7 +21,10 @@ export interface OwnerSources {
 /** What waits for the owner. A part whose read failed is empty. */
 export interface OwnerItems {
   tasks: Task[];
+  /** Factory-filed issues that wait because their project was removed. */
   issues: TrackedIssue[];
+  /** Outside issues, which Triage lists and Home sums up in one row. */
+  outside: TrackedIssue[];
   proposals: ConfigVersion[];
   workers: WorkerView[];
   notifications: Notification[];
@@ -59,9 +63,11 @@ export function ownerItems(sources: OwnerSources, project: string | undefined): 
   const tasks = sources.tasks.ok ? sources.tasks.value : [];
   // The tasks read are the project's, so they say which notifications are too.
   const shown = new Set(tasks.map((item) => item.id));
+  const issues = sources.issues.ok ? sources.issues.value : [];
   return {
     tasks: tasks.filter((item) => item.stage === "Escalated" && item.escalatedTo === "owner"),
-    issues: sources.issues.ok ? sources.issues.value : [],
+    issues: issues.filter((issue) => !isOutside(issue)),
+    outside: issues.filter(isOutside),
     proposals: sources.proposals.ok ? sources.proposals.value : [],
     workers: sources.workers.ok ? sources.workers.value.filter(workerNeedsOwner) : [],
     notifications: (sources.notifications.ok ? sources.notifications.value : []).filter(
@@ -74,7 +80,10 @@ export function ownerItems(sources: OwnerSources, project: string | undefined): 
   };
 }
 
-/** How many things `ownerItems` finds. */
+/**
+ * How many things `ownerItems` finds, for Home's badge. The outside issues are left out: Triage
+ * has a badge of its own.
+ */
 export function ownerCount(items: OwnerItems): number {
   return (
     items.tasks.length +

@@ -34,6 +34,7 @@ const SHELL: Shell = {
   paused: false,
   runningThreads: 2,
   needsYou: 3,
+  triage: 0,
   proposals: 1,
   projects: ["octo/app", "octo/site"],
   project: "octo/site",

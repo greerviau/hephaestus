@@ -1,0 +1,434 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { PROJECT_COOKIE } from "../../src/web/shell.js";
+import { STYLESHEET } from "../../src/web/style.js";
+import { TRIAGE_SCRIPT_PATH } from "../../src/web/triage.js";
+import { sampleConfig } from "../config/fixtures.js";
+import type { Harness } from "../factory/harness.js";
+import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
+
+let dashboard: Dashboard | undefined;
+
+afterEach(async () => {
+  await dashboard?.close();
+  dashboard = undefined;
+});
+
+const HOUR = 3_600_000;
+
+/** Opens an outside issue on GitHub and lets intake record it `hoursAgo` before the page's clock. */
+async function outside(
+  h: Harness,
+  number: number,
+  hoursAgo: number,
+  text: { title?: string; body?: string; author?: string } = {},
+): Promise<void> {
+  h.github.issues.set(number, {
+    number,
+    title: text.title ?? `Issue ${String(number)}`,
+    body: text.body ?? `Body of ${String(number)}`,
+    author: text.author ?? "stranger",
+    state: "OPEN",
+  });
+  h.setClock(NOW - hoursAgo * HOUR);
+  await h.intake.poll();
+  h.setClock(NOW);
+}
+
+const key = (number: number, repo = "octo/app"): string =>
+  encodeURIComponent(`${repo}#${String(number)}`);
+
+/** The issue numbers in the list, in order. */
+function listed(html: string): number[] {
+  return [...html.matchAll(/data-triage-row[^>]*><span class="t"><span class="num">#(\d+)</g)].map(
+    (match) => Number(match[1]),
+  );
+}
+
+/** The detail pane's HTML. */
+function detail(html: string): string {
+  const start = html.indexOf('<section class="tri-detail"');
+  expect(start).toBeGreaterThan(-1);
+  return html.slice(start, html.indexOf("</section>", start));
+}
+
+describe("Triage", () => {
+  it("lists only outside issues that wait for the owner, oldest first, with the first one open", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await outside(h, 43, 1, { title: "Newer" });
+    await outside(h, 42, 5, {
+      title: "Crash on <empty> input",
+      body: "Steps:\n1. Type <script>alert(1)</script>",
+    });
+    await outside(h, 45, 3);
+    await h.intake.reject("octo/app", 45);
+    await outside(h, 46, 2, { title: "Closed on GitHub" });
+    h.github.issues.set(46, {
+      number: 46,
+      title: "Closed on GitHub",
+      body: "",
+      author: "stranger",
+      state: "CLOSED",
+    });
+    await h.intake.poll();
+    await h.intake.fileIssue("owner", "octo/app", "Filed by the factory", "Body");
+
+    const { status, html } = await dashboard.get("/triage");
+
+    expect(status).toBe(200);
+    expect(html).toContain('<h1 id="page-title">Triage</h1>');
+    // A list page: no line under the title.
+    expect(html).not.toContain('class="sub"');
+    expect(listed(html)).toEqual([42, 43]);
+    const pane = detail(html);
+    expect(pane).toContain("#42</span>Crash on &lt;empty&gt; input");
+    expect(pane).toContain("Steps:\n1. Type &lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(pane).toContain("Opened by stranger outside Hephaestus");
+    expect(pane).toContain('href="https://github.com/octo/app/issues/42"');
+    expect(html).not.toContain("<script>alert(1)");
+    expect(html).toContain(`<script src="${TRIAGE_SCRIPT_PATH}" defer></script>`);
+  });
+
+  it("sorts newest first when asked, and keeps the sort on each row's link", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    await outside(dashboard.h, 43, 1);
+
+    const { html } = await dashboard.get("/triage?sort=new");
+
+    expect(listed(html)).toEqual([43, 42]);
+    expect(html).toContain('<option value="new" selected>Newest first</option>');
+    expect(html).toContain(`href="/triage?sort=new&amp;issue=${key(42)}"`);
+  });
+
+  it("opens the issue a row links to, with a way back to the list on a phone", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    await outside(dashboard.h, 43, 1, { body: "The second body" });
+
+    const { html } = await dashboard.get(`/triage?issue=${key(43)}`);
+
+    expect(detail(html)).toContain("The second body");
+    expect(html).toMatch(/<li class="q cur"><span class="cbwrap"><input[^>]*value="octo\/app#43"/);
+    expect(html).toContain(`aria-current="true" href="/triage?issue=${key(43)}"`);
+    // On a phone the open issue replaces the list, and Back returns to it.
+    expect(html).toContain('<div class="tri open"');
+    expect(html).toContain('<a class="back btn" href="/triage">');
+    // Without an issue named, a phone shows the list.
+    expect((await dashboard.get("/triage")).html).toContain('<div class="tri"');
+  });
+
+  it("says where outside issues come from when none wait", async () => {
+    dashboard = await startDashboard();
+
+    const { html } = await dashboard.get("/triage");
+
+    expect(html).toContain(
+      "Issues opened on GitHub outside Hephaestus land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
+    );
+    expect(html).not.toContain('class="tri');
+  });
+
+  it("narrows the list to the project the sidebar picker is set to", async () => {
+    dashboard = await startDashboard();
+    const document = sampleConfig();
+    document.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
+    const version = dashboard.store.createVersion({
+      document,
+      author: "t",
+      message: "second",
+      parentId: dashboard.store.list()[0]?.id ?? 1,
+    });
+    dashboard.store.approve(version.id);
+    dashboard.store.markDeployed(version.id);
+    await outside(dashboard.h, 42, 5);
+
+    const response = await fetch(`${dashboard.base}/triage`, {
+      headers: {
+        cookie: `${dashboard.cookie}; ${PROJECT_COOKIE}=${encodeURIComponent("octo/site")}`,
+      },
+    });
+    const html = await response.text();
+
+    expect(listed(html)).toEqual([]);
+    expect(html).toContain("Issues opened on GitHub outside Hephaestus land here");
+  });
+
+  it("puts Triage in the sidebar with the count of issues that wait", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    await outside(dashboard.h, 43, 1);
+
+    const { html } = await dashboard.get("/work");
+
+    expect(html).toContain(
+      '<a href="/triage"><span class="lbl">Triage</span><span class="count">2<span class="sr-only"> wait</span></span></a>',
+    );
+    // Home's own count leaves them out: they have a count of their own.
+    expect(html).not.toContain("need you</span>");
+  });
+});
+
+describe("Home with outside issues", () => {
+  it("shows one row with the count and a Triage issues button, and no issue rows", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5, { title: "Crash on input" });
+    await outside(dashboard.h, 43, 1);
+
+    const { html } = await dashboard.get("/");
+
+    expect(html).toContain('<span class="kind">triage</span>');
+    expect(html).toContain('<a class="title" href="/triage">2 issues wait for triage</a>');
+    expect(html).toContain('<a class="btn primary" href="/triage">Triage issues</a>');
+    expect(html).toContain('<h2>Needs you<span class="n">1</span></h2>');
+    expect(html).not.toContain("Crash on input");
+    expect(html).not.toContain('action="/work/issues/admit"');
+  });
+
+  it("keeps a factory-filed issue whose project was removed as a row of its own", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    dashboard.h.db
+      .prepare(
+        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, created_at, updated_at)
+         VALUES ('octo/gone', 9, 'Filed for a removed project', 'hephaestus', 'factory', 'owner', 'awaiting-owner', 'x', 'x')`,
+      )
+      .run();
+
+    const home = (await dashboard.get("/")).html;
+    const triage = (await dashboard.get("/triage")).html;
+
+    expect(home).toContain("#9 Filed for a removed project");
+    expect(home).toContain('<h2>Needs you<span class="n">2</span></h2>');
+    expect(listed(triage)).toEqual([42]);
+  });
+
+  it("names one issue in the singular", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+
+    const { html } = await dashboard.get("/");
+
+    expect(html).toContain('<a class="title" href="/triage">1 issue waits for triage</a>');
+  });
+});
+
+describe("Triage actions", () => {
+  it("admits the open issue in the background and moves on to the next", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    await outside(dashboard.h, 43, 1);
+
+    const { html } = await dashboard.get("/triage");
+    const pane = detail(html);
+    expect(pane).toContain('action="/triage/admit"');
+    expect(pane).toContain("data-triage-admit");
+    expect(pane).toContain(`name="issue" value="octo/app#42"`);
+    expect(pane).toContain(`name="back" value="/triage?issue=${key(43)}"`);
+
+    const response = await dashboard.post("/triage/admit", {
+      issue: "octo/app#42",
+      back: `/triage?issue=${key(43)}`,
+    });
+    await dashboard.admissionsSettled();
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toMatch(/^\/triage\?issue=octo%2Fapp%2343&notice=/);
+    expect(dashboard.h.intake.issue("octo/app", 42)?.state).toBe("admitted");
+    expect(listed((await dashboard.get("/triage")).html)).toEqual([43]);
+  });
+
+  it("shows an issue as admitting, with no buttons, while its admission runs", async () => {
+    dashboard = await startDashboard({ admitWaitMs: 0 });
+    await outside(dashboard.h, 42, 5);
+    let release: () => void = () => undefined;
+    const issue = dashboard.h.github.issue.bind(dashboard.h.github);
+    dashboard.h.github.issue = async (repo, number) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return issue(repo, number);
+    };
+
+    await dashboard.post("/triage/admit", { issue: "octo/app#42", back: "/triage" });
+    const { html } = await dashboard.get("/triage");
+    release();
+    await dashboard.admissionsSettled();
+
+    expect(html).toContain("Admitting #42");
+    expect(detail(html)).not.toContain('action="/triage/admit"');
+  });
+
+  it("admits every selected issue together", async () => {
+    dashboard = await startDashboard();
+    for (const [number, hours] of [
+      [42, 5],
+      [43, 3],
+      [44, 1],
+    ] as const) {
+      await outside(dashboard.h, number, hours);
+    }
+
+    const { html } = await dashboard.get("/triage");
+    expect(html).toContain(
+      '<form id="triage-picks" method="post" action="/triage/admit" data-triage-clears>',
+    );
+    expect(html).toContain('name="pick" value="octo/app#42" form="triage-picks"');
+
+    const body = new URLSearchParams([
+      ["pick", "octo/app#42"],
+      ["pick", "octo/app#44"],
+      ["back", "/triage"],
+    ]);
+    const response = await fetch(`${dashboard.base}/triage/admit`, {
+      method: "POST",
+      headers: {
+        cookie: dashboard.cookie,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: body.toString(),
+      redirect: "manual",
+    });
+    await dashboard.admissionsSettled();
+
+    expect(response.status).toBe(303);
+    expect(dashboard.h.intake.issue("octo/app", 42)?.state).toBe("admitted");
+    expect(dashboard.h.intake.issue("octo/app", 43)?.state).toBe("awaiting-owner");
+    expect(dashboard.h.intake.issue("octo/app", 44)?.state).toBe("admitted");
+  });
+
+  it("asks for an optional reason and offers to post it and to close the issue", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+
+    const list = detail((await dashboard.get("/triage")).html);
+    expect(list).toContain(
+      `<a class="btn" data-triage-reject href="/triage?issue=${key(42)}&amp;reject=1">Reject #42</a>`,
+    );
+
+    const { html } = await dashboard.get(`/triage?issue=${key(42)}&reject=1`);
+    const pane = detail(html);
+
+    expect(pane).toContain('<form class="rejform" method="post" action="/triage/reject">');
+    expect(pane).toContain('name="issue" value="octo/app#42"');
+    expect(pane).toContain('<textarea id="reject-reason" name="reason"');
+    expect(pane).toContain(
+      '<input type="checkbox" name="comment" value="1" checked>Post the reason as a comment on #42',
+    );
+    expect(pane).toContain('<input type="checkbox" name="close" value="1">Close #42 on GitHub');
+    expect(pane).toContain(`<a class="link" href="/triage?issue=${key(42)}">Cancel</a>`);
+    // A page with a field to type in does not reload itself.
+    expect(html).not.toContain("data-live-seconds");
+  });
+
+  it("posts the reason and closes the issue on GitHub only after the owner clicks", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    await outside(dashboard.h, 43, 1);
+    const { h } = dashboard;
+    expect(h.github.comments).toEqual([]);
+
+    const response = await dashboard.post("/triage/reject", {
+      issue: "octo/app#42",
+      reason: "Out of scope for this project.",
+      comment: "1",
+      close: "1",
+      back: `/triage?issue=${key(43)}`,
+    });
+
+    expect(response.headers.get("location")).toBe(`/triage?issue=${key(43)}&notice=rejected`);
+    expect(h.intake.issue("octo/app", 42)?.state).toBe("rejected");
+    expect(h.github.comments).toEqual([
+      { repo: "octo/app", number: 42, body: "Out of scope for this project." },
+    ]);
+    expect(h.github.closed).toEqual([{ number: 42, reason: "not_planned" }]);
+
+    // Neither box ticked: the rejection stays in Hephaestus.
+    await dashboard.post("/triage/reject", { issue: "octo/app#43", reason: "Mine alone." });
+    expect(h.intake.issue("octo/app", 43)?.state).toBe("rejected");
+    expect(h.github.comments).toHaveLength(1);
+    expect(h.github.closed).toHaveLength(1);
+  });
+
+  it("says so when GitHub refuses a write after the rejection", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    dashboard.h.github.setIssueState = () => Promise.reject(new Error("HTTP 502"));
+
+    const response = await dashboard.post("/triage/reject", {
+      issue: "octo/app#42",
+      close: "1",
+      back: "/triage",
+    });
+
+    expect(response.headers.get("location")).toBe("/triage?notice=rejected-github-failed");
+    expect(dashboard.h.intake.issue("octo/app", 42)?.state).toBe("rejected");
+    const { html } = await dashboard.get("/triage?notice=rejected-github-failed");
+    expect(html).toContain("GitHub refused the comment or the close");
+  });
+
+  it("rejects every selected issue with one reason", async () => {
+    dashboard = await startDashboard();
+    for (const [number, hours] of [
+      [42, 5],
+      [43, 3],
+      [44, 1],
+    ] as const) {
+      await outside(dashboard.h, number, hours);
+    }
+
+    const { html: list } = await dashboard.get("/triage");
+    // Reject for the selection opens the reason form for the picked issues.
+    expect(list).toContain(
+      '<button type="submit" form="triage-picks" formmethod="get" formaction="/triage" name="reject" value="1" data-triage-label="Reject">Reject selected</button>',
+    );
+    const { html } = await dashboard.get(`/triage?reject=1&pick=${key(42)}&pick=${key(44)}`);
+    const pane = detail(html);
+    expect(pane).toContain("Reject 2 issues");
+    expect(pane).toContain('name="issue" value="octo/app#42"');
+    expect(pane).toContain('name="issue" value="octo/app#44"');
+    expect(pane).not.toContain('name="issue" value="octo/app#43"');
+    expect(pane).toContain("Post the reason as a comment on each");
+
+    const body = new URLSearchParams([
+      ["issue", "octo/app#42"],
+      ["issue", "octo/app#44"],
+      ["reason", "Duplicates."],
+      ["comment", "1"],
+    ]);
+    await fetch(`${dashboard.base}/triage/reject`, {
+      method: "POST",
+      headers: {
+        cookie: dashboard.cookie,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: body.toString(),
+      redirect: "manual",
+    });
+
+    const { h } = dashboard;
+    expect(h.intake.issue("octo/app", 42)?.state).toBe("rejected");
+    expect(h.intake.issue("octo/app", 43)?.state).toBe("awaiting-owner");
+    expect(h.intake.issue("octo/app", 44)?.state).toBe("rejected");
+    expect(h.github.comments.map((comment) => comment.number)).toEqual([42, 44]);
+  });
+});
+
+describe("Triage layout", () => {
+  const phone = STYLESHEET.slice(STYLESHEET.indexOf("@media (max-width: 860px)"));
+
+  it("shows the list first on a phone and the open issue in its place", () => {
+    expect(phone).toContain(".tri { grid-template-columns: minmax(0, 1fr); border-top: 0; }");
+    expect(phone).toContain(".tri.open .tri-list { display: none; }");
+    expect(phone).toContain(".tri:not(.open) .tri-detail { display: none; }");
+    expect(phone).toContain(".tri-detail .back { display: inline-flex;");
+  });
+
+  it("lets nothing push the page wider than a phone", () => {
+    // Long titles, bodies, and repo names wrap inside their column instead of widening it.
+    expect(STYLESHEET).toContain(
+      ".tri { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);",
+    );
+    expect(STYLESHEET).toContain(".issue-body { white-space: pre-wrap; overflow-wrap: anywhere;");
+    expect(STYLESHEET).toContain(".pick .t { color: var(--ink); font-weight: 500;");
+    expect(phone).toContain(".tri-list, .tri-detail { min-width: 0; }");
+  });
+});

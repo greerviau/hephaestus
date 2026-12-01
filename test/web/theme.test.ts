@@ -7,6 +7,7 @@ const SHELL: Shell = {
   paused: false,
   runningThreads: 0,
   needsYou: 0,
+  triage: 0,
   proposals: 0,
   projects: [],
   project: undefined,

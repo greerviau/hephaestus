@@ -420,6 +420,48 @@ ol.setup li.next strong { color: var(--ink); }
 ol.setup li.next::before { content: ">"; color: var(--accent); font-weight: 700; }
 ol.setup .subline { display: block; color: var(--muted); font-size: 13px; }
 
+/* triage: a list of outside issues beside the open one */
+.page:has(.tri) { max-width: 1280px; }
+.tri { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); border-top: 1px solid var(--line); }
+.tri-list { border-right: 1px solid var(--line); min-width: 0; }
+.tri-detail { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; min-width: 0; }
+.tri .lhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 48px; padding: 8px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink-2); }
+.tri .lhead .grow { flex: 1; }
+.tri .lhead .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.tri [hidden] { display: none !important; }
+.tri .cb { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.tri .cbwrap { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex: none; }
+.tri ul.qlist { list-style: none; margin: 0; padding: 0; }
+.tri .q { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 0 8px; padding: 0 8px; border-bottom: 1px solid var(--line); }
+.tri .q .cbwrap { margin-top: 12px; }
+.tri .q.cur { background: var(--wash); }
+.tri .q:not(.cur):hover { background: var(--sunk); }
+.pick { display: grid; gap: 4px; padding: 12px 0; min-width: 0; color: inherit; text-decoration: none; }
+.pick:focus-visible { outline-offset: -2px; }
+.pick .t { color: var(--ink); font-weight: 500; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.pick .num, .dtop h2 .num { color: var(--muted); font-weight: 400; margin-right: 8px; }
+.q.cur .pick .t::before { content: ">"; color: var(--accent); margin-right: 6px; }
+.pick .m { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.tri .lfoot { padding: 12px 8px; font-size: 13px; color: var(--muted); }
+kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radius: 3px; padding: 0 4px; color: var(--ink-2); }
+.tri .dpad { padding: 0 32px 32px; }
+.tri .dtop { padding: 16px 0; border-bottom: 1px solid var(--line); }
+.tri .dtop h2 { font-size: 18px; overflow-wrap: anywhere; }
+.tri .dmeta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.tri-detail .back { display: none; }
+.tri .blk { padding: 24px 0; display: grid; gap: 12px; }
+.tri .blk h3 { color: var(--ink-2); font-weight: 500; font-size: 13px; }
+.tri .blk .empty { padding: 0; }
+.tri ul.picked { margin: 0; padding-left: 20px; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.issue-body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); max-width: 72ch; }
+.tri .dfail { padding: 0 32px 12px; font-size: 13px; color: var(--ink-2); }
+.tri .dacts { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding: 12px 32px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.tri .dacts .grow { flex: 1; }
+.tri .dacts .keys { font-size: 13px; color: var(--muted); }
+.tri .rejform { display: grid; gap: 12px; padding: 16px 32px; border-top: 1px solid var(--line); background: var(--panel); }
+.tri .rejform textarea { width: 100%; }
+.tri .rejform .row-acts { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
+
 /* login */
 .login { max-width: 372px; margin: 96px auto 48px; padding: 0 16px; display: grid; gap: 24px; align-content: start; }
 .login-head { display: flex; align-items: center; gap: 12px; }
@@ -456,6 +498,20 @@ ol.setup .subline { display: block; color: var(--muted); font-size: 13px; }
   .chart svg.wide { display: none; }
   .chart svg.narrow { display: block; }
   .minis svg { max-width: 320px; }
+  .tri { grid-template-columns: minmax(0, 1fr); border-top: 0; }
+  .tri-list, .tri-detail { min-width: 0; }
+  .tri-list { border-right: 0; }
+  .tri-detail { position: static; max-height: none; overflow: visible; }
+  .tri.open .tri-list { display: none; }
+  .tri:not(.open) .tri-detail { display: none; }
+  .tri-detail .back { display: inline-flex; margin-top: 8px; }
+  .tri .dpad { padding: 0 0 24px; }
+  .tri .dfail { padding: 0 0 12px; }
+  .tri .dacts { padding: 12px 16px; margin: 0 -16px; }
+  .tri .rejform { padding: 16px; margin: 0 -16px; }
+  .tri .dacts .keys, .tri .lfoot { display: none; }
+  .tri .lhead { padding: 8px 0; }
+  .tri .q { padding: 0; }
 }
 @media (max-width: 600px) {
   /* Dividers sit on the left of the second column and the top of later rows, so each cell keeps its borders. */
