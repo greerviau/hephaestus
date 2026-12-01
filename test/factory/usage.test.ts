@@ -191,9 +191,9 @@ describe("claudeReader", () => {
             { kind: "session", utilization: 99 },
             {
               kind: "weekly_scoped",
-              display_name: "Opus",
-              utilization: 80,
+              percent: 80,
               resets_at: "2026-11-30T09:00:00+00:00",
+              scope: { model: { display_name: "Opus" } },
             },
           ],
         }),
@@ -215,6 +215,24 @@ describe("claudeReader", () => {
         headers: { authorization: "Bearer access-1", "anthropic-beta": "oauth-2025-04-20" },
       },
     ]);
+  });
+
+  it("fails the read on a per-model weekly row without its percent, instead of skipping it", async () => {
+    home = mkdtempSync(join(tmpdir(), "hephaestus-claude-"));
+    writeFileSync(
+      join(home, ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: { accessToken: "access-1" } }),
+    );
+    const fetchUsage = (() =>
+      Promise.resolve(
+        Response.json({
+          five_hour: { utilization: 10, resets_at: null },
+          limits: [{ kind: "weekly_scoped", scope: { model: { display_name: "Opus" } } }],
+        }),
+      )) as unknown as typeof fetch;
+    await expect(claudeReader(fetchUsage)(home)).rejects.toThrow(
+      "Claude reported a per-model weekly limit without its percent used",
+    );
   });
 
   it("fails on a 401 and leaves the credentials file as it was", async () => {

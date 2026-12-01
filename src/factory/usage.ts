@@ -64,10 +64,19 @@ export function claudeWindows(body: unknown): UsageWindow[] {
   const scoped = (Array.isArray(usage.limits) ? usage.limits : []).flatMap((entry) => {
     const limit = record(entry);
     if (limit?.kind !== "weekly_scoped") return [];
-    const label = [limit.display_name, limit.model, limit.scope, limit.name].find(
-      (value): value is string => typeof value === "string" && value !== "",
-    );
-    return claudeWindow("weekly", label === undefined ? "weekly scoped" : `weekly ${label}`, limit);
+    // A row the reply cannot be read from fails the read, so it shows as unknown, not as room.
+    if (typeof limit.percent !== "number") {
+      throw new Error("Claude reported a per-model weekly limit without its percent used");
+    }
+    const label = record(record(limit.scope)?.model)?.display_name;
+    return [
+      {
+        kind: "weekly" as const,
+        name: typeof label === "string" && label !== "" ? `weekly ${label}` : "weekly scoped",
+        usedPercent: limit.percent,
+        resetsAt: isoTime(limit.resets_at),
+      },
+    ];
   });
   return [
     ...claudeWindow("five-hour", "5-hour", usage.five_hour),
