@@ -782,3 +782,99 @@ describe("review: private repo names alone", () => {
     expect(sent).toHaveLength(6);
   });
 });
+
+describe("review: malformed HTML", () => {
+  it("review: reads 2 MB of malformed markup in linear time", () => {
+    const size = 2 * 1024 * 1024;
+    for (const [name, html] of [
+      ["a run of <", "<".repeat(size)],
+      ["tags that never close", "<a".repeat(size / 2)],
+      ["comments that never close", "<!--".repeat(size / 4)],
+      ["scripts that never close", "<script>".repeat(size / 8)],
+      ["titles that never close", "<title>x".repeat(size / 8)],
+      ["entities without an end", "&amp".repeat(size / 4)],
+    ] as const) {
+      const start = performance.now();
+      htmlText(html);
+      expect(performance.now() - start, name).toBeLessThan(1500);
+    }
+  });
+
+  it("review: a fetch of a malformed page answers at once", async () => {
+    const { research } = setup(
+      { access: "open" },
+      {
+        "https://example.com/bad": {
+          type: "text/html",
+          body: `<html><title>Bad page</title>${"<".repeat(500_000)}`,
+        },
+      },
+    );
+    const start = performance.now();
+    const page = await research.fetchUrl(CHAT, "https://example.com/bad");
+    expect(performance.now() - start).toBeLessThan(1500);
+    expect(page.title).toBe("Bad page");
+  });
+
+  it("review: still reads well-formed markup the same way", () => {
+    expect(
+      htmlText(
+        "<!doctype html><p>One &lt; two</p><script>x<y</script><BR>Three<!-- gone --> <style>a{}</style><div>Four</div>",
+      ),
+    ).toBe("One < two\n\nThree Four");
+    expect(htmlText("1 < 2 and 3 > 2")).toBe("1 < 2 and 3 > 2");
+  });
+});
+
+describe("review: short private issue titles", () => {
+  const privateText = { repos: [], issues: ["Rotate vault keys"] };
+
+  it("review: a search for a short title joined by punctuation is refused", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    for (const query of [
+      "Rotate-vault-keys",
+      "rotate_vault_keys how to",
+      "how do I rotate vault/keys",
+      "Rotate vault keys",
+    ]) {
+      expect(await refusal(research.search(CHAT, query)), query).toContain(
+        "factory.research.sendPrivateContent",
+      );
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("review: a fetch with a short title in its path or query is refused", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    for (const url of [
+      "https://example.com/search/Rotate-vault-keys",
+      "https://example.com/search?q=rotate+vault+keys",
+      "https://example.com/rotate/vault/keys.html",
+    ]) {
+      expect(await refusal(research.fetchUrl(CHAT, url)), url).toContain(
+        "factory.research.sendPrivateContent",
+      );
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("review: a redirect with a short title in its path is not followed", async () => {
+    const { research, sent } = setup(
+      { access: "open" },
+      { "https://example.com/go": { status: 302, location: "/search/Rotate-vault-keys" } },
+      privateText,
+    );
+    expect(await refusal(research.fetchUrl(CHAT, "https://example.com/go"))).toContain(
+      "factory.research.sendPrivateContent",
+    );
+    expect(sent.map((each) => each.url)).toEqual(["https://example.com/go"]);
+  });
+
+  it("review: the title's words out of order or apart still go out", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    await research.search(CHAT, "vault keys rotate");
+    await research.search(CHAT, "rotate the vault keys");
+    await research.fetchUrl(CHAT, "https://example.com/rotate-vaults-keys");
+    expect(sent).toHaveLength(3);
+  });
+});

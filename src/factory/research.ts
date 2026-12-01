@@ -112,24 +112,108 @@ function decodeEntities(text: string): string {
   });
 }
 
+const SKIPPED = new Set(["script", "style", "noscript", "template", "svg"]);
+const LINE_BREAKS = new Set(["br", "hr"]);
+const BLOCKS = new Set([
+  "p",
+  "div",
+  "li",
+  "tr",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "pre",
+  "section",
+  "article",
+  "blockquote",
+  "table",
+  "ul",
+  "ol",
+]);
+
+/**
+ * The text and tags of `html` in one forward pass. Pages are untrusted, and a backtracking
+ * pattern over malformed markup, such as a run of <, takes time that grows with the square of
+ * its length; here each search starts where the last one ended, so the work stays linear.
+ */
+function scanHtml(
+  html: string,
+  onText: (text: string) => void,
+  onTag: (name: string, closing: boolean, start: number, end: number) => void,
+): void {
+  const lower = html.toLowerCase();
+  let at = 0;
+  while (at < html.length) {
+    const open = html.indexOf("<", at);
+    if (open < 0) {
+      onText(html.slice(at));
+      return;
+    }
+    onText(html.slice(at, open));
+    if (html.startsWith("<!--", open)) {
+      const close = html.indexOf("-->", open + 4);
+      if (close < 0) return;
+      at = close + 3;
+      continue;
+    }
+    const closing = html[open + 1] === "/";
+    const nameStart = open + (closing ? 2 : 1);
+    let nameEnd = nameStart;
+    while (nameEnd < html.length && /[a-z0-9]/i.test(html.charAt(nameEnd))) nameEnd += 1;
+    if (nameEnd === nameStart && !/[!?]/.test(html.charAt(nameStart))) {
+      // A < that starts no tag is text, as a browser reads it.
+      onText("<");
+      at = open + 1;
+      continue;
+    }
+    const end = html.indexOf(">", nameEnd);
+    // A tag that never closes hides the rest of the page, as it does in a browser.
+    if (end < 0) return;
+    const name = lower.slice(nameStart, nameEnd);
+    onTag(name, closing, open, end + 1);
+    at = end + 1;
+    if (!closing && SKIPPED.has(name)) {
+      const stop = lower.indexOf(`</${name}`, at);
+      if (stop < 0) return;
+      const stopEnd = html.indexOf(">", stop);
+      if (stopEnd < 0) return;
+      at = stopEnd + 1;
+    }
+  }
+}
+
 /** The readable text of an HTML page: no scripts, styles, or tags, one block per line. */
 export function htmlText(html: string): string {
-  return decodeEntities(
-    html
-      .replace(/<!--[\s\S]*?-->/g, "")
-      .replace(/<(script|style|noscript|template|svg)\b[\s\S]*?<\/\1\s*>/gi, "")
-      .replace(/<(br|hr)\b[^>]*>/gi, "\n")
-      .replace(/<\/(p|div|li|tr|h[1-6]|pre|section|article|blockquote|table|ul|ol)\s*>/gi, "\n")
-      .replace(/<[^>]+>/g, ""),
-  )
+  const parts: string[] = [];
+  scanHtml(
+    html,
+    (text) => parts.push(text),
+    (name, closing) => {
+      if ((!closing && LINE_BREAKS.has(name)) || (closing && BLOCKS.has(name))) parts.push("\n");
+    },
+  );
+  return decodeEntities(parts.join(""))
     .replace(/[ \t\f\v\r]+/g, " ")
-    .replace(/ *\n */g, "\n")
+    .replace(/ ?\n ?/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 
 function pageTitle(html: string): string | undefined {
-  const title = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1];
+  let start: number | undefined;
+  let title: string | undefined;
+  scanHtml(
+    html,
+    () => undefined,
+    (name, closing, tagStart, tagEnd) => {
+      if (name !== "title" || title !== undefined) return;
+      if (!closing) start ??= tagEnd;
+      else if (start !== undefined) title = html.slice(start, tagStart);
+    },
+  );
   return title === undefined ? undefined : htmlText(title) || undefined;
 }
 
@@ -211,12 +295,17 @@ export function redactCredentialsIn(value: unknown): unknown {
   return value;
 }
 
-/** Every run of `PASSAGE_WORDS` words in `text`, lower case, each joined by one space. */
+/** The words of `text`, lower case: its runs of letters and digits. */
+function words(text: string): string[] {
+  return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+/** Every run of `PASSAGE_WORDS` words in `text`, each joined by one space. */
 function passages(text: string): string[] {
-  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const all = words(text);
   const runs: string[] = [];
-  for (let start = 0; start + PASSAGE_WORDS <= words.length; start += 1) {
-    runs.push(words.slice(start, start + PASSAGE_WORDS).join(" "));
+  for (let start = 0; start + PASSAGE_WORDS <= all.length; start += 1) {
+    runs.push(all.slice(start, start + PASSAGE_WORDS).join(" "));
   }
   return runs;
 }
@@ -315,10 +404,6 @@ export const nodeTransport: ResearchTransport = (url, address, signal) => {
 const TEXT_TYPE =
   /^(text\/[\w.+-]+|application\/(json|xml|xhtml\+xml|javascript|[\w.-]+\+(json|xml)))$/i;
 
-/**
- * Searches the web and fetches pages for the chat agent, within the owner's research settings:
- * the access level, the allowlist, the per-conversation and daily caps, and whether private text may go out.
- */
 export class WebResearch {
   private readonly transport: ResearchTransport;
   private readonly lookup: ResearchLookup;
@@ -507,16 +592,20 @@ export class WebResearch {
         blocked(`names the factory project ${repo}, which may be private`);
       }
     }
+    // Texts are compared as runs of words, so spaces, hyphens, slashes, and + all read the same.
+    const sentWords = ` ${words(carried).join(" ")} `;
     for (const issue of issues) {
-      const source = plain(issue);
-      if (source === "") continue;
-      const whole = new RegExp(
-        `(^|[^a-z0-9])${source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9])`,
-      ).test(sent);
-      const distinct = source.includes(" ") || source.length >= MIN_PRIVATE_TEXT;
+      const issueWords = words(issue);
+      if (issueWords.length === 0) continue;
+      const source = issueWords.join(" ");
+      const distinct = issueWords.length > 1 || source.length >= MIN_PRIVATE_TEXT;
+      const whole = sentWords.includes(` ${source} `);
       // A URL is not refused for being a part of an issue, but only for the runs of words below.
-      const excerpt = what === "query" && sent.length >= MIN_PRIVATE_TEXT && source.includes(sent);
-      if ((distinct && whole) || sent === source || excerpt) {
+      const excerpt =
+        what === "query" &&
+        sentWords.trim().length >= MIN_PRIVATE_TEXT &&
+        ` ${source} `.includes(sentWords);
+      if ((distinct && whole) || sentWords.trim() === source || excerpt) {
         blocked("carries text from a factory issue");
       }
     }
