@@ -12,7 +12,7 @@ import { MAX_TITLE_LENGTH, type ConfigStore } from "../config/store.js";
 import { formatHostHealth, hostHealth, type HostHealth } from "../host-health.js";
 import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
 import { finalMessage } from "../workers/scripts.js";
-import type { Task, TaskStore } from "./tasks.js";
+import { totalRounds, type Task, type TaskStore } from "./tasks.js";
 import {
   CHANGE_SHAPES,
   CHANGE_TOOLS,
@@ -513,7 +513,8 @@ function taskSummary(
     // The recorded merge time; null when no merge is recorded, for example before merge times were kept.
     merged_at: mergedAt,
     head_sha: task.headSha,
-    review_rounds: task.rounds,
+    review_rounds: totalRounds(task),
+    restarts: task.restarts,
     worker: task.workerEnv,
     implement_thread: task.implementThread,
     review_thread: task.reviewThread,
