@@ -174,7 +174,7 @@ type Tool =
   | CodeTool
   | ChatTool
   | ReportTool
-  | ResearchTool;
+  | ResearchTool
   | ScreenerTool;
 
 /** Each tool's argument schema, shared by its handler and the check at the request boundary. */
