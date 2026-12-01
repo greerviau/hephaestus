@@ -231,9 +231,11 @@ export interface ExtraAlert {
   /** Items about the same thing; the key alone when absent. */
   group?: string;
   quiet?: boolean;
+  /** The dashboard page of the item it names, relative to the dashboard; the dashboard itself when absent. */
+  path?: string;
 }
 
-/** A chat alert for each proposal that waits for the owner, naming the page that approves it. */
+/** A chat alert for each proposal that waits for the owner, linked to the page that approves it. */
 export function proposalAlerts(
   versions: readonly { id: number; author: string; state: string }[],
 ): ExtraAlert[] {
@@ -242,6 +244,7 @@ export function proposalAlerts(
     .map((version) => ({
       key: `proposal-${String(version.id)}`,
       text: `Config version ${String(version.id)} is proposed and waits for your approval on Proposals.`,
+      path: `proposals/${String(version.id)}`,
     }));
 }
 
@@ -661,7 +664,8 @@ export class Messaging {
     const sentExtra = new Set(this.extraSent());
     for (const item of extras) {
       if (item.quiet === true || sentExtra.has(this.extraKey(item))) continue;
-      if (!(await this.deliver(item.key, item.text, targets, this.options.dashboardUrl()))) break;
+      const link = `${this.options.dashboardUrl()}${item.path ?? ""}`;
+      if (!(await this.deliver(item.key, item.text, targets, link))) break;
       sentExtra.add(this.extraKey(item));
     }
     // Keys of groups that went away are dropped, so an item that comes back is sent again.

@@ -711,8 +711,12 @@ describe("worker alerts", () => {
         key: "worker-env-1-The last deploy failed: x",
         text: "mark-01: The last deploy failed: x",
         group: "worker-env-1",
+        path: "workers?open=env-1",
       },
     ]);
+    expect(workerAlerts([{ ...failed, environmentId: "env/2 x" }])[0]?.path).toBe(
+      "workers?open=env%2F2%20x",
+    );
 
     // Quiet items are never delivered.
     await messaging.connect("discord", { token: DISCORD_TOKEN, users: USER, status: CHANNEL });
@@ -735,6 +739,47 @@ describe("worker alerts", () => {
   });
 });
 
+describe("alert links", () => {
+  it("links each extra alert to the page of the item it names, and one with no item to the dashboard", async () => {
+    await messaging.connect("discord", { token: DISCORD_TOKEN, users: USER, status: CHANNEL });
+    const own = new Messaging({
+      root,
+      run: (args, options) => {
+        calls.push({ args, input: options?.input });
+        return Promise.resolve("");
+      },
+      restartGateway: () => Promise.resolve(),
+      db,
+      tasks,
+      dashboardUrl: () => "http://192.168.1.5:7700/",
+      extraAlerts: () => [
+        ...proposalAlerts([{ id: 29, author: "improver", state: "draft" }]),
+        ...workerAlerts([
+          {
+            environmentId: "env-1",
+            label: "mark-01",
+            claude: "signed-in",
+            codex: "signed-out",
+            blocker: "Sign in Codex.",
+            ownerStep: true,
+          },
+        ]),
+        { key: "general", text: "Something general" },
+      ],
+    });
+    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('messaging_alerts', 'on')").run();
+    calls.length = 0;
+
+    await own.sendAlerts();
+
+    expect(calls.map((call) => call.input)).toEqual([
+      "Hephaestus: Config version 29 is proposed and waits for your approval on Proposals.\nhttp://192.168.1.5:7700/proposals/29",
+      "Hephaestus: mark-01: Sign in Codex.\nhttp://192.168.1.5:7700/workers?open=env-1",
+      "Hephaestus: Something general\nhttp://192.168.1.5:7700/",
+    ]);
+  });
+});
+
 describe("proposalAlerts", () => {
   it("asks for approval of each waiting proposal on the Proposals page, without naming a role", () => {
     const alerts = proposalAlerts([
@@ -748,10 +793,12 @@ describe("proposalAlerts", () => {
       {
         key: "proposal-4",
         text: "Config version 4 is proposed and waits for your approval on Proposals.",
+        path: "proposals/4",
       },
       {
         key: "proposal-7",
         text: "Config version 7 is proposed and waits for your approval on Proposals.",
+        path: "proposals/7",
       },
     ]);
     expect(alerts[0]?.text).not.toMatch(/communicator|lead|improver/i);
