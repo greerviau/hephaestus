@@ -48,7 +48,7 @@ Install asks for a dashboard password of 12 or more characters, then starts the 
 
 ## Use it
 
-Ask for work in chat, with **Request work** on the **Work** page, or by opening an issue on a factory repo and admitting it. **Home** lists everything that needs you: merges to approve, issues to admit, improvement proposals, and workers to sign in. **Pause** in the sidebar stops new tasks from starting.
+Ask for work in chat, with **Request work** on the **Work** page, or by opening an issue on a factory repo and admitting it. **Home** lists everything that needs you: merges to approve, improvement proposals, workers to sign in, and how many issues opened outside Hephaestus wait on **Triage**, where you admit or reject them. **Pause** in the sidebar stops new tasks from starting.
 
 Each project's policy starts from a preset, and you can change any setting:
 

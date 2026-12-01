@@ -1,0 +1,596 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { RejectedWithoutGitHubError, type TrackedIssue } from "../factory/intake.js";
+import { ADMIT_WAIT_MS, ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
+import {
+  STORE_ERROR,
+  form,
+  issueUrl,
+  issueWhy,
+  notice,
+  read,
+  withNotice,
+  type FactoryPages,
+  type NoticeKey,
+} from "./factory.js";
+import {
+  backTo,
+  callout,
+  checkbox,
+  empty,
+  escapeHtml,
+  externalLink,
+  icon,
+  layout,
+  pageHead,
+  statusText,
+} from "./html.js";
+import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
+
+export const TRIAGE_SCRIPT_PATH = "/assets/triage.js";
+
+const TRIAGE_SCRIPT_TAG = `<script src="${TRIAGE_SCRIPT_PATH}" defer></script>`;
+
+/**
+ * The Triage page's keys and selection. j and k open the next and previous
+ * issue, x selects the open one, a admits it, and r opens its Reject form;
+ * no key acts while focus is in a text field or with a modifier held, and a
+ * and r do nothing while the open issue is hidden. The
+ * selection is kept in the tab's session storage, so it survives opening
+ * another issue, which loads a new page, and a live refresh, which swaps the
+ * list in again; acting on the selection clears it. The bulk buttons show,
+ * with the count, only while something is selected. Without scripts each row
+ * is a link, the boxes and bulk buttons post as a form, and only the keys and
+ * Select all are missing.
+ */
+export const TRIAGE_SCRIPT = `(function () {
+  if (!document.querySelector("[data-triage]")) return;
+  var KEY = "hephaestus-triage-picks";
+
+  function all(selector) {
+    return Array.prototype.slice.call(document.querySelectorAll(selector));
+  }
+
+  function stored() {
+    try {
+      var value = JSON.parse(sessionStorage.getItem(KEY) || "[]");
+      return Array.isArray(value) ? value : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function store(values) {
+    try {
+      sessionStorage.setItem(KEY, JSON.stringify(values));
+    } catch (e) {
+      // The selection then lasts only as long as the page.
+    }
+  }
+
+  // On a phone the open issue's pane is hidden while the list shows, and a key must not act on it unseen.
+  function shown(el) {
+    return !!el && (!el.getClientRects || el.getClientRects().length > 0);
+  }
+
+  function changed() {
+    var boxes = all("input[data-triage-pick]");
+    var picked = boxes.filter(function (box) { return box.checked; });
+    var n = picked.length;
+    var count = document.querySelector("[data-triage-count]");
+    if (count) count.textContent = n > 0 ? n + " selected" : boxes.length + " shown";
+    all("[data-triage-bulk]").forEach(function (el) { el.hidden = n === 0; });
+    all("[data-triage-idle]").forEach(function (el) { el.hidden = n > 0; });
+    all("[data-triage-label]").forEach(function (button) {
+      button.textContent = button.getAttribute("data-triage-label") + " " + n;
+    });
+    var every = document.getElementById("triage-all");
+    if (every) every.checked = n > 0 && n === boxes.length;
+    store(picked.map(function (box) { return box.value; }));
+  }
+
+  function restore() {
+    var keep = stored();
+    all("input[data-triage-pick]").forEach(function (box) {
+      box.checked = keep.indexOf(box.value) >= 0;
+    });
+    all("[data-triage-js]").forEach(function (el) { el.hidden = false; });
+    changed();
+  }
+
+  document.addEventListener("change", function (event) {
+    var target = event.target;
+    if (!target || !target.hasAttribute) return;
+    if (target.id === "triage-all") {
+      all("input[data-triage-pick]").forEach(function (box) { box.checked = target.checked; });
+      changed();
+    } else if (target.hasAttribute("data-triage-pick")) {
+      changed();
+    }
+  });
+
+  document.addEventListener("click", function (event) {
+    var target = event.target;
+    if (!target || !target.closest || !target.closest("[data-triage-clear]")) return;
+    event.preventDefault();
+    all("input[data-triage-pick]").forEach(function (box) { box.checked = false; });
+    changed();
+  });
+
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (!form || !form.hasAttribute || !form.hasAttribute("data-triage-clears")) return;
+    // Reject for the selection only opens the reason form, so the selection stays until it is sent.
+    var submitter = event.submitter;
+    if (submitter && submitter.hasAttribute && submitter.hasAttribute("data-triage-keep")) return;
+    store([]);
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    var target = event.target;
+    var tag = target && target.tagName;
+    if (tag === "TEXTAREA" || tag === "SELECT") return;
+    if (tag === "INPUT" && target.type !== "checkbox") return;
+    if (target && target.isContentEditable) return;
+    var rows = all("a[data-triage-row]");
+    var at = -1;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].getAttribute("aria-current") === "true") at = i;
+    }
+    var key = event.key;
+    if (key === "j" || key === "k") {
+      if (at < 0) return;
+      var next = rows[key === "j" ? at + 1 : at - 1];
+      if (!next) return;
+      event.preventDefault();
+      location.assign(next.href);
+    } else if (key === "x") {
+      if (at < 0) return;
+      var value = rows[at].getAttribute("data-triage-row");
+      var box = all("input[data-triage-pick]").filter(function (b) { return b.value === value; })[0];
+      if (!box) return;
+      event.preventDefault();
+      box.checked = !box.checked;
+      changed();
+    } else if (key === "a") {
+      var admit = document.querySelector("form[data-triage-admit]");
+      if (!shown(admit)) return;
+      event.preventDefault();
+      if (admit.requestSubmit) admit.requestSubmit();
+      else admit.submit();
+    } else if (key === "r") {
+      var reject = document.querySelector("a[data-triage-reject]");
+      if (!shown(reject)) return;
+      event.preventDefault();
+      location.assign(reject.href);
+    }
+  });
+
+  document.addEventListener("hephaestus:live-swap", restore);
+  restore();
+})();
+`;
+
+/** How an issue is named in a form field and in the page's address: `owner/name#number`. */
+function issueKey(issue: Pick<TrackedIssue, "repo" | "number">): string {
+  return `${issue.repo}#${String(issue.number)}`;
+}
+
+function parseKey(value: string): { repo: string; number: number } | undefined {
+  const at = value.lastIndexOf("#");
+  const repo = value.slice(0, at);
+  const number = Number(value.slice(at + 1));
+  return at > 0 && Number.isInteger(number) && number > 0 ? { repo, number } : undefined;
+}
+
+/** An outside issue that waits for the owner: what Triage lists. */
+export function isOutside(issue: TrackedIssue): boolean {
+  return issue.provenance === "external" && issue.state === "awaiting-owner" && !issue.closed;
+}
+
+/** "1 issue waits" or "3 issues wait", for Home's row. */
+export function waitingLine(count: number): string {
+  return count === 1 ? "1 issue waits for triage" : `${String(count)} issues wait for triage`;
+}
+
+const HOUR = 3_600_000;
+
+/** How long an issue has waited since Hephaestus first saw it, as "3 days". */
+function waited(iso: string, now: number): string {
+  const hours = Math.max(0, Math.floor((now - Date.parse(iso)) / HOUR));
+  if (Number.isNaN(hours)) return "";
+  if (hours < 1) return "under an hour";
+  if (hours < 24) return hours === 1 ? "1 hour" : `${String(hours)} hours`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 day" : `${String(days)} days`;
+}
+
+type Sort = "old" | "new";
+
+/** Builds a Triage address that keeps the sort. */
+function triageLink(sort: Sort, options: { issue?: TrackedIssue; reject?: boolean } = {}): string {
+  const query = new URLSearchParams();
+  if (sort === "new") query.set("sort", "new");
+  if (options.issue !== undefined) query.set("issue", issueKey(options.issue));
+  if (options.reject === true) query.set("reject", "1");
+  const rest = query.toString();
+  return rest === "" ? "/triage" : `/triage?${rest}`;
+}
+
+function hidden(name: string, value: string): string {
+  return `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`;
+}
+
+function title(issue: TrackedIssue): string {
+  return `<span class="num">#${String(issue.number)}</span>${escapeHtml(issue.title)}`;
+}
+
+interface View {
+  list: TrackedIssue[];
+  sort: Sort;
+  current: TrackedIssue | undefined;
+  /** The selection whose Reject form is open. */
+  picks: TrackedIssue[];
+  rejecting: boolean;
+  /** Whether the page shows more than one project, so each row names its repo. */
+  manyProjects: boolean;
+  now: number;
+}
+
+function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): string {
+  const { list, sort, current } = view;
+  const rows = list
+    .map((issue) => {
+      const key = issueKey(issue);
+      const isCurrent = issue === current;
+      const admission = admissions.state(issue.repo, issue.number);
+      const meta = [
+        ...(admission === "admitting" ? [statusText("run", "Admitting")] : []),
+        ...(admission === "failed" ? [statusText("bad", "Admitting failed")] : []),
+        `<span>${escapeHtml(waited(issue.createdAt, view.now))}</span>`,
+        `<span>${escapeHtml(issue.author)}</span>`,
+        ...(view.manyProjects ? [`<span>${escapeHtml(issue.repo)}</span>`] : []),
+      ].join("");
+      return `<li class="q${isCurrent ? " cur" : ""}"><span class="cbwrap"><input type="checkbox" class="cb" name="pick" value="${escapeHtml(key)}" form="triage-picks" aria-label="Select #${String(issue.number)}" data-triage-pick></span><a class="pick" data-triage-row="${escapeHtml(key)}"${isCurrent ? ' aria-current="true"' : ""} href="${escapeHtml(triageLink(sort, { issue }))}"><span class="t">${title(issue)}</span><span class="m">${meta}</span></a></li>`;
+    })
+    .join("");
+  const sortForm = `<form class="inline-field" method="get" action="/triage" data-triage-idle><label><span class="sr-only">Sort</span><select name="sort" data-submit-on-change><option value="old"${sort === "old" ? " selected" : ""}>Oldest first</option><option value="new"${sort === "new" ? " selected" : ""}>Newest first</option></select></label><noscript><button type="submit">Apply</button></noscript></form>`;
+  const bulk = `<span class="acts" data-triage-bulk><button type="submit" form="triage-picks" class="primary" name="back" value="${escapeHtml(triageLink(sort))}" data-triage-label="Admit">Admit selected</button><button type="submit" form="triage-picks" formaction="/triage/reject-selected" data-triage-keep data-triage-label="Reject">Reject selected</button><button type="button" class="link" data-triage-clear data-triage-js hidden>Clear</button></span>`;
+  return `<section class="tri-list" aria-label="Issues"><form id="triage-picks" method="post" action="/triage/admit" data-triage-clears>${sort === "new" ? hidden("sort", "new") : ""}</form><div class="lhead"><span class="cbwrap"><input type="checkbox" class="cb" id="triage-all" aria-label="Select all shown" data-triage-js hidden></span><span class="grow" data-triage-count>${String(list.length)} shown</span>${bulk}${sortForm}</div><ul class="qlist">${rows}</ul><p class="lfoot"><kbd>j</kbd> <kbd>k</kbd> move &middot; <kbd>x</kbd> select &middot; <kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</p></section>`;
+}
+
+function bodyHtml(issue: TrackedIssue): string {
+  if (issue.body === null) return empty("Hephaestus reads the issue's text on its next check.");
+  if (issue.body.trim() === "") return empty("The issue has no description.");
+  return `<div class="issue-body">${escapeHtml(issue.body)}</div>`;
+}
+
+function rejectForm(issues: readonly TrackedIssue[], back: string, cancel: string): string {
+  const one = issues.length === 1 ? issues[0] : undefined;
+  const label = one === undefined ? "" : `#${String(one.number)}`;
+  return `<form class="rejform" method="post" action="/triage/reject"${one === undefined ? " data-triage-clears" : ""}>${issues
+    .map((issue) => hidden("issue", issueKey(issue)))
+    .join(
+      "",
+    )}${hidden("back", back)}<div class="field"><label for="reject-reason">Reason (optional)</label><textarea id="reject-reason" name="reason" rows="3"></textarea><span class="hint">Hephaestus keeps no copy. It is posted only if you tick the box below.</span></div>${checkbox(
+    "comment",
+    one === undefined
+      ? "Post the reason as a comment on each"
+      : `Post the reason as a comment on ${label}`,
+    { checked: true },
+  )}${checkbox("close", one === undefined ? "Close each on GitHub" : `Close ${label} on GitHub`)}<div class="row-acts"><button type="submit" class="danger solid">${escapeHtml(one === undefined ? `Reject ${String(issues.length)} issues` : `Reject ${label}`)}</button><a class="link" href="${escapeHtml(cancel)}">Cancel</a></div></form>`;
+}
+
+function detailHtml(view: View, admissions: ReturnType<typeof admissionsFor>): string {
+  const { list, sort, current } = view;
+  const back = `<a class="back btn" href="${escapeHtml(triageLink(sort))}">${icon("back")}All issues</a>`;
+  if (view.rejecting && view.picks.length > 0) {
+    const items = view.picks
+      .map(
+        (issue) =>
+          `<li>${externalLink(issueUrl(issue.repo, issue.number), `#${String(issue.number)} ${issue.title}`)}</li>`,
+      )
+      .join("");
+    return `<section class="tri-detail" aria-label="Selected issues"><div class="dpad">${back}<div class="dtop"><h2>Reject ${String(view.picks.length)} ${view.picks.length === 1 ? "issue" : "issues"}</h2></div><div class="blk"><ul class="picked">${items}</ul></div></div>${rejectForm(view.picks, triageLink(sort), triageLink(sort))}</section>`;
+  }
+  if (current === undefined) {
+    return `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${empty("Pick an issue on the left.")}</div></section>`;
+  }
+  const at = list.indexOf(current);
+  const next = list[at + 1] ?? list[at - 1];
+  const afterward = triageLink(sort, next === undefined ? {} : { issue: next });
+  const label = `#${String(current.number)}`;
+  const admission = admissions.state(current.repo, current.number);
+  const meta = [
+    `<span>${escapeHtml(current.repo)}</span>`,
+    `<span>${escapeHtml(issueWhy(current).replace(/\.$/, ""))}</span>`,
+    `<span>Waiting ${escapeHtml(waited(current.createdAt, view.now))}</span>`,
+    externalLink(issueUrl(current.repo, current.number), "Open on GitHub"),
+  ].join("");
+  let actions: string;
+  if (view.rejecting) {
+    actions = rejectForm([current], afterward, triageLink(sort, { issue: current }));
+  } else if (admission === "admitting") {
+    actions = `<div class="dacts">${statusText("run", `Admitting ${label}`)}</div>`;
+  } else {
+    const failed =
+      admission === "failed"
+        ? `<p class="dfail">${statusText("bad", `Admitting ${label} failed`)} The service log has the error.</p>`
+        : "";
+    const following = list[at + 1];
+    const skip =
+      following === undefined
+        ? ""
+        : `<a class="link" href="${escapeHtml(triageLink(sort, { issue: following }))}">Skip</a>`;
+    actions = `${failed}<div class="dacts"><form class="inline" method="post" action="/triage/admit" data-triage-admit>${hidden("issue", issueKey(current))}${hidden("back", afterward)}<button type="submit" class="primary">Admit ${label}</button></form><a class="btn" data-triage-reject href="${escapeHtml(triageLink(sort, { issue: current, reject: true }))}">Reject ${label}</a>${skip}<span class="grow"></span><span class="keys"><kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</span></div>`;
+  }
+  return `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${back}<div class="dtop"><h2>${title(current)}</h2><div class="dmeta">${meta}</div></div><div class="blk"><h3>Issue</h3>${bodyHtml(current)}</div></div>${actions}</section>`;
+}
+
+/** Oldest first by when Hephaestus first saw the issue, then by number; or the reverse. */
+function sorted(issues: readonly TrackedIssue[], sort: Sort): TrackedIssue[] {
+  const oldest = [...issues].sort(
+    (a, b) =>
+      a.createdAt.localeCompare(b.createdAt) || a.repo.localeCompare(b.repo) || a.number - b.number,
+  );
+  return sort === "new" ? oldest.reverse() : oldest;
+}
+
+/** The issues the posted values name, in the order given, each once. */
+function named(values: readonly string[]): { repo: string; number: number }[] {
+  const seen = new Set<string>();
+  const found: { repo: string; number: number }[] = [];
+  for (const value of values) {
+    const parsed = parseKey(value);
+    if (parsed === undefined) continue;
+    const id = `${parsed.repo.toLowerCase()}#${String(parsed.number)}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    found.push(parsed);
+  }
+  return found;
+}
+
+/** What one Triage page shows besides the list: which issue is open, and whether its Reject form is. */
+interface Request {
+  sort: Sort;
+  /** The issue the address names, as `owner/name#number`. */
+  issue: string | null;
+  /** The selection whose Reject form is open. */
+  picks: readonly string[];
+  rejecting: boolean;
+}
+
+/**
+ * The forms Triage posts carry a whole selection, which can name every issue that waits, so
+ * they may be larger than the dashboard's other forms.
+ */
+const MAX_TRIAGE_FORM_BYTES = 1024 * 1024;
+
+/** How many refused issues the address back names; more would make it too long to load. */
+const MAX_NAMED_REFUSALS = 20;
+
+/** The issues a Reject left rejected on Hephaestus but unchanged on GitHub, as links. */
+function githubRefusals(url: URL): string {
+  const refused = named(url.searchParams.getAll("github")).slice(0, MAX_NAMED_REFUSALS);
+  if (refused.length === 0) return "";
+  const more = Number(url.searchParams.get("github-more"));
+  const links =
+    refused
+      .map(({ repo, number }) => externalLink(issueUrl(repo, number), `#${String(number)}`))
+      .join(", ") + (Number.isInteger(more) && more > 0 ? ` and ${String(more)} more` : "");
+  return callout(
+    "err",
+    "GitHub was not updated",
+    `GitHub refused the comment or the close on ${links}. Hephaestus recorded each rejection. The service log has the error; make the change on GitHub if you still want it.`,
+  );
+}
+
+/** The Triage page, where the owner admits or rejects the issues opened outside Hephaestus. */
+export function triageRoutes(factory: FactoryPages): Route[] {
+  const now = factory.now ?? Date.now;
+
+  function render(context: RouteContext, request: Request): void {
+    const { response, url, shell } = context;
+    const project = shell?.project;
+    const admissions = admissionsFor(factory.intake);
+    const issues = read("issues", () =>
+      factory.intake
+        .issues(["awaiting-owner"])
+        .filter((issue) => isOutside(issue) && (project === undefined || issue.repo === project)),
+    );
+    const { sort } = request;
+    const list = sorted(issues.ok ? issues.value : [], sort);
+    const byKey = new Map(list.map((issue) => [issueKey(issue).toLowerCase(), issue]));
+    const find = (value: string | null): TrackedIssue | undefined =>
+      value === null ? undefined : byKey.get(value.toLowerCase());
+    const asked = find(request.issue);
+    const picks = [...new Set(request.picks.map(find))].filter(
+      (issue): issue is TrackedIssue => issue !== undefined,
+    );
+    const bulkReject = request.rejecting && picks.length > 0 && asked === undefined;
+    const view: View = {
+      list,
+      sort,
+      current: bulkReject ? undefined : (asked ?? list[0]),
+      picks: bulkReject ? picks : [],
+      rejecting: request.rejecting && (bulkReject || asked !== undefined),
+      manyProjects: project === undefined && new Set(list.map((issue) => issue.repo)).size > 1,
+      now: now(),
+    };
+    // On a phone the list shows until an issue, or a selection to reject, is opened.
+    const open = asked !== undefined || bulkReject;
+    const body =
+      list.length === 0
+        ? issues.ok
+          ? empty(
+              "Issues opened on GitHub outside Hephaestus land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
+            )
+          : ""
+        : `<div class="tri${open ? " open" : ""}" data-triage>${listHtml(view, admissions)}${detailHtml(view, admissions)}</div>${TRIAGE_SCRIPT_TAG}`;
+    sendHtml(
+      response,
+      200,
+      layout(
+        "Triage",
+        pageHead({ title: "Triage" }) +
+          notice(url) +
+          githubRefusals(url) +
+          (issues.ok ? "" : STORE_ERROR) +
+          body,
+        {
+          section: "/triage",
+          shell,
+          // A page with the reason field open never reloads, so typed text stays.
+          ...(view.rejecting
+            ? { reload: false }
+            : admissions.busy()
+              ? { refreshSeconds: ADMITTING_RELOAD_SECONDS }
+              : {}),
+        },
+      ),
+    );
+  }
+
+  return [
+    {
+      method: "GET",
+      path: /^\/triage$/,
+      handle: (context) => {
+        const { searchParams } = context.url;
+        render(context, {
+          sort: searchParams.get("sort") === "new" ? "new" : "old",
+          issue: searchParams.get("issue"),
+          picks: [],
+          rejecting: searchParams.get("reject") === "1",
+        });
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/triage\/reject-selected$/,
+      handle: async (context) => {
+        const fields = await form(context, MAX_TRIAGE_FORM_BYTES);
+        if (fields === undefined) {
+          redirect(context.response, withNotice("/triage", "too-large"));
+          return;
+        }
+        const picks = fields.getAll("pick");
+        const waiting = named(picks).some(({ repo, number }) => {
+          const issue = factory.intake.issue(repo, number);
+          return issue !== undefined && isOutside(issue);
+        });
+        // A page posted to has no address to reload, so an empty selection goes back to the list.
+        if (!waiting) {
+          redirect(context.response, withNotice("/triage", "triage-none"));
+          return;
+        }
+        render(context, {
+          sort: fields.get("sort") === "new" ? "new" : "old",
+          issue: null,
+          picks,
+          rejecting: true,
+        });
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/triage\/admit$/,
+      handle: async (context) => {
+        const { response } = context;
+        const fields = await form(context, MAX_TRIAGE_FORM_BYTES);
+        if (fields === undefined) {
+          redirect(response, withNotice("/triage", "too-large"));
+          return;
+        }
+        const back = backTo(fields.get("back"), "/triage");
+        const chosen = named([...fields.getAll("issue"), ...fields.getAll("pick")]);
+        if (chosen.length === 0) {
+          redirect(response, withNotice(back, "triage-none"));
+          return;
+        }
+        const admissions = admissionsFor(factory.intake);
+        const started: typeof chosen = [];
+        const runs: Promise<boolean>[] = [];
+        for (const { repo, number } of chosen) {
+          const issue = factory.intake.issue(repo, number);
+          if (issue === undefined || issue.state !== "awaiting-owner") continue;
+          started.push({ repo, number });
+          runs.push(admissions.start(repo, number));
+        }
+        const ended = await Promise.race([
+          Promise.all(runs),
+          delay(factory.admitWaitMs ?? ADMIT_WAIT_MS),
+        ]);
+        // An admission that failed by now counts even while others in the selection still run.
+        const failed =
+          chosen.length -
+          started.length +
+          started.filter(({ repo, number }) => admissions.state(repo, number) === "failed").length;
+        const several = chosen.length > 1;
+        let key: NoticeKey;
+        if (failed === chosen.length) {
+          key = "admit-failed";
+          // The notice reports the one issue's failure; with several, each keeps its mark.
+          if (!several) for (const { repo, number } of chosen) admissions.forget(repo, number);
+        } else if (failed > 0) key = "admitted-some";
+        else if (ended === undefined) key = several ? "admitting-several" : "admitting";
+        else key = several ? "admitted-several" : "admitted";
+        redirect(response, withNotice(back, key));
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/triage\/reject$/,
+      handle: async (context) => {
+        const { response } = context;
+        const fields = await form(context, MAX_TRIAGE_FORM_BYTES);
+        if (fields === undefined) {
+          redirect(response, withNotice("/triage", "too-large"));
+          return;
+        }
+        const back = backTo(fields.get("back"), "/triage");
+        const chosen = named(fields.getAll("issue"));
+        if (chosen.length === 0) {
+          redirect(response, withNotice(back, "triage-none"));
+          return;
+        }
+        const options = {
+          reason: fields.get("reason") ?? "",
+          comment: fields.get("comment") === "1",
+          close: fields.get("close") === "1",
+        };
+        let rejected = 0;
+        const github: string[] = [];
+        for (const { repo, number } of chosen) {
+          try {
+            await factory.intake.reject(repo, number, options);
+            rejected += 1;
+          } catch (error) {
+            if (error instanceof RejectedWithoutGitHubError) {
+              rejected += 1;
+              github.push(issueKey({ repo, number }));
+            } else {
+              console.error(`Rejecting ${repo}#${String(number)} failed`, error);
+            }
+          }
+        }
+        const key: NoticeKey =
+          rejected === 0
+            ? "reject-failed"
+            : rejected < chosen.length
+              ? "rejected-some"
+              : chosen.length > 1
+                ? "rejected-several"
+                : "rejected";
+        const query = new URLSearchParams();
+        for (const value of github.slice(0, MAX_NAMED_REFUSALS)) query.append("github", value);
+        if (github.length > MAX_NAMED_REFUSALS) {
+          query.set("github-more", String(github.length - MAX_NAMED_REFUSALS));
+        }
+        const extra = query.toString();
+        redirect(response, `${withNotice(back, key)}${extra === "" ? "" : `&${extra}`}`);
+      },
+    },
+  ];
+}

@@ -498,6 +498,37 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     text: "GitHub could not confirm that the issue is still open. The service log has the error.",
   },
   rejected: { kind: "info", title: "Issue rejected", text: "The factory will not work on it." },
+  "rejected-several": {
+    kind: "info",
+    title: "Issues rejected",
+    text: "The factory will not work on them.",
+  },
+  "rejected-some": {
+    kind: "err",
+    title: "Some issues were not rejected",
+    text: "They no longer wait for you, or Hephaestus could not record the change; the service log has the error. The others are rejected.",
+  },
+  "reject-failed": {
+    kind: "err",
+    title: "The issue was not rejected",
+    text: "It no longer waits for you, or Hephaestus could not record the change. The service log has the error.",
+  },
+  "admitted-some": {
+    kind: "err",
+    title: "Some issues were not admitted",
+    text: "The page marks each one whose admission failed, and the service log has the error. The others have tasks, or get them in a moment.",
+  },
+  "admitted-several": { kind: "info", title: "Issues admitted", text: "Each has a task now." },
+  "admitting-several": {
+    kind: "info",
+    title: "Admitting the issues",
+    text: "They get tasks in a moment. Until then the page shows them as admitting.",
+  },
+  "triage-none": {
+    kind: "err",
+    title: "No issue was chosen",
+    text: "None of the issues chosen still waits for you. Select the issues to admit or reject.",
+  },
   "issue-filed": {
     kind: "info",
     title: "Issue filed and admitted",

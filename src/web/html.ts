@@ -73,6 +73,7 @@ const NAV = [
     "Factory",
     [
       ["/", "Home"],
+      ["/triage", "Triage"],
       ["/work", "Work"],
       ["/activity", "Activity"],
       ["/analytics", "Analytics"],
@@ -105,8 +106,10 @@ export interface Shell {
   paused: boolean | undefined;
   /** Factory threads running now, for the pause dialog. Undefined when unknown. */
   runningThreads: number | undefined;
-  /** How many things need the owner, across every project. */
+  /** How many things need the owner, across every project, leaving out the issues on Triage. */
   needsYou: number;
+  /** Outside issues that wait for the owner on Triage. */
+  triage: number;
   /** Proposals waiting for the owner. */
   proposals: number;
   /** The factory's projects, as `owner/name`. */
@@ -153,6 +156,8 @@ export interface LayoutOptions {
   refreshSeconds?: number;
   /** False on a page that has its own update control, so it shows no update notice. */
   updateNotice?: boolean;
+  /** False on a page with a field to type in, which then never reloads, not even while a deploy runs. */
+  reload?: false;
 }
 
 function hiddenFields(fields: Record<string, string> | undefined): string {
@@ -168,9 +173,11 @@ function navBadge(href: string, shell: Shell | undefined): string {
   const [count, what] =
     href === "/"
       ? [shell?.needsYou ?? 0, "need you"]
-      : href === "/proposals"
-        ? [shell?.proposals ?? 0, "waiting"]
-        : [0, ""];
+      : href === "/triage"
+        ? [shell?.triage ?? 0, "wait"]
+        : href === "/proposals"
+          ? [shell?.proposals ?? 0, "waiting"]
+          : [0, ""];
   return count > 0
     ? `<span class="count">${String(count)}<span class="sr-only"> ${what}</span></span>`
     : "";
@@ -364,10 +371,12 @@ ${options.updateNotice === false || shell?.version === undefined ? "" : updateNo
 </div>
 ${pause?.dialog ?? ""}`,
     // A deploy under way keeps every page current, so the sidebar shows how it ends.
-    options.refreshSeconds ??
-      (shell?.deploys?.running === undefined || shell.back === undefined
-        ? undefined
-        : DEPLOY_REFRESH_SECONDS),
+    options.reload === false
+      ? undefined
+      : (options.refreshSeconds ??
+          (shell?.deploys?.running === undefined || shell.back === undefined
+            ? undefined
+            : DEPLOY_REFRESH_SECONDS)),
     shell?.back,
     shell?.theme,
   );
@@ -379,6 +388,7 @@ const ICONS = {
   loop: '<path d="M13 8.5a5 5 0 1 1-1.5-4"/><path d="M12 1.8v3h-3"/>',
   clock: '<circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/>',
   arrow: '<path d="M3 8h9M9 5l3 3-3 3"/>',
+  back: '<path d="M13 8H4M7 5L4 8l3 3"/>',
   warn: '<path d="M8 2l6.5 11.5h-13z"/><path d="M8 6.5v3M8 11.5v.2"/>',
   x: '<circle cx="8" cy="8" r="6.5"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5"/>',
   q: '<circle cx="8" cy="8" r="6.5"/><path d="M6.2 6.3a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.4M8 11.6v.2"/>',

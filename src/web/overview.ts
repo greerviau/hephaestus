@@ -36,6 +36,7 @@ import { sendHtml, type Route } from "./http.js";
 import { ownerItems, ownerSources } from "./needs-owner.js";
 import { ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import { SENDING_RELOAD_SECONDS, handoffsFor } from "./handoffs.js";
+import { waitingLine } from "./triage.js";
 
 /** The page reloads this often, and sooner while it waits for T3 to answer. */
 const RELOAD_SECONDS = 10;
@@ -112,6 +113,14 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         ].some((result) => !result.ok);
 
         const needs: Row[] = [];
+        if (owner.outside.length > 0) {
+          needs.push({
+            kind: "triage",
+            title: waitingLine(owner.outside.length),
+            href: "/triage",
+            aside: buttonLink("/triage", "Triage issues", { variant: "primary" }),
+          });
+        }
         for (const item of owner.tasks) {
           const handoff = handoffs.state(item);
           const failed = handoffFailedText(handoff);

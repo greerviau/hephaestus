@@ -82,8 +82,9 @@ describe("the page shell", () => {
 
     const html = await page(dashboard, "/activity");
 
-    // An escalated task, an outside issue, a proposal, a worker's step, and a notification.
-    expect(html).toContain('<span class="count">5<span class="sr-only"> need you</span></span>');
+    // An escalated task, a proposal, a worker's step, and a notification; the outside issue is Triage's.
+    expect(html).toContain('<span class="count">4<span class="sr-only"> need you</span></span>');
+    expect(html).toContain('<span class="count">1<span class="sr-only"> wait</span></span>');
     expect(html).toContain('<span class="count">1<span class="sr-only"> waiting</span></span>');
   });
 

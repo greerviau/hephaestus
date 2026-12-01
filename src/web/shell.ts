@@ -51,6 +51,7 @@ export function shellSource(factory: FactoryPages): ShellSource {
       paused: paused.ok ? paused.value : undefined,
       runningThreads: running.ok ? running.value : undefined,
       needsYou: ownerCount(needs),
+      triage: needs.outside.length,
       proposals: needs.proposals.length,
       projects,
       project,

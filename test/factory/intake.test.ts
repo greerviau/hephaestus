@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { OPEN_ISSUES_LIMIT, type Issue } from "../../src/factory/github.js";
-import { Intake, NotAFactoryProjectError } from "../../src/factory/intake.js";
+import {
+  Intake,
+  NotAFactoryProjectError,
+  RejectedWithoutGitHubError,
+} from "../../src/factory/intake.js";
 import { harness } from "./harness.js";
 
 describe("Intake", () => {
@@ -778,5 +782,88 @@ describe("Intake filing whose reply was lost", () => {
       provenance: "external",
       state: "awaiting-owner",
     });
+  });
+});
+
+describe("Intake outside issues for triage", () => {
+  it("keeps an outside issue's latest title and body while it waits, and not after", async () => {
+    const h = harness();
+    h.github.issues.set(7, { number: 7, title: "Old", body: "First", author: "x", state: "OPEN" });
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 7)).toMatchObject({ title: "Old", body: "First" });
+
+    h.github.issues.set(7, { number: 7, title: "New", body: "Second", author: "x", state: "OPEN" });
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 7)).toMatchObject({ title: "New", body: "Second" });
+
+    await h.intake.reject("octo/app", 7);
+    h.github.issues.set(7, {
+      number: 7,
+      title: "Third",
+      body: "Third",
+      author: "x",
+      state: "OPEN",
+    });
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 7)).toMatchObject({ title: "New", body: "Second" });
+  });
+
+  it("keeps the text current for an issue the open list leaves out, from its own read", async () => {
+    const h = harness();
+    h.github.issues.set(7, { number: 7, title: "Old", body: "First", author: "x", state: "OPEN" });
+    await h.intake.poll();
+    h.github.issues.set(7, { number: 7, title: "New", body: "Second", author: "x", state: "OPEN" });
+    h.github.openIssues = () => Promise.resolve([]);
+
+    await h.intake.poll();
+
+    expect(h.intake.issue("octo/app", 7)).toMatchObject({ title: "New", body: "Second" });
+  });
+
+  it("posts the reason and closes the issue on GitHub only when the owner asks", async () => {
+    const h = harness();
+    for (const number of [7, 8]) {
+      h.github.issues.set(number, { number, title: "T", body: "", author: "x", state: "OPEN" });
+    }
+    await h.intake.poll();
+
+    await h.intake.reject("octo/app", 7, { reason: "Out of scope.", comment: true, close: true });
+    expect(h.github.comments).toEqual([{ repo: "octo/app", number: 7, body: "Out of scope." }]);
+    expect(h.github.closed).toEqual([{ number: 7, reason: "not_planned" }]);
+    expect(h.github.writes).toEqual(["comment", "close"]);
+    expect(h.intake.issue("octo/app", 7)?.state).toBe("rejected");
+
+    // A reason the owner keeps to themselves, or no reason, posts nothing.
+    await h.intake.reject("octo/app", 8, { reason: "Private.", comment: false, close: false });
+    expect(h.github.comments).toHaveLength(1);
+    expect(h.github.closed).toHaveLength(1);
+    expect(h.intake.issue("octo/app", 8)?.state).toBe("rejected");
+  });
+
+  it("writes nothing to GitHub for an issue that no longer waits for the owner", async () => {
+    const h = harness();
+    h.github.issues.set(7, { number: 7, title: "T", body: "", author: "x", state: "OPEN" });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 7);
+
+    await expect(
+      h.intake.reject("octo/app", 7, { reason: "No.", comment: true, close: true }),
+    ).rejects.toThrow(/not waiting for you/);
+    expect(h.github.comments).toEqual([]);
+    expect(h.github.closed).toEqual([]);
+  });
+
+  it("keeps the rejection when GitHub refuses the comment, and says so", async () => {
+    const h = harness();
+    h.github.issues.set(7, { number: 7, title: "T", body: "", author: "x", state: "OPEN" });
+    await h.intake.poll();
+    h.github.commentOnIssue = () => Promise.reject(new Error("HTTP 502"));
+
+    await expect(
+      h.intake.reject("octo/app", 7, { reason: "No.", comment: true, close: true }),
+    ).rejects.toThrow(RejectedWithoutGitHubError);
+    expect(h.intake.issue("octo/app", 7)?.state).toBe("rejected");
+    // The close is still tried: the owner asked for both.
+    expect(h.github.closed).toEqual([{ number: 7, reason: "not_planned" }]);
   });
 });

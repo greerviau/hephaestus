@@ -385,6 +385,9 @@ const MIGRATIONS: string[] = [
      at TEXT NOT NULL
    );
    CREATE INDEX research_requests_at ON research_requests (at);`,
+  // An outside issue's body as intake last read it while the issue waits for the owner, for the
+  // Triage page. NULL until a poll reads it.
+  `ALTER TABLE issues ADD COLUMN body TEXT;`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
