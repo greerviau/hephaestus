@@ -502,7 +502,8 @@ export class WebResearch {
     };
     for (const repo of repos) {
       const name = plain(repo).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      if (new RegExp(`(^|[^a-z0-9_.-])${name}($|[^a-z0-9_.-])`).test(sent)) {
+      // A clone URL adds .git; any other name character after it, a dot and one included, is another repo.
+      if (new RegExp(`(^|[^a-z0-9_.-])${name}(?:\\.git)?(?![a-z0-9_-]|\\.[a-z0-9_-])`).test(sent)) {
         blocked(`names the factory project ${repo}, which may be private`);
       }
     }

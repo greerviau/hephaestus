@@ -661,3 +661,69 @@ describe("redactCredentials", () => {
     expect(message).toContain("<redacted>@evil.example");
   });
 });
+
+describe("review: private repo clone names", () => {
+  const privateText = { repos: ["octo/secret-app"], issues: [] };
+
+  it("review: a search with the repo's .git clone name is refused", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    for (const query of [
+      "octo/secret-app.git build failure",
+      "git clone git@github.com:octo/secret-app.git",
+      "OCTO/Secret-App.git",
+      "why does octo/secret-app. fail",
+    ]) {
+      expect(await refusal(research.search(CHAT, query)), query).toContain(
+        "names the factory project octo/secret-app",
+      );
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("review: a fetch of the repo's clone URL is refused", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    for (const url of [
+      "https://github.com/octo/secret-app.git",
+      "https://github.com/octo/secret-app.git/info/refs?service=git-upload-pack",
+      "https://example.com/?repo=octo%2Fsecret-app.git",
+    ]) {
+      expect(await refusal(research.fetchUrl(CHAT, url)), url).toContain(
+        "factory.research.sendPrivateContent",
+      );
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("review: a redirect to the repo's clone URL is not followed", async () => {
+    const { research, sent } = setup(
+      { access: "open" },
+      {
+        "https://example.com/clone": {
+          status: 302,
+          location: "https://github.com/octo/secret-app.git",
+        },
+      },
+      privateText,
+    );
+    expect(await refusal(research.fetchUrl(CHAT, "https://example.com/clone"))).toContain(
+      "factory.research.sendPrivateContent",
+    );
+    expect(sent.map((each) => each.url)).toEqual(["https://example.com/clone"]);
+  });
+
+  it("review: other repos whose names only start alike still go out", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    for (const query of [
+      "octo/secret-app.github",
+      "octo/secret-app.gitlab build",
+      "octo/secret-app.js",
+      "octo/secret-app2",
+      "octo/secret-app-cli.git",
+      "xocto/secret-app",
+    ]) {
+      await research.search(CHAT, query);
+    }
+    await research.fetchUrl(CHAT, "https://github.com/octo/secret-app.github.io");
+    expect(sent).toHaveLength(7);
+  });
+});
