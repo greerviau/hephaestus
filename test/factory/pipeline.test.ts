@@ -10,7 +10,7 @@ import type { T3Adapter, ThreadPage } from "../../src/t3/adapter.js";
 import { ThreadFollower } from "../../src/t3/follower.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX } from "../../src/workers/manager.js";
 import { PRESETS } from "../../src/config/policy.js";
-import { changedIssueText, issueTextDigest } from "../../src/factory/tasks.js";
+import { changedIssueText, issueTextDigest, totalRounds } from "../../src/factory/tasks.js";
 import type { FactoryConfig } from "../../src/config/document.js";
 import {
   MERGE,
@@ -487,6 +487,68 @@ describe("Pipeline", () => {
 
     expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
     expect(h.tasks.get(id).reason).toMatch(/after 2 rounds/);
+  });
+
+  it("keeps counting review rounds after the lead restarts an escalated task", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.finish("t2", reviewResult("changes", SHA, "1. first"));
+    await h.pipeline.tick();
+    h.github.prs.set(5, pr(5, SHA2));
+    h.finish("t1", implementResult(5, SHA2));
+    await h.pipeline.tick();
+    h.finish("t3", reviewResult("changes", SHA2, "1. second"));
+    await h.pipeline.tick();
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    h.finish("t4", reviewResult("changes", SHA, "1. third"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", rounds: 2, restarts: 0 });
+    expect(totalRounds(h.tasks.get(id))).toBe(3);
+
+    await h.pipeline.startWork(id, "Try the other parser.");
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", rounds: 0, restarts: 1 });
+    expect(totalRounds(h.tasks.get(id))).toBe(3);
+
+    h.github.prs.set(5, pr(5, SHA2));
+    h.finish("t1", implementResult(5, SHA2));
+    await h.pipeline.tick();
+    h.finish("t5", reviewResult("changes", SHA2, "1. fourth"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", rounds: 1, restarts: 1 });
+    expect(totalRounds(h.tasks.get(id))).toBe(4);
+
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    h.finish("t6", reviewResult("changes", SHA, "1. fifth"));
+    await h.pipeline.tick();
+    h.github.prs.set(5, pr(5, SHA2));
+    h.finish("t1", implementResult(5, SHA2));
+    await h.pipeline.tick();
+    h.finish("t7", reviewResult("changes", SHA2, "1. sixth"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "lead", rounds: 2 });
+    expect(h.tasks.get(id).reason).toMatch(/after 2 rounds/);
+    expect(totalRounds(h.tasks.get(id))).toBe(6);
+  });
+
+  it("counts a restart of a task escalated before any thread launched, by start_work or queue_work", async () => {
+    for (const restart of ["startWork", "queue"] as const) {
+      const h = harness();
+      const id = admitted(h);
+      await h.pipeline.escalateToOwner(id, "needs a decision");
+      await h.pipeline.sendToLead(id, "go on");
+      h.pipeline.setPaused(true);
+      await h.pipeline[restart](id, "Try the other parser.");
+      expect(h.tasks.get(id)).toMatchObject({ stage: "Queued", restarts: 1 });
+
+      // Queueing a task that was not escalated is no restart.
+      await h.pipeline.queue(id, "Try the other parser.");
+      expect(h.tasks.get(id).restarts).toBe(1);
+    }
   });
 
   it("escalates to the lead on a failed thread, a missing result, or a question", async () => {
@@ -1018,6 +1080,7 @@ describe("Pipeline", () => {
     await h.pipeline.tick();
     expect(h.tasks.get(id)).toMatchObject({ stage: "Reverting", revertPr: 9, headSha: null });
     expect(h.github.reverted).toEqual([5]);
+    h.tasks.update(id, { rounds: 1, earlierRounds: 2 });
 
     // Under standard, the revert PR gets its own review from the other provider.
     await h.pipeline.tick();
@@ -1036,7 +1099,9 @@ describe("Pipeline", () => {
     expect(h.tasks.notifications()[0]?.text).toBe(
       `Reverted PR #5 in octo/app (task ${String(id)}): its merge failed checks on the default branch. The task is back in Implementing.`,
     );
-    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", prNumber: null });
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", prNumber: null, rounds: 0 });
+    // The new attempt gets its full rounds, and the earlier ones still count.
+    expect(totalRounds(h.tasks.get(id))).toBe(3);
 
     await h.pipeline.tick();
     expect(h.t3.launches.at(-1)?.message).toContain("reverted");
@@ -1548,10 +1613,14 @@ describe("Pipeline", () => {
       }),
     );
 
-    h.db.prepare("UPDATE tasks SET rounds = 99, stage = 'Merging' WHERE id = ?").run(id);
+    h.db
+      .prepare("UPDATE tasks SET rounds = 99, earlier_rounds = 3, stage = 'Merging' WHERE id = ?")
+      .run(id);
     await h.pipeline.tick();
-    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "lead", rounds: 99 });
     expect(h.tasks.get(id).reason).toMatch(/conflicts with main after 99 rounds/);
+    // The conflict that escalated is one more round.
+    expect(totalRounds(h.tasks.get(id))).toBe(103);
   });
 
   it("retries a merge GitHub refuses once, then escalates to the owner with GitHub's message", async () => {

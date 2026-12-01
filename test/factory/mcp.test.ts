@@ -722,6 +722,26 @@ describe("FactoryMcp", () => {
     await c.close();
   });
 
+  it("gives the communicator each task's review rounds across restarts, and its restarts", async () => {
+    const { h, url } = await start();
+    const task = h.tasks.create({ repo: "octo/app", issueNumber: 1, title: "restarted" });
+    h.tasks.update(task.id, { rounds: 1, earlierRounds: 3, restarts: 1 });
+    const c = await client(url, TOKENS.communicator);
+    const listed = json(await c.callTool({ name: "list_tasks", arguments: {} })) as unknown as {
+      task_id: number;
+      review_rounds: number;
+      restarts: number;
+    }[];
+    const status = json(await c.callTool({ name: "get_status", arguments: { task_id: task.id } }));
+
+    expect(listed.find((row) => row.task_id === task.id)).toMatchObject({
+      review_rounds: 4,
+      restarts: 1,
+    });
+    expect(status).toMatchObject({ review_rounds: 4, restarts: 1 });
+    await c.close();
+  });
+
   it("queues and defers work for the lead and reports a refused call as an error", async () => {
     const { h, url, mcp } = await start();
     h.github.issues.set(5, { number: 5, title: "t", body: "b", author: "o", state: "OPEN" });

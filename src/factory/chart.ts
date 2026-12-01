@@ -36,7 +36,7 @@ function doneInWindow(
 ): { id: number; rounds: number; prNumber: number | null; repo: string }[] {
   return db
     .prepare(
-      `SELECT c.id, c.rounds, c.pr_number AS prNumber, c.repo
+      `SELECT c.id, c.rounds + c.earlier_rounds AS rounds, c.pr_number AS prNumber, c.repo
        FROM tasks c JOIN task_events e ON e.task_id = c.id AND e.kind = 'stage:Done'
        WHERE (@repo IS NULL OR c.repo = @repo)
        GROUP BY c.id HAVING MIN(e.at) >= @since AND MIN(e.at) <= @until ORDER BY c.id`,

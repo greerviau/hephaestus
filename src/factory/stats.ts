@@ -87,7 +87,7 @@ export function factoryStats(
   // A task is done once; the first Done event is when.
   const done = db
     .prepare(
-      `SELECT c.id, c.rounds, c.started_at AS startedAt, MIN(e.at) AS doneAt
+      `SELECT c.id, c.rounds + c.earlier_rounds AS rounds, c.started_at AS startedAt, MIN(e.at) AS doneAt
        FROM tasks c JOIN task_events e ON e.task_id = c.id AND e.kind = 'stage:Done'
        WHERE (@repo IS NULL OR c.repo = @repo)
        GROUP BY c.id HAVING MIN(e.at) >= @since AND MIN(e.at) <= @until`,

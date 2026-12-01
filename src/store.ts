@@ -372,6 +372,10 @@ const MIGRATIONS: string[] = [
    ALTER TABLE tasks ADD COLUMN issue_body TEXT;
    ALTER TABLE tasks ADD COLUMN github_title TEXT;
    ALTER TABLE tasks ADD COLUMN github_body TEXT;`,
+  // Review rounds outside the current attempt's count, and the lead's restarts. A task's earlier
+  // restarts were not counted, so it starts at none.
+  `ALTER TABLE tasks ADD COLUMN earlier_rounds INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE tasks ADD COLUMN restarts INTEGER NOT NULL DEFAULT 0;`,
   // Each search or fetch the chat agent sent out, which its per-conversation and daily caps count.
   `CREATE TABLE research_requests (
      id INTEGER PRIMARY KEY,

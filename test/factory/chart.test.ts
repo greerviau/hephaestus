@@ -17,6 +17,7 @@ function setup(): {
     doneAt: string;
     mergedAt: string | null;
     rounds?: number;
+    earlierRounds?: number;
     pr: number;
   }) => number;
 } {
@@ -27,7 +28,11 @@ function setup(): {
   const finish: ReturnType<typeof setup>["finish"] = (o) => {
     at(o.doneAt);
     const id = tasks.create({ repo: o.repo, issueNumber: o.pr, title: `task ${String(o.pr)}` }).id;
-    tasks.update(id, { prNumber: o.pr, rounds: o.rounds ?? 0 });
+    tasks.update(id, {
+      prNumber: o.pr,
+      rounds: o.rounds ?? 0,
+      earlierRounds: o.earlierRounds ?? 0,
+    });
     tasks.transition(id, "Queued", "the lead queued the work");
     tasks.transition(id, "Implementing", "work started");
     if (o.mergedAt !== null) {
@@ -193,7 +198,15 @@ describe("chartData review_rounds", () => {
     const { db, finish } = setup();
     finish({ repo: "octo/app", pr: 1, doneAt: "2026-11-21T10:00:00Z", mergedAt: null, rounds: 0 });
     finish({ repo: "octo/app", pr: 2, doneAt: "2026-11-22T10:00:00Z", mergedAt: null, rounds: 2 });
-    finish({ repo: "octo/lib", pr: 3, doneAt: "2026-11-23T10:00:00Z", mergedAt: null, rounds: 2 });
+    // Its rounds from before a restart count too.
+    finish({
+      repo: "octo/lib",
+      pr: 3,
+      doneAt: "2026-11-23T10:00:00Z",
+      mergedAt: null,
+      rounds: 1,
+      earlierRounds: 1,
+    });
     // Done before the window: not counted.
     finish({ repo: "octo/app", pr: 4, doneAt: "2026-10-01T10:00:00Z", mergedAt: null, rounds: 7 });
 

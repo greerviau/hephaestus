@@ -101,7 +101,7 @@ function load(db: Database, dataset: PlotDataset, window: StatsWindow, repo: str
       return (
         db
           .prepare(
-            `SELECT c.id, c.repo, c.started_at AS startedAt, c.rounds, d.doneAt, m.at AS mergedAt,
+            `SELECT c.id, c.repo, c.started_at AS startedAt, c.rounds + c.earlier_rounds AS rounds, d.doneAt, m.at AS mergedAt,
                u.threads, u.cost, u.input, u.output
              FROM (SELECT task_id, MIN(at) AS doneAt FROM task_events WHERE kind = 'stage:Done'
                    GROUP BY task_id) d

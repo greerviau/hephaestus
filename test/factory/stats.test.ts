@@ -47,7 +47,8 @@ describe("factoryStats", () => {
   it("reports stages, throughput, cycle time, review rounds, escalations, and held issues", () => {
     const { db, tasks, at } = setup();
     const a = tasks.create({ repo: "octo/app", issueNumber: 1, title: "a" }).id;
-    tasks.update(a, { startedAt: "2026-11-20T10:00:00.000Z", rounds: 2 });
+    // One round before the lead restarted the work, one after.
+    tasks.update(a, { startedAt: "2026-11-20T10:00:00.000Z", rounds: 1, earlierRounds: 1 });
     tasks.transition(a, "Queued", "the lead queued the work");
     tasks.transition(a, "Implementing", "work started");
     at("2026-11-20T14:00:00Z");
