@@ -334,6 +334,8 @@ function factoryEngine(
         ? hermesRunner(hermesPath, paths.hermes)
         : undefined,
   });
+  // Runs still open belong to a Hephaestus that stopped during them.
+  suggestions.recover();
   return { intake, pipeline, tasks, mcp, github, reports, usage, suggestions };
 }
 

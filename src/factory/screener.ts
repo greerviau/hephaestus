@@ -210,6 +210,18 @@ export class Screener {
     })();
   }
 
+  /** Ends every open run as failed: at startup, each belongs to a Hephaestus that stopped. */
+  recover(): void {
+    for (const open of this.openRuns()) {
+      this.end(open, "failed", "Hephaestus stopped during the run.");
+    }
+  }
+
+  /** Whether a run for the issue is open now. */
+  running(repo: string, number: number): boolean {
+    return this.openRuns().some((run) => same(run.repo, repo) && run.number === number);
+  }
+
   /** Ends a run with its outcome, and the reason when it failed. */
   close(id: number, outcome: RunOutcome, error?: string): void {
     const run = this.run(id);

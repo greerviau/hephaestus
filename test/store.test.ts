@@ -35,7 +35,8 @@ function backToBeforeSuggestionRuns(db: Database): void {
   db.exec(`ALTER TABLE issues DROP COLUMN github_updated_at;
     ALTER TABLE issues DROP COLUMN checked_updated_at;
     ALTER TABLE issues DROP COLUMN text_hash;
-    ALTER TABLE issues DROP COLUMN suggest_queued_at;`);
+    ALTER TABLE issues DROP COLUMN suggest_queued_at;
+    ALTER TABLE issues DROP COLUMN suggest_manual;`);
 }
 
 /** Puts a current database back into the shape it had before the screener's runs and suggestions. */

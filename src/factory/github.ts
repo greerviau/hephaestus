@@ -513,8 +513,17 @@ export class GitHub {
       body: string;
       author: { login: string } | null;
       state: "OPEN" | "CLOSED";
+      updatedAt: string;
     }>(
-      ["issue", "view", String(number), "-R", repo, "--json", "number,title,body,author,state"],
+      [
+        "issue",
+        "view",
+        String(number),
+        "-R",
+        repo,
+        "--json",
+        "number,title,body,author,state,updatedAt",
+      ],
       timeoutMs,
     );
     return { ...issue, author: issue.author?.login ?? "" };

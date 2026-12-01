@@ -46,6 +46,18 @@ describe("hermesRunner", () => {
     expect(Date.now() - started).toBeLessThan(4000);
   });
 
+  it("kills a command that ignores the stop signal after a short grace", async () => {
+    const fake = join(dir, "hermes");
+    writeFileSync(fake, "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n");
+    chmodSync(fake, 0o755);
+
+    const started = Date.now();
+    await expect(
+      hermesRunner(fake, dir)(["chat"], { timeoutMs: 200, killAfterMs: 300 }),
+    ).rejects.toBeInstanceOf(HermesTimeoutError);
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
   it("sets HERMES_HOME to the factory root", async () => {
     const fake = join(dir, "hermes");
     writeFileSync(fake, '#!/bin/sh\necho "$HERMES_HOME"\n');
