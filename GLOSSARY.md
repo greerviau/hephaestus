@@ -1,0 +1,41 @@
+# Glossary
+
+## Outside issue
+
+An open GitHub issue on a factory project that Hephaestus did not file. Intake records it with `provenance = 'external'` and state `awaiting-owner`, and it waits for the owner to admit or reject it. See `src/factory/intake.ts`.
+
+## Factory-filed issue
+
+An issue Hephaestus filed for a role, such as one the communicator files from a chat or one the lead files to split a task. Intake records it with `provenance = 'factory'` and admits it when it is filed.
+
+## Admission
+
+The decision that an issue becomes a task: the owner's for an outside issue, and intake's for a factory-filed issue. Admitting creates the task and its board task for the lead, and keeps the issue's title and body with the task. Rejecting changes only the issue's state in Hephaestus.
+
+## Hermes role
+
+One of the factory's agents that runs as a Hermes profile on the Hermes host: the communicator, the lead, and the improver. Each role reaches Hephaestus through its own MCP token and gets only the tools in `ROLE_TOOLS` (`src/factory/mcp.ts`). Text on the Chat pages, on the planning model page, and in chat messages never names a role.
+
+## Communicator
+
+The Hermes role behind Chat. It answers questions about the factory and its projects, works with issues and pull requests when the owner asks, and proposes config changes that the owner agreed to in chat.
+
+## Lead
+
+The Hermes role that takes each admitted task once. It reads the issue, then queues the task with a brief and a place in the queue, defers it, splits it, or escalates it to the owner. Hephaestus also escalates tasks to the lead when an implement or review thread fails. Hephaestus, not the lead, starts queued tasks and runs each stage.
+
+## Improver
+
+The Hermes role that runs nightly, reads the day's threads, and files config proposals.
+
+## Coding thread
+
+An implement or review thread that runs in T3 on a worker. Coding threads are not Hermes roles.
+
+## Escalation
+
+Handing a task to the lead or to the owner for a decision. A task's `escalatedTo` says which one.
+
+## Triage (Hermes board)
+
+A Hermes kanban status. Hermes moves a task there when it is blocked again after an unblock, and nothing picks it up there, so the Hephaestus plugin moves such tasks out of it (see `docs/hermes.md`). It is unrelated to the owner's decision on outside issues.
