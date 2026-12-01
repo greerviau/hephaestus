@@ -472,6 +472,7 @@ export class Intake {
           this.options.tasks.recordGitHubText(repo, [issue]);
         }
         if (candidate.state !== "admitted") {
+          if (issue !== undefined && state === "OPEN") this.recordWaitingText(repo, [issue]);
           if (state === "OPEN" && candidate.closed === 1) mark.run(0, repo, candidate.number);
           if (state === "CLOSED" && candidate.closed === 0) mark.run(1, repo, candidate.number);
         } else if (state === "CLOSED" && candidate.taskId !== null) {

@@ -500,10 +500,20 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     title: "Issues rejected",
     text: "The factory will not work on them.",
   },
-  "rejected-github-failed": {
+  "rejected-some": {
     kind: "err",
-    title: "Rejected, but GitHub was not updated",
-    text: "Hephaestus recorded the rejection, but GitHub refused the comment or the close. The service log has the error. Make the change on GitHub if you still want it.",
+    title: "Some issues were not rejected",
+    text: "They no longer wait for you, or Hephaestus could not record the change; the service log has the error. The others are rejected.",
+  },
+  "reject-failed": {
+    kind: "err",
+    title: "The issue was not rejected",
+    text: "It no longer waits for you, or Hephaestus could not record the change. The service log has the error.",
+  },
+  "admitted-some": {
+    kind: "err",
+    title: "Some issues were not admitted",
+    text: "The page marks each one whose admission failed, and the service log has the error. The others have tasks, or get them in a moment.",
   },
   "admitted-several": { kind: "info", title: "Issues admitted", text: "Each has a task now." },
   "admitting-several": {

@@ -37,6 +37,16 @@ async function outside(
 const key = (number: number, repo = "octo/app"): string =>
   encodeURIComponent(`${repo}#${String(number)}`);
 
+/** Posts a form whose fields may repeat, without following the redirect. */
+function postForm(running: Dashboard, path: string, fields: [string, string][]): Promise<Response> {
+  return fetch(`${running.base}${path}`, {
+    method: "POST",
+    headers: { cookie: running.cookie, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(fields).toString(),
+    redirect: "manual",
+  });
+}
+
 /** The issue numbers in the list, in order. */
 function listed(html: string): number[] {
   return [...html.matchAll(/data-triage-row[^>]*><span class="t"><span class="num">#(\d+)</g)].map(
@@ -295,6 +305,30 @@ describe("Triage actions", () => {
     expect(dashboard.h.intake.issue("octo/app", 44)?.state).toBe("admitted");
   });
 
+  it("marks each issue whose admission failed when others in the selection were admitted", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    await outside(dashboard.h, 43, 1);
+    const { h } = dashboard;
+    const read = h.github.issue.bind(h.github);
+    h.github.issue = (repo, number) =>
+      number === 43 ? Promise.reject(new Error("HTTP 502")) : read(repo, number);
+
+    const response = await postForm(dashboard, "/triage/admit", [
+      ["pick", "octo/app#42"],
+      ["pick", "octo/app#43"],
+      ["back", "/triage"],
+    ]);
+    await dashboard.admissionsSettled();
+
+    expect(response.headers.get("location")).toBe("/triage?notice=admitted-some");
+    expect(h.intake.issue("octo/app", 42)?.state).toBe("admitted");
+    const { html } = await dashboard.get("/triage?notice=admitted-some");
+    expect(html).toContain("Some issues were not admitted");
+    expect(html).toContain("Admitting failed");
+    expect(detail(html)).toContain("Admitting #43 failed");
+  });
+
   it("asks for an optional reason and offers to post it and to close the issue", async () => {
     dashboard = await startDashboard();
     await outside(dashboard.h, 42, 5);
@@ -359,10 +393,11 @@ describe("Triage actions", () => {
       back: "/triage",
     });
 
-    expect(response.headers.get("location")).toBe("/triage?notice=rejected-github-failed");
+    const location = response.headers.get("location") ?? "";
+    expect(location).toBe(`/triage?notice=rejected&github=${key(42)}`);
     expect(dashboard.h.intake.issue("octo/app", 42)?.state).toBe("rejected");
-    const { html } = await dashboard.get("/triage?notice=rejected-github-failed");
-    expect(html).toContain("GitHub refused the comment or the close");
+    const { html } = await dashboard.get(location);
+    expect(html).toContain("GitHub refused the comment or the close on");
   });
 
   it("rejects every selected issue with one reason", async () => {
@@ -376,39 +411,93 @@ describe("Triage actions", () => {
     }
 
     const { html: list } = await dashboard.get("/triage");
-    // Reject for the selection opens the reason form for the picked issues.
+    // Reject for the selection posts it, so no selection is too long for an address.
     expect(list).toContain(
-      '<button type="submit" form="triage-picks" formmethod="get" formaction="/triage" name="reject" value="1" data-triage-label="Reject">Reject selected</button>',
+      '<button type="submit" form="triage-picks" formaction="/triage/reject-selected" data-triage-keep data-triage-label="Reject">Reject selected</button>',
     );
-    const { html } = await dashboard.get(`/triage?reject=1&pick=${key(42)}&pick=${key(44)}`);
-    const pane = detail(html);
+    const opened = await postForm(dashboard, "/triage/reject-selected", [
+      ["pick", "octo/app#42"],
+      ["pick", "octo/app#44"],
+    ]);
+    expect(opened.status).toBe(200);
+    const pane = detail(await opened.text());
     expect(pane).toContain("Reject 2 issues");
     expect(pane).toContain('name="issue" value="octo/app#42"');
     expect(pane).toContain('name="issue" value="octo/app#44"');
     expect(pane).not.toContain('name="issue" value="octo/app#43"');
     expect(pane).toContain("Post the reason as a comment on each");
 
-    const body = new URLSearchParams([
+    const response = await postForm(dashboard, "/triage/reject", [
       ["issue", "octo/app#42"],
       ["issue", "octo/app#44"],
       ["reason", "Duplicates."],
       ["comment", "1"],
     ]);
-    await fetch(`${dashboard.base}/triage/reject`, {
-      method: "POST",
-      headers: {
-        cookie: dashboard.cookie,
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body: body.toString(),
-      redirect: "manual",
-    });
 
     const { h } = dashboard;
+    expect(response.headers.get("location")).toBe("/triage?notice=rejected-several");
     expect(h.intake.issue("octo/app", 42)?.state).toBe("rejected");
     expect(h.intake.issue("octo/app", 43)?.state).toBe("awaiting-owner");
     expect(h.intake.issue("octo/app", 44)?.state).toBe("rejected");
     expect(h.github.comments.map((comment) => comment.number)).toEqual([42, 44]);
+    // The comment box alone leaves the issues open on GitHub.
+    expect(h.github.closed).toEqual([]);
+  });
+
+  it("takes a selection of any size", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    // Far more than any form the dashboard reads at its usual limit.
+    const picks: [string, string][] = Array.from({ length: 1500 }, (_, index) => [
+      "pick",
+      `octo/app#${String(1000 + index)}`,
+    ]);
+    picks.push(["pick", "octo/app#42"]);
+
+    const opened = await postForm(dashboard, "/triage/reject-selected", picks);
+    expect(opened.status).toBe(200);
+    expect(detail(await opened.text())).toContain('name="issue" value="octo/app#42"');
+
+    const admitted = await postForm(dashboard, "/triage/admit", picks);
+    await dashboard.admissionsSettled();
+    expect(admitted.headers.get("location")).not.toContain("too-large");
+    expect(dashboard.h.intake.issue("octo/app", 42)?.state).toBe("admitted");
+  });
+
+  it("names each issue GitHub refused a write for, and says which were not rejected", async () => {
+    dashboard = await startDashboard();
+    for (const [number, hours] of [
+      [42, 5],
+      [43, 3],
+      [44, 1],
+    ] as const) {
+      await outside(dashboard.h, number, hours);
+    }
+    const { h } = dashboard;
+    await h.intake.approve("octo/app", 43);
+    const comment = h.github.commentOnIssue.bind(h.github);
+    h.github.commentOnIssue = (repo, number, body) =>
+      number === 42 ? Promise.reject(new Error("HTTP 502")) : comment(repo, number, body);
+
+    const response = await postForm(dashboard, "/triage/reject", [
+      ["issue", "octo/app#42"],
+      ["issue", "octo/app#43"],
+      ["issue", "octo/app#44"],
+      ["reason", "No."],
+      ["comment", "1"],
+      ["back", "/triage"],
+    ]);
+
+    const location = response.headers.get("location") ?? "";
+    expect(location).toBe(`/triage?notice=rejected-some&github=${key(42)}`);
+    expect(h.intake.issue("octo/app", 42)?.state).toBe("rejected");
+    expect(h.intake.issue("octo/app", 43)?.state).toBe("admitted");
+    expect(h.intake.issue("octo/app", 44)?.state).toBe("rejected");
+    const { html } = await dashboard.get(location);
+    expect(html).toContain("Some issues were not rejected");
+    expect(html).toContain(
+      'GitHub refused the comment or the close on <a href="https://github.com/octo/app/issues/42"',
+    );
   });
 });
 

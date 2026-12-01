@@ -26,6 +26,8 @@ class El {
   href = "";
   isContentEditable = false;
   submitted = 0;
+  /** How many boxes the element draws; none when it or a parent is not displayed. */
+  rects = 1;
   readonly attributes = new Map<string, string>();
 
   constructor(readonly tagName: string) {}
@@ -41,6 +43,9 @@ class El {
   }
   closest(selector: string): El | null {
     return matches(this, selector) ? this : null;
+  }
+  getClientRects(): unknown[] {
+    return Array.from({ length: this.rects });
   }
   requestSubmit(): void {
     this.submitted += 1;
@@ -207,6 +212,20 @@ describe("Triage keys", () => {
     expect(page.visited).toEqual([]);
   });
 
+  it("does not admit or reject an issue whose pane is hidden, as on a phone showing the list", () => {
+    const { page, admit } = triagePage();
+    admit.rects = 0;
+    for (const element of page.elements) {
+      if (element.hasAttribute("data-triage-reject")) element.rects = 0;
+    }
+    page.run();
+
+    expect(page.key("a").defaultPrevented).toBe(false);
+    expect(page.key("r").defaultPrevented).toBe(false);
+    expect(admit.submitted).toBe(0);
+    expect(page.visited).toEqual([]);
+  });
+
   it("does nothing for a key on a page without an open issue to act on", () => {
     const page = new Page();
     page.add("div", { "data-triage": "" });
@@ -265,7 +284,7 @@ describe("Triage selection", () => {
     expect(second.count.textContent).toBe("1 selected");
 
     // Reject for the selection only opens the reason form, so the selection stays.
-    const reject = second.page.add("button", { formmethod: "get" });
+    const reject = second.page.add("button", { "data-triage-keep": "" });
     second.page.fire("submit", second.picks, { submitter: reject });
     expect([...second.page.storage.values()]).toEqual(['["octo/app#43"]']);
 

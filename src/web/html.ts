@@ -156,6 +156,8 @@ export interface LayoutOptions {
   refreshSeconds?: number;
   /** False on a page that has its own update control, so it shows no update notice. */
   updateNotice?: boolean;
+  /** False on a page with a field to type in, which then never reloads, not even while a deploy runs. */
+  reload?: false;
 }
 
 function hiddenFields(fields: Record<string, string> | undefined): string {
@@ -369,10 +371,12 @@ ${options.updateNotice === false || shell?.version === undefined ? "" : updateNo
 </div>
 ${pause?.dialog ?? ""}`,
     // A deploy under way keeps every page current, so the sidebar shows how it ends.
-    options.refreshSeconds ??
-      (shell?.deploys?.running === undefined || shell.back === undefined
-        ? undefined
-        : DEPLOY_REFRESH_SECONDS),
+    options.reload === false
+      ? undefined
+      : (options.refreshSeconds ??
+          (shell?.deploys?.running === undefined || shell.back === undefined
+            ? undefined
+            : DEPLOY_REFRESH_SECONDS)),
     shell?.back,
     shell?.theme,
   );

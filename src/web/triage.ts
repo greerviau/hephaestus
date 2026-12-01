@@ -3,7 +3,6 @@ import { RejectedWithoutGitHubError, type TrackedIssue } from "../factory/intake
 import { ADMIT_WAIT_MS, ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import {
   STORE_ERROR,
-  failureNotice,
   form,
   issueUrl,
   issueWhy,
@@ -15,6 +14,7 @@ import {
 } from "./factory.js";
 import {
   backTo,
+  callout,
   checkbox,
   empty,
   escapeHtml,
@@ -24,7 +24,7 @@ import {
   pageHead,
   statusText,
 } from "./html.js";
-import { redirect, sendHtml, type Route } from "./http.js";
+import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
 
 export const TRIAGE_SCRIPT_PATH = "/assets/triage.js";
 
@@ -33,7 +33,8 @@ const TRIAGE_SCRIPT_TAG = `<script src="${TRIAGE_SCRIPT_PATH}" defer></script>`;
 /**
  * The Triage page's keys and selection. j and k open the next and previous
  * issue, x selects the open one, a admits it, and r opens its Reject form;
- * no key acts while focus is in a text field or with a modifier held. The
+ * no key acts while focus is in a text field or with a modifier held, and a
+ * and r do nothing while the open issue is hidden. The
  * selection is kept in the tab's session storage, so it survives opening
  * another issue, which loads a new page, and a live refresh, which swaps the
  * list in again; acting on the selection clears it. The bulk buttons show,
@@ -64,6 +65,11 @@ export const TRIAGE_SCRIPT = `(function () {
     } catch (e) {
       // The selection then lasts only as long as the page.
     }
+  }
+
+  // On a phone the open issue's pane is hidden while the list shows, and a key must not act on it unseen.
+  function shown(el) {
+    return !!el && (!el.getClientRects || el.getClientRects().length > 0);
   }
 
   function changed() {
@@ -115,7 +121,7 @@ export const TRIAGE_SCRIPT = `(function () {
     if (!form || !form.hasAttribute || !form.hasAttribute("data-triage-clears")) return;
     // Reject for the selection only opens the reason form, so the selection stays until it is sent.
     var submitter = event.submitter;
-    if (submitter && submitter.getAttribute("formmethod") === "get") return;
+    if (submitter && submitter.hasAttribute && submitter.hasAttribute("data-triage-keep")) return;
     store([]);
   });
 
@@ -148,13 +154,13 @@ export const TRIAGE_SCRIPT = `(function () {
       changed();
     } else if (key === "a") {
       var admit = document.querySelector("form[data-triage-admit]");
-      if (!admit) return;
+      if (!shown(admit)) return;
       event.preventDefault();
       if (admit.requestSubmit) admit.requestSubmit();
       else admit.submit();
     } else if (key === "r") {
       var reject = document.querySelector("a[data-triage-reject]");
-      if (!reject) return;
+      if (!shown(reject)) return;
       event.preventDefault();
       location.assign(reject.href);
     }
@@ -223,6 +229,7 @@ interface View {
   list: TrackedIssue[];
   sort: Sort;
   current: TrackedIssue | undefined;
+  /** The selection whose Reject form is open. */
   picks: TrackedIssue[];
   rejecting: boolean;
   /** Whether the page shows more than one project, so each row names its repo. */
@@ -236,9 +243,10 @@ function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): str
     .map((issue) => {
       const key = issueKey(issue);
       const isCurrent = issue === current;
-      const admitting = admissions.state(issue.repo, issue.number) === "admitting";
+      const admission = admissions.state(issue.repo, issue.number);
       const meta = [
-        ...(admitting ? [statusText("run", "Admitting")] : []),
+        ...(admission === "admitting" ? [statusText("run", "Admitting")] : []),
+        ...(admission === "failed" ? [statusText("bad", "Admitting failed")] : []),
         `<span>${escapeHtml(waited(issue.createdAt, view.now))}</span>`,
         `<span>${escapeHtml(issue.author)}</span>`,
         ...(view.manyProjects ? [`<span>${escapeHtml(issue.repo)}</span>`] : []),
@@ -247,7 +255,7 @@ function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): str
     })
     .join("");
   const sortForm = `<form class="inline-field" method="get" action="/triage" data-triage-idle><label><span class="sr-only">Sort</span><select name="sort" data-submit-on-change><option value="old"${sort === "old" ? " selected" : ""}>Oldest first</option><option value="new"${sort === "new" ? " selected" : ""}>Newest first</option></select></label><noscript><button type="submit">Apply</button></noscript></form>`;
-  const bulk = `<span class="acts" data-triage-bulk><button type="submit" form="triage-picks" class="primary" name="back" value="${escapeHtml(triageLink(sort))}" data-triage-label="Admit">Admit selected</button><button type="submit" form="triage-picks" formmethod="get" formaction="/triage" name="reject" value="1" data-triage-label="Reject">Reject selected</button><button type="button" class="link" data-triage-clear data-triage-js hidden>Clear</button></span>`;
+  const bulk = `<span class="acts" data-triage-bulk><button type="submit" form="triage-picks" class="primary" name="back" value="${escapeHtml(triageLink(sort))}" data-triage-label="Admit">Admit selected</button><button type="submit" form="triage-picks" formaction="/triage/reject-selected" data-triage-keep data-triage-label="Reject">Reject selected</button><button type="button" class="link" data-triage-clear data-triage-js hidden>Clear</button></span>`;
   return `<section class="tri-list" aria-label="Issues"><form id="triage-picks" method="post" action="/triage/admit" data-triage-clears>${sort === "new" ? hidden("sort", "new") : ""}</form><div class="lhead"><span class="cbwrap"><input type="checkbox" class="cb" id="triage-all" aria-label="Select all shown" data-triage-js hidden></span><span class="grow" data-triage-count>${String(list.length)} shown</span>${bulk}${sortForm}</div><ul class="qlist">${rows}</ul><p class="lfoot"><kbd>j</kbd> <kbd>k</kbd> move &middot; <kbd>x</kbd> select &middot; <kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</p></section>`;
 }
 
@@ -343,77 +351,139 @@ function named(values: readonly string[]): { repo: string; number: number }[] {
   return found;
 }
 
+/** What one Triage page shows besides the list: which issue is open, and whether its Reject form is. */
+interface Request {
+  sort: Sort;
+  /** The issue the address names, as `owner/name#number`. */
+  issue: string | null;
+  /** The selection whose Reject form is open. */
+  picks: readonly string[];
+  rejecting: boolean;
+}
+
+/**
+ * The forms Triage posts carry a whole selection, which can name every issue that waits, so
+ * they may be larger than the dashboard's other forms.
+ */
+const MAX_TRIAGE_FORM_BYTES = 256 * 1024;
+
+/** The issues a Reject left rejected on Hephaestus but unchanged on GitHub, as links. */
+function githubRefusals(url: URL): string {
+  const refused = named(url.searchParams.getAll("github"));
+  if (refused.length === 0) return "";
+  const links = refused
+    .map(({ repo, number }) => externalLink(issueUrl(repo, number), `#${String(number)}`))
+    .join(", ");
+  return callout(
+    "err",
+    "GitHub was not updated",
+    `GitHub refused the comment or the close on ${links}. Hephaestus recorded each rejection. The service log has the error; make the change on GitHub if you still want it.`,
+  );
+}
+
 /** The Triage page, where the owner admits or rejects the issues opened outside Hephaestus. */
 export function triageRoutes(factory: FactoryPages): Route[] {
   const now = factory.now ?? Date.now;
+
+  function render(context: RouteContext, request: Request): void {
+    const { response, url, shell } = context;
+    const project = shell?.project;
+    const admissions = admissionsFor(factory.intake);
+    const issues = read("issues", () =>
+      factory.intake
+        .issues(["awaiting-owner"])
+        .filter((issue) => isOutside(issue) && (project === undefined || issue.repo === project)),
+    );
+    const { sort } = request;
+    const list = sorted(issues.ok ? issues.value : [], sort);
+    const byKey = new Map(list.map((issue) => [issueKey(issue).toLowerCase(), issue]));
+    const find = (value: string | null): TrackedIssue | undefined =>
+      value === null ? undefined : byKey.get(value.toLowerCase());
+    const asked = find(request.issue);
+    const picks = [...new Set(request.picks.map(find))].filter(
+      (issue): issue is TrackedIssue => issue !== undefined,
+    );
+    const bulkReject = request.rejecting && picks.length > 0 && asked === undefined;
+    const view: View = {
+      list,
+      sort,
+      current: bulkReject ? undefined : (asked ?? list[0]),
+      picks: bulkReject ? picks : [],
+      rejecting: request.rejecting && (bulkReject || asked !== undefined),
+      manyProjects: project === undefined && new Set(list.map((issue) => issue.repo)).size > 1,
+      now: now(),
+    };
+    // On a phone the list shows until an issue, or a selection to reject, is opened.
+    const open = asked !== undefined || bulkReject;
+    const body =
+      list.length === 0
+        ? issues.ok
+          ? empty(
+              "Issues opened on GitHub outside Hephaestus land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
+            )
+          : ""
+        : `<div class="tri${open ? " open" : ""}" data-triage>${listHtml(view, admissions)}${detailHtml(view, admissions)}</div>${TRIAGE_SCRIPT_TAG}`;
+    sendHtml(
+      response,
+      200,
+      layout(
+        "Triage",
+        pageHead({ title: "Triage" }) +
+          notice(url) +
+          githubRefusals(url) +
+          (issues.ok ? "" : STORE_ERROR) +
+          body,
+        {
+          section: "/triage",
+          shell,
+          // A page with the reason field open never reloads, so typed text stays.
+          ...(view.rejecting
+            ? { reload: false }
+            : admissions.busy()
+              ? { refreshSeconds: ADMITTING_RELOAD_SECONDS }
+              : {}),
+        },
+      ),
+    );
+  }
+
   return [
     {
       method: "GET",
       path: /^\/triage$/,
-      handle: ({ response, url, shell }) => {
-        const project = shell?.project;
-        const admissions = admissionsFor(factory.intake);
-        const issues = read("issues", () =>
-          factory.intake
-            .issues(["awaiting-owner"])
-            .filter(
-              (issue) => isOutside(issue) && (project === undefined || issue.repo === project),
-            ),
-        );
-        const sort: Sort = url.searchParams.get("sort") === "new" ? "new" : "old";
-        const list = sorted(issues.ok ? issues.value : [], sort);
-        const byKey = new Map(list.map((issue) => [issueKey(issue).toLowerCase(), issue]));
-        const find = (value: string | null): TrackedIssue | undefined =>
-          value === null ? undefined : byKey.get(value.toLowerCase());
-        const asked = find(url.searchParams.get("issue"));
-        const picks = url.searchParams
-          .getAll("pick")
-          .map(find)
-          .filter((issue): issue is TrackedIssue => issue !== undefined);
-        const rejecting = url.searchParams.get("reject") === "1";
-        const bulkReject = rejecting && picks.length > 0 && asked === undefined;
-        const view: View = {
-          list,
-          sort,
-          current: bulkReject ? undefined : (asked ?? list[0]),
-          picks: bulkReject ? picks : [],
-          rejecting: rejecting && (bulkReject || asked !== undefined),
-          manyProjects: project === undefined && new Set(list.map((issue) => issue.repo)).size > 1,
-          now: now(),
-        };
-        // On a phone the list shows until an issue, or a selection to reject, is opened.
-        const open = asked !== undefined || bulkReject;
-        const body =
-          list.length === 0
-            ? issues.ok
-              ? empty(
-                  "Issues opened on GitHub outside Hephaestus land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
-                )
-              : ""
-            : `<div class="tri${open ? " open" : ""}" data-triage>${listHtml(view, admissions)}${detailHtml(view, admissions)}</div>${TRIAGE_SCRIPT_TAG}`;
-        sendHtml(
-          response,
-          200,
-          layout(
-            "Triage",
-            pageHead({ title: "Triage" }) + notice(url) + (issues.ok ? "" : STORE_ERROR) + body,
-            {
-              section: "/triage",
-              shell,
-              // A page with the reason field open does not reload, so typed text stays.
-              ...(admissions.busy() && !view.rejecting
-                ? { refreshSeconds: ADMITTING_RELOAD_SECONDS }
-                : {}),
-            },
-          ),
-        );
+      handle: (context) => {
+        const { searchParams } = context.url;
+        render(context, {
+          sort: searchParams.get("sort") === "new" ? "new" : "old",
+          issue: searchParams.get("issue"),
+          picks: [],
+          rejecting: searchParams.get("reject") === "1",
+        });
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/triage\/reject-selected$/,
+      handle: async (context) => {
+        const fields = await form(context, MAX_TRIAGE_FORM_BYTES);
+        if (fields === undefined) {
+          redirect(context.response, withNotice("/triage", "too-large"));
+          return;
+        }
+        render(context, {
+          sort: fields.get("sort") === "new" ? "new" : "old",
+          issue: null,
+          picks: fields.getAll("pick"),
+          rejecting: true,
+        });
       },
     },
     {
       method: "POST",
       path: /^\/triage\/admit$/,
-      handle: async ({ request, response }) => {
-        const fields = await form({ request });
+      handle: async (context) => {
+        const { response } = context;
+        const fields = await form(context, MAX_TRIAGE_FORM_BYTES);
         if (fields === undefined) {
           redirect(response, withNotice("/triage", "too-large"));
           return;
@@ -425,12 +495,12 @@ export function triageRoutes(factory: FactoryPages): Route[] {
           return;
         }
         const admissions = admissionsFor(factory.intake);
-        let refused = false;
+        let refused = 0;
         const runs: Promise<boolean>[] = [];
         for (const { repo, number } of chosen) {
           const issue = factory.intake.issue(repo, number);
           if (issue === undefined || issue.state !== "awaiting-owner") {
-            refused = true;
+            refused += 1;
             continue;
           }
           runs.push(admissions.start(repo, number));
@@ -439,13 +509,14 @@ export function triageRoutes(factory: FactoryPages): Route[] {
           Promise.all(runs),
           delay(factory.admitWaitMs ?? ADMIT_WAIT_MS),
         ]);
-        // A failure the notice reports needs no second word on the page.
-        if (ended?.includes(false) === true) {
-          for (const { repo, number } of chosen) admissions.forget(repo, number);
-        }
+        const failed = refused + (ended?.filter((ok) => !ok).length ?? 0);
         const several = chosen.length > 1;
         let key: NoticeKey;
-        if (refused || ended?.includes(false) === true) key = "admit-failed";
+        if (failed === chosen.length) {
+          key = "admit-failed";
+          // The notice reports the one issue's failure; with several, each keeps its mark.
+          if (!several) for (const { repo, number } of chosen) admissions.forget(repo, number);
+        } else if (failed > 0) key = "admitted-some";
         else if (ended === undefined) key = several ? "admitting-several" : "admitting";
         else key = several ? "admitted-several" : "admitted";
         redirect(response, withNotice(back, key));
@@ -454,8 +525,9 @@ export function triageRoutes(factory: FactoryPages): Route[] {
     {
       method: "POST",
       path: /^\/triage\/reject$/,
-      handle: async ({ request, response }) => {
-        const fields = await form({ request });
+      handle: async (context) => {
+        const { response } = context;
+        const fields = await form(context, MAX_TRIAGE_FORM_BYTES);
         if (fields === undefined) {
           redirect(response, withNotice("/triage", "too-large"));
           return;
@@ -471,19 +543,33 @@ export function triageRoutes(factory: FactoryPages): Route[] {
           comment: fields.get("comment") === "1",
           close: fields.get("close") === "1",
         };
-        let key: NoticeKey = chosen.length > 1 ? "rejected-several" : "rejected";
+        let rejected = 0;
+        const github: string[] = [];
         for (const { repo, number } of chosen) {
           try {
             await factory.intake.reject(repo, number, options);
+            rejected += 1;
           } catch (error) {
             if (error instanceof RejectedWithoutGitHubError) {
-              if (key !== "action-failed") key = "rejected-github-failed";
+              rejected += 1;
+              github.push(issueKey({ repo, number }));
             } else {
-              key = failureNotice(error, "action-failed");
+              console.error(`Rejecting ${repo}#${String(number)} failed`, error);
             }
           }
         }
-        redirect(response, withNotice(back, key));
+        const key: NoticeKey =
+          rejected === 0
+            ? "reject-failed"
+            : rejected < chosen.length
+              ? "rejected-some"
+              : chosen.length > 1
+                ? "rejected-several"
+                : "rejected";
+        const query = new URLSearchParams();
+        for (const value of github) query.append("github", value);
+        const extra = query.toString();
+        redirect(response, `${withNotice(back, key)}${extra === "" ? "" : `&${extra}`}`);
       },
     },
   ];

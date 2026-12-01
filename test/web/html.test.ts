@@ -47,6 +47,15 @@ function navLink(html: string, href: string): string {
 }
 
 describe("layout", () => {
+  it("keeps every page current while a deploy runs, except one that holds typed text", () => {
+    const deploying: Shell = { ...SHELL, deploys: { running: { version: 4, queued: 0 } } };
+
+    expect(layout("Work", "", { shell: deploying })).toContain('data-live-seconds="3"');
+    expect(layout("Triage", "", { shell: deploying, reload: false })).not.toContain(
+      "data-live-seconds",
+    );
+  });
+
   it("shows the commit the service runs, and how to update when origin/main is ahead", () => {
     const command = "node /opt/hephaestus/dist/cli.js update";
     const current = layout("Home", "<h1>Home</h1>", {

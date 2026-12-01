@@ -808,6 +808,18 @@ describe("Intake outside issues for triage", () => {
     expect(h.intake.issue("octo/app", 7)).toMatchObject({ title: "New", body: "Second" });
   });
 
+  it("keeps the text current for an issue the open list leaves out, from its own read", async () => {
+    const h = harness();
+    h.github.issues.set(7, { number: 7, title: "Old", body: "First", author: "x", state: "OPEN" });
+    await h.intake.poll();
+    h.github.issues.set(7, { number: 7, title: "New", body: "Second", author: "x", state: "OPEN" });
+    h.github.openIssues = () => Promise.resolve([]);
+
+    await h.intake.poll();
+
+    expect(h.intake.issue("octo/app", 7)).toMatchObject({ title: "New", body: "Second" });
+  });
+
   it("posts the reason and closes the issue on GitHub only when the owner asks", async () => {
     const h = harness();
     for (const number of [7, 8]) {
