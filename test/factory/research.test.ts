@@ -551,6 +551,25 @@ describe("redactCredentials", () => {
     expect(redactCredentials("https://example.com/docs")).toBe("https://example.com/docs");
   });
 
+  it("redacts the user info of every form a URL parser accepts, alone or in text", () => {
+    for (const form of [
+      "https:/me:s3cret@example.com/a",
+      "https:me:s3cret@example.com/a",
+      "https:\\\\me:s3cret@example.com/a",
+      "ht\ttps://me:s3cret@example.com/a",
+      "https:/\n/me:s3cret@example.com/a",
+      "https://me:s3cret\r@example.com/a",
+      " https:/me:s3cret@example.com/a ",
+      "Wss:/me:s3cret@example.com/a",
+    ]) {
+      expect(redactCredentials(form), JSON.stringify(form)).not.toContain("s3cret");
+      expect(redactCredentials(`see ${form} now`), JSON.stringify(form)).not.toContain("s3cret");
+    }
+    expect(redactCredentials("https:/me:s3cret@example.com/a")).toBe(
+      "https://<redacted>@example.com/a",
+    );
+  });
+
   it("redacts the whole user info, whatever punctuation the password holds", () => {
     for (const password of [
       "s3cret'word",

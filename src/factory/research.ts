@@ -163,20 +163,41 @@ export function searchResults(html: string): { title: string; url: string; snipp
   return results;
 }
 
+// URL parsers drop tabs and newlines anywhere, and read a special scheme's URL with any number of
+// slashes or backslashes after the colon, so the redaction allows the same.
+const GAP = "[\\t\\n\\r]*";
+const SPECIAL_SCHEMES = ["https", "http", "wss", "ws", "ftp", "file"]
+  .map((scheme) => scheme.split("").join(GAP))
+  .join("|");
+const URL_START = new RegExp(
+  `((?:${SPECIAL_SCHEMES})${GAP}:[\\t\\n\\r/\\\\]*|[a-z][a-z0-9+.-]*:\\/\\/)([^/\\\\?#]*)`,
+  "gi",
+);
+
 /**
  * `text` with the user name and password of every URL in it replaced, so a log never keeps them.
- * A URL's authority runs to the first slash, backslash, ?, or #, and everything in it before its
- * last @ is the user info, whatever punctuation or spaces it holds. In free text that can take a
- * few words more than the user info, which a log can lose.
+ * Text that is a URL is given as the parser reads it, with its user info replaced. In other text,
+ * a URL's authority runs to the first slash, backslash, ?, or #, and everything in it before its
+ * last @ is the user info, whatever it holds; that can take a few words more, which a log can lose.
  */
 export function redactCredentials(text: string): string {
-  return text.replace(
-    /([a-z][a-z0-9+.-]*:\/\/)([^/\\?#]*)/gi,
-    (whole, scheme: string, authority: string) => {
-      const at = authority.lastIndexOf("@");
-      return at < 0 ? whole : `${scheme}<redacted>${authority.slice(at)}`;
-    },
-  );
+  let url: URL | undefined;
+  try {
+    url = new URL(text);
+  } catch {
+    url = undefined;
+  }
+  if (url !== undefined && (url.username !== "" || url.password !== "")) {
+    url.username = "";
+    url.password = "";
+    const plainUrl = url.toString();
+    const slashes = plainUrl.indexOf("//");
+    return `${plainUrl.slice(0, slashes + 2)}<redacted>@${plainUrl.slice(slashes + 2)}`;
+  }
+  return text.replace(URL_START, (whole, scheme: string, authority: string) => {
+    const at = authority.lastIndexOf("@");
+    return at < 0 ? whole : `${scheme}<redacted>${authority.slice(at)}`;
+  });
 }
 
 /** `value` with `redactCredentials` applied to every string in it, before it is written as JSON. */

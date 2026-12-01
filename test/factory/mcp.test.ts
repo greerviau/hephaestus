@@ -1690,6 +1690,46 @@ describe("research tools", () => {
     await c.close();
   });
 
+  it("review: refused credential URLs in every form a URL parser accepts stay out of the log", async () => {
+    const { url, mcp, store } = await start();
+    const c = await client(url, TOKENS.communicator);
+    const forms = [
+      "https:/me:s3cret@example.com/one",
+      "https:me:s3cret@example.com/two",
+      "https:\\\\me:s3cret@example.com/three",
+      "HTTPS:/me:s3cret@example.com/four",
+      "ht\ttps://me:s3cret@example.com/five",
+      "https:/\t/me:s3cret@example.com/six",
+      "https://me:s3cret\n@example.com/seven",
+      "https://me:s3c\tret@example.com/eight",
+      "  https:/me:s3cret@example.com/nine  ",
+      "not a url https:/me:s3cret@example.com/ten",
+      "not a url ht\ttps:/me:s3cret@example.com/eleven",
+    ];
+    const fetchAll = async () => {
+      for (const form of forms) {
+        const result = await c.callTool({
+          name: "fetch_url",
+          arguments: { conversation: "slack:C0123ABCD", url: form },
+        });
+        expect(result.isError, JSON.stringify(form)).toBe(true);
+      }
+    };
+    // Off refuses before the URL is read; open reads it and refuses its credentials.
+    await fetchAll();
+    deployResearch(store, { access: "open" });
+    await fetchAll();
+    const calls = mcp.calls(100, { text: "example.com" });
+    expect(calls).toHaveLength(forms.length * 2);
+    for (const call of calls) {
+      const logged = `${call.arguments}\n${call.result}`;
+      expect(logged).not.toContain("s3cret");
+      expect(logged).not.toContain("s3c");
+      expect(call.arguments).toContain("<redacted>@");
+    }
+    await c.close();
+  });
+
   it("keeps the text of held issues and pending filings, which have no task, out of a search", async () => {
     const { h, url, store } = await start();
     deployResearch(store, { access: "open" });
