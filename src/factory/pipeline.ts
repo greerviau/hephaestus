@@ -29,6 +29,7 @@ import {
   UNPARKED_DETAIL,
   taskRef,
   evidenceRefFor,
+  totalRounds,
   type Task,
   type TaskStore,
   type EscalationTarget,
@@ -737,6 +738,8 @@ export class Pipeline {
         limitUntil: null,
         limitRun: null,
         rounds: 0,
+        earlierRounds: totalRounds(task),
+        restarts: task.restarts + 1,
         // A review that was under way is dropped; the restarted work gets a fresh one.
         reviewThread: null,
       });
@@ -2076,7 +2079,7 @@ export class Pipeline {
         task,
         "lead",
         `the reviewer still asks for changes after ${String(task.rounds)} rounds: ${review.findings}`,
-        done,
+        { ...done, earlierRounds: task.earlierRounds + 1 },
       );
     }
     const next = this.tasks.transition(task.id, "Implementing", CHANGES_REQUESTED_DETAIL, {
@@ -2249,6 +2252,7 @@ export class Pipeline {
         task,
         "lead",
         `PR #${String(pr.number)} conflicts with ${pr.baseBranch} after ${String(task.rounds)} rounds`,
+        { earlierRounds: task.earlierRounds + 1 },
       );
     }
     const next = this.tasks.transition(task.id, "Implementing", MERGE_CONFLICT_DETAIL, {
@@ -2555,6 +2559,7 @@ export class Pipeline {
         ownerAction: null,
         pendingMessage: null,
         rounds: 0,
+        earlierRounds: totalRounds(task),
         waiting: null,
         reverting: false,
       },

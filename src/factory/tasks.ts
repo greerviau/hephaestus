@@ -32,7 +32,15 @@ export interface Task {
   handled: Record<string, string>;
   prNumber: number | null;
   headSha: string | null;
+  /** Review rounds of the current attempt, which the policy's maxReviewRounds caps. */
   rounds: number;
+  /**
+   * Review rounds `rounds` does not hold: those of attempts before a restart or a revert, and the
+   * change request or conflict that escalated the task once its rounds ran out.
+   */
+  earlierRounds: number;
+  /** How many times the lead restarted the work after an escalation. */
+  restarts: number;
   escalatedTo: EscalationTarget | null;
   /** Why the task is escalated, or why it was abandoned. */
   reason: string | null;
@@ -172,6 +180,8 @@ interface Row {
   pr_number: number | null;
   head_sha: string | null;
   rounds: number;
+  earlier_rounds: number;
+  restarts: number;
   escalated_to: EscalationTarget | null;
   reason: string | null;
   waiting: string | null;
@@ -224,6 +234,8 @@ const COLUMNS: Record<keyof Omit<Task, "id" | "createdAt" | "updatedAt" | "versi
   prNumber: "pr_number",
   headSha: "head_sha",
   rounds: "rounds",
+  earlierRounds: "earlier_rounds",
+  restarts: "restarts",
   escalatedTo: "escalated_to",
   reason: "reason",
   waiting: "waiting",
@@ -277,6 +289,8 @@ function toTask(row: Row): Task {
     prNumber: row.pr_number,
     headSha: row.head_sha,
     rounds: row.rounds,
+    earlierRounds: row.earlier_rounds,
+    restarts: row.restarts,
     escalatedTo: row.escalated_to,
     reason: row.reason,
     waiting: row.waiting,
@@ -307,6 +321,11 @@ function toTask(row: Row): Task {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+/** Every review round the task had, across restarts and reverts. */
+export function totalRounds(task: Pick<Task, "rounds" | "earlierRounds">): number {
+  return task.rounds + task.earlierRounds;
 }
 
 /** An issue's title and body. */
