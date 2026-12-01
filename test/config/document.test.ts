@@ -104,6 +104,27 @@ describe("factory settings", () => {
     ]);
   });
 
+  it("keeps the usage reserves from 0 to 100 percent and each shared account well formed", () => {
+    expect(DEFAULT_FACTORY.limits).toMatchObject({
+      reserveFiveHourPercent: 40,
+      reserveWeeklyPercent: 25,
+    });
+    const config = sampleConfig();
+    config.factory.limits.reserveFiveHourPercent = 101;
+    config.factory.limits.reserveWeeklyPercent = 2.5;
+    config.factory.accounts = {
+      work: { provider: "claude", home: "/accounts/work", workers: ["w1"] },
+      other: { provider: "gemini", home: "accounts", workers: [""] } as never,
+    };
+    expect(problems(config)).toEqual([
+      "factory.limits.reserveFiveHourPercent must be a whole number from 0 to 100",
+      "factory.limits.reserveWeeklyPercent must be a whole number from 0 to 100",
+      'factory.accounts.other.provider must be "claude" or "codex"',
+      "factory.accounts.other.home must be an absolute path on the Hermes host",
+      "factory.accounts.other.workers must be a list of worker labels or environment ids",
+    ]);
+  });
+
   it("accepts a thread skill that exists", () => {
     const config = sampleConfig();
     config.factory.threadSkills = ["triage"];

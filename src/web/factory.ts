@@ -1,3 +1,4 @@
+import type { UsageMonitor } from "../factory/usage.js";
 import type { SelfUpdate } from "../self-update.js";
 import type { FactoryModel } from "../hermes/factory-model.js";
 import type { Messaging } from "../messaging.js";
@@ -71,6 +72,8 @@ export interface FactoryPages {
     | "startsHaltedBecause"
     | "runningThreads"
   >;
+  /** The shared accounts' latest usage reads and the reserve holds they put on new threads. */
+  usage?: Pick<UsageMonitor, "usage" | "instances" | "holds">;
   events: ThreadEvents;
   mcp: Pick<FactoryMcp, "calls" | "evidence">;
   store: ConfigStore;

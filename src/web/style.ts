@@ -195,8 +195,9 @@ a.grid-row, a.row { color: inherit; }
 .skel span:nth-child(2) { width: 82%; } .skel span:nth-child(3) { width: 64%; }
 
 /* tabs and filters */
-.tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-bottom: 16px; overflow-x: auto; }
-.tabs a { padding: 8px 0; color: var(--ink-2); border-bottom: 2px solid transparent; white-space: nowrap; margin-bottom: -1px; }
+/* An inset shadow draws the bar's line inside its box, under the active underline: a tab pulled over a border would reach past the bar, which scrolls. */
+.tabs { display: flex; gap: 24px; box-shadow: inset 0 -1px 0 var(--line); margin-bottom: 16px; overflow-x: auto; overflow-y: hidden; }
+.tabs a { padding: 8px 0; color: var(--ink-2); border-bottom: 2px solid transparent; white-space: nowrap; }
 .tabs a:hover { color: var(--ink); }
 .tabs a:focus-visible { outline-offset: -2px; }
 .tabs a[aria-current] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 500; }

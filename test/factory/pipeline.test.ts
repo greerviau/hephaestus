@@ -2229,6 +2229,50 @@ async function revertReviewOnLimit(h: Harness): Promise<{ id: number; review: st
 }
 
 describe("Pipeline usage-limit waits", () => {
+  it("holds new threads on an account below its usage reserve, and starts them once it is not", async () => {
+    const h = harness();
+    const held =
+      "Claude account work has used 70% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC.";
+    h.usage.holds.set("w1:claude", held);
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    expect(h.t3.launches).toHaveLength(0);
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Queued", waiting: held });
+
+    // The window reset: the next pass starts the task without the owner.
+    h.usage.holds.delete("w1:claude");
+    await h.pipeline.tick();
+    expect(h.t3.launches.map((launch) => launch.providerInstanceId)).toEqual([FACTORY_CLAUDE]);
+    expect(h.tasks.get(id).stage).toBe("Implementing");
+
+    // The review thread is a new thread too, on the Codex account.
+    h.usage.holds.set("w1:codex", "Codex account openai is below its reserve.");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    expect(h.t3.launches).toHaveLength(1);
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Reviewing",
+      waiting: "Codex account openai is below its reserve.",
+    });
+  });
+
+  it("continues a task's own thread on a held account, and reads usage again after a usage limit", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.limit("t1");
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).waiting).toMatch(/^Claude reached its usage limit/);
+    expect(h.usage.refreshes).toBe(1);
+
+    h.usage.holds.set("w1:claude", "Claude account work is below its reserve.");
+    h.setClock(Date.parse("2026-11-25T12:31:00Z"));
+    await h.pipeline.tick();
+    expect(h.t3.sends.map((send) => send.threadId)).toEqual(["t1"]);
+    expect(h.tasks.get(id).waiting).toBeNull();
+  });
+
   it("keeps a limited thread's slot from an older queued task before the limit is classified", async () => {
     const h = harness((config) => {
       config.factory.limits.threads = 1;

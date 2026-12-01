@@ -62,6 +62,18 @@ const NUMBERS = [
     full: "Factory threads started per day",
     hint: "Across all workers, by UTC day.",
   },
+  {
+    key: "reserveFiveHourPercent",
+    label: "5-hour reserve (%)",
+    full: "Usage reserve of the 5-hour window",
+    hint: "No new thread starts on a shared account with less of its 5-hour window left.",
+  },
+  {
+    key: "reserveWeeklyPercent",
+    label: "Weekly reserve (%)",
+    full: "Usage reserve of each weekly window",
+    hint: "No new thread starts on a shared account with less of a weekly window left, per-model windows included.",
+  },
 ] as const;
 
 function numberSetting(

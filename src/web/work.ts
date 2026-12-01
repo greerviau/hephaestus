@@ -4,6 +4,7 @@ import {
   changedIssueText,
   issueTextDigest,
   type Task,
+  type Provider,
   type TaskEvent,
 } from "../factory/tasks.js";
 import type { TrackedIssue } from "../factory/intake.js";
@@ -107,6 +108,57 @@ const WORST_BYTES_PER_UNIT = 9;
 const MAX_REQUEST_BYTES = WORST_BYTES_PER_UNIT * (MAX_TITLE + MAX_DETAILS) + 8 * 1024;
 const MAX_NOTE_BYTES = WORST_BYTES_PER_UNIT * MAX_NOTE + 8 * 1024;
 const DOT = ' <span aria-hidden="true">&middot;</span> ';
+
+const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
+
+/**
+ * Why each held account keeps new threads waiting, then every shared account's latest windows,
+ * and the workers whose instances no shared account maps, so their usage is unknown.
+ */
+function usagePanel(usage: NonNullable<FactoryPages["usage"]>): { holds: string; section: string } {
+  const holds = [...usage.holds()].map(([name, why]) => {
+    const account = usage.usage().find((entry) => entry.name === name);
+    const title = `New threads wait on ${account === undefined ? "" : `${PROVIDER_NAMES[account.provider]} account `}${name}`;
+    return callout(
+      "warn",
+      title,
+      `${escapeHtml(why)} Its waiting tasks start on their own once the window resets.`,
+    );
+  });
+  const accounts: Row[] = usage.usage().map(({ name, provider, read }) => ({
+    title: `${PROVIDER_NAMES[provider]} account ${name}`,
+    sub:
+      read === undefined
+        ? "Not read yet."
+        : read.error !== undefined
+          ? escapeHtml(`Usage unknown: ${read.error}. No reserve holds its threads.`)
+          : read.windows.length === 0
+            ? "No usage windows reported."
+            : read.windows
+                .map((window) =>
+                  escapeHtml(
+                    `${window.name}: ${String(Math.round(window.usedPercent))}% used${window.resetsAt === null ? "" : `, resets ${utcMinute(Date.parse(window.resetsAt))}`}`,
+                  ),
+                )
+                .join(DOT),
+  }));
+  const unmapped = new Map<string, Provider[]>();
+  for (const instance of usage.instances()) {
+    if (instance.account !== undefined) continue;
+    unmapped.set(instance.label, [...(unmapped.get(instance.label) ?? []), instance.provider]);
+  }
+  const unknown: Row[] = [...unmapped].map(([label, providers]) => ({
+    title: label,
+    sub: escapeHtml(
+      `${providers.map((provider) => PROVIDER_NAMES[provider]).join(" and ")} usage unknown. No shared account in factory.accounts maps ${providers.length === 1 ? "it, so no reserve holds its" : "them, so no reserve holds their"} threads.`,
+    ),
+  }));
+  const rows = [...accounts, ...unknown];
+  return {
+    holds: holds.join(""),
+    section: rows.length === 0 ? "" : section({ title: "Provider usage", body: rowList(rows) }),
+  };
+}
 
 /** The board's lanes, in the order work moves through them: the task page's steps, then the two holds. */
 const LANES = [
@@ -1251,10 +1303,14 @@ export function workRoutes(factory: FactoryPages): Route[] {
             blocked.ok && blocked.value !== undefined
               ? callout("warn", "No thread starts now", escapeHtml(blocked.value))
               : "";
+          const shared = factory.usage;
+          const usage =
+            shared === undefined ? undefined : read("provider usage", () => usagePanel(shared));
+          failed ||= usage?.ok === false;
           body = `<div class="bar"><p class="muted">${capacity.join(DOT)}</p>${segmented("Layout", [
             { href: "/work", label: "List", current: !boardView },
             { href: "/work?view=board", label: "Board", current: boardView },
-          ])}</div>${why}${
+          ])}</div>${why}${usage?.ok === true ? usage.value.holds : ""}${
             boardView
               ? board(active, lines)
               : taskRows(
@@ -1265,7 +1321,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
                     ? "No tasks yet. Request work to file the first one."
                     : "No task is in progress.",
                 )
-          }`;
+          }${usage?.ok === true ? usage.value.section : ""}`;
         } else {
           body = taskRows(
             tab === "finished" ? finished : all,

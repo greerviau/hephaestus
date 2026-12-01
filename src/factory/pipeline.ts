@@ -11,6 +11,7 @@ import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX, type WorkerManager } from "../workers/manager.js";
 import { finalMessage } from "../workers/scripts.js";
+import type { UsageMonitor } from "./usage.js";
 import {
   DELETION_CHECK,
   DELETION_RULES,
@@ -106,6 +107,8 @@ export interface PipelineOptions {
   checksSettleMs?: number;
   /** How long T3 gets to start a run for a message sent to a task's thread; 30 minutes by default. */
   resumeStallMs?: number;
+  /** The shared accounts' usage reserve, which holds new threads on an account running low. */
+  usage?: Pick<UsageMonitor, "holdBecause" | "refresh">;
 }
 
 const PAUSED_KEY = "factory_paused";
@@ -242,8 +245,8 @@ type Worker = { environmentId: string; home: string };
  * Takes each admitted task through implementation, review on the provider
  * the Review job uses, the merge gate, and validation on the default branch, reverting
  * a merge whose checks fail. Every thread start and resume checks the pause
- * switch, the worker, and the thread caps just before it is sent, and a task
- * that cannot start says why. Work on one task runs one step at a time, and
+ * switch, the worker, and the thread caps just before it is sent, a new thread
+ * also checks its account's usage reserve, and a task that cannot start says why. Work on one task runs one step at a time, and
  * launches run one at a time.
  */
 export class Pipeline {
@@ -1291,11 +1294,12 @@ export class Pipeline {
           ? `${task.repo} is no longer a factory project.`
           : typeof again === "string" || again.environmentId !== worker.environmentId
             ? "The task's worker changed or is not ready."
-            : this.blockedBecause(
+            : (this.blockedBecause(
                 worker.environmentId,
                 undefined,
                 prepared.options.clientRequestId,
-              ));
+              ) ??
+              (pending === undefined ? this.reserveHold(worker, prepared.options) : undefined)));
       if (blocked !== undefined) {
         this.wait(current, blocked);
         return undefined;
@@ -1307,6 +1311,17 @@ export class Pipeline {
       });
       return { threadId, worker };
     });
+  }
+
+  /**
+   * Why the usage reserve of the account behind the launch's instance holds a new thread. A
+   * replay is left alone, since T3 may already run the thread it asks for.
+   */
+  private reserveHold(worker: Worker, options: LaunchOptions): string | undefined {
+    const provider = providerOfInstance(options.providerInstanceId);
+    return provider === undefined
+      ? undefined
+      : this.options.usage?.holdBecause(worker.environmentId, provider);
   }
 
   /**
@@ -1637,6 +1652,7 @@ export class Pipeline {
     );
     const limit = result.status === "completed" ? replyLimit(result.text) : runLimit(items);
     if (limit === undefined) return false;
+    this.options.usage?.refresh();
     let state: ThreadState | undefined;
     try {
       state = await this.options.t3.threadState(task.workerEnv, threadId);

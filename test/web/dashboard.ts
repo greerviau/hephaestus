@@ -74,6 +74,7 @@ export interface DashboardOptions {
   configRepo?: string;
   hermesModel?: string;
   messaging?: FactoryPages["messaging"];
+  usage?: FactoryPages["usage"];
   model?: FactoryPages["model"];
   updater?: FactoryPages["updater"];
   updating?: FactoryPages["updating"];
@@ -120,6 +121,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
       configRepo = slug;
     },
     ...(options.messaging === undefined ? {} : { messaging: options.messaging }),
+    ...(options.usage === undefined ? {} : { usage: options.usage }),
     ...(options.model === undefined ? {} : { model: options.model }),
     ...(options.updater === undefined ? {} : { updater: options.updater }),
     ...(options.updating === undefined ? {} : { updating: options.updating }),

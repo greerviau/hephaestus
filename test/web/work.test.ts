@@ -6,9 +6,12 @@ import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { STYLESHEET } from "../../src/web/style.js";
 import { MERGE_STEP_REASONS, checksPassedAtGate } from "../../src/factory/pipeline.js";
 import type { WorkerView } from "../../src/workers/manager.js";
+import { UsageMonitor } from "../../src/factory/usage.js";
+import { sampleConfig } from "../config/fixtures.js";
 import { SHA, pr, type Harness } from "../factory/harness.js";
 import {
   atOneThreadLimit,
+  NOW,
   escalatedTask,
   externalIssue,
   runningTask,
@@ -219,6 +222,52 @@ describe("Work", () => {
       expect(html).toContain("No thread starts now");
       expect(html).toContain("The factory is paused.");
     }
+  });
+
+  it("names each shared account's usage, why new threads wait, and instances whose usage is unknown", async () => {
+    const config = sampleConfig();
+    config.factory.accounts = {
+      work: { provider: "claude", home: "/accounts/work", workers: ["worker one"] },
+      openai: { provider: "codex", home: "/accounts/openai", workers: ["w1"] },
+    };
+    const usage = new UsageMonitor({
+      config: () => config,
+      readers: {
+        claude: () =>
+          Promise.resolve([
+            {
+              kind: "five-hour",
+              name: "5-hour",
+              usedPercent: 61,
+              resetsAt: "2026-11-25T15:00:00Z",
+            },
+            { kind: "weekly", name: "weekly Opus", usedPercent: 12, resetsAt: null },
+          ]),
+        codex: () => Promise.reject(new Error("codex account authentication required")),
+      },
+      workers: () => [
+        { environmentId: "w1", label: "worker one" },
+        { environmentId: "w2", label: "worker two" },
+      ],
+      now: () => new Date(NOW),
+    });
+    await usage.poll();
+    dashboard = await startDashboard({ usage });
+
+    const { html } = await dashboard.get("/work");
+
+    expect(html).toContain("New threads wait on Claude account work");
+    expect(html).toContain(
+      "Claude account work has used 61% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC.",
+    );
+    expect(html).toContain("5-hour: 61% used, resets 2026-11-25 15:00 UTC");
+    expect(html).toContain("weekly Opus: 12% used");
+    expect(html).toContain(
+      "Usage unknown: codex account authentication required. No reserve holds its threads.",
+    );
+    expect(html).toContain(
+      "Claude and Codex usage unknown. No shared account in factory.accounts maps them, so no reserve holds their threads.",
+    );
   });
 
   it("shows the tasks in progress as a board of every stage, empty ones included", async () => {
