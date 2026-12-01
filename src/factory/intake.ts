@@ -71,6 +71,11 @@ export interface TrackedIssue {
   createdAt: string;
 }
 
+/** An outside issue that waits for the owner: what Triage lists and the screener reads. */
+export function isOutside(issue: TrackedIssue): boolean {
+  return issue.provenance === "external" && issue.state === "awaiting-owner" && !issue.closed;
+}
+
 /** What admission does on the Hermes board; absent when the factory Hermes root is not set up. */
 export interface Board {
   createTask(task: { title: string; body: string; idempotencyKey: string }): Promise<string>;

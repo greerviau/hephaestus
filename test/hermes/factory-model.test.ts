@@ -105,7 +105,7 @@ function setup(output: (args: string[]) => string = () => "") {
 }
 
 describe("FactoryModel", () => {
-  it("reads the catalog for the root and all three profiles, skipping lines Hermes prints first", async () => {
+  it("reads the catalog for the root and every profile, skipping lines Hermes prints first", async () => {
     const { model, calls } = setup(
       () => `Warning: install out of sync\n${JSON.stringify(CATALOG)}\n`,
     );
@@ -118,7 +118,7 @@ describe("FactoryModel", () => {
       "openai-codex",
     ]);
     expect(calls).toEqual([
-      { args: ["hephaestus", "catalog", "--profiles", "communicator,lead,improver"] },
+      { args: ["hephaestus", "catalog", "--profiles", "communicator,lead,improver,screener"] },
     ]);
   });
 
@@ -141,7 +141,7 @@ describe("FactoryModel", () => {
           "--provider",
           "deepseek",
           "--profiles",
-          "communicator,lead,improver",
+          "communicator,lead,improver,screener",
         ],
         input: "sk-secret",
       },
@@ -174,7 +174,7 @@ describe("FactoryModel", () => {
           "--model",
           "deepseek-chat",
           "--profiles",
-          "communicator,lead,improver",
+          "communicator,lead,improver,screener",
         ],
         input: '{"api_key":"","base_url":""}',
       },

@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { RejectedWithoutGitHubError, type TrackedIssue } from "../factory/intake.js";
+import { RejectedWithoutGitHubError, isOutside, type TrackedIssue } from "../factory/intake.js";
 import { ADMIT_WAIT_MS, ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import {
   STORE_ERROR,
@@ -181,11 +181,6 @@ function parseKey(value: string): { repo: string; number: number } | undefined {
   const repo = value.slice(0, at);
   const number = Number(value.slice(at + 1));
   return at > 0 && Number.isInteger(number) && number > 0 ? { repo, number } : undefined;
-}
-
-/** An outside issue that waits for the owner: what Triage lists. */
-export function isOutside(issue: TrackedIssue): boolean {
-  return issue.provenance === "external" && issue.state === "awaiting-owner" && !issue.closed;
 }
 
 /** "1 issue waits" or "3 issues wait", for Home's row. */

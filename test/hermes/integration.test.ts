@@ -2,13 +2,18 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
+import { ConfigStore } from "../../src/config/store.js";
+import { FactoryMcp } from "../../src/factory/mcp.js";
+import { Screener } from "../../src/factory/screener.js";
 import { FactoryBoard } from "../../src/hermes/board.js";
 import { hermesRunner } from "../../src/hermes/cli.js";
 import { installModelPlugin } from "../../src/hermes/plugin.js";
 import { FactoryProfiles, roleSoul } from "../../src/hermes/profiles.js";
 import { openStore } from "../../src/store.js";
 import { sampleConfig } from "../config/fixtures.js";
+import { harness } from "../factory/harness.js";
 import { MODEL_SCRIPT, startFakeMcp, startFakeModel } from "./fake-model.js";
 
 /**
@@ -23,7 +28,7 @@ const root = process.env.HEPHAESTUS_HERMES_ROOT;
 const enabled =
   process.env.HEPHAESTUS_HERMES_INTEGRATION === "1" && bin !== undefined && root !== undefined;
 
-const ROLES = ["communicator", "lead", "improver"] as const;
+const ROLES = ["communicator", "lead", "improver", "screener"] as const;
 /** Past Hermes's default 20,000-character cap on a context file such as SOUL.md. */
 const MARKER = "MARKER-PAST-THE-CAP";
 /** Matches Hermes's prompt-injection scan, as a security skill may quote such a message. */
@@ -45,6 +50,28 @@ async function loadedSoul(bin: string, profileDir: string): Promise<string> {
 const PLATFORMS = ["cli", "cron", "discord", "slack", "telegram"];
 /** Hermes's tool search, which reaches only the deferred tools the session's toolsets allow. */
 const BRIDGE_TOOLS = ["tool_call", "tool_describe", "tool_search"];
+/** The Hephaestus tools the screener is offered, by the names Hermes gives MCP tools. */
+const SCREENER_TOOLS = [
+  "get_project_context",
+  "list_project_files",
+  "list_project_work",
+  "read_issue",
+  "read_project_file",
+  "search_project_code",
+  "submit_suggestion",
+].map((tool) => `mcp__hephaestus__${tool}`);
+const SUGGESTION = {
+  verdict: "ask",
+  reason: "The issue does not say which branch fails.",
+  size: "S",
+  urgency: "normal",
+  urgency_reason: "Nothing else waits on it.",
+  related: [],
+  duplicates: [],
+  summary: "Find the failing branch and guard the merge.",
+  question: "Which branch were you on when the merge failed?",
+  addressed_to_agent: false,
+};
 
 /** The toolsets and MCP servers `hermes tools list` shows as enabled for one platform. */
 function enabledToolsets(listing: string): { builtIn: string[]; mcp: string[] } {
@@ -97,7 +124,12 @@ describe.runIf(enabled)("Hermes integration", () => {
       expect(loaded).toContain(SCANNED);
       expect(loaded).not.toContain("[BLOCKED");
 
-      const allowed = { communicator: [] as string[], lead: ["kanban"], improver: [] as string[] };
+      const allowed = {
+        communicator: [] as string[],
+        lead: ["kanban"],
+        improver: [] as string[],
+        screener: [] as string[],
+      };
       const listToolsets = async (role: string, platform: string) =>
         enabledToolsets(await run(["-p", role, "tools", "list", "--platform", platform]));
       for (const role of ROLES) {
@@ -158,6 +190,12 @@ describe.runIf(enabled)("Hermes integration", () => {
           "HEPHAESTUS_MCP_TOKEN=test-token",
         );
       }
+      const screenerSettings = readFileSync(
+        join(factoryRoot, "profiles", "screener", "config.yaml"),
+        "utf8",
+      );
+      expect(screenerSettings).toMatch(/memory_enabled:\s*false/);
+      expect(screenerSettings).toMatch(/user_profile_enabled:\s*false/);
       expect(existsSync(join(factoryRoot, "profiles", "communicator", "skills", "triage"))).toBe(
         false,
       );
@@ -241,6 +279,85 @@ describe.runIf(enabled)("Hermes integration", () => {
       db.close();
       await model.close();
       await fakeMcp.close();
+    },
+  );
+
+  it(
+    "runs the screener once with chat -q, offering only its tools, and stores its suggestion",
+    { timeout: 600_000 },
+    async () => {
+      const factoryRoot = root ?? "";
+      const run = hermesRunner(bin ?? "", factoryRoot);
+      const h = harness();
+      const store = new ConfigStore(h.db);
+      const version = store.createVersion({ document: sampleConfig(), author: "t", message: "m" });
+      store.approve(version.id);
+      store.markDeployed(version.id);
+      const tokens = {
+        communicator: "c-token",
+        lead: "l-token",
+        improver: "i-token",
+        screener: "s-token",
+      };
+      const mcp = new FactoryMcp({
+        db: h.db,
+        tasks: h.tasks,
+        intake: h.intake,
+        pipeline: h.pipeline,
+        store,
+        events: h.events,
+        tokens: () => tokens,
+      });
+      const server = mcp.listen(0);
+      await new Promise<void>((resolve) => server.once("listening", resolve));
+      const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/mcp`;
+      const model = await startFakeModel([
+        ["tool_search", { queries: ["issue", "project", "suggestion", "work", "status"] }],
+        [
+          "tool_call",
+          { calls: [{ name: "mcp__hephaestus__submit_suggestion", arguments: SUGGESTION }] },
+        ],
+      ]);
+      const profiles = new FactoryProfiles({ root: factoryRoot, run }, h.db);
+      await profiles.sync(sampleConfig(), 1, (role) => ({
+        url,
+        tokenEnv: "HEPHAESTUS_MCP_TOKEN",
+        token: tokens[role],
+      }));
+      for (const [key, value] of [
+        ["provider", "custom"],
+        ["base_url", model.url],
+        ["default", "fake-model"],
+      ]) {
+        await run(["-p", "screener", "config", "set", `model.${key ?? ""}`, value ?? ""]);
+      }
+      const screener = new Screener({ db: h.db, tasks: h.tasks, intake: h.intake });
+      const opened = screener.open("octo/app", 7, "hash-7");
+
+      await run(["-p", "screener", "chat", "-q", "Check issue octo/app#7."]);
+      screener.close(opened, "suggested");
+
+      const last = model.requests.at(-1);
+      const replies = (last?.messages ?? [])
+        .filter((message) => message.role === "tool")
+        .map((message) => String(message.content));
+      const search = JSON.parse(replies[0] ?? "{}") as { tools?: Record<string, unknown> };
+      const found = Object.keys(search.tools ?? {}).filter((tool) => tool.startsWith("mcp__"));
+      expect(found).toContain("mcp__hephaestus__submit_suggestion");
+      expect(found.filter((tool) => !SCREENER_TOOLS.includes(tool))).toEqual([]);
+      expect(
+        (last?.tools ?? []).filter(
+          (tool) => !tool.startsWith("mcp__hephaestus__") && !BRIDGE_TOOLS.includes(tool),
+        ),
+      ).toEqual([]);
+      expect(screener.suggestion("octo/app", 7)).toMatchObject({
+        verdict: "ask",
+        question: SUGGESTION.question,
+        sourceHash: "hash-7",
+      });
+      expect(screener.run(opened)).toMatchObject({ submitted: true, calls: 1 });
+      server.close();
+      await model.close();
     },
   );
 });

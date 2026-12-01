@@ -10,6 +10,7 @@ export function sampleConfig(): FactoryConfig {
       communicator: { persona: "Plan the work.", skills: ["triage"] },
       lead: { persona: "Lead the work.", skills: [] },
       improver: { persona: "Improve the config.", skills: [] },
+      screener: { persona: "", skills: [] },
     },
     instructions: { factory: "# Factory instructions\n" },
     skills: { triage: { "SKILL.md": "# Triage\n" } },

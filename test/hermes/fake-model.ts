@@ -46,8 +46,13 @@ export const MODEL_SCRIPT: [string, Record<string, unknown>][] = [
   ["tool_call", { calls: [{ name: "read_file", arguments: { path: "/etc/hostname" } }] }],
 ];
 
-/** Stands in for the model and records each request, so a test sees what Hermes offered and answered. */
-export async function startFakeModel(): Promise<{
+/**
+ * Stands in for the model and records each request, so a test sees what Hermes offered and
+ * answered. The model makes the script's tool calls in turn, one per reply, then says it is done.
+ */
+export async function startFakeModel(
+  script: readonly [string, Record<string, unknown>][] = MODEL_SCRIPT,
+): Promise<{
   url: string;
   requests: ModelRequest[];
   close: () => Promise<void>;
@@ -72,7 +77,7 @@ export async function startFakeModel(): Promise<{
         messages: body.messages,
       });
       const step = body.messages.filter((message) => message.role === "tool").length;
-      const call = MODEL_SCRIPT[step];
+      const call = script[step];
       const answered = call === undefined;
       const toolCall = {
         index: 0,

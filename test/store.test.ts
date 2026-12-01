@@ -30,8 +30,14 @@ function backToCardSchema(db: Database): void {
     CREATE INDEX card_events_by_card ON card_events (card_id, id);`);
 }
 
+/** Puts a current database back into the shape it had before the screener's runs and suggestions. */
+function backToBeforeScreener(db: Database): void {
+  db.exec("DROP TABLE screener_runs; DROP TABLE issue_suggestions;");
+}
+
 /** Puts a current database back into the shape it had before issues kept their body for Triage. */
 function backToBeforeIssueBody(db: Database): void {
+  backToBeforeScreener(db);
   db.exec("ALTER TABLE issues DROP COLUMN body;");
 }
 
@@ -265,7 +271,7 @@ describe("store migrations", () => {
     backToBeforeIssueBody(db);
     db.exec(`INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Crash', 'stranger', 'external', 'awaiting-owner', 'x', 'x')`);
-    db.pragma(`user_version = ${String(latest - 1)}`);
+    db.pragma(`user_version = ${String(latest - 2)}`);
     db.close();
     db = openStore(path);
     expect(db.pragma("user_version", { simple: true })).toBe(latest);
