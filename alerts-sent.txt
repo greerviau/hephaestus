@@ -1,0 +1,5 @@
+Hephaestus: Config version 2 is proposed and waits for your approval on Proposals.
+http://127.0.0.1:39623/proposals/2
+
+Hephaestus: worker one: Sign in Codex.
+http://127.0.0.1:39623/workers?open=w1
