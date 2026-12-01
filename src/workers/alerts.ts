@@ -13,13 +13,20 @@ export type WorkerAlertView = Pick<
  * it. A ready worker clears it.
  */
 export function workerAlerts(views: WorkerAlertView[]): ExtraAlert[] {
-  return views.flatMap((view) => {
+  return views.flatMap((view): ExtraAlert[] => {
     const group = `worker-${view.environmentId}`;
     if (view.blocker === undefined) return [];
     // A sign-in the owner is doing shows as checking; the owner is already on it.
     if (!view.ownerStep || view.claude === "checking" || view.codex === "checking") {
       return [{ key: `${group}-busy`, text: "", group, quiet: true }];
     }
-    return [{ key: `${group}-${view.blocker}`, text: `${view.label}: ${view.blocker}`, group }];
+    return [
+      {
+        key: `${group}-${view.blocker}`,
+        text: `${view.label}: ${view.blocker}`,
+        group,
+        path: `workers?open=${encodeURIComponent(view.environmentId)}`,
+      },
+    ];
   });
 }
