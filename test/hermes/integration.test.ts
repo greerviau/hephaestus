@@ -312,20 +312,9 @@ describe.runIf(enabled)("Hermes integration", () => {
       await new Promise<void>((resolve) => server.once("listening", resolve));
       const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/mcp`;
       const model = await startFakeModel([
-        // One query per Hephaestus tool any role has here, so the search reaches every tool the
-        // screener is offered and would show one it should not be.
-        [
-          "tool_search",
-          {
-            queries: [
-              ...SCREENER_TOOLS.map((tool) => tool.replace("mcp__hephaestus__", "")),
-              "get_status",
-              "file_issue",
-              "comment_issue",
-              "queue_work",
-            ],
-          },
-        ],
+        // Two short searches that together reach every Hephaestus tool any role has.
+        ["tool_search", { queries: ["issue", "suggestion"] }],
+        ["tool_search", { queries: ["project", "status"] }],
         [
           "tool_call",
           { calls: [{ name: "mcp__hephaestus__submit_suggestion", arguments: SUGGESTION }] },
@@ -354,10 +343,23 @@ describe.runIf(enabled)("Hermes integration", () => {
       const replies = (last?.messages ?? [])
         .filter((message) => message.role === "tool")
         .map((message) => String(message.content));
-      const search = JSON.parse(replies[0] ?? "{}") as { tools?: Record<string, unknown> };
-      const found = Object.keys(search.tools ?? {}).filter((tool) => tool.startsWith("mcp__"));
+      const found = replies
+        .slice(0, 2)
+        .flatMap((reply) => {
+          try {
+            return Object.keys(
+              (JSON.parse(reply) as { tools?: Record<string, unknown> }).tools ?? {},
+            );
+          } catch {
+            // A refusal in plain text offers no tools; the assertion below shows it.
+            return [];
+          }
+        })
+        .filter((tool) => tool.startsWith("mcp__"));
       const direct = (last?.tools ?? []).filter((tool) => !BRIDGE_TOOLS.includes(tool));
-      expect([...new Set([...found, ...direct])].sort()).toEqual([...SCREENER_TOOLS].sort());
+      expect([...new Set([...found, ...direct])].sort(), replies.join("\n")).toEqual(
+        [...SCREENER_TOOLS].sort(),
+      );
       expect(screener.suggestion("octo/app", 7)).toMatchObject({
         verdict: "ask",
         question: SUGGESTION.question,
