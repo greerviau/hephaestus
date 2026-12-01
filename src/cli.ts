@@ -73,6 +73,7 @@ import { Intake } from "./factory/intake.js";
 import { FactoryMcp } from "./factory/mcp.js";
 import { ScheduledReports } from "./factory/reports.js";
 import { Pipeline } from "./factory/pipeline.js";
+import { USAGE_POLL_MS, UsageMonitor, claudeReader, codexReader } from "./factory/usage.js";
 import { FactoryBoard } from "./hermes/board.js";
 import { chatCacheDirs } from "./hermes/cache.js";
 import { applyShippedInstructions, mcpTokenSecret, syncFactoryHermes } from "./hermes/setup.js";
@@ -254,6 +255,7 @@ function factoryEngine(
   mcp: FactoryMcp;
   github: GitHub;
   reports: ScheduledReports;
+  usage: UsageMonitor;
 } {
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
   const github = new GitHub(ghPath);
@@ -266,6 +268,11 @@ function factoryEngine(
       : undefined;
   const deployed = (): ConfigVersion | undefined =>
     store.list().find((version) => version.state === "deployed");
+  const usage = new UsageMonitor({
+    config: () => deployed()?.document,
+    readers: { claude: claudeReader(), codex: codexReader() },
+    workers: () => workers.workers().filter((worker) => worker.enabled),
+  });
   // Intake abandons through the pipeline, which is built next.
   const late: { pipeline?: Pipeline } = {};
   const intake = new Intake({
@@ -288,6 +295,7 @@ function factoryEngine(
     config: () => deployed(),
     install: config.instanceId,
     board,
+    usage,
   });
   late.pipeline = pipeline;
   const secrets = new SecretsFile(paths.secrets);
@@ -311,7 +319,7 @@ function factoryEngine(
     reports,
     chatTokens: (platform) => chat.messaging?.credentials(platform)?.token,
   });
-  return { intake, pipeline, tasks, mcp, github, reports };
+  return { intake, pipeline, tasks, mcp, github, reports, usage };
 }
 
 /** The worker manager the service and uninstall share. */
@@ -641,12 +649,16 @@ async function main(argv: string[]): Promise<number> {
       };
       checkVersion();
       const mcpServer = engine.mcp.listen(config.port + 1);
+      engine.usage.refresh();
       const engineTicks = [
         setInterval(() => {
           applyShipped();
           offerStarters();
           checkVersion();
         }, 5 * 60_000),
+        setInterval(() => {
+          engine.usage.refresh();
+        }, USAGE_POLL_MS),
         setInterval(() => {
           engine.pipeline.tick().catch((error: unknown) => {
             console.error("Advancing tasks failed", error);
@@ -763,6 +775,7 @@ async function main(argv: string[]): Promise<number> {
         tasks: engine.tasks,
         intake: engine.intake,
         pipeline: engine.pipeline,
+        usage: engine.usage,
         events,
         mcp: engine.mcp,
         store,

@@ -110,7 +110,27 @@ export interface FactorySettings {
     threads: number;
     /** Factory threads started per UTC day. */
     startsPerDay: number;
+    /** No new thread starts on an account with less than this percent of its 5-hour window left. */
+    reserveFiveHourPercent: number;
+    /** No new thread starts on an account with less than this percent of a weekly window left. */
+    reserveWeeklyPercent: number;
   };
+  /**
+   * The Claude and Codex accounts factory threads share with the owner, by name. Hephaestus reads
+   * each one's usage on the Hermes host and holds new threads on the workers mapped to it.
+   */
+  accounts: Record<string, UsageAccount>;
+}
+
+export interface UsageAccount {
+  provider: "claude" | "codex";
+  /**
+   * The folder on the Hermes host that holds the account's sign-in: a Claude config folder with
+   * `.credentials.json`, or a CODEX_HOME.
+   */
+  home: string;
+  /** The workers, by label or environment id, whose factory instance of `provider` uses the account. */
+  workers: string[];
 }
 
 export const DEFAULT_FACTORY: FactorySettings = {
@@ -118,7 +138,15 @@ export const DEFAULT_FACTORY: FactorySettings = {
   triageAlertMinutes: 30,
   models: { claude: { model: "claude-sonnet-5-5" }, codex: { model: "gpt-6.2-sol" } },
   setup: { instanceId: "claudeAgent", model: "claude-sonnet-5-5" },
-  limits: { tasksPerWorker: 2, threadsPerWorker: 2, threads: 4, startsPerDay: 40 },
+  limits: {
+    tasksPerWorker: 2,
+    threadsPerWorker: 2,
+    threads: 4,
+    startsPerDay: 40,
+    reserveFiveHourPercent: 40,
+    reserveWeeklyPercent: 25,
+  },
+  accounts: {},
 };
 
 /** The whole factory config. A config version is one snapshot of it. */
@@ -347,6 +375,34 @@ export function validateConfig(value: unknown): FactoryConfig {
     for (const name of ["tasksPerWorker", "threadsPerWorker", "threads", "startsPerDay"]) {
       if (!Number.isInteger(limits[name]) || (limits[name] as number) < 0) {
         problems.push(`factory.limits.${name} must be a whole number of 0 or more`);
+      }
+    }
+    for (const name of ["reserveFiveHourPercent", "reserveWeeklyPercent"]) {
+      if (
+        !Number.isInteger(limits[name]) ||
+        (limits[name] as number) < 0 ||
+        (limits[name] as number) > 100
+      ) {
+        problems.push(`factory.limits.${name} must be a whole number from 0 to 100`);
+      }
+    }
+    for (const [name, value] of Object.entries(
+      object("factory.accounts", factory.accounts) ?? {},
+    )) {
+      const path = `factory.accounts.${name}`;
+      const account = object(path, value);
+      if (account === undefined) continue;
+      if (account.provider !== "claude" && account.provider !== "codex") {
+        problems.push(`${path}.provider must be "claude" or "codex"`);
+      }
+      if (typeof account.home !== "string" || !account.home.startsWith("/")) {
+        problems.push(`${path}.home must be an absolute path on the Hermes host`);
+      }
+      if (
+        !Array.isArray(account.workers) ||
+        account.workers.some((worker) => typeof worker !== "string" || worker === "")
+      ) {
+        problems.push(`${path}.workers must be a list of worker labels or environment ids`);
       }
     }
     if (
