@@ -90,6 +90,20 @@ import {
   type ReportTool,
 } from "./chat-report-tools.js";
 import { ScheduledReports } from "./reports.js";
+import {
+  RESEARCH_SHAPES,
+  RESEARCH_TOOLS,
+  registerResearchTools,
+  type ResearchRegister,
+  type ResearchTool,
+} from "./chat-research-tools.js";
+import {
+  WebResearch,
+  redactCredentialsIn,
+  type ResearchTransport,
+  type ResearchLookup,
+} from "./research.js";
+import { researchSettings } from "../config/research.js";
 
 export interface FactoryMcpOptions {
   db: Database;
@@ -125,6 +139,10 @@ export interface FactoryMcpOptions {
   maxChatFileBytes?: number;
   /** The chat's scheduled reports; defaults to ones kept in `db`, which nothing posts. */
   reports?: ScheduledReports;
+  /** Reaches the web for research; defaults to Node's HTTP client. Tests supply their own. */
+  researchTransport?: ResearchTransport;
+  /** Resolves a host's addresses for research; defaults to the system's resolver. */
+  researchLookup?: ResearchLookup;
 }
 
 type Tool =
@@ -154,7 +172,8 @@ type Tool =
   | "get_project_context"
   | CodeTool
   | ChatTool
-  | ReportTool;
+  | ReportTool
+  | ResearchTool;
 
 /** Each tool's argument schema, shared by its handler and the check at the request boundary. */
 const TOOL_SHAPES = {
@@ -165,6 +184,7 @@ const TOOL_SHAPES = {
   ...CODE_SHAPES,
   ...CHAT_SHAPES,
   ...REPORT_SHAPES,
+  ...RESEARCH_SHAPES,
   file_issue: {
     repo: z.string().describe("owner/repo of a factory project"),
     title: z.string().min(1),
@@ -381,6 +401,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     ...CHANGE_TOOLS,
     ...CONTROL_TOOLS,
     ...REPORT_TOOLS,
+    ...RESEARCH_TOOLS,
   ],
   lead: [
     "queue_work",
@@ -458,6 +479,8 @@ const READS_ONLY: Record<Tool, boolean> = {
   schedule_report: false,
   list_reports: true,
   delete_report: false,
+  web_search: true,
+  fetch_url: true,
 };
 
 /** The tools a role changes things with: its tools that do more than read. */
@@ -548,6 +571,7 @@ export class FactoryMcp {
   private readonly projectCode: ProjectCode | undefined;
   private readonly chatSearch: ChatSearch;
   private readonly reports: ScheduledReports;
+  private readonly research: WebResearch;
 
   constructor(private readonly options: FactoryMcpOptions) {
     this.now = options.now ?? (() => new Date());
@@ -594,6 +618,30 @@ export class FactoryMcp {
       options.projectCode === undefined
         ? undefined
         : new ProjectCode(options.projectCode, projects);
+    const deployedConfig = () =>
+      options.store.list().find((version) => version.state === "deployed")?.document;
+    this.research = new WebResearch({
+      db: options.db,
+      settings: () => researchSettings(deployedConfig()?.factory.research),
+      privateText: () => ({
+        repos: Object.keys(deployedConfig()?.projects ?? {}),
+        // Issues held for the owner have no task, and pending filings have no issue yet.
+        issues: options.db
+          .prepare(
+            `SELECT text FROM (
+                 SELECT title AS text FROM tasks UNION ALL SELECT issue_title FROM tasks
+                 UNION ALL SELECT issue_body FROM tasks UNION ALL SELECT github_title FROM tasks
+                 UNION ALL SELECT github_body FROM tasks UNION ALL SELECT title FROM issues
+                 UNION ALL SELECT title FROM pending_issues UNION ALL SELECT body FROM pending_issues
+               ) WHERE text IS NOT NULL`,
+          )
+          .pluck()
+          .all() as string[],
+      }),
+      now: this.now,
+      ...(options.researchTransport === undefined ? {} : { transport: options.researchTransport }),
+      ...(options.researchLookup === undefined ? {} : { lookup: options.researchLookup }),
+    });
     this.chatSearch = new ChatSearch({
       token: (platform) => options.chatTokens?.(platform),
       ...(options.chatFetch === undefined ? {} : { fetcher: options.chatFetch }),
@@ -697,6 +745,11 @@ export class FactoryMcp {
   }
 
   private record(role: RoleName, tool: Tool, args: unknown, ok: boolean, result: unknown): void {
+    // A research URL may carry a user name and password, which the log must never keep.
+    // Strings are redacted before JSON escapes them, so a quote in a password cannot split it.
+    const clean = (RESEARCH_TOOLS as readonly string[]).includes(tool)
+      ? redactCredentialsIn
+      : (value: unknown) => value;
     this.options.db
       .prepare(
         "INSERT INTO mcp_calls (role, tool, arguments, ok, result, at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -704,9 +757,9 @@ export class FactoryMcp {
       .run(
         role,
         tool,
-        JSON.stringify(redactChangeArgs(tool, args)).slice(0, MAX_TEXT),
+        JSON.stringify(clean(redactChangeArgs(tool, args))).slice(0, MAX_TEXT),
         ok ? 1 : 0,
-        JSON.stringify(result).slice(0, MAX_TEXT),
+        JSON.stringify(clean(result)).slice(0, MAX_TEXT),
         this.now().toISOString(),
       );
   }
@@ -1120,6 +1173,7 @@ export class FactoryMcp {
       maxFileBytes,
     });
     registerReportTools(register as ReportRegister, this.reports);
+    registerResearchTools(register as ResearchRegister, this.research);
     return server;
   }
 }

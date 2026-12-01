@@ -376,6 +376,15 @@ const MIGRATIONS: string[] = [
   // restarts were not counted, so it starts at none.
   `ALTER TABLE tasks ADD COLUMN earlier_rounds INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE tasks ADD COLUMN restarts INTEGER NOT NULL DEFAULT 0;`,
+  // Each search or fetch the chat agent sent out, which its per-conversation and daily caps count.
+  `CREATE TABLE research_requests (
+     id INTEGER PRIMARY KEY,
+     conversation TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     target TEXT NOT NULL,
+     at TEXT NOT NULL
+   );
+   CREATE INDEX research_requests_at ON research_requests (at);`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
