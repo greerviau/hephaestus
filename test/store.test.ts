@@ -30,8 +30,16 @@ function backToCardSchema(db: Database): void {
     CREATE INDEX card_events_by_card ON card_events (card_id, id);`);
 }
 
+/** Puts a current database back into the shape it had before Triage kept a posted question. */
+function backToBeforeQuestions(db: Database): void {
+  db.exec(`ALTER TABLE issues DROP COLUMN question_url;
+    ALTER TABLE issues DROP COLUMN question_at;
+    ALTER TABLE issues DROP COLUMN question_comments;`);
+}
+
 /** Puts a current database back into the shape it had before suggestion runs read changed issues. */
 function backToBeforeSuggestionRuns(db: Database): void {
+  backToBeforeQuestions(db);
   db.exec(`ALTER TABLE issues DROP COLUMN github_updated_at;
     ALTER TABLE issues DROP COLUMN checked_updated_at;
     ALTER TABLE issues DROP COLUMN text_hash;
@@ -167,7 +175,7 @@ describe("store migrations", () => {
       INSERT INTO card_events (card_id, at, kind, detail)
       VALUES (1, 'x', 'stage:Implementing', ''), (1, 'x', 'stage:Reverting', ''),
              (2, 'x', 'stage:Reverting', ''), (2, 'x', 'stage:Implementing', '');`);
-    db.pragma(`user_version = ${String(latest - 29)}`);
+    db.pragma(`user_version = ${String(latest - 30)}`);
     db.close();
 
     db = openStore(path);
@@ -205,7 +213,7 @@ describe("store migrations", () => {
         VALUES ('env', 't1', 'Rename', 'p', 'm', 1, '8', 'implement', 'running', 'x', 'x');
       INSERT INTO factory_launches (client_request_id, environment_id, title, provider_instance_id, model, config_version, card_id, kind, status, created_at, updated_at)
         VALUES ('hephaestus-implement-8-0', 'env', 'Rename', 'p', 'm', 1, '8', 'implement', 'pending', 'x', 'x');`);
-    db.pragma(`user_version = ${String(latest - 16)}`);
+    db.pragma(`user_version = ${String(latest - 17)}`);
     db.close();
 
     db = openStore(path);
@@ -246,7 +254,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = db.pragma("user_version", { simple: true }) as number;
     backToBeforeScheduledReports(db);
-    db.pragma(`user_version = ${String(latest - 7)}`);
+    db.pragma(`user_version = ${String(latest - 8)}`);
     db.close();
     db = openStore(path);
     expect(db.pragma("user_version", { simple: true })).toBe(latest);
@@ -263,7 +271,7 @@ describe("store migrations", () => {
     db.exec(`INSERT INTO factory_threads (environment_id, thread_id, title, provider_instance_id, model,
         config_version, task_id, kind, status, created_at, updated_at)
       VALUES ('w1', 't1', 'Implement', 'hephaestus-claude', 'm', 1, '1', 'implement', 'completed', 'x', 'x')`);
-    db.pragma(`user_version = ${String(latest - 8)}`);
+    db.pragma(`user_version = ${String(latest - 9)}`);
     db.close();
     db = openStore(path);
     expect(db.pragma("user_version", { simple: true })).toBe(latest);
@@ -281,7 +289,7 @@ describe("store migrations", () => {
     backToBeforeIssueBody(db);
     db.exec(`INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Crash', 'stranger', 'external', 'awaiting-owner', 'x', 'x')`);
-    db.pragma(`user_version = ${String(latest - 3)}`);
+    db.pragma(`user_version = ${String(latest - 4)}`);
     db.close();
     db = openStore(path);
     expect(db.pragma("user_version", { simple: true })).toBe(latest);
@@ -297,7 +305,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = db.pragma("user_version", { simple: true }) as number;
     backToBeforeResearchRequests(db);
-    db.pragma(`user_version = ${String(latest - 4)}`);
+    db.pragma(`user_version = ${String(latest - 5)}`);
     db.close();
     db = openStore(path);
     expect(db.pragma("user_version", { simple: true })).toBe(latest);
@@ -313,7 +321,7 @@ describe("store migrations", () => {
     backToBeforeRestarts(db);
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, rounds, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Implementing', 2, 'x', 'x')`);
-    db.pragma(`user_version = ${String(latest - 5)}`);
+    db.pragma(`user_version = ${String(latest - 6)}`);
     db.close();
     db = openStore(path);
     expect(db.pragma("user_version", { simple: true })).toBe(latest);
@@ -330,7 +338,7 @@ describe("store migrations", () => {
     backToBeforeIssueText(db);
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Queued', 'x', 'x')`);
-    db.pragma(`user_version = ${String(latest - 6)}`);
+    db.pragma(`user_version = ${String(latest - 7)}`);
     db.close();
     db = openStore(path);
     expect(db.pragma("user_version", { simple: true })).toBe(latest);
@@ -351,7 +359,7 @@ describe("store migrations", () => {
     db.exec(
       "INSERT INTO worker_projects (environment_id, repo, project_id) VALUES ('w1', 'octo/app', 'p1')",
     );
-    db.pragma(`user_version = ${String(latest - 9)}`);
+    db.pragma(`user_version = ${String(latest - 10)}`);
     db.close();
     db = openStore(path);
     expect(db.pragma("user_version", { simple: true })).toBe(latest);
@@ -368,7 +376,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = db.pragma("user_version", { simple: true }) as number;
     backToBeforePendingIssues(db);
-    db.pragma(`user_version = ${String(latest - 11)}`);
+    db.pragma(`user_version = ${String(latest - 12)}`);
     db.close();
     db = openStore(path);
     expect(db.pragma("user_version", { simple: true })).toBe(latest);
@@ -395,7 +403,7 @@ describe("store migrations", () => {
              (3, 'x', 'stage:Escalated', 'to the owner: strict policy'),
              (4, 'x', 'stage:Escalated', 'to the owner: PR #5 comes from another repository'),
              (5, 'x', 'escalated:owner', 'Which format?');`);
-    db.pragma(`user_version = ${String(latest - 10)}`);
+    db.pragma(`user_version = ${String(latest - 11)}`);
     db.close();
 
     db = openStore(path);
@@ -431,7 +439,7 @@ describe("store migrations", () => {
       VALUES ('hephaestus-implement-3-0', 'w1', 'Task 3', 'p', 'm', 1, '3', 'pending', 'x', 'x'),
              ('hephaestus-implement-7-0', 'w1', 'Task 7', 'p', 'm', 1, '7', 'launched', 'x', 'x'),
              ('hephaestus-implement-8-0', 'w1', 'Task 8', 'p', 'm', 1, '8', 'failed', 'x', 'x');`);
-    db.pragma(`user_version = ${String(latest - 13)}`);
+    db.pragma(`user_version = ${String(latest - 14)}`);
     db.close();
 
     db = openStore(path);
@@ -503,7 +511,7 @@ describe("store migrations", () => {
     backToUntitledVersions(db);
     db.exec(`INSERT INTO config_versions (state, author, message, created_at, document)
       VALUES ('draft', 'improver', 'Tighten the review skill. It missed two failing tests.', 'x', '{}');`);
-    db.pragma(`user_version = ${String(latest - 12)}`);
+    db.pragma(`user_version = ${String(latest - 13)}`);
     db.close();
 
     db = openStore(path);

@@ -797,6 +797,7 @@ async function main(argv: string[]): Promise<number> {
         },
         tasks: engine.tasks,
         intake: engine.intake,
+        suggestions: engine.suggestions,
         pipeline: engine.pipeline,
         usage: engine.usage,
         events,

@@ -15,14 +15,16 @@ const MAX_REASON = 300;
 /**
  * Where an outside issue's suggestion stands: suggestions are off; a run is queued or running
  * and no current suggestion exists; a stored suggestion was made from older text; the last run
- * failed, with the reason; or the suggestion is current.
+ * failed, with the reason; the suggestion is current; or the owner posted its question and
+ * nobody has commented since.
  */
 export type SuggestionState =
   | { kind: "off" }
   | { kind: "reading" }
   | { kind: "stale"; suggestion: Suggestion }
   | { kind: "failed"; reason: string }
-  | { kind: "ready"; suggestion: Suggestion };
+  | { kind: "ready"; suggestion: Suggestion }
+  | { kind: "asked"; suggestion: Suggestion; questionUrl: string; askedAt: string };
 
 export interface SuggestionsOptions {
   db: Database;
@@ -43,6 +45,9 @@ interface IssueRow {
   text_hash: string | null;
   suggest_queued_at: string | null;
   suggest_manual: number;
+  question_url: string | null;
+  question_at: string | null;
+  question_comments: number | null;
 }
 
 /** An outside issue that waits for the owner, as SQL; Triage lists the same issues. */
@@ -129,6 +134,26 @@ export class Suggestions {
     await this.drain();
   }
 
+  /**
+   * Records the question the owner posted on an issue, which marks it Asked, with how many
+   * comments the issue has with it: GitHub gives only the first 100 in a read, so a later
+   * answer shows only as more of them.
+   */
+  async recordQuestion(repo: string, number: number, url: string): Promise<void> {
+    let comments: number | null = null;
+    try {
+      comments = (await this.options.github.readIssue(repo, number)).commentCount;
+    } catch (error) {
+      console.error(`Reading ${repo}#${String(number)} after its question failed`, error);
+    }
+    this.options.db
+      .prepare(
+        `UPDATE issues SET question_url = ?, question_at = ?, question_comments = ?
+         WHERE repo = ? COLLATE NOCASE AND number = ?`,
+      )
+      .run(url, this.now().toISOString(), comments, repo, number);
+  }
+
   state(repo: string, number: number): SuggestionState {
     if (!this.enabled()) return { kind: "off" };
     const row = this.row(repo, number);
@@ -138,6 +163,9 @@ export class Suggestions {
       return suggestion !== undefined && !current
         ? { kind: "stale", suggestion }
         : { kind: "reading" };
+    }
+    if (suggestion !== undefined && row?.question_url != null && row.question_at !== null) {
+      return { kind: "asked", suggestion, questionUrl: row.question_url, askedAt: row.question_at };
     }
     const last = this.options.screener.latestRun(repo, number);
     if (last?.outcome === "failed") {
@@ -177,9 +205,20 @@ export class Suggestions {
   }
 
   private async read(row: IssueRow): Promise<void> {
-    const hash = await this.hashOf(row);
+    const detail = await this.options.github.readIssue(row.repo, row.number);
+    const hash = issueTextHash(detail);
     const made = this.options.screener.suggestion(row.repo, row.number)?.sourceHash ?? null;
-    const changed = hash !== row.text_hash && hash !== made;
+    // While the owner's question waits for an answer, the question itself starts no run. More
+    // comments than the issue had with it are the answer; without that count, a comment after it.
+    const posted = detail.comments.findIndex((comment) => comment.url === row.question_url);
+    const answered =
+      row.question_at === null ||
+      (row.question_comments !== null
+        ? detail.commentCount > row.question_comments
+        : posted === -1
+          ? detail.comments.some((comment) => comment.createdAt > (row.question_at ?? ""))
+          : posted < detail.comments.length - 1);
+    const changed = answered && hash !== row.text_hash && hash !== made;
     // Text back to what the suggestion was made from needs no run, unless the owner asked.
     const covered = hash === made;
     // A read that GitHub changed the issue during is stale; a newer one records the newer text.
@@ -189,8 +228,11 @@ export class Suggestions {
            suggest_queued_at = CASE
              WHEN ? THEN coalesce(suggest_queued_at, ?)
              WHEN ? AND suggest_manual = 0 THEN NULL
-             ELSE suggest_queued_at END
-         WHERE repo = ? AND number = ? AND github_updated_at IS ?`,
+             ELSE suggest_queued_at END,
+           question_url = CASE WHEN ? THEN NULL ELSE question_url END,
+           question_at = CASE WHEN ? THEN NULL ELSE question_at END,
+           question_comments = CASE WHEN ? THEN NULL ELSE question_comments END
+         WHERE repo = ? AND number = ? AND github_updated_at IS ? AND question_at IS ?`,
       )
       .run(
         hash,
@@ -198,9 +240,14 @@ export class Suggestions {
         changed ? 1 : 0,
         this.now().toISOString(),
         covered ? 1 : 0,
+        answered ? 1 : 0,
+        answered ? 1 : 0,
+        answered ? 1 : 0,
         row.repo,
         row.number,
         row.github_updated_at,
+        // A question posted during the read is newer than what it saw.
+        row.question_at,
       );
   }
 

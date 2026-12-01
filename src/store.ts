@@ -430,6 +430,11 @@ const MIGRATIONS: string[] = [
    ALTER TABLE issues ADD COLUMN text_hash TEXT;
    ALTER TABLE issues ADD COLUMN suggest_queued_at TEXT;
    ALTER TABLE issues ADD COLUMN suggest_manual INTEGER NOT NULL DEFAULT 0;`,
+  // The question the owner posted on an outside issue from Triage, when, and how many comments
+  // the issue had with it; all NULL once someone comments after it.
+  `ALTER TABLE issues ADD COLUMN question_url TEXT;
+   ALTER TABLE issues ADD COLUMN question_at TEXT;
+   ALTER TABLE issues ADD COLUMN question_comments INTEGER;`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
