@@ -47,6 +47,8 @@ const FACTORY_FIELDS = {
   "limits.threadsPerWorker": "2",
   "limits.threads": "4",
   "limits.startsPerDay": "40",
+  "limits.reserveFiveHourPercent": "40",
+  "limits.reserveWeeklyPercent": "25",
   triageAlertMinutes: "30",
 };
 
@@ -191,6 +193,8 @@ describe("Factory tab", () => {
       "limits.threadsPerWorker": "1",
       "limits.threads": "2",
       "limits.startsPerDay": "10",
+      "limits.reserveFiveHourPercent": "50",
+      "limits.reserveWeeklyPercent": "10",
       triageAlertMinutes: "0",
       "cron.improver.nightly.on": "1",
       "cron.improver.nightly.time": "03:00",
@@ -209,6 +213,8 @@ describe("Factory tab", () => {
       threadsPerWorker: 1,
       threads: 2,
       startsPerDay: 10,
+      reserveFiveHourPercent: 50,
+      reserveWeeklyPercent: 10,
     });
     expect(saved?.document.factory.triageAlertMinutes).toBe(0);
     expect(saved?.document.factory.models.codex).toEqual(withCron.factory.models.codex);

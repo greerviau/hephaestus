@@ -294,6 +294,8 @@ export interface Harness {
   finish(threadId: string, text: string, status?: string): void;
   /** Ends a thread on the provider's usage limit, as T3 reports it: failed, with an error item. */
   limit(threadId: string, text?: string, runId?: string): void;
+  /** Why the usage reserve holds new threads, by `<environment>:<provider>`, and how often usage was read again. */
+  usage: { holds: Map<string, string>; refreshes: number };
 }
 
 export interface FakeBoardState {
@@ -363,6 +365,7 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
       return Promise.resolve();
     },
   };
+  const usage: Harness["usage"] = { holds: new Map(), refreshes: 0 };
   const build = (): Pipeline =>
     new Pipeline({
       db,
@@ -377,6 +380,12 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
       board: () => recordingBoard,
       now,
       checksSettleMs: 0,
+      usage: {
+        holdBecause: (environmentId, provider) => usage.holds.get(`${environmentId}:${provider}`),
+        refresh: () => {
+          usage.refreshes += 1;
+        },
+      },
     });
   const pipeline = build();
   let item = 0;
@@ -394,6 +403,7 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
     hermes,
     hermesBoard: recordingBoard,
     restart: build,
+    usage,
     setClock: (ms) => {
       clock = ms;
     },

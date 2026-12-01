@@ -37,6 +37,8 @@ const SETTINGS: Record<string, string[]> = {
   "limits.threadsPerWorker": ["factory", "limits", "threadsPerWorker"],
   "limits.threads": ["factory", "limits", "threads"],
   "limits.startsPerDay": ["factory", "limits", "startsPerDay"],
+  "limits.reserveFiveHourPercent": ["factory", "limits", "reserveFiveHourPercent"],
+  "limits.reserveWeeklyPercent": ["factory", "limits", "reserveWeeklyPercent"],
 };
 
 /** A skill file whose name says it holds a secret. */
