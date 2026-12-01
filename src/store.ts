@@ -372,6 +372,10 @@ const MIGRATIONS: string[] = [
    ALTER TABLE tasks ADD COLUMN issue_body TEXT;
    ALTER TABLE tasks ADD COLUMN github_title TEXT;
    ALTER TABLE tasks ADD COLUMN github_body TEXT;`,
+  // Review rounds outside the current attempt's count, and the lead's restarts. A task's earlier
+  // restarts were not counted, so it starts at none.
+  `ALTER TABLE tasks ADD COLUMN earlier_rounds INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE tasks ADD COLUMN restarts INTEGER NOT NULL DEFAULT 0;`,
   // An outside issue's body as intake last read it while the issue waits for the owner, for the
   // Triage page. NULL until a poll reads it.
   `ALTER TABLE issues ADD COLUMN body TEXT;`,
