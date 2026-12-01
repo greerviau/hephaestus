@@ -619,11 +619,18 @@ export class FactoryMcp {
       settings: () => researchSettings(deployedConfig()?.factory.research),
       privateText: () => ({
         repos: Object.keys(deployedConfig()?.projects ?? {}),
-        issues: (
-          options.db
-            .prepare("SELECT title, issue_title, issue_body, github_title, github_body FROM tasks")
-            .all() as Record<string, string | null>[]
-        ).flatMap((row) => Object.values(row).filter((value) => value !== null)),
+        // Issues held for the owner have no task, and pending filings have no issue yet.
+        issues: options.db
+          .prepare(
+            `SELECT text FROM (
+                 SELECT title AS text FROM tasks UNION ALL SELECT issue_title FROM tasks
+                 UNION ALL SELECT issue_body FROM tasks UNION ALL SELECT github_title FROM tasks
+                 UNION ALL SELECT github_body FROM tasks UNION ALL SELECT title FROM issues
+                 UNION ALL SELECT title FROM pending_issues UNION ALL SELECT body FROM pending_issues
+               ) WHERE text IS NOT NULL`,
+          )
+          .pluck()
+          .all() as string[],
       }),
       now: this.now,
       ...(options.researchTransport === undefined ? {} : { transport: options.researchTransport }),

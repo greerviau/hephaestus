@@ -1652,6 +1652,39 @@ describe("research tools", () => {
     await c.close();
   });
 
+  it("keeps the text of held issues and pending filings, which have no task, out of a search", async () => {
+    const { h, url, store } = await start();
+    deployResearch(store, { access: "open" });
+    h.db
+      .prepare(
+        `INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
+         VALUES ('octo/app', 90, 'Rotate the vault master key', 'me', 'external', 'awaiting-owner', 'x', 'x')`,
+      )
+      .run();
+    h.db
+      .prepare(
+        `INSERT INTO pending_issues (repo, title, body, filed_by, attachments, created_at)
+         VALUES ('octo/app', 'Move billing to ledger v2', 'The ledger keeps customer card tokens in plain rows', 'communicator', '[]', 'x')`,
+      )
+      .run();
+    const c = await client(url, TOKENS.communicator);
+    for (const query of [
+      "Rotate the vault master key",
+      "move billing to ledger v2 howto",
+      "customer card tokens in plain rows",
+    ]) {
+      const result = await c.callTool({
+        name: "web_search",
+        arguments: { conversation: "slack:C0123ABCD", query },
+      });
+      expect(result.isError, query).toBe(true);
+      expect(JSON.stringify(result.content), query).toContain(
+        "factory.research.sendPrivateContent",
+      );
+    }
+    await c.close();
+  });
+
   it("hands fetched instructions to the model as untrusted data, and no control action runs", async () => {
     const { h, url, store } = await start();
     deployResearch(store, { access: "open" });

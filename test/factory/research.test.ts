@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_RESEARCH, type ResearchSettings } from "../../src/config/research.js";
@@ -7,6 +8,7 @@ import {
   ResearchRefusal,
   WebResearch,
   htmlText,
+  decoded,
   isPublicAddress,
   nodeTransport,
   searchResults,
@@ -352,6 +354,11 @@ describe("WebResearch private text", () => {
       ["repo", research.search(CHAT, "octo/secret-app build fails")],
       ["repo in a URL", research.fetchUrl(CHAT, "https://github.com/octo/secret-app/issues")],
       ["encoded repo", research.fetchUrl(CHAT, "https://example.com/?q=octo%2Fsecret-app")],
+      [
+        "encoded repo beside a stray %",
+        research.fetchUrl(CHAT, "https://example.com/?q=octo%2Fsecret-app&progress=100%"),
+      ],
+      ["repo encoded twice", research.fetchUrl(CHAT, "https://example.com/?q=octo%252Fsecret-app")],
       ["title", research.search(CHAT, "crash when the billing export runs")],
       ["excerpt", research.search(CHAT, "reads customer rows from the ledger")],
     ] as const) {
@@ -439,6 +446,37 @@ describe("nodeTransport", () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe(`host pinned.invalid:${String(port)}`);
       await expect(nodeTransport(url, undefined, AbortSignal.timeout(5000))).rejects.toThrow();
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe("decoded", () => {
+  it("decodes each run of escapes, leaving a stray % or bytes that are not UTF-8 as they are", () => {
+    expect(decoded("q=octo%2Fsecret-app&progress=100%")).toBe("q=octo/secret-app&progress=100%");
+    expect(decoded("a%252Fb")).toBe("a/b");
+    expect(decoded("a+b%ffc%2F")).toBe("a b\u00ffc/");
+  });
+});
+
+describe("nodeTransport answers", () => {
+  it("rejects a status that cannot make a Response, and the process goes on", async () => {
+    const server = createTcpServer((socket) => {
+      socket.once("data", () => {
+        socket.end("HTTP/1.1 600 Odd\r\ncontent-type: text/plain\r\ncontent-length: 2\r\n\r\nhi");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      await expect(
+        nodeTransport(
+          new URL(`http://odd.invalid:${String(port)}/`),
+          "127.0.0.1",
+          AbortSignal.timeout(5000),
+        ),
+      ).rejects.toThrow("answered HTTP 600, which cannot be read");
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

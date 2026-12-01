@@ -166,12 +166,26 @@ function plain(text: string): string {
   return text.toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-function decoded(text: string): string {
-  try {
-    return decodeURIComponent(text.replace(/\+/g, " "));
-  } catch {
-    return text;
+/**
+ * `text` with every run of percent escapes decoded, again until nothing changes, so text encoded
+ * once or more is checked as it reads. A stray % or a run that is not UTF-8 leaves the rest decoded.
+ */
+export function decoded(text: string): string {
+  let current = text.replace(/\+/g, " ");
+  for (let round = 0; round < 5; round += 1) {
+    const next = current.replace(/(%[0-9a-f]{2})+/gi, (run) => {
+      try {
+        return decodeURIComponent(run);
+      } catch {
+        return run.replace(/%([0-9a-f]{2})/gi, (_escape, hex: string) =>
+          String.fromCharCode(parseInt(hex, 16)),
+        );
+      }
+    });
+    if (next === current) break;
+    current = next;
   }
+  return current;
 }
 
 const NO_BODY = new Set([101, 204, 205, 304]);
@@ -206,20 +220,31 @@ export const nodeTransport: ResearchTransport = (url, address, signal) => {
         ...(lookup === undefined ? {} : { lookup }),
       },
       (response) => {
-        const headers = new Headers();
-        for (const [name, value] of Object.entries(response.headers)) {
-          for (const each of Array.isArray(value) ? value : value === undefined ? [] : [value]) {
-            headers.append(name, each);
-          }
-        }
         const status = response.statusCode ?? 502;
-        if (NO_BODY.has(status)) response.resume();
-        resolve(
-          new Response(
-            NO_BODY.has(status) ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>),
-            { status, headers },
-          ),
-        );
+        try {
+          const headers = new Headers();
+          for (const [name, value] of Object.entries(response.headers)) {
+            for (const each of Array.isArray(value) ? value : value === undefined ? [] : [value]) {
+              headers.append(name, each);
+            }
+          }
+          if (NO_BODY.has(status)) response.resume();
+          resolve(
+            new Response(
+              NO_BODY.has(status) ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>),
+              { status, headers },
+            ),
+          );
+        } catch (error) {
+          // A status outside 200 to 599, or a header fetch refuses, cannot make a Response; this callback must not throw.
+          response.destroy();
+          reject(
+            new Error(
+              `${url.toString()} answered HTTP ${String(status)}, which cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            ),
+          );
+        }
       },
     );
     sent.on("error", reject);
