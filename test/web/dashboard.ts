@@ -7,6 +7,9 @@ import { ROLE_NAMES } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { analytics } from "../../src/factory/analytics.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
+import { Screener } from "../../src/factory/screener.js";
+import { Suggestions } from "../../src/factory/suggestions.js";
+import type { HermesRun } from "../../src/hermes/cli.js";
 import { createDashboardServer } from "../../src/server.js";
 import { openStore } from "../../src/store.js";
 import type { Environments } from "../../src/t3/adapter.js";
@@ -51,6 +54,9 @@ export interface Dashboard {
   h: Harness;
   store: ConfigStore;
   mcp: FactoryMcp;
+  /** The screener's runs and suggestions, for a test to store a suggestion as a run would. */
+  screener: Screener;
+  suggestions: Suggestions;
   sessions: Database;
   get(path: string): Promise<{ status: number; html: string }>;
   post(path: string, fields?: Record<string, string>): Promise<Response>;
@@ -81,6 +87,8 @@ export interface DashboardOptions {
   version?: FactoryPages["version"];
   updateBranch?: FactoryPages["updateBranch"];
   evidence?: FactoryPages["evidence"];
+  /** Runs `hermes` for the screener's runs; without it, queued runs wait. */
+  screenerHermes?: HermesRun;
 }
 
 /** A dashboard on a factory harness. Sessions live in a database of their own, so tests can break the factory's. */
@@ -99,6 +107,21 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     events: h.events,
     tokens: () => ({}),
   });
+  const screener = new Screener({
+    db: h.db,
+    tasks: h.tasks,
+    intake: h.intake,
+    now: () => new Date(NOW),
+  });
+  const suggestions = new Suggestions({
+    db: h.db,
+    intake: h.intake,
+    github: h.github,
+    screener,
+    config: () => store.list().find((version) => version.state === "deployed")?.document,
+    hermes: () => options.screenerHermes,
+    now: () => new Date(NOW),
+  });
   const sessions = openStore(":memory:");
   writePasswordHash(sessions, hashPassword(PASSWORD));
   const workers = options.workers;
@@ -111,6 +134,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     events: h.events,
     mcp,
     store,
+    suggestions,
     analytics: (query) => analytics(h.db, { ...query, now: new Date(NOW) }),
     ...(workers === undefined ? {} : { workers: { views: () => workers } }),
     environments: options.environments ?? { environments: () => Promise.resolve(linked()) },
@@ -159,6 +183,8 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     h,
     store,
     mcp,
+    screener,
+    suggestions,
     sessions,
     get: async (path) => {
       const response = await fetch(`${base}${path}`, { headers: { cookie } });

@@ -423,6 +423,31 @@ describe("Suggestions", () => {
     expect(hermes.calls).toEqual([]);
   });
 
+  it("marks the issue Asked once the owner's question is posted, until someone else comments", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await poll(h, suggestions);
+    const url = await h.github.commentOnIssue("octo/app", 7, "Which branch?");
+    suggestions.recordQuestion("octo/app", 7, url);
+
+    const asked = suggestions.state("octo/app", 7);
+    expect(asked.kind).toBe("asked");
+    expect(asked.kind === "asked" ? asked.questionUrl : "").toBe(url);
+    expect(h.intake.issue("octo/app", 7)?.state).toBe("awaiting-owner");
+
+    // The question itself moves updatedAt; it starts no run and keeps the mark.
+    open(h, 7, "2026-11-25T11:00:00Z");
+    await poll(h, suggestions);
+    expect(hermes.calls).toHaveLength(1);
+    expect(suggestions.state("octo/app", 7).kind).toBe("asked");
+
+    h.github.comments.push({ repo: "octo/app", number: 7, body: "On main." });
+    open(h, 7, "2026-11-25T12:00:00Z");
+    await poll(h, suggestions);
+    expect(hermes.calls).toHaveLength(2);
+    expect(suggestions.state("octo/app", 7).kind).toBe("ready");
+  });
+
   it("starts no run while the factory Hermes has no screener, and runs it once there is one", async () => {
     const h = harness();
     const screener = new Screener({ db: h.db, tasks: h.tasks, intake: h.intake });

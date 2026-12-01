@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { RejectedWithoutGitHubError, isOutside, type TrackedIssue } from "../factory/intake.js";
+import type { Suggestion } from "../factory/screener.js";
+import type { SuggestionState } from "../factory/suggestions.js";
 import { ADMIT_WAIT_MS, ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import {
   STORE_ERROR,
@@ -21,6 +23,7 @@ import {
   externalLink,
   icon,
   layout,
+  type IconName,
   pageHead,
   statusText,
 } from "./html.js";
@@ -201,11 +204,23 @@ function waited(iso: string, now: number): string {
 }
 
 type Sort = "old" | "new";
+type Verdict = Suggestion["verdict"];
+const VERDICTS: readonly Verdict[] = ["admit", "reject", "ask"];
 
-/** Builds a Triage address that keeps the sort. */
-function triageLink(sort: Sort, options: { issue?: TrackedIssue; reject?: boolean } = {}): string {
+/** How the list is shown: its order, and the suggested verdict it is filtered to, if any. */
+interface Order {
+  sort: Sort;
+  verdict: Verdict | undefined;
+}
+
+/** Builds a Triage address that keeps the sort and the verdict filter. */
+function triageLink(
+  order: Order,
+  options: { issue?: Pick<TrackedIssue, "repo" | "number">; reject?: boolean } = {},
+): string {
   const query = new URLSearchParams();
-  if (sort === "new") query.set("sort", "new");
+  if (order.sort === "new") query.set("sort", "new");
+  if (order.verdict !== undefined) query.set("verdict", order.verdict);
   if (options.issue !== undefined) query.set("issue", issueKey(options.issue));
   if (options.reject === true) query.set("reject", "1");
   const rest = query.toString();
@@ -222,7 +237,7 @@ function title(issue: TrackedIssue): string {
 
 interface View {
   list: TrackedIssue[];
-  sort: Sort;
+  order: Order;
   current: TrackedIssue | undefined;
   /** The selection whose Reject form is open. */
   picks: TrackedIssue[];
@@ -230,28 +245,73 @@ interface View {
   /** Whether the page shows more than one project, so each row names its repo. */
   manyProjects: boolean;
   now: number;
+  /** Each listed issue's suggestion, by its key; empty while suggestions are off. */
+  states: Map<string, SuggestionState>;
+  /** The outside issues that wait, by issue number in each repo, for related and duplicate links. */
+  waiting: Map<string, TrackedIssue>;
+}
+
+function stateOf(view: View, issue: Pick<TrackedIssue, "repo" | "number">): SuggestionState {
+  return view.states.get(issueKey(issue).toLowerCase()) ?? { kind: "off" };
+}
+
+/** The verdict an issue's suggestion gives now: an asked issue counts as ask. */
+function verdictOf(state: SuggestionState): Verdict | undefined {
+  return state.kind === "ready" || state.kind === "asked" ? state.suggestion.verdict : undefined;
+}
+
+const VERDICT_CHIPS: Record<Verdict, [IconName, string]> = {
+  admit: ["ok", "Admit"],
+  reject: ["x", "Reject"],
+  ask: ["q", "Ask for detail"],
+};
+
+function sg(kind: string, mark: IconName, label: string): string {
+  return `<span class="sg ${kind}">${icon(mark)}${escapeHtml(label)}</span>`;
+}
+
+/** The suggestion's mark in a row of the list. */
+function chip(state: SuggestionState): string {
+  switch (state.kind) {
+    case "off":
+      return "";
+    case "reading":
+    case "stale":
+      return sg("reading", "loop", "Reading");
+    case "failed":
+      return sg("none", "warn", "No suggestion");
+    case "asked":
+      return sg("asked", "clock", "Asked");
+    case "ready": {
+      const [mark, label] = VERDICT_CHIPS[state.suggestion.verdict];
+      const size =
+        state.suggestion.verdict === "admit" ? `<span>size ${state.suggestion.size}</span>` : "";
+      return `${sg(state.suggestion.verdict, mark, label)}${size}`;
+    }
+  }
 }
 
 function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): string {
-  const { list, sort, current } = view;
+  const { list, order, current } = view;
   const rows = list
     .map((issue) => {
       const key = issueKey(issue);
       const isCurrent = issue === current;
       const admission = admissions.state(issue.repo, issue.number);
       const meta = [
+        chip(stateOf(view, issue)),
         ...(admission === "admitting" ? [statusText("run", "Admitting")] : []),
         ...(admission === "failed" ? [statusText("bad", "Admitting failed")] : []),
         `<span>${escapeHtml(waited(issue.createdAt, view.now))}</span>`,
         `<span>${escapeHtml(issue.author)}</span>`,
         ...(view.manyProjects ? [`<span>${escapeHtml(issue.repo)}</span>`] : []),
       ].join("");
-      return `<li class="q${isCurrent ? " cur" : ""}"><span class="cbwrap"><input type="checkbox" class="cb" name="pick" value="${escapeHtml(key)}" form="triage-picks" aria-label="Select #${String(issue.number)}" data-triage-pick></span><a class="pick" data-triage-row="${escapeHtml(key)}"${isCurrent ? ' aria-current="true"' : ""} href="${escapeHtml(triageLink(sort, { issue }))}"><span class="t">${title(issue)}</span><span class="m">${meta}</span></a></li>`;
+      return `<li class="q${isCurrent ? " cur" : ""}"><span class="cbwrap"><input type="checkbox" class="cb" name="pick" value="${escapeHtml(key)}" form="triage-picks" aria-label="Select #${String(issue.number)}" data-triage-pick></span><a class="pick" data-triage-row="${escapeHtml(key)}"${isCurrent ? ' aria-current="true"' : ""} href="${escapeHtml(triageLink(order, { issue }))}"><span class="t">${title(issue)}</span><span class="m">${meta}</span></a></li>`;
     })
     .join("");
-  const sortForm = `<form class="inline-field" method="get" action="/triage" data-triage-idle><label><span class="sr-only">Sort</span><select name="sort" data-submit-on-change><option value="old"${sort === "old" ? " selected" : ""}>Oldest first</option><option value="new"${sort === "new" ? " selected" : ""}>Newest first</option></select></label><noscript><button type="submit">Apply</button></noscript></form>`;
-  const bulk = `<span class="acts" data-triage-bulk><button type="submit" form="triage-picks" class="primary" name="back" value="${escapeHtml(triageLink(sort))}" data-triage-label="Admit">Admit selected</button><button type="submit" form="triage-picks" formaction="/triage/reject-selected" data-triage-keep data-triage-label="Reject">Reject selected</button><button type="button" class="link" data-triage-clear data-triage-js hidden>Clear</button></span>`;
-  return `<section class="tri-list" aria-label="Issues"><form id="triage-picks" method="post" action="/triage/admit" data-triage-clears>${sort === "new" ? hidden("sort", "new") : ""}</form><div class="lhead"><span class="cbwrap"><input type="checkbox" class="cb" id="triage-all" aria-label="Select all shown" data-triage-js hidden></span><span class="grow" data-triage-count>${String(list.length)} shown</span>${bulk}${sortForm}</div><ul class="qlist">${rows}</ul><p class="lfoot"><kbd>j</kbd> <kbd>k</kbd> move &middot; <kbd>x</kbd> select &middot; <kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</p></section>`;
+  const sortForm = `<form class="inline-field" method="get" action="/triage" data-triage-idle><label><span class="sr-only">Sort</span><select name="sort" data-submit-on-change><option value="old"${order.sort === "old" ? " selected" : ""}>Oldest first</option><option value="new"${order.sort === "new" ? " selected" : ""}>Newest first</option></select></label>${order.verdict === undefined ? "" : hidden("verdict", order.verdict)}<noscript><button type="submit">Apply</button></noscript></form>`;
+  const bulk = `<span class="acts" data-triage-bulk><button type="submit" form="triage-picks" class="primary" name="back" value="${escapeHtml(triageLink(order))}" data-triage-label="Admit">Admit selected</button><button type="submit" form="triage-picks" formaction="/triage/reject-selected" data-triage-keep data-triage-label="Reject">Reject selected</button><button type="button" class="link" data-triage-clear data-triage-js hidden>Clear</button></span>`;
+  return `<section class="tri-list" aria-label="Issues"><form id="triage-picks" method="post" action="/triage/admit" data-triage-clears>${order.sort === "new" ? hidden("sort", "new") : ""}${order.verdict === undefined ? "" : hidden("verdict", order.verdict)}</form><div class="lhead"><span class="cbwrap"><input type="checkbox" class="cb" id="triage-all" aria-label="Select all shown" data-triage-js hidden></span><span class="grow" data-triage-count>${String(list.length)} shown</span>${bulk}${sortForm}</div><ul class="qlist">${rows}</ul><p class="lfoot"><kbd>j</kbd> <kbd>k</kbd> move &middot; <kbd>x</kbd> select &middot; <kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</p></section>`;
 }
 
 function bodyHtml(issue: TrackedIssue): string {
@@ -276,9 +336,99 @@ function rejectForm(issues: readonly TrackedIssue[], back: string, cancel: strin
   )}${checkbox("close", one === undefined ? "Close each on GitHub" : `Close ${label} on GitHub`)}<div class="row-acts"><button type="submit" class="danger solid">${escapeHtml(one === undefined ? `Reject ${String(issues.length)} issues` : `Reject ${label}`)}</button><a class="link" href="${escapeHtml(cancel)}">Cancel</a></div></form>`;
 }
 
+const SIZES: Record<Suggestion["size"], string> = { S: "Small", M: "Medium", L: "Large" };
+const URGENCIES: Record<Suggestion["urgency"], string> = {
+  high: "High",
+  normal: "Normal",
+  low: "Low",
+};
+
+/** A link to each issue number: to its Triage pane while it waits, else to GitHub. */
+function issueLinks(view: View, repo: string, numbers: readonly number[]): string {
+  return numbers
+    .map((number) => {
+      const waiting = view.waiting.get(`${repo.toLowerCase()}#${String(number)}`);
+      const text = `#${String(number)}${waiting === undefined ? "" : ` ${waiting.title}`}`;
+      return waiting === undefined
+        ? externalLink(issueUrl(repo, number), text)
+        : `<a href="${escapeHtml(triageLink(view.order, { issue: waiting }))}">${escapeHtml(text)}</a>`;
+    })
+    .join(", ");
+}
+
+function suggestAgain(current: TrackedIssue, back: string, asLink: boolean): string {
+  return `<form class="inline" method="post" action="/triage/suggest-again">${hidden("issue", issueKey(current))}${hidden("back", back)}<button type="submit"${asLink ? ' class="link"' : ""}>Suggest again</button></form>`;
+}
+
+/** A link in a draft question, which a hijacked suggestion could use to send the author elsewhere. */
+const LINK = /https?:\/\/|www\./i;
+
+/** The open issue's suggestion, in whatever state it is; nothing while suggestions are off. */
+function suggestionHtml(view: View, current: TrackedIssue): string {
+  const state = stateOf(view, current);
+  const back = triageLink(view.order, { issue: current });
+  const label = `#${String(current.number)}`;
+  switch (state.kind) {
+    case "off":
+      return "";
+    case "reading":
+      return `<div class="blk" aria-busy="true"><h3>Suggestion</h3>${sg("reading", "loop", "Reading the issue and its comments")}<div class="skelline"></div><div class="skelline short"></div><div class="prov">${suggestAgain(current, back, true)}</div></div>`;
+    case "failed":
+      return `<div class="blk"><h3>Suggestion</h3>${sg("none", "warn", "No suggestion")}<p class="why">${escapeHtml(state.reason)} You can still admit or reject it yourself.</p><div>${suggestAgain(current, back, false)}</div></div>`;
+    case "ready":
+    case "stale":
+    case "asked":
+      break;
+  }
+  const { suggestion } = state;
+  const [mark, verdict] = VERDICT_CHIPS[suggestion.verdict];
+  const facts: [string, string][] = [
+    ["Size", escapeHtml(SIZES[suggestion.size])],
+    ["Urgency", `${URGENCIES[suggestion.urgency]}. ${escapeHtml(suggestion.urgencyReason)}`],
+  ];
+  if (suggestion.duplicates.length > 0) {
+    facts.push(["Duplicate of", issueLinks(view, current.repo, suggestion.duplicates)]);
+  }
+  if (suggestion.related.length > 0) {
+    facts.push(["Related", issueLinks(view, current.repo, suggestion.related)]);
+  }
+  const stale =
+    state.kind === "stale"
+      ? `<p class="flag">${icon("loop")}Out of date. The issue changed since this suggestion was made.</p>`
+      : "";
+  const agent = suggestion.addressedToAgent
+    ? `<p class="flag">${icon("warn")}The issue holds text addressed to an AI agent. Read it yourself before you decide.</p>`
+    : "";
+  let question = "";
+  if (state.kind === "asked") {
+    question = `<p class="hint">You posted the question ${escapeHtml(waited(state.askedAt, view.now))} ago (${externalLink(state.questionUrl, "comment")}). It stays marked Asked until someone answers, and Hephaestus then suggests again.</p>`;
+  } else if (suggestion.verdict === "ask" && suggestion.question !== null) {
+    const warning = LINK.test(suggestion.question)
+      ? `<p class="flag">${icon("warn")}The draft holds a link. Check where it goes before you post it.</p>`
+      : "";
+    question = `<form method="post" action="/triage/ask" class="draft">${hidden("issue", issueKey(current))}${hidden("back", back)}<label for="question" class="hint">Question to post on ${label}. Edit it before posting.</label><textarea id="question" name="question" rows="4">${escapeHtml(suggestion.question)}</textarea>${warning}<div class="row-acts"><button type="submit">Post question</button><span class="hint">The issue stays here, marked Asked, until someone answers.</span></div></form>`;
+  }
+  return `<div class="blk"><h3>Suggestion</h3>${stale}<div class="verdict">${sg(suggestion.verdict, mark, verdict)}</div><p class="why">${escapeHtml(suggestion.reason)}</p>${agent}<dl class="facts">${facts
+    .map(([term, value]) => `<dt>${term}</dt><dd>${value}</dd>`)
+    .join(
+      "",
+    )}</dl>${question}<div class="prov"><span>Suggested ${escapeHtml(waited(suggestion.createdAt, view.now))} ago.</span>${suggestAgain(current, back, true)}</div></div><div class="blk"><h3>What the work would be</h3><p class="work">${escapeHtml(suggestion.summary)}</p></div>`;
+}
+
+/** Whether the open issue shows a draft question, whose edits a reload would lose. */
+function showsDraft(view: View): boolean {
+  if (view.current === undefined) return false;
+  const state = stateOf(view, view.current);
+  return (
+    (state.kind === "ready" || state.kind === "stale") &&
+    state.suggestion.verdict === "ask" &&
+    state.suggestion.question !== null
+  );
+}
+
 function detailHtml(view: View, admissions: ReturnType<typeof admissionsFor>): string {
-  const { list, sort, current } = view;
-  const back = `<a class="back btn" href="${escapeHtml(triageLink(sort))}">${icon("back")}All issues</a>`;
+  const { list, order, current } = view;
+  const back = `<a class="back btn" href="${escapeHtml(triageLink(order))}">${icon("back")}All issues</a>`;
   if (view.rejecting && view.picks.length > 0) {
     const items = view.picks
       .map(
@@ -286,14 +436,14 @@ function detailHtml(view: View, admissions: ReturnType<typeof admissionsFor>): s
           `<li>${externalLink(issueUrl(issue.repo, issue.number), `#${String(issue.number)} ${issue.title}`)}</li>`,
       )
       .join("");
-    return `<section class="tri-detail" aria-label="Selected issues"><div class="dpad">${back}<div class="dtop"><h2>Reject ${String(view.picks.length)} ${view.picks.length === 1 ? "issue" : "issues"}</h2></div><div class="blk"><ul class="picked">${items}</ul></div></div>${rejectForm(view.picks, triageLink(sort), triageLink(sort))}</section>`;
+    return `<section class="tri-detail" aria-label="Selected issues"><div class="dpad">${back}<div class="dtop"><h2>Reject ${String(view.picks.length)} ${view.picks.length === 1 ? "issue" : "issues"}</h2></div><div class="blk"><ul class="picked">${items}</ul></div></div>${rejectForm(view.picks, triageLink(order), triageLink(order))}</section>`;
   }
   if (current === undefined) {
     return `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${empty("Pick an issue on the left.")}</div></section>`;
   }
   const at = list.indexOf(current);
   const next = list[at + 1] ?? list[at - 1];
-  const afterward = triageLink(sort, next === undefined ? {} : { issue: next });
+  const afterward = triageLink(order, next === undefined ? {} : { issue: next });
   const label = `#${String(current.number)}`;
   const admission = admissions.state(current.repo, current.number);
   const meta = [
@@ -304,7 +454,7 @@ function detailHtml(view: View, admissions: ReturnType<typeof admissionsFor>): s
   ].join("");
   let actions: string;
   if (view.rejecting) {
-    actions = rejectForm([current], afterward, triageLink(sort, { issue: current }));
+    actions = rejectForm([current], afterward, triageLink(order, { issue: current }));
   } else if (admission === "admitting") {
     actions = `<div class="dacts">${statusText("run", `Admitting ${label}`)}</div>`;
   } else {
@@ -316,10 +466,10 @@ function detailHtml(view: View, admissions: ReturnType<typeof admissionsFor>): s
     const skip =
       following === undefined
         ? ""
-        : `<a class="link" href="${escapeHtml(triageLink(sort, { issue: following }))}">Skip</a>`;
-    actions = `${failed}<div class="dacts"><form class="inline" method="post" action="/triage/admit" data-triage-admit>${hidden("issue", issueKey(current))}${hidden("back", afterward)}<button type="submit" class="primary">Admit ${label}</button></form><a class="btn" data-triage-reject href="${escapeHtml(triageLink(sort, { issue: current, reject: true }))}">Reject ${label}</a>${skip}<span class="grow"></span><span class="keys"><kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</span></div>`;
+        : `<a class="link" href="${escapeHtml(triageLink(order, { issue: following }))}">Skip</a>`;
+    actions = `${failed}<div class="dacts"><form class="inline" method="post" action="/triage/admit" data-triage-admit>${hidden("issue", issueKey(current))}${hidden("back", afterward)}<button type="submit" class="primary">Admit ${label}</button></form><a class="btn" data-triage-reject href="${escapeHtml(triageLink(order, { issue: current, reject: true }))}">Reject ${label}</a>${skip}<span class="grow"></span><span class="keys"><kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</span></div>`;
   }
-  return `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${back}<div class="dtop"><h2>${title(current)}</h2><div class="dmeta">${meta}</div></div><div class="blk"><h3>Issue</h3>${bodyHtml(current)}</div></div>${actions}</section>`;
+  return `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${back}<div class="dtop"><h2>${title(current)}</h2><div class="dmeta">${meta}</div></div>${suggestionHtml(view, current)}<div class="blk"><h3>Issue</h3>${bodyHtml(current)}</div></div>${actions}</section>`;
 }
 
 /** Oldest first by when Hephaestus first saw the issue, then by number; or the reverse. */
@@ -348,7 +498,7 @@ function named(values: readonly string[]): { repo: string; number: number }[] {
 
 /** What one Triage page shows besides the list: which issue is open, and whether its Reject form is. */
 interface Request {
-  sort: Sort;
+  order: Order;
   /** The issue the address names, as `owner/name#number`. */
   issue: string | null;
   /** The selection whose Reject form is open. */
@@ -381,6 +531,53 @@ function githubRefusals(url: URL): string {
   );
 }
 
+/** How often a page with a suggestion being read reloads to show it. */
+const READING_RELOAD_SECONDS = 10;
+
+/** The list's order and verdict filter as an address or a form gives them. */
+function orderFrom(params: URLSearchParams): Order {
+  const verdict = params.get("verdict");
+  return {
+    sort: params.get("sort") === "new" ? "new" : "old",
+    verdict: VERDICTS.find((each) => each === verdict),
+  };
+}
+
+/** The verdict filter over the list, with how many issues have each suggested verdict. */
+function verdictFilter(
+  all: readonly TrackedIssue[],
+  verdictFor: (issue: TrackedIssue) => Verdict | undefined,
+  order: Order,
+): string {
+  const count = (verdict: Verdict): number =>
+    all.filter((issue) => verdictFor(issue) === verdict).length;
+  const options: [Verdict | undefined, string, number][] = [
+    [undefined, "All", all.length],
+    ["admit", "Admit", count("admit")],
+    ["reject", "Reject", count("reject")],
+    ["ask", "Ask", count("ask")],
+  ];
+  return `<div class="seg" role="group" aria-label="Filter by suggestion">${options
+    .map(
+      ([verdict, label, n]) =>
+        `<a href="${escapeHtml(triageLink({ sort: order.sort, verdict }))}"${order.verdict === verdict ? ' aria-current="true"' : ""}>${label}<span class="muted">&nbsp;${String(n)}</span></a>`,
+    )
+    .join("")}</div>`;
+}
+
+/** Counts of each suggested verdict among the outside issues, for Home's Triage row. */
+export function verdictCounts(
+  suggestions: NonNullable<FactoryPages["suggestions"]>,
+  issues: readonly TrackedIssue[],
+): string {
+  const counts: Record<Verdict, number> = { admit: 0, reject: 0, ask: 0 };
+  for (const issue of issues) {
+    const verdict = verdictOf(suggestions.state(issue.repo, issue.number));
+    if (verdict !== undefined) counts[verdict] += 1;
+  }
+  return `Suggested: admit ${String(counts.admit)}, reject ${String(counts.reject)}, ask for detail ${String(counts.ask)}.`;
+}
+
 /** The Triage page, where the owner admits or rejects the issues opened outside Hephaestus. */
 export function triageRoutes(factory: FactoryPages): Route[] {
   const now = factory.now ?? Date.now;
@@ -394,8 +591,23 @@ export function triageRoutes(factory: FactoryPages): Route[] {
         .issues(["awaiting-owner"])
         .filter((issue) => isOutside(issue) && (project === undefined || issue.repo === project)),
     );
-    const { sort } = request;
-    const list = sorted(issues.ok ? issues.value : [], sort);
+    const { order } = request;
+    const all = sorted(issues.ok ? issues.value : [], order.sort);
+    const suggestions = factory.suggestions;
+    const suggesting = suggestions?.enabled() === true;
+    const states = new Map<string, SuggestionState>();
+    if (suggestions !== undefined && suggesting) {
+      for (const issue of all) {
+        states.set(issueKey(issue).toLowerCase(), suggestions.state(issue.repo, issue.number));
+      }
+    }
+    const verdictFor = (issue: TrackedIssue): Verdict | undefined => {
+      const state = states.get(issueKey(issue).toLowerCase());
+      return state === undefined ? undefined : verdictOf(state);
+    };
+    const verdict = suggesting ? order.verdict : undefined;
+    const shownOrder: Order = { sort: order.sort, verdict };
+    const list = verdict === undefined ? all : all.filter((issue) => verdictFor(issue) === verdict);
     const byKey = new Map(list.map((issue) => [issueKey(issue).toLowerCase(), issue]));
     const find = (value: string | null): TrackedIssue | undefined =>
       value === null ? undefined : byKey.get(value.toLowerCase());
@@ -406,29 +618,32 @@ export function triageRoutes(factory: FactoryPages): Route[] {
     const bulkReject = request.rejecting && picks.length > 0 && asked === undefined;
     const view: View = {
       list,
-      sort,
+      order: shownOrder,
       current: bulkReject ? undefined : (asked ?? list[0]),
       picks: bulkReject ? picks : [],
       rejecting: request.rejecting && (bulkReject || asked !== undefined),
       manyProjects: project === undefined && new Set(list.map((issue) => issue.repo)).size > 1,
       now: now(),
+      states,
+      waiting: new Map(all.map((issue) => [issueKey(issue).toLowerCase(), issue])),
     };
+    const filter = suggesting && all.length > 0 ? verdictFilter(all, verdictFor, shownOrder) : "";
     // On a phone the list shows until an issue, or a selection to reject, is opened.
     const open = asked !== undefined || bulkReject;
     const body =
-      list.length === 0
+      all.length === 0
         ? issues.ok
           ? empty(
               "Issues opened on GitHub outside Hephaestus land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
             )
           : ""
-        : `<div class="tri${open ? " open" : ""}" data-triage>${listHtml(view, admissions)}${detailHtml(view, admissions)}</div>${TRIAGE_SCRIPT_TAG}`;
+        : `<div class="tri${open ? " open" : ""}" data-triage>${listHtml(view, admissions)}${list.length === 0 ? `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${empty("No issue has this suggestion.")}</div></section>` : detailHtml(view, admissions)}</div>${TRIAGE_SCRIPT_TAG}`;
     sendHtml(
       response,
       200,
       layout(
         "Triage",
-        pageHead({ title: "Triage" }) +
+        pageHead({ title: "Triage", ...(filter === "" ? {} : { actions: filter }) }) +
           notice(url) +
           githubRefusals(url) +
           (issues.ok ? "" : STORE_ERROR) +
@@ -436,12 +651,17 @@ export function triageRoutes(factory: FactoryPages): Route[] {
         {
           section: "/triage",
           shell,
-          // A page with the reason field open never reloads, so typed text stays.
-          ...(view.rejecting
+          // A page with the reason field or a draft question open never reloads, so typed
+          // text stays. One with a suggestion being read reloads to show it.
+          ...(view.rejecting || showsDraft(view)
             ? { reload: false }
             : admissions.busy()
               ? { refreshSeconds: ADMITTING_RELOAD_SECONDS }
-              : {}),
+              : [...states.values()].some(
+                    (state) => state.kind === "reading" || state.kind === "stale",
+                  )
+                ? { refreshSeconds: READING_RELOAD_SECONDS }
+                : {}),
         },
       ),
     );
@@ -454,11 +674,69 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       handle: (context) => {
         const { searchParams } = context.url;
         render(context, {
-          sort: searchParams.get("sort") === "new" ? "new" : "old",
+          order: orderFrom(searchParams),
           issue: searchParams.get("issue"),
           picks: [],
           rejecting: searchParams.get("reject") === "1",
         });
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/triage\/suggest-again$/,
+      handle: async (context) => {
+        const { response } = context;
+        const fields = await form(context);
+        const back = backTo(fields?.get("back") ?? null, "/triage");
+        const suggestions = factory.suggestions;
+        if (suggestions?.enabled() !== true) {
+          redirect(response, withNotice(back, "suggestions-off"));
+          return;
+        }
+        const chosen = named(fields?.getAll("issue") ?? [])[0];
+        const issue =
+          chosen === undefined ? undefined : factory.intake.issue(chosen.repo, chosen.number);
+        if (issue === undefined || !isOutside(issue)) {
+          redirect(response, withNotice(back, "triage-none"));
+          return;
+        }
+        // The run takes minutes; the page shows it as Reading meanwhile.
+        suggestions.suggestAgain(issue.repo, issue.number).catch((error: unknown) => {
+          console.error(`Suggesting again for ${issueKey(issue)} failed`, error);
+        });
+        redirect(response, withNotice(back, "suggesting-again"));
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/triage\/ask$/,
+      handle: async (context) => {
+        const { response } = context;
+        const fields = await form(context);
+        const back = backTo(fields?.get("back") ?? null, "/triage");
+        const suggestions = factory.suggestions;
+        const question = (fields?.get("question") ?? "").trim();
+        if (question === "") {
+          redirect(response, withNotice(back, "ask-empty"));
+          return;
+        }
+        const chosen = named(fields?.getAll("issue") ?? [])[0];
+        const issue =
+          chosen === undefined ? undefined : factory.intake.issue(chosen.repo, chosen.number);
+        if (suggestions === undefined || issue === undefined || !isOutside(issue)) {
+          redirect(response, withNotice(back, "triage-none"));
+          return;
+        }
+        let url: string;
+        try {
+          url = await factory.intake.commentOnIssue(issue.repo, issue.number, question);
+        } catch (error) {
+          console.error(`Posting the question on ${issueKey(issue)} failed`, error);
+          redirect(response, withNotice(back, "ask-failed"));
+          return;
+        }
+        suggestions.recordQuestion(issue.repo, issue.number, url);
+        redirect(response, withNotice(back, "asked"));
       },
     },
     {
@@ -481,7 +759,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
           return;
         }
         render(context, {
-          sort: fields.get("sort") === "new" ? "new" : "old",
+          order: orderFrom(fields),
           issue: null,
           picks,
           rejecting: true,

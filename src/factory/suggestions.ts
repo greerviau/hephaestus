@@ -15,14 +15,16 @@ const MAX_REASON = 300;
 /**
  * Where an outside issue's suggestion stands: suggestions are off; a run is queued or running
  * and no current suggestion exists; a stored suggestion was made from older text; the last run
- * failed, with the reason; or the suggestion is current.
+ * failed, with the reason; the suggestion is current; or the owner posted its question and
+ * nobody has commented since.
  */
 export type SuggestionState =
   | { kind: "off" }
   | { kind: "reading" }
   | { kind: "stale"; suggestion: Suggestion }
   | { kind: "failed"; reason: string }
-  | { kind: "ready"; suggestion: Suggestion };
+  | { kind: "ready"; suggestion: Suggestion }
+  | { kind: "asked"; suggestion: Suggestion; questionUrl: string; askedAt: string };
 
 export interface SuggestionsOptions {
   db: Database;
@@ -43,6 +45,8 @@ interface IssueRow {
   text_hash: string | null;
   suggest_queued_at: string | null;
   suggest_manual: number;
+  question_url: string | null;
+  question_at: string | null;
 }
 
 /** An outside issue that waits for the owner, as SQL; Triage lists the same issues. */
@@ -129,10 +133,22 @@ export class Suggestions {
     await this.drain();
   }
 
+  /** Records the question the owner posted on an issue, which marks it Asked. */
+  recordQuestion(repo: string, number: number, url: string): void {
+    this.options.db
+      .prepare(
+        "UPDATE issues SET question_url = ?, question_at = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
+      )
+      .run(url, this.now().toISOString(), repo, number);
+  }
+
   state(repo: string, number: number): SuggestionState {
     if (!this.enabled()) return { kind: "off" };
     const row = this.row(repo, number);
     const suggestion = this.options.screener.suggestion(repo, number);
+    if (suggestion !== undefined && row?.question_url != null && row.question_at !== null) {
+      return { kind: "asked", suggestion, questionUrl: row.question_url, askedAt: row.question_at };
+    }
     const current = suggestion !== undefined && suggestion.sourceHash === (row?.text_hash ?? null);
     if (row?.suggest_queued_at != null || this.options.screener.running(repo, number)) {
       return suggestion !== undefined && !current
@@ -177,9 +193,18 @@ export class Suggestions {
   }
 
   private async read(row: IssueRow): Promise<void> {
-    const hash = await this.hashOf(row);
+    const detail = await this.options.github.readIssue(row.repo, row.number);
+    const hash = issueTextHash(detail);
     const made = this.options.screener.suggestion(row.repo, row.number)?.sourceHash ?? null;
-    const changed = hash !== row.text_hash && hash !== made;
+    // While the owner's question waits for an answer, the question itself starts no run. A
+    // comment after it, or one newer than it when it is gone, is the answer.
+    const posted = detail.comments.findIndex((comment) => comment.url === row.question_url);
+    const answered =
+      row.question_at === null ||
+      (posted === -1
+        ? detail.comments.some((comment) => comment.createdAt > (row.question_at ?? ""))
+        : posted < detail.comments.length - 1);
+    const changed = answered && hash !== row.text_hash && hash !== made;
     // Text back to what the suggestion was made from needs no run, unless the owner asked.
     const covered = hash === made;
     // A read that GitHub changed the issue during is stale; a newer one records the newer text.
@@ -189,7 +214,9 @@ export class Suggestions {
            suggest_queued_at = CASE
              WHEN ? THEN coalesce(suggest_queued_at, ?)
              WHEN ? AND suggest_manual = 0 THEN NULL
-             ELSE suggest_queued_at END
+             ELSE suggest_queued_at END,
+           question_url = CASE WHEN ? THEN NULL ELSE question_url END,
+           question_at = CASE WHEN ? THEN NULL ELSE question_at END
          WHERE repo = ? AND number = ? AND github_updated_at IS ?`,
       )
       .run(
@@ -198,6 +225,8 @@ export class Suggestions {
         changed ? 1 : 0,
         this.now().toISOString(),
         covered ? 1 : 0,
+        answered ? 1 : 0,
+        answered ? 1 : 0,
         row.repo,
         row.number,
         row.github_updated_at,

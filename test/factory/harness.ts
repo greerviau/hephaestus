@@ -123,14 +123,19 @@ export class FakeGitHub {
     const issue = this.issues.get(number);
     if (issue === undefined) return Promise.reject(new Error("no issue"));
     this.reads.push(number);
-    const comments = this.comments
-      .filter((comment) => comment.number === number)
-      .map((comment, index) => ({
-        author: "someone",
-        body: comment.body,
-        url: `https://github.com/${repo}/issues/${String(number)}#issuecomment-${String(index)}`,
-        createdAt: "",
-      }));
+    // Numbered as commentOnIssue numbers them, so a posted comment is found by its URL.
+    const comments = this.comments.flatMap((comment, index) =>
+      comment.number === number
+        ? [
+            {
+              author: "someone",
+              body: comment.body,
+              url: `https://github.com/${repo}/issues/${String(number)}#issuecomment-${String(index + 1)}`,
+              createdAt: "",
+            },
+          ]
+        : [],
+    );
     return Promise.resolve({
       number,
       title: issue.title,

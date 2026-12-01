@@ -8,6 +8,7 @@ import type { Task, TaskStore } from "../factory/tasks.js";
 import type { FactoryMcp } from "../factory/mcp.js";
 import type { PullRequestEvidence } from "../factory/pr-evidence.js";
 import type { Intake, TrackedIssue } from "../factory/intake.js";
+import type { Suggestions } from "../factory/suggestions.js";
 import {
   MergeSettledError,
   checksPassedAtGate,
@@ -59,7 +60,9 @@ export interface FactoryPages {
   /** Whether an update holds the update lock now. Cheap enough to ask on every page. */
   updating?: () => boolean;
   tasks: TaskStore;
-  intake: Pick<Intake, "issue" | "issues" | "approve" | "reject" | "fileIssue">;
+  intake: Pick<Intake, "issue" | "issues" | "approve" | "reject" | "fileIssue" | "commentOnIssue">;
+  /** Each outside issue's suggestion for Triage and Home; absent where the factory has none. */
+  suggestions?: Pick<Suggestions, "enabled" | "state" | "suggestAgain" | "recordQuestion">;
   pipeline: Pick<
     Pipeline,
     | "paused"
@@ -523,6 +526,31 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     kind: "info",
     title: "Admitting the issues",
     text: "They get tasks in a moment. Until then the page shows them as admitting.",
+  },
+  "suggesting-again": {
+    kind: "info",
+    title: "Suggesting again",
+    text: "Hephaestus reads the issue and its comments again. The page shows the new suggestion when it is ready.",
+  },
+  "suggestions-off": {
+    kind: "err",
+    title: "Suggestions are off",
+    text: "Turn them on in Config, on the Factory tab, to get a suggestion for each issue.",
+  },
+  asked: {
+    kind: "info",
+    title: "Question posted",
+    text: "It is a comment on the issue now. The issue stays here, marked Asked, until someone answers.",
+  },
+  "ask-empty": {
+    kind: "err",
+    title: "Nothing was posted",
+    text: "The question was empty. Write the question, then post it.",
+  },
+  "ask-failed": {
+    kind: "err",
+    title: "The question was not posted",
+    text: "GitHub refused the comment, or the issue no longer waits for you. The service log has the error.",
   },
   "triage-none": {
     kind: "err",

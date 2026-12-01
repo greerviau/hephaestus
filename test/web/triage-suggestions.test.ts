@@ -1,0 +1,294 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { SuggestionInput } from "../../src/factory/screener.js";
+import { sampleConfig } from "../config/fixtures.js";
+import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
+
+let dashboard: Dashboard | undefined;
+
+afterEach(async () => {
+  await dashboard?.close();
+  dashboard = undefined;
+});
+
+const HOUR = 3_600_000;
+
+async function start(): Promise<Dashboard> {
+  dashboard = await startDashboard();
+  return dashboard;
+}
+
+/** Opens an outside issue on GitHub and lets intake record it `hoursAgo` before the page's clock. */
+async function outside(
+  d: Dashboard,
+  number: number,
+  hoursAgo: number,
+  title = `Issue ${String(number)}`,
+): Promise<void> {
+  d.h.github.issues.set(number, { number, title, body: "Body", author: "stranger", state: "OPEN" });
+  d.h.setClock(NOW - hoursAgo * HOUR);
+  await d.h.intake.poll();
+  d.h.setClock(NOW);
+}
+
+const BASE: SuggestionInput = {
+  verdict: "admit",
+  reason: "The crash is real and the fix is small.",
+  size: "S",
+  urgency: "high",
+  urgency_reason: "Every merge fails until it is fixed.",
+  related: [],
+  duplicates: [],
+  summary: "Guard the merge against an empty branch list.",
+  addressed_to_agent: false,
+};
+
+/** Stores a suggestion for an issue as a screener run would. */
+function suggest(d: Dashboard, number: number, fields: Partial<SuggestionInput> = {}): void {
+  const run = d.screener.open("octo/app", number);
+  d.screener.submit({ ...BASE, ...fields });
+  d.screener.close(run, "suggested");
+}
+
+const key = (number: number): string => encodeURIComponent(`octo/app#${String(number)}`);
+
+/** The detail pane's HTML. */
+function detail(html: string): string {
+  const start = html.indexOf('<section class="tri-detail"');
+  expect(start).toBeGreaterThan(-1);
+  return html.slice(start, html.indexOf("</section>", start));
+}
+
+/** The list's HTML. */
+function list(html: string): string {
+  const start = html.indexOf('<section class="tri-list"');
+  return html.slice(start, html.indexOf("</section>", start));
+}
+
+const SUGGEST_AGAIN = 'action="/triage/suggest-again"';
+
+describe("Triage suggestions", () => {
+  it("shows the suggestion's verdict, reason, size, urgency, links, and the work, all escaped", async () => {
+    const d = await start();
+    await outside(d, 3, 9, "Add <login>");
+    await outside(d, 4, 8);
+    await outside(d, 7, 5);
+    suggest(d, 7, {
+      reason: "Real <b>crash</b>.",
+      urgency_reason: "Merges <fail>.",
+      related: [3],
+      duplicates: [4],
+      summary: "Guard <merge>.",
+    });
+
+    const pane = detail((await d.get(`/triage?issue=${key(7)}`)).html);
+
+    expect(pane).toContain("<h3>Suggestion</h3>");
+    expect(pane).toMatch(/class="sg admit"><svg[^]*?<\/svg>Admit<\/span>/);
+    expect(pane).toContain("Real &lt;b&gt;crash&lt;/b&gt;.");
+    expect(pane).toContain("<dt>Size</dt><dd>Small</dd>");
+    expect(pane).toContain("<dt>Urgency</dt><dd>High. Merges &lt;fail&gt;.</dd>");
+    expect(pane).toContain(">#3 Add &lt;login&gt;</a>");
+    expect(pane).toMatch(/<dt>Duplicate of<\/dt><dd><a [^>]*href="\/triage\?issue=octo%2Fapp%234"/);
+    expect(pane).toContain("<h3>What the work would be</h3>");
+    expect(pane).toContain("Guard &lt;merge&gt;.");
+    expect(pane).toContain(SUGGEST_AGAIN);
+    expect(pane).not.toContain("<b>crash</b>");
+  });
+
+  it("shows Reading while a run is queued, with Suggest again", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    await d.suggestions.suggestAgain("octo/app", 7);
+
+    const pane = detail((await d.get("/triage")).html);
+
+    expect(pane).toContain('aria-busy="true"');
+    expect(pane).toContain("Reading the issue and its comments");
+    expect(pane).toContain(SUGGEST_AGAIN);
+    expect(list((await d.get("/triage")).html)).toContain("Reading");
+  });
+
+  it("shows a suggestion made from older text as out of date while it is read again", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    suggest(d, 7, { verdict: "reject" });
+    d.h.db
+      .prepare("UPDATE issues SET text_hash = 'newer', suggest_queued_at = ? WHERE number = 7")
+      .run(new Date(NOW).toISOString());
+
+    const pane = detail((await d.get("/triage")).html);
+
+    expect(pane).toContain("Out of date");
+    expect(pane).toContain("The issue changed since this suggestion");
+    expect(pane).toContain(">Reject</span>");
+    expect(pane).toContain(SUGGEST_AGAIN);
+  });
+
+  it("shows No suggestion with the reason when the run failed, with Suggest again", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    const run = d.screener.open("octo/app", 7);
+    d.screener.close(run, "failed", "The run took <5> minutes.");
+
+    const page = (await d.get("/triage")).html;
+    const pane = detail(page);
+
+    expect(pane).toContain("No suggestion");
+    expect(pane).toContain("The run took &lt;5&gt; minutes.");
+    expect(pane).toContain("You can still admit or reject it yourself.");
+    expect(pane).toContain(SUGGEST_AGAIN);
+    expect(list(page)).toContain("No suggestion");
+  });
+
+  it("queues a run on Suggest again and goes back to the issue", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    const run = d.screener.open("octo/app", 7);
+    d.screener.close(run, "failed", "No luck.");
+
+    const response = await d.post("/triage/suggest-again", {
+      issue: "octo/app#7",
+      back: `/triage?issue=${key(7)}`,
+    });
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(
+      `/triage?issue=${key(7)}&notice=suggesting-again`,
+    );
+    expect(d.suggestions.state("octo/app", 7).kind).toBe("reading");
+  });
+
+  it("offers the draft question in an editable field and posts the edited text, then shows Asked", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    await outside(d, 8, 4);
+    suggest(d, 7, { verdict: "ask", question: "Which <branch> failed?" });
+
+    const pane = detail((await d.get("/triage")).html);
+    expect(pane).toContain('<form method="post" action="/triage/ask"');
+    expect(pane).toMatch(
+      /<textarea id="question" name="question"[^>]*>Which &lt;branch&gt; failed\?<\/textarea>/,
+    );
+    expect(pane).toContain("Post question");
+    expect(pane).not.toContain("holds a link");
+
+    const response = await d.post("/triage/ask", {
+      issue: "octo/app#7",
+      question: "Which branch failed, and when?",
+      back: `/triage?issue=${key(7)}`,
+    });
+
+    expect(response.headers.get("location")).toBe(`/triage?issue=${key(7)}&notice=asked`);
+    expect(d.h.github.comments).toEqual([
+      { repo: "octo/app", number: 7, body: "Which branch failed, and when?" },
+    ]);
+    expect(d.h.intake.issue("octo/app", 7)?.state).toBe("awaiting-owner");
+    const page = (await d.get(`/triage?issue=${key(7)}`)).html;
+    expect(list(page)).toMatch(/class="sg asked"><svg[^]*?<\/svg>Asked<\/span>/);
+    expect(detail(page)).toContain("You posted the question");
+    expect(detail(page)).toContain("https://github.com/octo/app/issues/7#issuecomment-1");
+    expect(detail(page)).not.toContain('action="/triage/ask"');
+  });
+
+  it("refuses an empty question and posts nothing", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    suggest(d, 7, { verdict: "ask", question: "Which branch?" });
+
+    const response = await d.post("/triage/ask", { issue: "octo/app#7", question: "  " });
+
+    expect(response.headers.get("location")).toBe("/triage?notice=ask-empty");
+    expect(d.h.github.comments).toEqual([]);
+  });
+
+  it("warns about a link in the draft question, and still posts it", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    suggest(d, 7, { verdict: "ask", question: "See https://example.test/x for the log?" });
+
+    const pane = detail((await d.get("/triage")).html);
+    expect(pane).toContain("The draft holds a link. Check where it goes before you post it.");
+
+    await d.post("/triage/ask", { issue: "octo/app#7", question: "See https://example.test/x" });
+    expect(d.h.github.comments).toHaveLength(1);
+  });
+
+  it("shows one warning line when the issue holds text addressed to an AI agent", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    suggest(d, 7, { addressed_to_agent: true });
+
+    const pane = detail((await d.get("/triage")).html);
+
+    expect(pane.match(/addressed to an AI agent/g)).toHaveLength(1);
+  });
+
+  it("shows each issue's verdict in the list and filters by it, with counts", async () => {
+    const d = await start();
+    await outside(d, 5, 9);
+    await outside(d, 6, 8);
+    await outside(d, 7, 7);
+    await outside(d, 8, 6);
+    suggest(d, 5, { verdict: "admit", size: "M" });
+    suggest(d, 6, { verdict: "reject" });
+    suggest(d, 7, { verdict: "ask", question: "Why?" });
+
+    const page = (await d.get("/triage?sort=new")).html;
+    expect(page).toContain('aria-label="Filter by suggestion"');
+    expect(page).toMatch(
+      /href="\/triage\?sort=new"[^>]*aria-current="true">All<span class="muted">&nbsp;4<\/span>/,
+    );
+    expect(page).toContain(
+      'href="/triage?sort=new&amp;verdict=admit">Admit<span class="muted">&nbsp;1</span>',
+    );
+    expect(page).toContain(
+      'href="/triage?sort=new&amp;verdict=reject">Reject<span class="muted">&nbsp;1</span>',
+    );
+    expect(page).toContain(
+      'href="/triage?sort=new&amp;verdict=ask">Ask<span class="muted">&nbsp;1</span>',
+    );
+    expect(list(page)).toContain("<span>size M</span>");
+
+    const admits = (await d.get("/triage?verdict=admit")).html;
+    expect(list(admits)).toContain("#5");
+    expect(list(admits)).not.toContain("#6");
+    expect(list(admits)).not.toContain("#8");
+  });
+
+  it("shows the counts of each suggested verdict on Home's Triage row", async () => {
+    const d = await start();
+    await outside(d, 5, 9);
+    await outside(d, 6, 8);
+    await outside(d, 7, 7);
+    suggest(d, 5);
+    suggest(d, 6, { verdict: "ask", question: "Why?" });
+
+    const { html } = await d.get("/");
+
+    expect(html).toContain("Suggested: admit 1, reject 0, ask for detail 1.");
+  });
+
+  it("shows no suggestion, verdict filter, or verdict counts while suggestions are off", async () => {
+    const d = await start();
+    const config = sampleConfig();
+    config.factory.suggestions = false;
+    const version = d.store.createVersion({
+      document: config,
+      author: "t",
+      message: "off",
+      parentId: d.store.list()[0]?.id ?? 0,
+    });
+    d.store.approve(version.id);
+    d.store.markDeployed(version.id);
+    await outside(d, 7, 5);
+    suggest(d, 7);
+
+    const page = (await d.get("/triage")).html;
+    expect(page).not.toContain("<h3>Suggestion</h3>");
+    expect(page).not.toContain("Filter by suggestion");
+    expect(list(page)).not.toContain('class="sg');
+    expect((await d.get("/")).html).not.toContain("Suggested:");
+    const response = await d.post("/triage/suggest-again", { issue: "octo/app#7" });
+    expect(response.headers.get("location")).toBe("/triage?notice=suggestions-off");
+  });
+});

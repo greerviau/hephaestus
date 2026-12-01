@@ -30,8 +30,15 @@ function backToCardSchema(db: Database): void {
     CREATE INDEX card_events_by_card ON card_events (card_id, id);`);
 }
 
+/** Puts a current database back into the shape it had before Triage kept a posted question. */
+function backToBeforeQuestions(db: Database): void {
+  db.exec(`ALTER TABLE issues DROP COLUMN question_url;
+    ALTER TABLE issues DROP COLUMN question_at;`);
+}
+
 /** Puts a current database back into the shape it had before suggestion runs read changed issues. */
 function backToBeforeSuggestionRuns(db: Database): void {
+  backToBeforeQuestions(db);
   db.exec(`ALTER TABLE issues DROP COLUMN github_updated_at;
     ALTER TABLE issues DROP COLUMN checked_updated_at;
     ALTER TABLE issues DROP COLUMN text_hash;
@@ -281,7 +288,7 @@ describe("store migrations", () => {
     backToBeforeIssueBody(db);
     db.exec(`INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Crash', 'stranger', 'external', 'awaiting-owner', 'x', 'x')`);
-    db.pragma(`user_version = ${String(latest - 3)}`);
+    db.pragma(`user_version = ${String(latest - 4)}`);
     db.close();
     db = openStore(path);
     expect(db.pragma("user_version", { simple: true })).toBe(latest);

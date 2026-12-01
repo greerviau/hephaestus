@@ -461,6 +461,24 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
 .tri .rejform { display: grid; gap: 12px; padding: 16px 32px; border-top: 1px solid var(--line); background: var(--panel); }
 .tri .rejform textarea { width: 100%; }
 .tri .rejform .row-acts { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
+.sg { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.sg.admit { color: var(--good); } .sg.reject { color: var(--crit); } .sg.ask { color: var(--warn); }
+.sg.reading { color: var(--muted); } .sg.asked { color: var(--ink-2); } .sg.none { color: var(--crit); }
+.sg.reading .ic { animation: spin 1.6s linear infinite; }
+.tri .verdict .sg { font-size: 16px; font-weight: 700; }
+.tri .verdict .sg .ic { width: 18px; height: 18px; }
+.tri .why, .tri .work { overflow-wrap: anywhere; white-space: pre-wrap; max-width: 72ch; }
+.tri .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; font-size: 13px; margin: 0; }
+.tri .facts dt { color: var(--muted); }
+.tri .facts dd { margin: 0; overflow-wrap: anywhere; }
+.tri .flag { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--warn); }
+.tri .prov { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; font-size: 13px; color: var(--muted); }
+.tri .draft { display: grid; gap: 8px; }
+.tri .draft textarea { width: 100%; min-height: 96px; }
+.tri .draft .row-acts { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
+.tri .skelline { height: 12px; width: 86%; border-radius: 2px; background: var(--sunk); }
+.tri .skelline.short { width: 64%; }
+.tri .blk + .blk { border-top: 1px solid var(--line); }
 
 /* login */
 .login { max-width: 372px; margin: 96px auto 48px; padding: 0 16px; display: grid; gap: 24px; align-content: start; }
