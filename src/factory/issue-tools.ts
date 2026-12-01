@@ -178,6 +178,14 @@ export class ProjectIssues {
   async readUntrusted(repo: string, number: number): Promise<Record<string, unknown>> {
     const target = this.target(repo);
     const issue = await target.api.readIssue(target.repo, number);
+    // GitHub answers a transferred issue's old number with the issue in its new repo.
+    const given = /github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)/.exec(issue.url);
+    const answered = given === null ? issue.url : `${given[1] ?? ""}#${given[2] ?? ""}`;
+    if (answered.toLowerCase() !== `${target.repo}#${String(number)}`.toLowerCase()) {
+      throw new Error(
+        `${target.repo}#${String(number)} now answers as ${answered}; it may have moved, so nothing was read.`,
+      );
+    }
     const { tag, wrap } = untrustedWrapper();
     return {
       notice: untrustedNotice(tag),

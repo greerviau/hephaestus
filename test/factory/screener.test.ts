@@ -247,6 +247,44 @@ describe("the screener's tools", () => {
     expect(files.error).toBe(false);
   });
 
+  it("counts a call the server refuses before it runs, such as one with arguments that do not fit", async () => {
+    const { call, screener, h } = await start();
+    await outside(h, 7);
+    const run = screener.open("octo/app", 7);
+
+    expect((await call("read_issue", { repo: "octo/app" })).error).toBe(true);
+    expect((await call("file_issue", { repo: "octo/app", title: "x", body: "y" })).error).toBe(
+      true,
+    );
+
+    expect(screener.run(run)?.calls).toBe(2);
+  });
+
+  it("refuses an issue GitHub gives from another repo or number, as after a transfer", async () => {
+    const { call, screener, h } = await start();
+    await outside(h, 7);
+    ISSUES.set(7, {
+      number: 9,
+      title: "Moved",
+      body: "Text from elsewhere",
+      state: "open",
+      stateReason: null,
+      labels: [],
+      author: "stranger",
+      url: "https://github.com/octo/elsewhere/issues/9",
+      commentCount: 0,
+      updatedAt: "",
+      comments: [],
+    });
+    screener.open("octo/app", 7);
+
+    const result = await call("read_issue", { repo: "octo/app", issue_number: 7 });
+
+    expect(result.error).toBe(true);
+    expect(JSON.stringify(result.value)).not.toContain("Text from elsewhere");
+    expect(String(result.value.error)).toMatch(/octo\/app#7 now answers as octo\/elsewhere#9/);
+  });
+
   it(`refuses calls after the ${String(SCREENER_CALL_LIMIT)}th in a run, and a new run starts over`, async () => {
     const { call, screener, h } = await start();
     await outside(h, 7);
@@ -359,6 +397,18 @@ describe("submit_suggestion", () => {
       question: "Which branch were you on?",
     });
     expect(h.db.prepare("SELECT COUNT(*) AS n FROM issue_suggestions").get()).toEqual({ n: 1 });
+  });
+
+  it("keeps one suggestion per issue whatever the repo's spelling", async () => {
+    const { call, screener, h } = await start();
+    await outside(h, 7);
+    screener.open("OCTO/App", 7);
+    await call("submit_suggestion", SUGGESTION);
+    screener.open("octo/app", 7);
+    await call("submit_suggestion", { ...SUGGESTION, verdict: "reject" });
+
+    expect(h.db.prepare("SELECT COUNT(*) AS n FROM issue_suggestions").get()).toEqual({ n: 1 });
+    expect(screener.suggestion("octo/app", 7)?.verdict).toBe("reject");
   });
 
   it("refuses a value outside the allowed ones", async () => {

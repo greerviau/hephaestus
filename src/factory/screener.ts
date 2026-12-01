@@ -232,17 +232,24 @@ export class Screener {
   }
 
   /**
-   * Counts a screener call against the open run and returns the arguments to run it with. It
-   * refuses the call when no run is open, after the call limit, or when the call names another
-   * project or issue. A call that names no project is about the run's.
+   * Counts one screener tool call against the open run. The MCP server counts each call before
+   * anything else checks it, so a call refused for its arguments or its tool counts too.
+   */
+  charge(): void {
+    this.db.prepare("UPDATE screener_runs SET calls = calls + 1 WHERE ended_at IS NULL").run();
+  }
+
+  /**
+   * Returns the arguments to run a screener call with. It refuses the call when no run is open,
+   * after the call limit, or when the call names another project or issue. A call that names no
+   * project is about the run's.
    */
   scope<T extends Record<string, unknown>>(args: T): T {
     const run = this.openRuns()[0];
     if (run === undefined) {
       throw new Error("No screening run is open, so Hephaestus answers no call.");
     }
-    this.db.prepare("UPDATE screener_runs SET calls = calls + 1 WHERE id = ?").run(run.id);
-    if (run.calls + 1 > SCREENER_CALL_LIMIT) {
+    if (run.calls > SCREENER_CALL_LIMIT) {
       throw new Error(
         `This run has reached its limit of ${String(SCREENER_CALL_LIMIT)} tool calls. Submit your suggestion now or stop.`,
       );

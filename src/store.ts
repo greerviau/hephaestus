@@ -405,7 +405,7 @@ const MIGRATIONS: string[] = [
      error TEXT
    );
    CREATE TABLE issue_suggestions (
-     repo TEXT NOT NULL,
+     repo TEXT NOT NULL COLLATE NOCASE,
      number INTEGER NOT NULL,
      verdict TEXT NOT NULL CHECK (verdict IN ('admit', 'reject', 'ask')),
      reason TEXT NOT NULL,

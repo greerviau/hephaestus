@@ -735,6 +735,7 @@ export class FactoryMcp {
         params?: { name?: unknown; arguments?: unknown };
       };
       if (call.method !== "tools/call") continue;
+      if (role === "screener") this.screener.charge();
       const name = typeof call.params?.name === "string" ? call.params.name : "";
       if (!(ROLE_TOOLS[role] as readonly string[]).includes(name)) {
         this.record(role, name as Tool, call.params?.arguments ?? {}, false, {
