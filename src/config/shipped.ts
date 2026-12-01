@@ -77,6 +77,7 @@ export const SHIPPED_PARAGRAPHS: readonly string[] = [
   "1841483162f5774a8372e7d2f704bb0fb6520e6281cf4666db591ca203f07b30",
   "b8defdc8cb14c764e4f2506f57345858da4a5bc75c0c9b7953df219bae5c80e6",
   "f7dd25b38e7ae9bd601722f6b84fb4e9fbd114e849ca6c02cf8a8f5a7cbf46ae",
+  "b96f15abf7f0949933559bb3814d4604e75621918e4b5e970bdcfdbd642ae8f0",
 ];
 
 /**

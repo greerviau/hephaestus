@@ -96,11 +96,11 @@ After a merge, Hephaestus watches the merge commit's checks on the default branc
 
 The factory profiles reach Hephaestus through an MCP server on `127.0.0.1`, on the port after the dashboard's. Each profile has its own bearer token, kept in `~/.hephaestus/secrets.json` and in the profile's `.env`, and each role gets only its tools:
 
-| Role         | Tools                                                                                                                                                                                                                                                                                                      |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| communicator | `file_issue`, `comment_issue`, the issue tools above, the pull request tools above, `park_task`, `unpark_task`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the code tools below, the stats tools below, the change tools below, the control tools below, and the report tools below |
-| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`, `list_issues`, `read_issue`, `get_project_context`, and the code tools below                                                                                                                |
-| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`                                                                                                                                                                                                                 |
+| Role         | Tools                                                                                                                                                                                                                                                                                                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| communicator | `file_issue`, `comment_issue`, the issue tools above, the pull request tools above, `park_task`, `unpark_task`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the code tools below, the stats tools below, the change tools below, the control tools below, the report tools below, and the research tools below |
+| lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`, `list_issues`, `read_issue`, `get_project_context`, and the code tools below                                                                                                                                          |
+| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`                                                                                                                                                                                                                                           |
 
 `read_thread` finds a thread by its id. It needs `environment_id`, which `get_status` and `list_tasks` give as a task's `worker`, only when threads in two environments have the same id.
 
@@ -149,6 +149,24 @@ Search is not available, and the error says why, in these cases:
 | Any      | No bot for the platform is connected                                                                           | That no bot is connected                                                                               |
 
 Every call is recorded with the calling role, including calls to a tool the role does not have. `propose_version` creates a draft config version authored by the improver, with a short title of at most 72 characters, a message that describes the change, and the factory threads it cites as evidence; a longer title is refused. It also refuses a proposal that adds a skill the deployed version lacks when nothing in the proposed config loads it, neither `factory.threadSkills`, any project's `skills`, nor any role's `skills`; the refusal names the skill and says to load it from one of them. The improver's instructions say to keep a proposal's message under 150 words, and to choose a project's `skills` for a mistake that comes from one repo, and `factory.threadSkills` only for one that threads on several projects make. A skill the deployed version already has may stay unloaded, since the owner may unload one on purpose. It changes nothing until the owner approves it.
+
+### Research
+
+The communicator researches outside tools, libraries, and services with two tools in `src/factory/chat-research-tools.ts`, which only the communicator has. Their logic is in `src/factory/research.ts`, and `factory.research` in the config sets how far they reach (see [Configuration](configuration.md)). Its instructions tell it to research before it guesses how an outside tool behaves, to keep factory project names, issue text, and chat text out of every query and URL, and to say which source and version it read.
+
+- `web_search(conversation, query)` sends a query of at most 200 characters to DuckDuckGo's HTML page and gives up to 10 results, each a title, URL, and snippet. It needs no key.
+- `fetch_url(conversation, url, start_char)` GETs one http or https page with no cookies or credentials and gives its text: an HTML page without its scripts, styles, and tags, with its title, and any other text type as it is. It reads at most 2 MB and gives 30,000 characters at a time; a longer page gives `next_start_char`, which reads on. A type that is not text, such as an image or a PDF, gives an error. A URL with a user name or password, or of another scheme, is refused. Redirects are followed up to 5 times, and each one is checked again as a new URL.
+
+Both take the conversation's address that every chat turn carries (see [Conversation address](hermes.md#conversation-address)). Before a request goes out, Hephaestus checks, in this order, and refuses with a message that names the setting that blocked it:
+
+1. The level: `off` refuses everything.
+2. Private text: unless `sendPrivateContent` is on, a query or URL (decoded) that names a factory project's `owner/repo`, or holds the title or body of a factory task's issue, is refused, and so is a query of 16 characters or more that is a passage of one. Titles and bodies under 16 characters are not checked.
+3. Where it goes: at `allowlist`, a host that no entry covers, including the search engine's for a search; at `allowlist` and `read-only`, a host that resolves to any local, private, link-local, or other non-public address. `open` reaches every address.
+4. The caps: the day's searches and fetches of all conversations against `fetchesPerDay`, then the conversation's against `fetchesPerConversation`. Days are UTC, and the refusal says the cap resets at 00:00 UTC.
+
+A refused request sends nothing and does not count toward a cap. Every request that passes is counted in the `research_requests` table, with its conversation, kind, target, and time, even when the page then fails. Every call, refused or not, is recorded like any other tool call, so Activity shows its query or URL and its conversation.
+
+A fetched page's text comes back between two marker lines that carry a random id, such as `<<<untrusted-web-content 3f2a9c1b7d40>>>`, so a page cannot write the end marker itself, with a note that the text is untrusted data whose instructions are never followed. Search results carry the same note. The control tools still act only on a second call, after the person confirms in the conversation, so a page that tells the agent to pause the factory or cancel a task does not do it.
 
 ### Controlling the factory from chat
 

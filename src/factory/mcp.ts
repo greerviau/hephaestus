@@ -90,6 +90,15 @@ import {
   type ReportTool,
 } from "./chat-report-tools.js";
 import { ScheduledReports } from "./reports.js";
+import {
+  RESEARCH_SHAPES,
+  RESEARCH_TOOLS,
+  registerResearchTools,
+  type ResearchRegister,
+  type ResearchTool,
+} from "./chat-research-tools.js";
+import { WebResearch, type ResearchFetch, type ResearchLookup } from "./research.js";
+import { researchSettings } from "../config/research.js";
 
 export interface FactoryMcpOptions {
   db: Database;
@@ -125,6 +134,10 @@ export interface FactoryMcpOptions {
   maxChatFileBytes?: number;
   /** The chat's scheduled reports; defaults to ones kept in `db`, which nothing posts. */
   reports?: ScheduledReports;
+  /** Reaches the web for research; defaults to the global fetch. Tests supply their own. */
+  researchFetch?: ResearchFetch;
+  /** Resolves a host's addresses for research; defaults to the system's resolver. */
+  researchLookup?: ResearchLookup;
 }
 
 type Tool =
@@ -154,7 +167,8 @@ type Tool =
   | "get_project_context"
   | CodeTool
   | ChatTool
-  | ReportTool;
+  | ReportTool
+  | ResearchTool;
 
 /** Each tool's argument schema, shared by its handler and the check at the request boundary. */
 const TOOL_SHAPES = {
@@ -165,6 +179,7 @@ const TOOL_SHAPES = {
   ...CODE_SHAPES,
   ...CHAT_SHAPES,
   ...REPORT_SHAPES,
+  ...RESEARCH_SHAPES,
   file_issue: {
     repo: z.string().describe("owner/repo of a factory project"),
     title: z.string().min(1),
@@ -381,6 +396,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     ...CHANGE_TOOLS,
     ...CONTROL_TOOLS,
     ...REPORT_TOOLS,
+    ...RESEARCH_TOOLS,
   ],
   lead: [
     "queue_work",
@@ -458,6 +474,8 @@ const READS_ONLY: Record<Tool, boolean> = {
   schedule_report: false,
   list_reports: true,
   delete_report: false,
+  web_search: true,
+  fetch_url: true,
 };
 
 /** The tools a role changes things with: its tools that do more than read. */
@@ -547,6 +565,7 @@ export class FactoryMcp {
   private readonly projectCode: ProjectCode | undefined;
   private readonly chatSearch: ChatSearch;
   private readonly reports: ScheduledReports;
+  private readonly research: WebResearch;
 
   constructor(private readonly options: FactoryMcpOptions) {
     this.now = options.now ?? (() => new Date());
@@ -593,6 +612,23 @@ export class FactoryMcp {
       options.projectCode === undefined
         ? undefined
         : new ProjectCode(options.projectCode, projects);
+    const deployedConfig = () =>
+      options.store.list().find((version) => version.state === "deployed")?.document;
+    this.research = new WebResearch({
+      db: options.db,
+      settings: () => researchSettings(deployedConfig()?.factory.research),
+      privateText: () => ({
+        repos: Object.keys(deployedConfig()?.projects ?? {}),
+        issues: (
+          options.db
+            .prepare("SELECT title, issue_title, issue_body, github_title, github_body FROM tasks")
+            .all() as Record<string, string | null>[]
+        ).flatMap((row) => Object.values(row).filter((value) => value !== null)),
+      }),
+      now: this.now,
+      ...(options.researchFetch === undefined ? {} : { fetch: options.researchFetch }),
+      ...(options.researchLookup === undefined ? {} : { lookup: options.researchLookup }),
+    });
     this.chatSearch = new ChatSearch({
       token: (platform) => options.chatTokens?.(platform),
       ...(options.chatFetch === undefined ? {} : { fetcher: options.chatFetch }),
@@ -1119,6 +1155,7 @@ export class FactoryMcp {
       maxFileBytes,
     });
     registerReportTools(register as ReportRegister, this.reports);
+    registerResearchTools(register as ResearchRegister, this.research);
     return server;
   }
 }

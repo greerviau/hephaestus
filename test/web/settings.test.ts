@@ -178,6 +178,99 @@ describe("Factory tab", () => {
     expect(html).not.toContain('name="claude.model"');
   });
 
+  it("shows the research level, allowlist, and caps, and states the risk of open", async () => {
+    await start();
+    const config = sampleConfig();
+    config.factory.research = {
+      access: "allowlist",
+      allowlist: ["github.com", "docs.python.org"],
+      fetchesPerConversation: 7,
+      fetchesPerDay: 70,
+    };
+    deployVersion(config);
+
+    const { html } = await dashboard.get("/config");
+
+    expect(html).toContain("<legend>Research</legend>");
+    expect(html).toMatch(/<select id="f-research-access" name="research.access">/);
+    expect(html).toContain('<option value="allowlist" selected>Allowlist only</option>');
+    expect(html).toContain('<option value="open">Open</option>');
+    expect(html).toContain(">github.com\ndocs.python.org</textarea>");
+    expect(html).toContain("github.com covers api.github.com, but not githubusercontent.com");
+    expect(html).toContain('name="research.fetchesPerConversation" min="0" step="1" value="7"');
+    expect(html).toContain('name="research.fetchesPerDay" min="0" step="1" value="70"');
+    expect(html).toContain("Risk of open:");
+    expect(html).toContain("reaches local and private network addresses");
+    expect(html).not.toContain("Research is open");
+    expect(html).not.toMatch(/name="research.private"[^>]*checked/);
+  });
+
+  it("shows research as off for a config without it, and warns while it is open", async () => {
+    await start();
+    expect((await dashboard.get("/config")).html).toContain(
+      '<option value="off" selected>Off</option>',
+    );
+    const open = sampleConfig();
+    open.factory.research = { access: "open" };
+    deployVersion(open);
+    expect((await dashboard.get("/config")).html).toContain("Research is open");
+  });
+
+  it("saves the research settings as a version, and keeps none for a form left at the defaults", async () => {
+    await start({}, true);
+
+    const unchanged = await dashboard.post("/config/factory", {
+      ...FACTORY_FIELDS,
+      "limits.threads": "6",
+      "research.access": "off",
+      "research.allowlist": "",
+      "research.fetchesPerConversation": "20",
+      "research.fetchesPerDay": "100",
+      deploy: "on",
+    });
+    expect(unchanged.status).toBe(303);
+    expect(dashboard.store.get(2).document.factory.research).toBeUndefined();
+
+    const response = await dashboard.post("/config/factory", {
+      ...FACTORY_FIELDS,
+      parentId: "2",
+      "limits.threads": "6",
+      "research.access": "allowlist",
+      "research.allowlist": "GitHub.com\r\ndocs.python.org, github.com",
+      "research.fetchesPerConversation": "5",
+      "research.fetchesPerDay": "50",
+      "research.private": "1",
+    });
+    expect(response.status).toBe(303);
+    expect(dashboard.store.get(3).document.factory.research).toEqual({
+      access: "allowlist",
+      allowlist: ["github.com", "docs.python.org"],
+      fetchesPerConversation: 5,
+      fetchesPerDay: 50,
+      sendPrivateContent: true,
+    });
+  });
+
+  it("refuses a bad research domain, level, or cap, and saves nothing", async () => {
+    await start();
+    const bad = await dashboard.post("/config/factory", {
+      ...FACTORY_FIELDS,
+      "research.access": "everything",
+      "research.allowlist": "https://example.com/docs",
+      "research.fetchesPerConversation": "-1",
+      "research.fetchesPerDay": "",
+    });
+    const html = await bad.text();
+    expect(bad.status).toBe(400);
+    expect(html).toContain("Internet research: choose one of off, allowlist, read-only, open.");
+    expect(html).toContain(
+      "Allowlist: &quot;https://example.com/docs&quot; is not a domain such as github.com.",
+    );
+    expect(html).toContain("Requests per conversation per day: give a whole number of 0 or more.");
+    expect(html).toContain("Requests per day: give a whole number of 0 or more.");
+    expect(dashboard.store.list()).toHaveLength(1);
+  });
+
   it("saves changed limits and a schedule as an approved version, and keeps the models", async () => {
     await start();
     const withCron = sampleConfig();

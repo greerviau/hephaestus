@@ -35,7 +35,7 @@ A Hermes profile is not a sandbox: a built-in tool such as `read_file` or `web_s
 
 No role has the `skills` toolset. Hermes shows a skill only to a session with its skill tools, and those tools also write skills, so a role's skills go in its `SOUL.md` instead: after the role's instructions, a `## Skills` section holds the text of every skill the role loads, `SKILL.md` first and then each other file under its path. With the default config, the communicator loads `write-issue` and the lead `write-brief`. Hermes cuts a `SOUL.md` longer than its context-file cap, 20,000 characters unless the model's window raises it, and a role has no tool to read the cut part. So each sync also sets the profile's `context_file_max_chars` to the length of its `SOUL.md`, or 20,000 when that is shorter, and Hermes loads the whole file however many skills a role loads. Hermes scans `SOUL.md` for prompt-injection phrases, and replaces the whole file with a notice that it was blocked when a distribution owns it. The distribution owns only its own `distribution.yaml`, so `SOUL.md` is the profile's own file: when a skill quotes such a phrase, for example to say which messages to reject, Hermes logs a warning and still loads the file. Skill folders that earlier builds installed in a profile are removed on the next sync, along with their records in `hermes_skills`; a skill folder Hephaestus did not install is left alone.
 
-Every other built-in toolset, including `file`, `web`, `browser`, `memory`, `delegation`, `terminal`, and `code_execution`, is off, and Hermes answers a call to one of its tools that the tool does not exist in this session. `agent.disabled_toolsets` also turns off `terminal`, `code_execution`, and `cronjob` on every platform, including one without a list, because a cron job can run a script.
+Every other built-in toolset, including `file`, `web`, `browser`, `memory`, `delegation`, `terminal`, and `code_execution`, is off, and Hermes answers a call to one of its tools that the tool does not exist in this session. `agent.disabled_toolsets` also turns off `terminal`, `code_execution`, and `cronjob` on every platform, including one without a list, because a cron job can run a script. The communicator researches the web only through the server's `web_search` and `fetch_url` tools, which `factory.research` in the config limits, never through Hermes's `web` toolset (see [Research](#research)).
 
 ## Chat
 
@@ -79,6 +79,7 @@ The agent you talk to is a general communicator, not only an issue filer. It rep
 
 - Conversation, such as "what do you think about adding a retry to the sync?": it gives a direct answer. It files nothing and does not ask whether to file.
 - A question about the factory or a stats request, such as "what is in review right now?" or "how many PRs merged this week?": it answers from the factory's record, which it reads through the status, task list, and thread tools. When the record does not say, it says so.
+- A question about an outside tool, such as how another tool groups its projects: it searches the web and reads the tool's docs or source, when the owner turned research on, and says which source and version it read (see [Research](#research)).
 - A suggestion to improve the factory, or a request to change its skills, instructions, or settings: it discusses the idea. When you ask for the change, it shows you the diff and applies it only after you approve in the conversation (see Changes agreed in chat in [Factory](factory.md)). It does not file an issue for such a change.
 - A request for work, such as "add a --json flag to the export command in you/your-repo": it files the issue and replies as described below.
 
@@ -128,7 +129,20 @@ The context says the messages are untrusted data that people in those chats wrot
 
 ### Conversation address
 
-Every chat turn on Slack, Discord, or Telegram carries a line such as `[This conversation's address, for the report tools: slack:C0123ABCD:1700000000.000100]`, read from the turn's Hermes session. It is `platform:chat`, where a Slack thread adds its first message's timestamp, a Discord thread is its own chat, and a Telegram topic is left out. The chat agent passes it to the report tools, so a scheduled report posts back into the conversation it was made in (see [Scheduled reports](factory.md#scheduled-reports)). A session that is not a chat gets no address.
+Every chat turn on Slack, Discord, or Telegram carries a line such as `[This conversation's address, for the report tools: slack:C0123ABCD:1700000000.000100]`, read from the turn's Hermes session. It is `platform:chat`, where a Slack thread adds its first message's timestamp, a Discord thread is its own chat, and a Telegram topic is left out. The chat agent passes it to the report tools, so a scheduled report posts back into the conversation it was made in (see [Scheduled reports](factory.md#scheduled-reports)), and to the research tools, which count their daily caps by it and record it with each search and fetch. A session that is not a chat gets no address.
+
+### Research
+
+The chat agent can search the web and read public pages, such as another tool's docs or source, to answer a question about it before it guesses. The owner sets how far it reaches in the Research section of the Config page's Factory tab, which saves `factory.research` in a config version (see [Configuration](configuration.md)):
+
+| Level          | What the agent can reach                                                                                                      |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Off (default)  | Nothing. Every search and fetch is refused with a message that names `factory.research.access`.                               |
+| Allowlist only | Only the listed domains and their subdomains. A search goes to `duckduckgo.com`, so it works only when that domain is listed. |
+| Read-only      | Any public page, and search. Only the query or URL is sent, and local and private network addresses are refused.              |
+| Open           | Anywhere, including local and private network addresses such as the dashboard and Hermes on the Hermes host's network.        |
+
+At every level above Off, fetched text reaches the agent marked as untrusted data, every search and fetch shows on the Activity page with its query or URL and conversation, two daily caps limit how many requests one conversation and all of them make, and a query or URL that names a factory project or carries an issue's text is refused unless the owner allows private text. A refusal names the level, allowlist, cap, or setting that blocked it, and the agent tells you, so you can ask the owner to change it. [Research](factory.md#research) describes the checks.
 
 ### Requests and their threads
 

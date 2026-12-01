@@ -5,6 +5,7 @@ import {
   RETIRED_POLICY_SETTINGS,
   type Policy,
 } from "./policy.js";
+import { researchProblems, type ResearchConfig } from "./research.js";
 
 export const ROLE_NAMES = ["communicator", "lead", "improver"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
@@ -111,6 +112,8 @@ export interface FactorySettings {
     /** Factory threads started per UTC day. */
     startsPerDay: number;
   };
+  /** The chat agent's internet research. Absent means research is off. */
+  research?: ResearchConfig;
 }
 
 export const DEFAULT_FACTORY: FactorySettings = {
@@ -355,6 +358,7 @@ export function validateConfig(value: unknown): FactoryConfig {
     ) {
       problems.push("factory.threadSkills must be a list of skill names");
     }
+    problems.push(...researchProblems(factory.research));
   }
 
   const projects = object("projects", root.projects) ?? {};
