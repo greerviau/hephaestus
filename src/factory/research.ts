@@ -163,9 +163,32 @@ export function searchResults(html: string): { title: string; url: string; snipp
   return results;
 }
 
-/** `text` with the user name and password of every URL in it replaced, so a log never keeps them. */
+/**
+ * `text` with the user name and password of every URL in it replaced, so a log never keeps them.
+ * A URL's authority runs to the first slash, backslash, ?, or #, and everything in it before its
+ * last @ is the user info, whatever punctuation or spaces it holds. In free text that can take a
+ * few words more than the user info, which a log can lose.
+ */
 export function redactCredentials(text: string): string {
-  return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"'<>]+@/gi, "$1<redacted>@");
+  return text.replace(
+    /([a-z][a-z0-9+.-]*:\/\/)([^/\\?#]*)/gi,
+    (whole, scheme: string, authority: string) => {
+      const at = authority.lastIndexOf("@");
+      return at < 0 ? whole : `${scheme}<redacted>${authority.slice(at)}`;
+    },
+  );
+}
+
+/** `value` with `redactCredentials` applied to every string in it, before it is written as JSON. */
+export function redactCredentialsIn(value: unknown): unknown {
+  if (typeof value === "string") return redactCredentials(value);
+  if (Array.isArray(value)) return value.map(redactCredentialsIn);
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, each]) => [key, redactCredentialsIn(each)]),
+    );
+  }
+  return value;
 }
 
 /** Every run of `PASSAGE_WORDS` words in `text`, lower case, each joined by one space. */

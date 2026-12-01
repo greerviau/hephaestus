@@ -11,6 +11,7 @@ import {
   decoded,
   isPublicAddress,
   redactCredentials,
+  redactCredentialsIn,
   nodeTransport,
   searchResults,
   type PrivateText,
@@ -544,9 +545,30 @@ describe("redactCredentials", () => {
     expect(redactCredentials('{"url":"https://me:s3cret@example.com/a"}')).toBe(
       '{"url":"https://<redacted>@example.com/a"}',
     );
-    expect(redactCredentials("see http://token@host.example and mail me@example.com")).toBe(
-      "see http://<redacted>@host.example and mail me@example.com",
+    expect(redactCredentials("see http://token@host.example/ and mail me@example.com")).toBe(
+      "see http://<redacted>@host.example/ and mail me@example.com",
     );
+    expect(redactCredentials("https://example.com/docs")).toBe("https://example.com/docs");
+  });
+
+  it("redacts the whole user info, whatever punctuation the password holds", () => {
+    for (const password of [
+      "s3cret'word",
+      's3cret"word',
+      "s3cret<>word",
+      "s3cret@word",
+      "s3cret word",
+      "s3cret:x",
+    ]) {
+      const url = `https://me:${password}@example.com/a?b=1`;
+      expect(redactCredentials(url), password).toBe("https://<redacted>@example.com/a?b=1");
+      expect(redactCredentials(`"${url}" is not a URL.`), password).toBe(
+        '"https://<redacted>@example.com/a?b=1" is not a URL.',
+      );
+      expect(JSON.stringify(redactCredentialsIn({ url, list: [url] })), password).not.toContain(
+        "s3cret",
+      );
+    }
   });
 
   it("keeps credentials out of a refused redirect's message", async () => {

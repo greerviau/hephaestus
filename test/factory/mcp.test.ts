@@ -1660,15 +1660,29 @@ describe("research tools", () => {
         name: "fetch_url",
         arguments: { conversation: "slack:C0123ABCD", url: target },
       });
-    // Research is off in this config, so this is refused before any check of the URL.
-    expect((await fetchWith("https://me:s3cret@example.com/off")).isError).toBe(true);
+    const passwords = [
+      "s3cret",
+      "s3cret'word",
+      's3cret"word',
+      "s3cret<word>",
+      "s3cret@word",
+      "s3cret word",
+    ];
+    // Research is off in this config, so these are refused before any check of the URL.
+    for (const password of passwords) {
+      expect((await fetchWith(`https://me:${password}@example.com/off`)).isError).toBe(true);
+    }
     deployResearch(store, { access: "open" });
-    const refused = await fetchWith("https://me:s3cret@example.com/open");
-    expect(refused.isError).toBe(true);
-    expect(JSON.stringify(refused.content)).toContain("user name or password");
-    expect((await fetchWith("not a url https://me:s3cret@example.com/")).isError).toBe(true);
-    const calls = mcp.calls(10, { text: "example.com" });
-    expect(calls).toHaveLength(3);
+    for (const password of passwords) {
+      const refused = await fetchWith(`https://me:${password}@example.com/open`);
+      expect(refused.isError, password).toBe(true);
+      expect(JSON.stringify(refused.content), password).toMatch(
+        /user name or password|is not a URL/,
+      );
+      expect((await fetchWith(`not a url https://me:${password}@example.com/`)).isError).toBe(true);
+    }
+    const calls = mcp.calls(100, { text: "example.com" });
+    expect(calls).toHaveLength(passwords.length * 3);
     for (const call of calls) {
       expect(`${call.arguments}\n${call.result}`).not.toContain("s3cret");
       expect(call.arguments).toContain("<redacted>@example.com");

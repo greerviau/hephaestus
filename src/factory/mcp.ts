@@ -99,7 +99,7 @@ import {
 } from "./chat-research-tools.js";
 import {
   WebResearch,
-  redactCredentials,
+  redactCredentialsIn,
   type ResearchTransport,
   type ResearchLookup,
 } from "./research.js";
@@ -745,9 +745,10 @@ export class FactoryMcp {
 
   private record(role: RoleName, tool: Tool, args: unknown, ok: boolean, result: unknown): void {
     // A research URL may carry a user name and password, which the log must never keep.
+    // Strings are redacted before JSON escapes them, so a quote in a password cannot split it.
     const clean = (RESEARCH_TOOLS as readonly string[]).includes(tool)
-      ? redactCredentials
-      : (text: string) => text;
+      ? redactCredentialsIn
+      : (value: unknown) => value;
     this.options.db
       .prepare(
         "INSERT INTO mcp_calls (role, tool, arguments, ok, result, at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -755,9 +756,9 @@ export class FactoryMcp {
       .run(
         role,
         tool,
-        clean(JSON.stringify(redactChangeArgs(tool, args))).slice(0, MAX_TEXT),
+        JSON.stringify(clean(redactChangeArgs(tool, args))).slice(0, MAX_TEXT),
         ok ? 1 : 0,
-        clean(JSON.stringify(result)).slice(0, MAX_TEXT),
+        JSON.stringify(clean(result)).slice(0, MAX_TEXT),
         this.now().toISOString(),
       );
   }
