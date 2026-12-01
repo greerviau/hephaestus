@@ -172,9 +172,11 @@ describe("Triage suggestions", () => {
     expect(pane).toContain("Post question");
     expect(pane).not.toContain("holds a link");
 
+    const made = /name="made" value="([^"]+)"/.exec(pane)?.[1] ?? "";
     const response = await d.post("/triage/ask", {
       issue: "octo/app#7",
       question: "Which branch failed, and when?",
+      made,
       back: `/triage?issue=${key(7)}`,
     });
 
@@ -188,6 +190,90 @@ describe("Triage suggestions", () => {
     expect(detail(page)).toContain("You posted the question");
     expect(detail(page)).toContain("https://github.com/octo/app/issues/7#issuecomment-1");
     expect(detail(page)).not.toContain('action="/triage/ask"');
+  });
+
+  it("posts a question once, and only while the open suggestion is the ask it was drafted for", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    suggest(d, 7, { verdict: "ask", question: "Which branch?" });
+    const made = /name="made" value="([^"]+)"/.exec(detail((await d.get("/triage")).html))?.[1];
+    expect(made).toBeDefined();
+    const fields = { issue: "octo/app#7", question: "Which branch?", made: made ?? "" };
+
+    await d.post("/triage/ask", fields);
+    const again = await d.post("/triage/ask", fields);
+    expect(again.headers.get("location")).toBe("/triage?notice=ask-stale");
+    expect(d.h.github.comments).toHaveLength(1);
+
+    await outside(d, 8, 4);
+    suggest(d, 8, { verdict: "ask", question: "Old?" });
+    suggest(d, 8, { verdict: "admit" });
+    const changed = await d.post("/triage/ask", {
+      issue: "octo/app#8",
+      question: "Old?",
+      made: "x",
+    });
+    expect(changed.headers.get("location")).toBe("/triage?notice=ask-stale");
+    expect(d.h.github.comments).toHaveLength(1);
+  });
+
+  it("keeps the edited question on the page when GitHub refuses it, and says to check GitHub", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    suggest(d, 7, { verdict: "ask", question: "Which branch?" });
+    const made =
+      /name="made" value="([^"]+)"/.exec(detail((await d.get("/triage")).html))?.[1] ?? "";
+    d.h.github.pullNumbers.add(7);
+
+    const response = await d.post("/triage/ask", {
+      issue: "octo/app#7",
+      question: "Which <branch>, edited?",
+      made,
+    });
+
+    expect(response.status).toBe(200);
+    const page = await response.text();
+    expect(detail(page)).toContain(">Which &lt;branch&gt;, edited?</textarea>");
+    expect(page).toContain("Check the issue on GitHub before you post it again.");
+  });
+
+  it("posts a long question in any script", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    suggest(d, 7, { verdict: "ask", question: "Which branch?" });
+    const made =
+      /name="made" value="([^"]+)"/.exec(detail((await d.get("/triage")).html))?.[1] ?? "";
+
+    const question = "設".repeat(4000);
+    const response = await d.post("/triage/ask", { issue: "octo/app#7", question, made });
+
+    expect(response.headers.get("location")).toBe("/triage?notice=asked");
+    expect(d.h.github.comments[0]?.body).toBe(question);
+  });
+
+  it("opens an issue named in the address even when the verdict filter leaves it out", async () => {
+    const d = await start();
+    await outside(d, 5, 9);
+    await outside(d, 6, 8);
+    suggest(d, 5, { verdict: "ask", question: "Why?", related: [6] });
+    suggest(d, 6, { verdict: "admit" });
+
+    const page = (await d.get(`/triage?verdict=ask&issue=${key(6)}`)).html;
+
+    expect(detail(page)).toContain('<span class="num">#6</span>');
+    expect(page).toContain('aria-current="true">Ask');
+  });
+
+  it("counts an asked issue as Ask on Home whatever its newer suggestion says", async () => {
+    const d = await start();
+    await outside(d, 7, 5);
+    suggest(d, 7, { verdict: "ask", question: "Why?" });
+    const made =
+      /name="made" value="([^"]+)"/.exec(detail((await d.get("/triage")).html))?.[1] ?? "";
+    await d.post("/triage/ask", { issue: "octo/app#7", question: "Why?", made });
+    suggest(d, 7, { verdict: "admit" });
+
+    expect((await d.get("/")).html).toContain("Suggested: admit 0, reject 0, ask for detail 1.");
   });
 
   it("refuses an empty question and posts nothing", async () => {
@@ -209,7 +295,12 @@ describe("Triage suggestions", () => {
     const pane = detail((await d.get("/triage")).html);
     expect(pane).toContain("The draft holds a link. Check where it goes before you post it.");
 
-    await d.post("/triage/ask", { issue: "octo/app#7", question: "See https://example.test/x" });
+    const made = /name="made" value="([^"]+)"/.exec(pane)?.[1] ?? "";
+    await d.post("/triage/ask", {
+      issue: "octo/app#7",
+      question: "See https://example.test/x",
+      made,
+    });
     expect(d.h.github.comments).toHaveLength(1);
   });
 

@@ -428,7 +428,7 @@ describe("Suggestions", () => {
     open(h, 7, "2026-11-25T10:00:00Z");
     await poll(h, suggestions);
     const url = await h.github.commentOnIssue("octo/app", 7, "Which branch?");
-    suggestions.recordQuestion("octo/app", 7, url);
+    await suggestions.recordQuestion("octo/app", 7, url);
 
     const asked = suggestions.state("octo/app", 7);
     expect(asked.kind).toBe("asked");
@@ -446,6 +446,81 @@ describe("Suggestions", () => {
     await poll(h, suggestions);
     expect(hermes.calls).toHaveLength(2);
     expect(suggestions.state("octo/app", 7).kind).toBe("ready");
+  });
+
+  it("sees an answer to the owner's question past the first 100 comments GitHub gives", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    for (let index = 0; index < 100; index += 1) {
+      h.github.comments.push({ repo: "octo/app", number: 7, body: `Comment ${String(index)}` });
+    }
+    await poll(h, suggestions);
+    const url = await h.github.commentOnIssue("octo/app", 7, "Which branch?");
+    await suggestions.recordQuestion("octo/app", 7, url);
+
+    open(h, 7, "2026-11-25T11:00:00Z");
+    await poll(h, suggestions);
+    expect(suggestions.state("octo/app", 7).kind).toBe("asked");
+
+    h.github.comments.push({ repo: "octo/app", number: 7, body: "On main." });
+    open(h, 7, "2026-11-25T12:00:00Z");
+    await poll(h, suggestions);
+    expect(suggestions.state("octo/app", 7).kind).toBe("ready");
+    expect(hermes.calls).toHaveLength(2);
+  });
+
+  it("keeps a question posted while a sweep was reading the issue", async () => {
+    const { h, hermes, screener } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    let release: () => void = () => undefined;
+    let hold = false;
+    const github = {
+      readIssue: async (repo: string, number: number) => {
+        const detail = await h.github.readIssue(repo, number);
+        if (hold) {
+          hold = false;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return detail;
+      },
+    };
+    const suggestions = new Suggestions({
+      db: h.db,
+      intake: h.intake,
+      github,
+      screener,
+      config: () => h.config,
+      hermes: () => hermes.run,
+    });
+    await poll(h, suggestions);
+    h.github.comments.push({ repo: "octo/app", number: 7, body: "Earlier comment." });
+    open(h, 7, "2026-11-25T11:00:00Z");
+    await h.intake.poll();
+    hold = true;
+    const slow = suggestions.sweep();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const url = await h.github.commentOnIssue("octo/app", 7, "Which branch?");
+    await suggestions.recordQuestion("octo/app", 7, url);
+    release();
+    await slow;
+
+    expect(suggestions.state("octo/app", 7).kind).toBe("asked");
+  });
+
+  it("shows Reading for an asked issue whose owner asked for a new suggestion", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await poll(h, suggestions);
+    const url = await h.github.commentOnIssue("octo/app", 7, "Which branch?");
+    await suggestions.recordQuestion("octo/app", 7, url);
+    hermes.off = true;
+
+    await suggestions.suggestAgain("octo/app", 7);
+
+    expect(suggestions.state("octo/app", 7).kind).toBe("reading");
   });
 
   it("starts no run while the factory Hermes has no screener, and runs it once there is one", async () => {

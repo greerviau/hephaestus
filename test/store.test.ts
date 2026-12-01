@@ -33,7 +33,8 @@ function backToCardSchema(db: Database): void {
 /** Puts a current database back into the shape it had before Triage kept a posted question. */
 function backToBeforeQuestions(db: Database): void {
   db.exec(`ALTER TABLE issues DROP COLUMN question_url;
-    ALTER TABLE issues DROP COLUMN question_at;`);
+    ALTER TABLE issues DROP COLUMN question_at;
+    ALTER TABLE issues DROP COLUMN question_comments;`);
 }
 
 /** Puts a current database back into the shape it had before suggestion runs read changed issues. */

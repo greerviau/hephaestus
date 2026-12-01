@@ -9,6 +9,7 @@ import {
   issueUrl,
   issueWhy,
   notice,
+  noticeFor,
   read,
   withNotice,
   type FactoryPages,
@@ -249,6 +250,8 @@ interface View {
   states: Map<string, SuggestionState>;
   /** The outside issues that wait, by issue number in each repo, for related and duplicate links. */
   waiting: Map<string, TrackedIssue>;
+  /** The open issue's question as the owner last typed it, when GitHub refused to post it. */
+  draft?: string;
 }
 
 function stateOf(view: View, issue: Pick<TrackedIssue, "repo" | "number">): SuggestionState {
@@ -257,7 +260,17 @@ function stateOf(view: View, issue: Pick<TrackedIssue, "repo" | "number">): Sugg
 
 /** The verdict an issue's suggestion gives now: an asked issue counts as ask. */
 function verdictOf(state: SuggestionState): Verdict | undefined {
-  return state.kind === "ready" || state.kind === "asked" ? state.suggestion.verdict : undefined;
+  if (state.kind === "asked") return "ask";
+  return state.kind === "ready" ? state.suggestion.verdict : undefined;
+}
+
+/** Whether a question may be posted for the issue now: its current suggestion is an ask. */
+function askable(state: SuggestionState): Suggestion | undefined {
+  return (state.kind === "ready" || state.kind === "stale") &&
+    state.suggestion.verdict === "ask" &&
+    state.suggestion.question !== null
+    ? state.suggestion
+    : undefined;
 }
 
 const VERDICT_CHIPS: Record<Verdict, [IconName, string]> = {
@@ -403,10 +416,12 @@ function suggestionHtml(view: View, current: TrackedIssue): string {
   if (state.kind === "asked") {
     question = `<p class="hint">You posted the question ${escapeHtml(waited(state.askedAt, view.now))} ago (${externalLink(state.questionUrl, "comment")}). It stays marked Asked until someone answers, and Hephaestus then suggests again.</p>`;
   } else if (suggestion.verdict === "ask" && suggestion.question !== null) {
-    const warning = LINK.test(suggestion.question)
+    // A question GitHub refused comes back as the owner typed it.
+    const draft = view.draft ?? suggestion.question;
+    const warning = LINK.test(draft)
       ? `<p class="flag">${icon("warn")}The draft holds a link. Check where it goes before you post it.</p>`
       : "";
-    question = `<form method="post" action="/triage/ask" class="draft">${hidden("issue", issueKey(current))}${hidden("back", back)}<label for="question" class="hint">Question to post on ${label}. Edit it before posting.</label><textarea id="question" name="question" rows="4">${escapeHtml(suggestion.question)}</textarea>${warning}<div class="row-acts"><button type="submit">Post question</button><span class="hint">The issue stays here, marked Asked, until someone answers.</span></div></form>`;
+    question = `<form method="post" action="/triage/ask" class="draft">${hidden("issue", issueKey(current))}${hidden("back", back)}${hidden("made", suggestion.createdAt)}<label for="question" class="hint">Question to post on ${label}. Edit it before posting.</label><textarea id="question" name="question" rows="4">${escapeHtml(draft)}</textarea>${warning}<div class="row-acts"><button type="submit">Post question</button><span class="hint">The issue stays here, marked Asked, until someone answers.</span></div></form>`;
   }
   return `<div class="blk"><h3>Suggestion</h3>${stale}<div class="verdict">${sg(suggestion.verdict, mark, verdict)}</div><p class="why">${escapeHtml(suggestion.reason)}</p>${agent}<dl class="facts">${facts
     .map(([term, value]) => `<dt>${term}</dt><dd>${value}</dd>`)
@@ -417,13 +432,7 @@ function suggestionHtml(view: View, current: TrackedIssue): string {
 
 /** Whether the open issue shows a draft question, whose edits a reload would lose. */
 function showsDraft(view: View): boolean {
-  if (view.current === undefined) return false;
-  const state = stateOf(view, view.current);
-  return (
-    (state.kind === "ready" || state.kind === "stale") &&
-    state.suggestion.verdict === "ask" &&
-    state.suggestion.question !== null
-  );
+  return view.current !== undefined && askable(stateOf(view, view.current)) !== undefined;
 }
 
 function detailHtml(view: View, admissions: ReturnType<typeof admissionsFor>): string {
@@ -504,6 +513,10 @@ interface Request {
   /** The selection whose Reject form is open. */
   picks: readonly string[];
   rejecting: boolean;
+  /** A notice for a page rendered straight from a post, which has no address to carry one. */
+  notice?: NoticeKey;
+  /** The open issue's question as the owner typed it, when GitHub refused to post it. */
+  draft?: string;
 }
 
 /**
@@ -530,6 +543,9 @@ function githubRefusals(url: URL): string {
     `GitHub refused the comment or the close on ${links}. Hephaestus recorded each rejection. The service log has the error; make the change on GitHub if you still want it.`,
   );
 }
+
+/** The longest question Triage posts; GitHub takes at most 65,536 characters in a comment. */
+const MAX_QUESTION_LENGTH = 65_000;
 
 /** How often a page with a suggestion being read reloads to show it. */
 const READING_RELOAD_SECONDS = 10;
@@ -608,7 +624,8 @@ export function triageRoutes(factory: FactoryPages): Route[] {
     const verdict = suggesting ? order.verdict : undefined;
     const shownOrder: Order = { sort: order.sort, verdict };
     const list = verdict === undefined ? all : all.filter((issue) => verdictFor(issue) === verdict);
-    const byKey = new Map(list.map((issue) => [issueKey(issue).toLowerCase(), issue]));
+    // An issue the address names opens even when the verdict filter leaves it out of the list.
+    const byKey = new Map(all.map((issue) => [issueKey(issue).toLowerCase(), issue]));
     const find = (value: string | null): TrackedIssue | undefined =>
       value === null ? undefined : byKey.get(value.toLowerCase());
     const asked = find(request.issue);
@@ -626,6 +643,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       now: now(),
       states,
       waiting: new Map(all.map((issue) => [issueKey(issue).toLowerCase(), issue])),
+      ...(request.draft === undefined ? {} : { draft: request.draft }),
     };
     const filter = suggesting && all.length > 0 ? verdictFilter(all, verdictFor, shownOrder) : "";
     // On a phone the list shows until an issue, or a selection to reject, is opened.
@@ -645,6 +663,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
         "Triage",
         pageHead({ title: "Triage", ...(filter === "" ? {} : { actions: filter }) }) +
           notice(url) +
+          (request.notice === undefined ? "" : noticeFor(request.notice)) +
           githubRefusals(url) +
           (issues.ok ? "" : STORE_ERROR) +
           body,
@@ -712,19 +731,38 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       path: /^\/triage\/ask$/,
       handle: async (context) => {
         const { response } = context;
-        const fields = await form(context);
-        const back = backTo(fields?.get("back") ?? null, "/triage");
+        const fields = await form(context, MAX_TRIAGE_FORM_BYTES);
+        if (fields === undefined) {
+          redirect(response, withNotice("/triage", "too-large"));
+          return;
+        }
+        const back = backTo(fields.get("back"), "/triage");
         const suggestions = factory.suggestions;
-        const question = (fields?.get("question") ?? "").trim();
+        if (suggestions?.enabled() !== true) {
+          redirect(response, withNotice(back, "suggestions-off"));
+          return;
+        }
+        const question = (fields.get("question") ?? "").trim();
         if (question === "") {
           redirect(response, withNotice(back, "ask-empty"));
           return;
         }
-        const chosen = named(fields?.getAll("issue") ?? [])[0];
+        if (question.length > MAX_QUESTION_LENGTH) {
+          redirect(response, withNotice(back, "ask-too-long"));
+          return;
+        }
+        const chosen = named(fields.getAll("issue"))[0];
         const issue =
           chosen === undefined ? undefined : factory.intake.issue(chosen.repo, chosen.number);
-        if (suggestions === undefined || issue === undefined || !isOutside(issue)) {
+        if (issue === undefined || !isOutside(issue)) {
           redirect(response, withNotice(back, "triage-none"));
+          return;
+        }
+        // Only the ask the page showed may be posted, so a resent form or one from before the
+        // suggestion changed posts nothing.
+        const ask = askable(suggestions.state(issue.repo, issue.number));
+        if (ask === undefined || ask.createdAt !== fields.get("made")) {
+          redirect(response, withNotice(back, "ask-stale"));
           return;
         }
         let url: string;
@@ -732,10 +770,18 @@ export function triageRoutes(factory: FactoryPages): Route[] {
           url = await factory.intake.commentOnIssue(issue.repo, issue.number, question);
         } catch (error) {
           console.error(`Posting the question on ${issueKey(issue)} failed`, error);
-          redirect(response, withNotice(back, "ask-failed"));
+          const order = orderFrom(new URL(back, "http://localhost").searchParams);
+          render(context, {
+            order,
+            issue: issueKey(issue),
+            picks: [],
+            rejecting: false,
+            notice: "ask-failed",
+            draft: question,
+          });
           return;
         }
-        suggestions.recordQuestion(issue.repo, issue.number, url);
+        await suggestions.recordQuestion(issue.repo, issue.number, url);
         redirect(response, withNotice(back, "asked"));
       },
     },

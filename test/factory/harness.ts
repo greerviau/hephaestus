@@ -136,6 +136,7 @@ export class FakeGitHub {
           ]
         : [],
     );
+    // Like GitHub, one read gives at most the first 100 comments and counts them all.
     return Promise.resolve({
       number,
       title: issue.title,
@@ -147,7 +148,7 @@ export class FakeGitHub {
       url: `https://github.com/${repo}/issues/${String(number)}`,
       commentCount: comments.length,
       updatedAt: issue.updatedAt ?? "",
-      comments,
+      comments: comments.slice(0, 100),
     });
   }
   /** Like gh: the newest open issues, at most the limit. */

@@ -47,6 +47,7 @@ interface IssueRow {
   suggest_manual: number;
   question_url: string | null;
   question_at: string | null;
+  question_comments: number | null;
 }
 
 /** An outside issue that waits for the owner, as SQL; Triage lists the same issues. */
@@ -133,27 +134,38 @@ export class Suggestions {
     await this.drain();
   }
 
-  /** Records the question the owner posted on an issue, which marks it Asked. */
-  recordQuestion(repo: string, number: number, url: string): void {
+  /**
+   * Records the question the owner posted on an issue, which marks it Asked, with how many
+   * comments the issue has with it: GitHub gives only the first 100 in a read, so a later
+   * answer shows only as more of them.
+   */
+  async recordQuestion(repo: string, number: number, url: string): Promise<void> {
+    let comments: number | null = null;
+    try {
+      comments = (await this.options.github.readIssue(repo, number)).commentCount;
+    } catch (error) {
+      console.error(`Reading ${repo}#${String(number)} after its question failed`, error);
+    }
     this.options.db
       .prepare(
-        "UPDATE issues SET question_url = ?, question_at = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
+        `UPDATE issues SET question_url = ?, question_at = ?, question_comments = ?
+         WHERE repo = ? COLLATE NOCASE AND number = ?`,
       )
-      .run(url, this.now().toISOString(), repo, number);
+      .run(url, this.now().toISOString(), comments, repo, number);
   }
 
   state(repo: string, number: number): SuggestionState {
     if (!this.enabled()) return { kind: "off" };
     const row = this.row(repo, number);
     const suggestion = this.options.screener.suggestion(repo, number);
-    if (suggestion !== undefined && row?.question_url != null && row.question_at !== null) {
-      return { kind: "asked", suggestion, questionUrl: row.question_url, askedAt: row.question_at };
-    }
     const current = suggestion !== undefined && suggestion.sourceHash === (row?.text_hash ?? null);
     if (row?.suggest_queued_at != null || this.options.screener.running(repo, number)) {
       return suggestion !== undefined && !current
         ? { kind: "stale", suggestion }
         : { kind: "reading" };
+    }
+    if (suggestion !== undefined && row?.question_url != null && row.question_at !== null) {
+      return { kind: "asked", suggestion, questionUrl: row.question_url, askedAt: row.question_at };
     }
     const last = this.options.screener.latestRun(repo, number);
     if (last?.outcome === "failed") {
@@ -196,14 +208,16 @@ export class Suggestions {
     const detail = await this.options.github.readIssue(row.repo, row.number);
     const hash = issueTextHash(detail);
     const made = this.options.screener.suggestion(row.repo, row.number)?.sourceHash ?? null;
-    // While the owner's question waits for an answer, the question itself starts no run. A
-    // comment after it, or one newer than it when it is gone, is the answer.
+    // While the owner's question waits for an answer, the question itself starts no run. More
+    // comments than the issue had with it are the answer; without that count, a comment after it.
     const posted = detail.comments.findIndex((comment) => comment.url === row.question_url);
     const answered =
       row.question_at === null ||
-      (posted === -1
-        ? detail.comments.some((comment) => comment.createdAt > (row.question_at ?? ""))
-        : posted < detail.comments.length - 1);
+      (row.question_comments !== null
+        ? detail.commentCount > row.question_comments
+        : posted === -1
+          ? detail.comments.some((comment) => comment.createdAt > (row.question_at ?? ""))
+          : posted < detail.comments.length - 1);
     const changed = answered && hash !== row.text_hash && hash !== made;
     // Text back to what the suggestion was made from needs no run, unless the owner asked.
     const covered = hash === made;
@@ -216,8 +230,9 @@ export class Suggestions {
              WHEN ? AND suggest_manual = 0 THEN NULL
              ELSE suggest_queued_at END,
            question_url = CASE WHEN ? THEN NULL ELSE question_url END,
-           question_at = CASE WHEN ? THEN NULL ELSE question_at END
-         WHERE repo = ? AND number = ? AND github_updated_at IS ?`,
+           question_at = CASE WHEN ? THEN NULL ELSE question_at END,
+           question_comments = CASE WHEN ? THEN NULL ELSE question_comments END
+         WHERE repo = ? AND number = ? AND github_updated_at IS ? AND question_at IS ?`,
       )
       .run(
         hash,
@@ -227,9 +242,12 @@ export class Suggestions {
         covered ? 1 : 0,
         answered ? 1 : 0,
         answered ? 1 : 0,
+        answered ? 1 : 0,
         row.repo,
         row.number,
         row.github_updated_at,
+        // A question posted during the read is newer than what it saw.
+        row.question_at,
       );
   }
 

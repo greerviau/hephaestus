@@ -549,8 +549,18 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   },
   "ask-failed": {
     kind: "err",
-    title: "The question was not posted",
-    text: "GitHub refused the comment, or the issue no longer waits for you. The service log has the error.",
+    title: "The question may not be posted",
+    text: "GitHub refused the comment or did not answer. Check the issue on GitHub before you post it again. The service log has the error.",
+  },
+  "ask-stale": {
+    kind: "err",
+    title: "Nothing was posted",
+    text: "The question was already posted, or the suggestion changed since the page showed it. Read the issue again before you ask.",
+  },
+  "ask-too-long": {
+    kind: "err",
+    title: "Nothing was posted",
+    text: "The question is longer than GitHub takes in one comment. Shorten it, then post it.",
   },
   "triage-none": {
     kind: "err",
@@ -608,6 +618,12 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
 /** The banner for `?notice=` after an action, or nothing. */
 export function notice(url: URL): string {
   const found = lookup(NOTICES, url.searchParams.get("notice"));
+  return found === undefined ? "" : callout(found.kind, found.title, escapeHtml(found.text));
+}
+
+/** One notice by its key, for a page rendered straight from a post. */
+export function noticeFor(key: NoticeKey): string {
+  const found = lookup(NOTICES, key);
   return found === undefined ? "" : callout(found.kind, found.title, escapeHtml(found.text));
 }
 
