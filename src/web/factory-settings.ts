@@ -91,7 +91,7 @@ function numberSetting(
   );
 }
 
-/** The Factory tab's fields: the thread limits, the triage alert wait, and each scheduled job. */
+/** The Factory tab's fields: the thread limits, the triage alert wait, suggestions, and each scheduled job. */
 export function limitsAndSchedulesFields(
   config: FactoryConfig,
   submitted?: URLSearchParams,
@@ -119,7 +119,17 @@ export function limitsAndSchedulesFields(
   const jobs = ROLE_NAMES.flatMap((role) =>
     (config.roles[role].cron ?? []).map((job) => jobSetting(role, job, value, submitted)),
   ).join("");
-  return `<fieldset class="sec"><legend>Limits</legend>${limits}</fieldset>${
+  const suggestions = setting(
+    "f-suggestions",
+    "Suggestions on Triage",
+    "Reads each outside issue with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail.",
+    `<input type="checkbox" id="f-suggestions" name="suggestions" value="1"${
+      (submitted === undefined ? factory.suggestions : submitted.get("suggestions") === "1")
+        ? " checked"
+        : ""
+    }>`,
+  );
+  return `<fieldset class="sec"><legend>Limits</legend>${limits}</fieldset><fieldset class="sec"><legend>Triage</legend>${suggestions}</fieldset>${
     jobs === "" ? "" : `<fieldset class="sec"><legend>Schedules</legend>${jobs}</fieldset>`
   }`;
 }
@@ -147,6 +157,8 @@ export function applyLimitsAndSchedules(
   }
   const triageAlert = whole("triageAlertMinutes", "Tell me after (minutes)");
   if (triageAlert !== undefined) next.factory.triageAlertMinutes = triageAlert;
+  // An unticked box sends nothing, so its absence turns suggestions off.
+  next.factory.suggestions = form.get("suggestions") === "1";
   for (const role of ROLE_NAMES) {
     for (const job of next.roles[role].cron ?? []) applyJob(role, job, form, errors);
   }

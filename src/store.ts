@@ -422,6 +422,13 @@ const MIGRATIONS: string[] = [
      created_at TEXT NOT NULL,
      PRIMARY KEY (repo, number)
    );`,
+  // When GitHub last changed an outside issue, as the intake poll lists it; the updatedAt the
+  // suggestion runs last read the issue's text at, and that text's hash; and when a screener run
+  // for the issue was queued, NULL when none waits.
+  `ALTER TABLE issues ADD COLUMN github_updated_at TEXT;
+   ALTER TABLE issues ADD COLUMN checked_updated_at TEXT;
+   ALTER TABLE issues ADD COLUMN text_hash TEXT;
+   ALTER TABLE issues ADD COLUMN suggest_queued_at TEXT;`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */

@@ -340,15 +340,18 @@ export class Intake {
     await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads, seenOpen);
   }
 
-  /** Keeps the text of each issue that waits for the owner current, for the Triage page. */
+  /**
+   * Keeps the text of each issue that waits for the owner current, for the Triage page, and
+   * when GitHub last changed it, which tells the screener's runs to read it again.
+   */
   private recordWaitingText(repo: string, open: readonly Issue[]): void {
     const write = this.db.prepare(
-      `UPDATE issues SET title = ?, body = ? WHERE repo = ? COLLATE NOCASE AND number = ?
-         AND state = 'awaiting-owner' AND (title IS NOT ? OR body IS NOT ?)`,
+      `UPDATE issues SET title = ?, body = ?, github_updated_at = coalesce(?, github_updated_at)
+       WHERE repo = ? COLLATE NOCASE AND number = ? AND state = 'awaiting-owner'`,
     );
     this.db.transaction(() => {
       for (const issue of open) {
-        write.run(issue.title, issue.body, repo, issue.number, issue.title, issue.body);
+        write.run(issue.title, issue.body, issue.updatedAt ?? null, repo, issue.number);
       }
     })();
   }

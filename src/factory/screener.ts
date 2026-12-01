@@ -223,6 +223,17 @@ export class Screener {
     return row === undefined ? undefined : toRun(row);
   }
 
+  /** The issue's latest run that has ended. */
+  latestRun(repo: string, number: number): ScreenerRun | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM screener_runs WHERE repo = ? COLLATE NOCASE AND number = ?
+           AND ended_at IS NOT NULL ORDER BY id DESC LIMIT 1`,
+      )
+      .get(repo, number) as RunRow | undefined;
+    return row === undefined ? undefined : toRun(row);
+  }
+
   /** The latest suggestion for an issue. */
   suggestion(repo: string, number: number): Suggestion | undefined {
     const row = this.db

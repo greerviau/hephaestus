@@ -1,6 +1,12 @@
 import { execFile } from "node:child_process";
 
-export type HermesRun = (args: string[], options?: { input?: string }) => Promise<string>;
+export type HermesRun = (
+  args: string[],
+  options?: { input?: string; timeoutMs?: number },
+) => Promise<string>;
+
+/** A `hermes` command stopped because it ran past its timeout. */
+export class HermesTimeoutError extends Error {}
 
 /** The factory's own Hermes home and a way to run `hermes` against it. */
 export interface FactoryHermes {
@@ -53,11 +59,17 @@ export function hermesRunner(executable: string, root: string): HermesRun {
         {
           // HERMES_KANBAN_HOME would otherwise point board commands at another home's boards.
           env: { ...process.env, HERMES_HOME: root, HERMES_KANBAN_HOME: root, NO_COLOR: "1" },
-          timeout: 120_000,
+          timeout: options?.timeoutMs ?? 120_000,
           maxBuffer: 16 * 1024 * 1024,
         },
         (error, stdout, stderr) => {
-          if (error) {
+          if (error?.killed === true) {
+            reject(
+              new HermesTimeoutError(`hermes ${args.slice(0, 3).join(" ")} timed out`, {
+                cause: error,
+              }),
+            );
+          } else if (error) {
             // Some installs print an "install out of sync" warning on stderr for every
             // command, and Hermes often prints the real error on stdout.
             const detail = stripAnsi(`${stdout}\n${stderr}`)

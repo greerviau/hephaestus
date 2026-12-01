@@ -41,6 +41,8 @@ const TABS = [
   "/config/json",
 ] as const;
 
+const ROLE_NAME_SCREENER = /\bscreener\b/i;
+
 const FACTORY_FIELDS = {
   parentId: "1",
   "limits.tasksPerWorker": "2",
@@ -50,6 +52,7 @@ const FACTORY_FIELDS = {
   "limits.reserveFiveHourPercent": "40",
   "limits.reserveWeeklyPercent": "25",
   triageAlertMinutes: "30",
+  suggestions: "1",
 };
 
 /** The inner HTML of the select with this aria-label. */
@@ -312,6 +315,29 @@ describe("Factory tab", () => {
     expect(saved?.document.factory.triageAlertMinutes).toBe(0);
     expect(saved?.document.factory.models.codex).toEqual(withCron.factory.models.codex);
     expect(saved?.document.roles.improver.cron?.[0]?.schedule).toBe("every 12h");
+  });
+
+  it("turns suggestions on Triage off and on with a box that is ticked by default", async () => {
+    await start({}, true);
+    const id = deployVersion(sampleConfig());
+
+    const { html } = await dashboard.get("/config");
+    expect(html).toContain(
+      '<input type="checkbox" id="f-suggestions" name="suggestions" value="1" checked>',
+    );
+    expect(html).toContain('<label for="f-suggestions">Suggestions on Triage</label>');
+    expect(html).not.toMatch(ROLE_NAME_SCREENER);
+
+    // A browser sends nothing for an unticked box.
+    const unticked = Object.fromEntries(
+      Object.entries(FACTORY_FIELDS).filter(([name]) => name !== "suggestions"),
+    );
+    await dashboard.post("/config/factory", { ...unticked, parentId: String(id), deploy: "on" });
+    expect(dashboard.store.list()[0]?.document.factory.suggestions).toBe(false);
+    const off = await dashboard.get("/config");
+    expect(off.html).toContain(
+      '<input type="checkbox" id="f-suggestions" name="suggestions" value="1">',
+    );
   });
 
   it("deploys the saved version and says so on the tab", async () => {

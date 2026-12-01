@@ -72,6 +72,8 @@ import { PullRequestEvidence } from "./factory/pr-evidence.js";
 import { Intake } from "./factory/intake.js";
 import { FactoryMcp } from "./factory/mcp.js";
 import { ScheduledReports } from "./factory/reports.js";
+import { Screener } from "./factory/screener.js";
+import { Suggestions } from "./factory/suggestions.js";
 import { Pipeline } from "./factory/pipeline.js";
 import { USAGE_POLL_MS, UsageMonitor, claudeReader, codexReader } from "./factory/usage.js";
 import { FactoryBoard } from "./hermes/board.js";
@@ -256,6 +258,7 @@ function factoryEngine(
   github: GitHub;
   reports: ScheduledReports;
   usage: UsageMonitor;
+  suggestions: Suggestions;
 } {
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
   const github = new GitHub(ghPath);
@@ -319,7 +322,19 @@ function factoryEngine(
     reports,
     chatTokens: (platform) => chat.messaging?.credentials(platform)?.token,
   });
-  return { intake, pipeline, tasks, mcp, github, reports, usage };
+  const suggestions = new Suggestions({
+    db,
+    intake,
+    github,
+    screener: new Screener({ db, tasks, intake }),
+    config: () => deployed()?.document,
+    // A deploy, or the sync after an update that added the role, creates the screener's profile.
+    hermes: () =>
+      hermesPath !== undefined && existsSync(join(paths.hermes, "profiles", "screener"))
+        ? hermesRunner(hermesPath, paths.hermes)
+        : undefined,
+  });
+  return { intake, pipeline, tasks, mcp, github, reports, usage, suggestions };
 }
 
 /** The worker manager the service and uninstall share. */
@@ -665,9 +680,15 @@ async function main(argv: string[]): Promise<number> {
           });
         }, 20_000),
         setInterval(() => {
-          engine.intake.poll().catch((error: unknown) => {
-            console.error("Reading factory project issues failed", error);
-          });
+          engine.intake
+            .poll()
+            .catch((error: unknown) => {
+              console.error("Reading factory project issues failed", error);
+            })
+            .then(() => engine.suggestions.sweep())
+            .catch((error: unknown) => {
+              console.error("Suggesting verdicts for outside issues failed", error);
+            });
         }, 120_000),
       ];
       const ticking = setInterval(() => {

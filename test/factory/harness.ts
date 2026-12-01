@@ -8,6 +8,7 @@ import {
   type CheckState,
   type CheckSummary,
   type Issue,
+  type IssueDetail,
   type IssueSummary,
   type MergeState,
   type PullRequest,
@@ -113,6 +114,35 @@ export class FakeGitHub {
         updatedAt: "",
       },
       changed: true,
+    });
+  }
+  /** Issue numbers read with their comments, in order. */
+  reads: number[] = [];
+  /** One issue with the comments in `comments`, as the issues API gives it. */
+  readIssue(repo: string, number: number): Promise<IssueDetail> {
+    const issue = this.issues.get(number);
+    if (issue === undefined) return Promise.reject(new Error("no issue"));
+    this.reads.push(number);
+    const comments = this.comments
+      .filter((comment) => comment.number === number)
+      .map((comment, index) => ({
+        author: "someone",
+        body: comment.body,
+        url: `https://github.com/${repo}/issues/${String(number)}#issuecomment-${String(index)}`,
+        createdAt: "",
+      }));
+    return Promise.resolve({
+      number,
+      title: issue.title,
+      body: issue.body,
+      state: issue.state === "OPEN" ? "open" : "closed",
+      stateReason: null,
+      labels: [],
+      author: issue.author,
+      url: `https://github.com/${repo}/issues/${String(number)}`,
+      commentCount: comments.length,
+      updatedAt: issue.updatedAt ?? "",
+      comments,
     });
   }
   /** Like gh: the newest open issues, at most the limit. */

@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { hermesRunner } from "../../src/hermes/cli.js";
+import { HermesTimeoutError, hermesRunner } from "../../src/hermes/cli.js";
 
 let dir: string;
 
@@ -32,6 +32,18 @@ describe("hermesRunner", () => {
     await expect(hermesRunner(fake, dir)(["profile", "install", "/x"])).rejects.toThrow(
       /No distribution\.yaml/,
     );
+  });
+
+  it("stops a command that runs past its timeout and says it timed out", async () => {
+    const fake = join(dir, "hermes");
+    writeFileSync(fake, "#!/bin/sh\nsleep 5\n");
+    chmodSync(fake, 0o755);
+
+    const started = Date.now();
+    await expect(
+      hermesRunner(fake, dir)(["-p", "screener", "chat", "-q", "x"], { timeoutMs: 200 }),
+    ).rejects.toBeInstanceOf(HermesTimeoutError);
+    expect(Date.now() - started).toBeLessThan(4000);
   });
 
   it("sets HERMES_HOME to the factory root", async () => {
