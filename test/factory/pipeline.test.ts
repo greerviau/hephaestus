@@ -535,6 +535,22 @@ describe("Pipeline", () => {
     expect(totalRounds(h.tasks.get(id))).toBe(6);
   });
 
+  it("counts a restart of a task escalated before any thread launched, by start_work or queue_work", async () => {
+    for (const restart of ["startWork", "queue"] as const) {
+      const h = harness();
+      const id = admitted(h);
+      await h.pipeline.escalateToOwner(id, "needs a decision");
+      await h.pipeline.sendToLead(id, "go on");
+      h.pipeline.setPaused(true);
+      await h.pipeline[restart](id, "Try the other parser.");
+      expect(h.tasks.get(id)).toMatchObject({ stage: "Queued", restarts: 1 });
+
+      // Queueing a task that was not escalated is no restart.
+      await h.pipeline.queue(id, "Try the other parser.");
+      expect(h.tasks.get(id).restarts).toBe(1);
+    }
+  });
+
   it("escalates to the lead on a failed thread, a missing result, or a question", async () => {
     for (const [text, status, reason] of [
       ["", "failed", /ended failed/],
@@ -1064,6 +1080,7 @@ describe("Pipeline", () => {
     await h.pipeline.tick();
     expect(h.tasks.get(id)).toMatchObject({ stage: "Reverting", revertPr: 9, headSha: null });
     expect(h.github.reverted).toEqual([5]);
+    h.tasks.update(id, { rounds: 1, earlierRounds: 2 });
 
     // Under standard, the revert PR gets its own review from the other provider.
     await h.pipeline.tick();
@@ -1082,7 +1099,9 @@ describe("Pipeline", () => {
     expect(h.tasks.notifications()[0]?.text).toBe(
       `Reverted PR #5 in octo/app (task ${String(id)}): its merge failed checks on the default branch. The task is back in Implementing.`,
     );
-    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", prNumber: null });
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", prNumber: null, rounds: 0 });
+    // The new attempt gets its full rounds, and the earlier ones still count.
+    expect(totalRounds(h.tasks.get(id))).toBe(3);
 
     await h.pipeline.tick();
     expect(h.t3.launches.at(-1)?.message).toContain("reverted");
@@ -1594,10 +1613,14 @@ describe("Pipeline", () => {
       }),
     );
 
-    h.db.prepare("UPDATE tasks SET rounds = 99, stage = 'Merging' WHERE id = ?").run(id);
+    h.db
+      .prepare("UPDATE tasks SET rounds = 99, earlier_rounds = 3, stage = 'Merging' WHERE id = ?")
+      .run(id);
     await h.pipeline.tick();
-    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "lead", rounds: 99 });
     expect(h.tasks.get(id).reason).toMatch(/conflicts with main after 99 rounds/);
+    // The conflict that escalated is one more round.
+    expect(totalRounds(h.tasks.get(id))).toBe(103);
   });
 
   it("retries a merge GitHub refuses once, then escalates to the owner with GitHub's message", async () => {

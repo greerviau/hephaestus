@@ -606,10 +606,13 @@ export class Pipeline {
     if (task.stage !== "Queued" && board !== undefined && task.hermesTaskId !== null) {
       await board.setStage(task.hermesTaskId, "Queued");
     }
-    const detail =
-      task.stage === "Escalated" ? "the lead restarted the work" : "the lead queued the work";
+    const restarted = task.stage === "Escalated";
+    const detail = restarted ? "the lead restarted the work" : "the lead queued the work";
+    // Read again after the board's await, with nothing awaited before the write.
+    const { restarts } = this.tasks.get(task.id);
     this.tasks.enqueue(task.id, before, detail, {
       brief,
+      restarts: restarted ? restarts + 1 : restarts,
       waiting: null,
       escalatedTo: null,
       reason: null,
