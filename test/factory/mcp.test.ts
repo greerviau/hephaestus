@@ -1652,6 +1652,30 @@ describe("research tools", () => {
     await c.close();
   });
 
+  it("review: refused credential URLs never reach the call log or Activity", async () => {
+    const { url, mcp, store } = await start();
+    const c = await client(url, TOKENS.communicator);
+    const fetchWith = (target: string) =>
+      c.callTool({
+        name: "fetch_url",
+        arguments: { conversation: "slack:C0123ABCD", url: target },
+      });
+    // Research is off in this config, so this is refused before any check of the URL.
+    expect((await fetchWith("https://me:s3cret@example.com/off")).isError).toBe(true);
+    deployResearch(store, { access: "open" });
+    const refused = await fetchWith("https://me:s3cret@example.com/open");
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain("user name or password");
+    expect((await fetchWith("not a url https://me:s3cret@example.com/")).isError).toBe(true);
+    const calls = mcp.calls(10, { text: "example.com" });
+    expect(calls).toHaveLength(3);
+    for (const call of calls) {
+      expect(`${call.arguments}\n${call.result}`).not.toContain("s3cret");
+      expect(call.arguments).toContain("<redacted>@example.com");
+    }
+    await c.close();
+  });
+
   it("keeps the text of held issues and pending filings, which have no task, out of a search", async () => {
     const { h, url, store } = await start();
     deployResearch(store, { access: "open" });

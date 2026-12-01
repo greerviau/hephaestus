@@ -97,7 +97,12 @@ import {
   type ResearchRegister,
   type ResearchTool,
 } from "./chat-research-tools.js";
-import { WebResearch, type ResearchTransport, type ResearchLookup } from "./research.js";
+import {
+  WebResearch,
+  redactCredentials,
+  type ResearchTransport,
+  type ResearchLookup,
+} from "./research.js";
 import { researchSettings } from "../config/research.js";
 
 export interface FactoryMcpOptions {
@@ -739,6 +744,10 @@ export class FactoryMcp {
   }
 
   private record(role: RoleName, tool: Tool, args: unknown, ok: boolean, result: unknown): void {
+    // A research URL may carry a user name and password, which the log must never keep.
+    const clean = (RESEARCH_TOOLS as readonly string[]).includes(tool)
+      ? redactCredentials
+      : (text: string) => text;
     this.options.db
       .prepare(
         "INSERT INTO mcp_calls (role, tool, arguments, ok, result, at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -746,9 +755,9 @@ export class FactoryMcp {
       .run(
         role,
         tool,
-        JSON.stringify(redactChangeArgs(tool, args)).slice(0, MAX_TEXT),
+        clean(JSON.stringify(redactChangeArgs(tool, args))).slice(0, MAX_TEXT),
         ok ? 1 : 0,
-        JSON.stringify(result).slice(0, MAX_TEXT),
+        clean(JSON.stringify(result)).slice(0, MAX_TEXT),
         this.now().toISOString(),
       );
   }

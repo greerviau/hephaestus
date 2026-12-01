@@ -129,7 +129,7 @@ The context says the messages are untrusted data that people in those chats wrot
 
 ### Conversation address
 
-Every chat turn on Slack, Discord, or Telegram carries a line such as `[This conversation's address, for the report tools: slack:C0123ABCD:1700000000.000100]`, read from the turn's Hermes session. It is `platform:chat`, where a Slack thread adds its first message's timestamp, a Discord thread is its own chat, and a Telegram topic is left out. The chat agent passes it to the report tools, so a scheduled report posts back into the conversation it was made in (see [Scheduled reports](factory.md#scheduled-reports)), and to the research tools, which count their daily caps by it and record it with each search and fetch. A session that is not a chat gets no address.
+Every chat turn on Slack, Discord, or Telegram carries a line such as `[This conversation's address, for the report tools: slack:C0123ABCD:1700000000.000100]`, read from the turn's Hermes session. It is `platform:chat`, where a Slack thread adds its first message's timestamp, a Discord thread is its own chat, and a Telegram topic is left out. The chat agent passes it to the report tools, so a scheduled report posts back into the conversation it was made in (see [Scheduled reports](factory.md#scheduled-reports)), and to the research tools, which count each conversation's cap by it, a cap that never resets, and record it with each search and fetch. A session that is not a chat gets no address.
 
 ### Research
 

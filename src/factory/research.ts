@@ -21,6 +21,8 @@ const MAX_REDIRECTS = 5;
 const TIMEOUT_MS = 20_000;
 // A one-word issue text shorter than this is too common to refuse in a longer query; it is refused only as the whole query.
 const MIN_PRIVATE_TEXT = 16;
+// Five words in a row are rare outside the text they come from, unlike a shorter run such as "how to set up".
+const PASSAGE_WORDS = 5;
 const USER_AGENT = "Mozilla/5.0 (compatible; research-fetch)";
 
 /**
@@ -161,6 +163,21 @@ export function searchResults(html: string): { title: string; url: string; snipp
   return results;
 }
 
+/** `text` with the user name and password of every URL in it replaced, so a log never keeps them. */
+export function redactCredentials(text: string): string {
+  return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"'<>]+@/gi, "$1<redacted>@");
+}
+
+/** Every run of `PASSAGE_WORDS` words in `text`, lower case, each joined by one space. */
+function passages(text: string): string[] {
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const runs: string[] = [];
+  for (let start = 0; start + PASSAGE_WORDS <= words.length; start += 1) {
+    runs.push(words.slice(start, start + PASSAGE_WORDS).join(" "));
+  }
+  return runs;
+}
+
 /** Lower case with runs of white space made one space, so pasted text matches its source. */
 function plain(text: string): string {
   return text.toLowerCase().replace(/\s+/g, " ").trim();
@@ -257,7 +274,7 @@ const TEXT_TYPE =
 
 /**
  * Searches the web and fetches pages for the chat agent, within the owner's research settings:
- * the access level, the allowlist, the daily caps, and whether private text may go out.
+ * the access level, the allowlist, the per-conversation and daily caps, and whether private text may go out.
  */
 export class WebResearch {
   private readonly transport: ResearchTransport;
@@ -327,7 +344,7 @@ export class WebResearch {
       url = new URL(target.trim());
     } catch {
       throw new ResearchRefusal(
-        `"${target}" is not a URL. Give a full URL such as https://example.com/docs.`,
+        `"${redactCredentials(target)}" is not a URL. Give a full URL such as https://example.com/docs.`,
       );
     }
     url.hash = "";
@@ -455,6 +472,22 @@ export class WebResearch {
         blocked("carries text from a factory issue");
       }
     }
+    // A URL's host and path may be a public page an issue links, so only its query string is read for passages.
+    let carried = text;
+    if (what === "URL") {
+      try {
+        carried = decoded(new URL(text).search);
+      } catch {
+        carried = decoded(text);
+      }
+    }
+    const runs = passages(carried);
+    if (runs.length > 0) {
+      const known = new Set(issues.flatMap(passages));
+      if (runs.some((run) => known.has(run))) {
+        blocked(`carries a passage of ${String(PASSAGE_WORDS)} or more words from a factory issue`);
+      }
+    }
   }
 
   private checkCaps(settings: ResearchSettings, conversation: string): void {
@@ -523,7 +556,9 @@ export class WebResearch {
         } catch (error) {
           if (!(error instanceof ResearchRefusal)) throw error;
           throw new ResearchRefusal(
-            `${url.toString()} redirects to ${next.toString()}, which is not requested: ${error.message}`,
+            redactCredentials(
+              `${url.toString()} redirects to ${next.toString()}, which is not requested: ${error.message}`,
+            ),
           );
         }
         url = next;

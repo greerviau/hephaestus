@@ -46,9 +46,8 @@ export type ResearchRegister = <T extends ResearchTool>(
 ) => void;
 
 const LIMITS =
-  "The owner sets how much of the internet it reaches, and its daily caps; a refusal names the setting that blocked it: tell the person that and do not guess the answer.";
+  "The owner sets how much of the internet it reaches, a cap per conversation, and a cap per UTC day; a refusal names the setting that blocked it: tell the person that and do not guess the answer.";
 
-/** Registers the research tools. */
 export function registerResearchTools(register: ResearchRegister, research: WebResearch): void {
   register(
     "web_search",

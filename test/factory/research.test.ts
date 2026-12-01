@@ -10,6 +10,7 @@ import {
   htmlText,
   decoded,
   isPublicAddress,
+  redactCredentials,
   nodeTransport,
   searchResults,
   type PrivateText,
@@ -480,5 +481,81 @@ describe("nodeTransport answers", () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+});
+
+describe("review: private issue passages", () => {
+  const privateText = {
+    repos: [],
+    issues: ["The export job reads customer rows from the ledger and sends them to billing"],
+  };
+
+  it("review: private issue passage inside a longer query is refused", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    const message = await refusal(
+      research.search(CHAT, "how to fix reads customer rows from the ledger"),
+    );
+    expect(message).toContain("factory.research.sendPrivateContent");
+    expect(message).toContain("5 or more words");
+    expect(sent).toEqual([]);
+  });
+
+  it("review: private issue passage inside a decoded URL parameter is refused", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    for (const url of [
+      "https://example.com/?q=reads+customer+rows+from+the+ledger",
+      "https://example.com/search?term=reads%20customer%20rows%20from%20the%20ledger&page=2",
+    ]) {
+      expect(await refusal(research.fetchUrl(CHAT, url)), url).toContain(
+        "factory.research.sendPrivateContent",
+      );
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("review: private issue words that are not a passage still go out", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    await research.search(CHAT, "ledger export to billing");
+    await research.search(CHAT, "customer rows from postgres");
+    await research.fetchUrl(CHAT, "https://example.com/the/export/job/reads/customer/rows");
+    expect(sent).toHaveLength(3);
+  });
+
+  it("review: private issue passages stay out of a redirect's parameters", async () => {
+    const { research, sent } = setup(
+      { access: "open" },
+      {
+        "https://example.com/go": {
+          status: 302,
+          location: "https://example.com/?q=reads+customer+rows+from+the+ledger",
+        },
+      },
+      privateText,
+    );
+    expect(await refusal(research.fetchUrl(CHAT, "https://example.com/go"))).toContain(
+      "factory.research.sendPrivateContent",
+    );
+    expect(sent.map((each) => each.url)).toEqual(["https://example.com/go"]);
+  });
+});
+
+describe("redactCredentials", () => {
+  it("replaces the user name and password of each URL, and leaves other text alone", () => {
+    expect(redactCredentials('{"url":"https://me:s3cret@example.com/a"}')).toBe(
+      '{"url":"https://<redacted>@example.com/a"}',
+    );
+    expect(redactCredentials("see http://token@host.example and mail me@example.com")).toBe(
+      "see http://<redacted>@host.example and mail me@example.com",
+    );
+  });
+
+  it("keeps credentials out of a refused redirect's message", async () => {
+    const { research } = setup(
+      { access: "allowlist", allowlist: ["github.com"] },
+      { "https://github.com/go": { status: 302, location: "https://me:s3cret@evil.example/" } },
+    );
+    const message = await refusal(research.fetchUrl(CHAT, "https://github.com/go"));
+    expect(message).not.toContain("s3cret");
+    expect(message).toContain("<redacted>@evil.example");
   });
 });
