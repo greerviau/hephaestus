@@ -35,7 +35,6 @@ export type ResearchTransport = (
   signal: AbortSignal,
 ) => Promise<Response>;
 
-/** Resolves a host name to its addresses. */
 export type ResearchLookup = (host: string) => Promise<string[]>;
 
 /** What a query or URL must not carry unless the owner allows it: factory repos and issue text. */
@@ -501,7 +500,8 @@ export class WebResearch {
       );
     };
     for (const repo of repos) {
-      const name = plain(repo).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      // The repo's name alone gives it away as well as owner/repo, which it is the end of.
+      const name = plain(repo.slice(repo.indexOf("/") + 1)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       // A clone URL adds .git; any other name character after it, a dot and one included, is another repo.
       if (new RegExp(`(^|[^a-z0-9_.-])${name}(?:\\.git)?(?![a-z0-9_-]|\\.[a-z0-9_-])`).test(sent)) {
         blocked(`names the factory project ${repo}, which may be private`);

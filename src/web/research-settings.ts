@@ -44,7 +44,6 @@ const CAPS = [
   },
 ] as const;
 
-/** The Research section of the Factory tab: the access level, the allowlist, the caps, and the private-text choice. */
 export function researchFields(config: FactoryConfig, submitted?: URLSearchParams): string {
   const saved = researchSettings(config.factory.research);
   const value = (name: string, fallback: string): string => submitted?.get(name) ?? fallback;

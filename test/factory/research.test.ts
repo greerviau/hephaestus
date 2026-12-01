@@ -719,11 +719,66 @@ describe("review: private repo clone names", () => {
       "octo/secret-app.js",
       "octo/secret-app2",
       "octo/secret-app-cli.git",
-      "xocto/secret-app",
     ]) {
       await research.search(CHAT, query);
     }
     await research.fetchUrl(CHAT, "https://github.com/octo/secret-app.github.io");
-    expect(sent).toHaveLength(7);
+    expect(sent).toHaveLength(6);
+  });
+});
+
+describe("review: private repo names alone", () => {
+  const privateText = { repos: ["octo/secret-app"], issues: [] };
+
+  it("review: a query with the repo's name alone is refused", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    for (const query of ["secret-app build failure", "why does Secret-App crash", "secret-app"]) {
+      expect(await refusal(research.search(CHAT, query)), query).toContain(
+        "names the factory project octo/secret-app",
+      );
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("review: the repo's name alone in a URL's query or path is refused", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    for (const url of [
+      "https://example.com/search?q=secret-app",
+      "https://example.com/search?q=secret-app+build",
+      "https://example.com/projects/secret-app/readme",
+      "https://example.com/projects/secret%2Dapp",
+    ]) {
+      expect(await refusal(research.fetchUrl(CHAT, url)), url).toContain(
+        "factory.research.sendPrivateContent",
+      );
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("review: a redirect to a URL with the repo's name alone is not followed", async () => {
+    const { research, sent } = setup(
+      { access: "open" },
+      { "https://example.com/go": { status: 302, location: "/search?q=secret-app" } },
+      privateText,
+    );
+    expect(await refusal(research.fetchUrl(CHAT, "https://example.com/go"))).toContain(
+      "factory.research.sendPrivateContent",
+    );
+    expect(sent.map((each) => each.url)).toEqual(["https://example.com/go"]);
+  });
+
+  it("review: words that only contain the repo's name still go out", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    for (const query of [
+      "my-secret-app build",
+      "secret-application",
+      "secret app",
+      "topsecret-app",
+      "secret-apps",
+    ]) {
+      await research.search(CHAT, query);
+    }
+    await research.fetchUrl(CHAT, "https://example.com/search?q=secret+app+design");
+    expect(sent).toHaveLength(6);
   });
 });
