@@ -519,6 +519,19 @@ describe("page building blocks", () => {
     );
   });
 
+  // The bar scrolls sideways on a narrow screen, which makes it a vertical
+  // scroll box too, so a tab that reaches below it lets the bar scroll up and down.
+  it("draws the tab bar's line inside the bar, so the tabs never overflow it vertically", () => {
+    const bar = STYLESHEET.slice(STYLESHEET.indexOf(".tabs {"));
+    expect(bar).toMatch(
+      /^\.tabs \{ display: flex; gap: 24px; box-shadow: inset 0 -1px 0 var\(--line\); margin-bottom: 16px; overflow-x: auto; overflow-y: hidden; \}/,
+    );
+    expect(STYLESHEET).toContain(
+      ".tabs a { padding: 8px 0; color: var(--ink-2); border-bottom: 2px solid transparent; white-space: nowrap; }",
+    );
+    expect(STYLESHEET).not.toMatch(/\.tabs[^{]*\{[^}]*margin-bottom: -/);
+  });
+
   it("links a segmented control as a labelled group", () => {
     expect(
       segmented("View", [
