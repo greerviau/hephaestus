@@ -25,6 +25,7 @@ function setup() {
     doneAt: string;
     merged?: boolean;
     rounds?: number;
+    earlierRounds?: number;
   }): number => {
     pr += 1;
     at(o.startedAt ?? o.doneAt);
@@ -33,6 +34,7 @@ function setup() {
     tasks.update(id, {
       prNumber: pr,
       rounds: o.rounds ?? 0,
+      earlierRounds: o.earlierRounds ?? 0,
       ...(o.startedAt === undefined ? {} : { startedAt: new Date(o.startedAt).toISOString() }),
     });
     tasks.transition(id, "Queued", "the lead queued the work");
@@ -279,7 +281,7 @@ describe("plotData", () => {
   it("groups by week from Monday, and keeps only rows that match the filters", () => {
     const { db, finish } = setup();
     finish({ doneAt: "2026-11-16T01:00:00Z" }); // a Monday
-    finish({ doneAt: "2026-11-22T23:00:00Z", rounds: 3 }); // the Sunday after
+    finish({ doneAt: "2026-11-22T23:00:00Z", earlierRounds: 3 }); // the Sunday after
     finish({ doneAt: "2026-11-23T01:00:00Z" }); // the next Monday
     const spec: PlotSpec = { dataset: "tasks", x: "done_at", x_bucket: "week", window: "14d" };
     expect(bars(plot(db, spec))).toEqual([
