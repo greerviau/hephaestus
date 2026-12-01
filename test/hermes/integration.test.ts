@@ -317,7 +317,8 @@ describe.runIf(enabled)("Hermes integration", () => {
       const model = await startFakeModel([
         // Two short searches that together reach every Hephaestus tool any role has.
         ["tool_search", { queries: ["issue", "suggestion"] }],
-        ["tool_search", { queries: ["project", "status"] }],
+        // A search gives at most 5 matches a query, so files has a query of its own.
+        ["tool_search", { queries: ["project", "file", "status"] }],
         [
           "tool_call",
           { calls: [{ name: "mcp__hephaestus__submit_suggestion", arguments: SUGGESTION }] },
@@ -346,6 +347,15 @@ describe.runIf(enabled)("Hermes integration", () => {
       const replies = (last?.messages ?? [])
         .filter((message) => message.role === "tool")
         .map((message) => String(message.content));
+      // Hermes counts every tool the session can reach, whether a query matched it or not.
+      const available = replies.slice(0, 2).map((reply) => {
+        try {
+          return (JSON.parse(reply) as { total_available?: number }).total_available;
+        } catch {
+          return undefined;
+        }
+      });
+      expect(available, replies.join("\n")).toEqual([SCREENER_TOOLS.length, SCREENER_TOOLS.length]);
       const found = replies
         .slice(0, 2)
         .flatMap((reply) => {
