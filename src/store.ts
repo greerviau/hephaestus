@@ -376,6 +376,15 @@ const MIGRATIONS: string[] = [
   // restarts were not counted, so it starts at none.
   `ALTER TABLE tasks ADD COLUMN earlier_rounds INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE tasks ADD COLUMN restarts INTEGER NOT NULL DEFAULT 0;`,
+  // Each search or fetch the chat agent sent out, which its per-conversation and daily caps count.
+  `CREATE TABLE research_requests (
+     id INTEGER PRIMARY KEY,
+     conversation TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     target TEXT NOT NULL,
+     at TEXT NOT NULL
+   );
+   CREATE INDEX research_requests_at ON research_requests (at);`,
   // An outside issue's body as intake last read it while the issue waits for the owner, for the
   // Triage page. NULL until a poll reads it.
   `ALTER TABLE issues ADD COLUMN body TEXT;`,

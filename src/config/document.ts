@@ -5,6 +5,7 @@ import {
   RETIRED_POLICY_SETTINGS,
   type Policy,
 } from "./policy.js";
+import { researchProblems, type ResearchConfig } from "./research.js";
 
 export const ROLE_NAMES = ["communicator", "lead", "improver"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
@@ -115,6 +116,8 @@ export interface FactorySettings {
     /** No new thread starts on an account with less than this percent of a weekly window left. */
     reserveWeeklyPercent: number;
   };
+  /** The chat agent's internet research. Absent means research is off. */
+  research?: ResearchConfig;
   /**
    * The Claude and Codex accounts factory threads share with the owner, by name. Hephaestus reads
    * each one's usage on the Hermes host and holds new threads on the workers mapped to it.
@@ -411,6 +414,7 @@ export function validateConfig(value: unknown): FactoryConfig {
     ) {
       problems.push("factory.threadSkills must be a list of skill names");
     }
+    problems.push(...researchProblems(factory.research));
   }
 
   const projects = object("projects", root.projects) ?? {};

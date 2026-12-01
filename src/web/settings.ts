@@ -14,6 +14,7 @@ import {
   versionSaveBar,
 } from "./config-page.js";
 import { applyLimitsAndSchedules, limitsAndSchedulesFields } from "./factory-settings.js";
+import { applyResearch, researchFields } from "./research-settings.js";
 import type { FactoryPages } from "./factory.js";
 import { empty, escapeHtml, field, input } from "./html.js";
 import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
@@ -68,7 +69,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
     const body =
       current === undefined
         ? empty("No config version yet.")
-        : `${savedNotice(context.url)}${problems("Not saved", errors)}<form method="post" action="/config/factory"><input type="hidden" name="parentId" value="${String(current.id)}">${limitsAndSchedulesFields(current.document, submitted)}${versionSaveBar("Save settings", current, submitted)}</form>`;
+        : `${savedNotice(context.url)}${problems("Not saved", errors)}<form method="post" action="/config/factory"><input type="hidden" name="parentId" value="${String(current.id)}">${limitsAndSchedulesFields(current.document, submitted)}${researchFields(current.document, submitted)}${versionSaveBar("Save settings", current, submitted)}</form>`;
     sendHtml(
       context.response,
       errors === undefined ? 200 : 400,
@@ -85,6 +86,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
       return;
     }
     const applied = applyLimitsAndSchedules(base.document, form);
+    applyResearch(applied.config, form, applied.errors);
     const errors =
       applied.errors.length > 0
         ? applied.errors
