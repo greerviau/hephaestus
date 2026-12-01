@@ -71,10 +71,10 @@ async function start(): Promise<{ h: Harness; url: string; store: ConfigStore; m
       }),
     maxChatFileBytes: 64,
     researchLookup: () => Promise.resolve(["93.184.216.34"]),
-    researchFetch: (url) =>
+    researchTransport: (url) =>
       Promise.resolve(
-        new Response(webPages[url] ?? "", {
-          status: webPages[url] === undefined ? 404 : 200,
+        new Response(webPages[url.toString()] ?? "", {
+          status: webPages[url.toString()] === undefined ? 404 : 200,
           headers: { "content-type": "text/plain" },
         }),
       ),

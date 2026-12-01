@@ -34,8 +34,8 @@ export const OPEN_RISK =
 const CAPS = [
   {
     key: "fetchesPerConversation",
-    label: "Requests per conversation per day",
-    hint: "Searches and fetches one conversation may make in a UTC day.",
+    label: "Requests per conversation",
+    hint: "Searches and fetches one conversation may make in all. It does not reset.",
   },
   {
     key: "fetchesPerDay",

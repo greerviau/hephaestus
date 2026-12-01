@@ -1,6 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
-import { BlockList, isIP } from "node:net";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { BlockList, isIP, type LookupFunction } from "node:net";
+import { Readable } from "node:stream";
 import type { Database } from "better-sqlite3";
 import { RESEARCH_PATHS, allowlistEntryFor, type ResearchSettings } from "../config/research.js";
 import { formatConversation, parseConversation } from "./reports.js";
@@ -16,14 +19,18 @@ export const MAX_QUERY_CHARS = 200;
 const MAX_RESULTS = 10;
 const MAX_REDIRECTS = 5;
 const TIMEOUT_MS = 20_000;
-// A title or excerpt shorter than this is too common to tell an issue's text from a plain query.
+// A one-word issue text shorter than this is too common to refuse in a longer query; it is refused only as the whole query.
 const MIN_PRIVATE_TEXT = 16;
 const USER_AGENT = "Mozilla/5.0 (compatible; research-fetch)";
 
-/** The subset of the fetch API research uses, so tests can answer without the internet. */
-export type ResearchFetch = (
-  url: string,
-  init: { headers: Record<string, string>; redirect: "manual"; signal: AbortSignal },
+/**
+ * Sends one GET of `url` without following redirects. `address` is the checked address to
+ * connect to; undefined lets the system resolve the host, which only `open` allows.
+ */
+export type ResearchTransport = (
+  url: URL,
+  address: string | undefined,
+  signal: AbortSignal,
 ) => Promise<Response>;
 
 /** Resolves a host name to its addresses. */
@@ -41,7 +48,7 @@ export interface ResearchOptions {
   settings: () => ResearchSettings;
   privateText: () => PrivateText;
   now: () => Date;
-  fetch?: ResearchFetch;
+  transport?: ResearchTransport;
   lookup?: ResearchLookup;
 }
 
@@ -167,6 +174,59 @@ function decoded(text: string): string {
   }
 }
 
+const NO_BODY = new Set([101, 204, 205, 304]);
+
+/**
+ * The transport research uses: Node's HTTP client, connecting to `address` when given, so the
+ * connection goes to the address that was checked and a second DNS answer cannot move it.
+ */
+export const nodeTransport: ResearchTransport = (url, address, signal) => {
+  const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+  const lookup: LookupFunction | undefined =
+    address === undefined
+      ? undefined
+      : (_host, options, callback) => {
+          const family = isIP(address);
+          if (options.all === true) callback(null, [{ address, family }]);
+          else callback(null, address, family);
+        };
+  return new Promise((resolve, reject) => {
+    const sent = request(
+      url,
+      {
+        method: "GET",
+        headers: {
+          "user-agent": USER_AGENT,
+          accept: "text/html, text/plain, */*;q=0.5",
+          "accept-encoding": "identity",
+        },
+        signal,
+        // A pooled socket could have been opened to another address than the one checked now.
+        agent: false,
+        ...(lookup === undefined ? {} : { lookup }),
+      },
+      (response) => {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(response.headers)) {
+          for (const each of Array.isArray(value) ? value : value === undefined ? [] : [value]) {
+            headers.append(name, each);
+          }
+        }
+        const status = response.statusCode ?? 502;
+        if (NO_BODY.has(status)) response.resume();
+        resolve(
+          new Response(
+            NO_BODY.has(status) ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>),
+            { status, headers },
+          ),
+        );
+      },
+    );
+    sent.on("error", reject);
+    sent.end();
+  });
+};
+
 const TEXT_TYPE =
   /^(text\/[\w.+-]+|application\/(json|xml|xhtml\+xml|javascript|[\w.-]+\+(json|xml)))$/i;
 
@@ -175,11 +235,11 @@ const TEXT_TYPE =
  * the access level, the allowlist, the daily caps, and whether private text may go out.
  */
 export class WebResearch {
-  private readonly fetcher: ResearchFetch;
+  private readonly transport: ResearchTransport;
   private readonly lookup: ResearchLookup;
 
   constructor(private readonly options: ResearchOptions) {
-    this.fetcher = options.fetch ?? ((url, init) => fetch(url, init));
+    this.transport = options.transport ?? nodeTransport;
     this.lookup =
       options.lookup ??
       (async (host) => (await dnsLookup(host, { all: true })).map((entry) => entry.address));
@@ -208,9 +268,10 @@ export class WebResearch {
     this.checkPrivate(settings, text, "query");
     if (settings.access === "allowlist")
       this.checkAllowlist(settings, url.hostname, "Search sends the query to");
+    const pinned = await this.destination(settings, url);
     this.checkCaps(settings, address);
     this.recordRequest(address, "search", text);
-    const page = await this.get(settings, url);
+    const page = await this.get(settings, url, pinned);
     if (page.status !== 200) {
       throw new Error(
         `The search engine answered HTTP ${String(page.status)}, so there are no results. Try again later, or fetch a page you know.`,
@@ -244,18 +305,11 @@ export class WebResearch {
         `"${target}" is not a URL. Give a full URL such as https://example.com/docs.`,
       );
     }
-    if (url.protocol !== "https:" && url.protocol !== "http:") {
-      throw new ResearchRefusal(`Only http and https URLs can be fetched, not ${url.protocol}.`);
-    }
-    if (url.username !== "" || url.password !== "") {
-      throw new ResearchRefusal("A URL with a user name or password in it is not fetched.");
-    }
     url.hash = "";
-    this.checkPrivate(settings, url.toString(), "URL");
-    this.checkHost(settings, url.hostname);
+    const pinned = await this.destination(settings, url);
     this.checkCaps(settings, address);
     this.recordRequest(address, "fetch", url.toString());
-    const page = await this.get(settings, url);
+    const page = await this.get(settings, url, pinned);
     const marker = randomBytes(6).toString("hex");
     const full = page.html ? htmlText(page.body) : page.body;
     const start = Math.min(Math.max(0, startChar), full.length);
@@ -306,14 +360,29 @@ export class WebResearch {
     );
   }
 
-  /** Refuses a host the level does not reach. Every hop of a redirect is checked again. */
-  private checkHost(settings: ResearchSettings, host: string): void {
-    if (settings.access === "allowlist")
-      this.checkAllowlist(settings, host, "Fetching is refused for");
+  /**
+   * Checks a URL that is about to be requested, the first or one a redirect leads to, and gives
+   * the address to connect to: undefined at open, which lets the system resolve the host.
+   */
+  private async destination(settings: ResearchSettings, url: URL): Promise<string | undefined> {
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
+      throw new ResearchRefusal(`Only http and https URLs can be fetched, not ${url.protocol}.`);
+    }
+    if (url.username !== "" || url.password !== "") {
+      throw new ResearchRefusal("A URL with a user name or password in it is not fetched.");
+    }
+    this.checkPrivate(settings, url.toString(), "URL");
+    if (settings.access === "allowlist") {
+      this.checkAllowlist(settings, url.hostname, "Fetching is refused for");
+    }
+    return this.checkAddresses(settings, url.hostname);
   }
 
-  private async checkAddresses(settings: ResearchSettings, host: string): Promise<void> {
-    if (settings.access === "open") return;
+  private async checkAddresses(
+    settings: ResearchSettings,
+    host: string,
+  ): Promise<string | undefined> {
+    if (settings.access === "open") return undefined;
     const name = host.replace(/^\[|\]$/g, "");
     let addresses: string[];
     try {
@@ -324,11 +393,13 @@ export class WebResearch {
         { cause: error },
       );
     }
-    if (addresses.length === 0 || !addresses.every(isPublicAddress)) {
+    const [first] = addresses;
+    if (first === undefined || !addresses.every(isPublicAddress)) {
       throw new ResearchRefusal(
         `${host} is not on the public internet. ${RESEARCH_PATHS.access} is ${settings.access}, which reaches public addresses only; only open reaches local and private networks.`,
       );
     }
+    return first;
   }
 
   private checkPrivate(settings: ResearchSettings, text: string, what: "query" | "URL"): void {
@@ -348,10 +419,16 @@ export class WebResearch {
     }
     for (const issue of issues) {
       const source = plain(issue);
-      if (source.length < MIN_PRIVATE_TEXT) continue;
+      if (source === "") continue;
+      const whole = new RegExp(
+        `(^|[^a-z0-9])${source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9])`,
+      ).test(sent);
+      const distinct = source.includes(" ") || source.length >= MIN_PRIVATE_TEXT;
       // An issue may link a public page, so only a query, not a URL, is refused for being part of one.
       const excerpt = what === "query" && sent.length >= MIN_PRIVATE_TEXT && source.includes(sent);
-      if (sent.includes(source) || excerpt) blocked("carries text from a factory issue");
+      if ((distinct && whole) || sent === source || excerpt) {
+        blocked("carries text from a factory issue");
+      }
     }
   }
 
@@ -370,12 +447,12 @@ export class WebResearch {
     }
     const here = (
       db
-        .prepare("SELECT COUNT(*) AS n FROM research_requests WHERE at >= ? AND conversation = ?")
-        .get(day, conversation) as { n: number }
+        .prepare("SELECT COUNT(*) AS n FROM research_requests WHERE conversation = ?")
+        .get(conversation) as { n: number }
     ).n;
     if (here >= settings.fetchesPerConversation) {
       throw new ResearchRefusal(
-        `This conversation's research cap is reached: ${String(here)} of ${String(settings.fetchesPerConversation)} searches and fetches today (${RESEARCH_PATHS.fetchesPerConversation}). It resets at 00:00 UTC, or the owner can raise it on the Config page.`,
+        `This conversation's research cap is reached: ${String(here)} of ${String(settings.fetchesPerConversation)} searches and fetches in this conversation (${RESEARCH_PATHS.fetchesPerConversation}). It does not reset; start a new conversation, or the owner can raise it on the Config page.`,
       );
     }
   }
@@ -386,10 +463,14 @@ export class WebResearch {
       .run(conversation, kind, target, this.options.now().toISOString());
   }
 
-  /** GETs `url`, following redirects that the level and allowlist allow, and reads its text. */
+  /**
+   * GETs `first`, already checked and resolved to `pinned`, and reads its text. Each redirect is
+   * checked as a new URL, by every rule the first one met, before it is requested.
+   */
   private async get(
     settings: ResearchSettings,
     first: URL,
+    pinned: string | undefined,
   ): Promise<{
     url: string;
     status: number;
@@ -399,14 +480,9 @@ export class WebResearch {
     truncated: boolean;
   }> {
     let url = first;
+    let address = pinned;
     for (let hop = 0; ; hop += 1) {
-      this.checkHost(settings, url.hostname);
-      await this.checkAddresses(settings, url.hostname);
-      const response = await this.fetcher(url.toString(), {
-        headers: { "user-agent": USER_AGENT, accept: "text/html, text/plain, */*;q=0.5" },
-        redirect: "manual",
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
+      const response = await this.transport(url, address, AbortSignal.timeout(TIMEOUT_MS));
       const location = response.headers.get("location");
       if (response.status >= 300 && response.status < 400 && location !== null) {
         await response.body?.cancel();
@@ -416,12 +492,15 @@ export class WebResearch {
           );
         }
         const next = new URL(location, url);
-        if (next.protocol !== "https:" && next.protocol !== "http:") {
+        next.hash = "";
+        try {
+          address = await this.destination(settings, next);
+        } catch (error) {
+          if (!(error instanceof ResearchRefusal)) throw error;
           throw new ResearchRefusal(
-            `${url.toString()} redirects to ${next.protocol}, which is not fetched.`,
+            `${url.toString()} redirects to ${next.toString()}, which is not requested: ${error.message}`,
           );
         }
-        next.hash = "";
         url = next;
         continue;
       }

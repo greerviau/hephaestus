@@ -266,7 +266,7 @@ describe("Factory tab", () => {
     expect(html).toContain(
       "Allowlist: &quot;https://example.com/docs&quot; is not a domain such as github.com.",
     );
-    expect(html).toContain("Requests per conversation per day: give a whole number of 0 or more.");
+    expect(html).toContain("Requests per conversation: give a whole number of 0 or more.");
     expect(html).toContain("Requests per day: give a whole number of 0 or more.");
     expect(dashboard.store.list()).toHaveLength(1);
   });

@@ -97,7 +97,7 @@ import {
   type ResearchRegister,
   type ResearchTool,
 } from "./chat-research-tools.js";
-import { WebResearch, type ResearchFetch, type ResearchLookup } from "./research.js";
+import { WebResearch, type ResearchTransport, type ResearchLookup } from "./research.js";
 import { researchSettings } from "../config/research.js";
 
 export interface FactoryMcpOptions {
@@ -134,8 +134,8 @@ export interface FactoryMcpOptions {
   maxChatFileBytes?: number;
   /** The chat's scheduled reports; defaults to ones kept in `db`, which nothing posts. */
   reports?: ScheduledReports;
-  /** Reaches the web for research; defaults to the global fetch. Tests supply their own. */
-  researchFetch?: ResearchFetch;
+  /** Reaches the web for research; defaults to Node's HTTP client. Tests supply their own. */
+  researchTransport?: ResearchTransport;
   /** Resolves a host's addresses for research; defaults to the system's resolver. */
   researchLookup?: ResearchLookup;
 }
@@ -626,7 +626,7 @@ export class FactoryMcp {
         ).flatMap((row) => Object.values(row).filter((value) => value !== null)),
       }),
       now: this.now,
-      ...(options.researchFetch === undefined ? {} : { fetch: options.researchFetch }),
+      ...(options.researchTransport === undefined ? {} : { transport: options.researchTransport }),
       ...(options.researchLookup === undefined ? {} : { lookup: options.researchLookup }),
     });
     this.chatSearch = new ChatSearch({

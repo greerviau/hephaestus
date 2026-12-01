@@ -29,11 +29,12 @@ function backToCardSchema(db: Database): void {
     CREATE INDEX card_events_by_card ON card_events (card_id, id);`);
 }
 
-/** Puts a current database back into the shape it had before tasks kept their issue's text. */
+/** Puts a current database back into the shape it had before research requests were counted. */
 function backToBeforeResearchRequests(db: Database): void {
   db.exec("DROP TABLE research_requests;");
 }
 
+/** Puts a current database back into the shape it had before tasks kept their issue's text. */
 function backToBeforeIssueText(db: Database): void {
   backToBeforeResearchRequests(db);
   db.exec(`ALTER TABLE tasks DROP COLUMN issue_title;

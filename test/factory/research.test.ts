@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_RESEARCH, type ResearchSettings } from "../../src/config/research.js";
 import {
@@ -6,6 +8,7 @@ import {
   WebResearch,
   htmlText,
   isPublicAddress,
+  nodeTransport,
   searchResults,
   type PrivateText,
 } from "../../src/factory/research.js";
@@ -29,12 +32,15 @@ const SEARCH_PAGE = `<html><body>
 
 interface Sent {
   url: string;
+  address: string | undefined;
 }
 
 function setup(
   settings: Partial<ResearchSettings>,
   pages: Record<string, { status?: number; type?: string; body?: string; location?: string }> = {},
   privateText: PrivateText = { repos: [], issues: [] },
+  lookup: (host: string) => Promise<string[]> = (host) =>
+    Promise.resolve(ADDRESSES[host] ?? ["93.184.216.34"]),
 ) {
   const db = openStore(":memory:");
   const sent: Sent[] = [];
@@ -44,10 +50,10 @@ function setup(
     settings: () => ({ ...DEFAULT_RESEARCH, ...settings }),
     privateText: () => privateText,
     now: () => new Date(clock.now),
-    lookup: (host) => Promise.resolve(ADDRESSES[host] ?? ["93.184.216.34"]),
-    fetch: (url) => {
-      sent.push({ url });
-      const found = new URL(url);
+    lookup,
+    transport: (found, address) => {
+      const url = found.toString();
+      sent.push({ url, address });
       const page =
         found.hostname === "html.duckduckgo.com"
           ? { body: SEARCH_PAGE, type: "text/html" }
@@ -171,6 +177,46 @@ describe("WebResearch levels", () => {
     ]);
   });
 
+  it("connects to the address it checked, so a second DNS answer cannot reach a private one", async () => {
+    let answers = 0;
+    const { research, sent } = setup({ access: "read-only" }, {}, undefined, () => {
+      answers += 1;
+      return Promise.resolve(answers === 1 ? ["93.184.216.34"] : ["127.0.0.1"]);
+    });
+    await research.fetchUrl(CHAT, "http://rebind.example/");
+    expect(answers).toBe(1);
+    expect(sent).toEqual([{ url: "http://rebind.example/", address: "93.184.216.34" }]);
+  });
+
+  it("checks every redirect for private text, credentials, and its address before requesting it", async () => {
+    const { research, sent } = setup(
+      { access: "read-only" },
+      {
+        "https://example.com/private": {
+          status: 302,
+          location: "https://example.com/?q=octo%2Fsecret-app",
+        },
+        "https://example.com/password": { status: 302, location: "https://me:pw@example.com/" },
+        "https://example.com/local": { status: 302, location: "http://intranet.example/" },
+      },
+      { repos: ["octo/secret-app"], issues: [] },
+    );
+    expect(await refusal(research.fetchUrl(CHAT, "https://example.com/private"))).toContain(
+      "factory.research.sendPrivateContent",
+    );
+    expect(await refusal(research.fetchUrl(CHAT, "https://example.com/password"))).toContain(
+      "password",
+    );
+    expect(await refusal(research.fetchUrl(CHAT, "https://example.com/local"))).toContain(
+      "not on the public internet",
+    );
+    expect(sent.map((each) => each.url)).toEqual([
+      "https://example.com/private",
+      "https://example.com/password",
+      "https://example.com/local",
+    ]);
+  });
+
   it("refuses URLs that are not http, or carry a password", async () => {
     const { research } = setup({ access: "open" });
     expect(await refusal(research.fetchUrl(CHAT, "file:///etc/passwd"))).toContain("file:");
@@ -236,6 +282,21 @@ describe("WebResearch caps", () => {
     await research.fetchUrl(OTHER_CHAT, "https://example.com/1");
   });
 
+  it("counts a conversation's requests across UTC days, apart from the daily cap", async () => {
+    const { research, clock } = setup({
+      access: "open",
+      fetchesPerConversation: 1,
+      fetchesPerDay: 10,
+    });
+    clock.now = Date.parse("2026-12-01T23:59:00Z");
+    await research.fetchUrl(CHAT, "https://example.com/1");
+    clock.now = Date.parse("2026-12-02T00:01:00Z");
+    const message = await refusal(research.fetchUrl(CHAT, "https://example.com/2"));
+    expect(message).toContain("factory.research.fetchesPerConversation");
+    expect(message).toContain("does not reset");
+    await research.fetchUrl(OTHER_CHAT, "https://example.com/2");
+  });
+
   it("refuses past the per-day cap, naming it, and counts again the next UTC day", async () => {
     const { research, clock } = setup({
       access: "open",
@@ -249,6 +310,15 @@ describe("WebResearch caps", () => {
     expect(message).toContain("00:00 UTC");
     clock.now = Date.parse("2026-12-02T00:00:01Z");
     await research.fetchUrl(CHAT, "https://example.com/3");
+  });
+
+  it("takes no quota for a URL whose address is refused before anything is sent", async () => {
+    const { research, db, sent } = setup({ access: "read-only", fetchesPerConversation: 1 });
+    await refusal(research.fetchUrl(CHAT, "http://127.0.0.1/"));
+    await refusal(research.fetchUrl(CHAT, "http://intranet.example/"));
+    expect(sent).toEqual([]);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM research_requests").get()).toEqual({ n: 0 });
+    await research.fetchUrl(CHAT, "https://example.com/");
   });
 
   it("does not count a refused request toward a cap", async () => {
@@ -288,6 +358,25 @@ describe("WebResearch private text", () => {
       expect(await refusal(call), kind).toContain("factory.research.sendPrivateContent");
     }
     expect(sent).toEqual([]);
+  });
+
+  it("refuses a short issue title sent whole, and a one-word one sent as the whole query", async () => {
+    const { research, sent } = setup(
+      { access: "open" },
+      {},
+      { repos: [], issues: ["Secret key 123", "Kerberos"] },
+    );
+    for (const query of ["Secret key 123", "what is secret key 123?", "kerberos"]) {
+      expect(await refusal(research.search(CHAT, query)), query).toContain(
+        "factory.research.sendPrivateContent",
+      );
+    }
+    expect(
+      await refusal(research.fetchUrl(CHAT, "https://example.com/?q=Secret+key+123")),
+    ).toContain("factory.research.sendPrivateContent");
+    expect(sent).toEqual([]);
+    await research.search(CHAT, "secret keys");
+    await research.search(CHAT, "kerberos tickets explained");
   });
 
   it("sends a query that only shares words with a repo or issue", async () => {
@@ -332,5 +421,26 @@ describe("research helpers", () => {
       "https://github.com/pingdotgg/t3code",
       "https://docs.example.com/sidebar",
     ]);
+  });
+});
+
+describe("nodeTransport", () => {
+  it("connects to the address it is given, whatever the host name resolves to", async () => {
+    const server = createServer((request, response) => {
+      response.writeHead(200, { "content-type": "text/plain" });
+      response.end(`host ${request.headers.host ?? ""}`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      // The .invalid name never resolves, so the answer can only come through the given address.
+      const url = new URL(`http://pinned.invalid:${String(port)}/`);
+      const response = await nodeTransport(url, "127.0.0.1", AbortSignal.timeout(5000));
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(`host pinned.invalid:${String(port)}`);
+      await expect(nodeTransport(url, undefined, AbortSignal.timeout(5000))).rejects.toThrow();
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

@@ -10,7 +10,7 @@ export interface ResearchConfig {
   access?: ResearchAccess;
   /** Domains `allowlist` access may reach. An entry covers the domain and every subdomain of it. */
   allowlist?: string[];
-  /** Searches and fetches one conversation may make in a UTC day. */
+  /** Searches and fetches one conversation may make in all; it does not reset. */
   fetchesPerConversation?: number;
   /** Searches and fetches all conversations together may make in a UTC day. */
   fetchesPerDay?: number;
