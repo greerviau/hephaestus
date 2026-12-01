@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { AddressInfo } from "node:net";
@@ -286,7 +286,10 @@ describe.runIf(enabled)("Hermes integration", () => {
     "runs the screener once with chat -q, offering only its tools, and stores its suggestion",
     { timeout: 600_000 },
     async () => {
-      const factoryRoot = root ?? "";
+      // A root of its own: the first test leaves a gateway serving its root, which keeps the tool
+      // list of the server it started with and would answer this run's chat in its place.
+      const factoryRoot = `${root ?? ""}-screener`;
+      mkdirSync(factoryRoot, { recursive: true });
       const run = hermesRunner(bin ?? "", factoryRoot);
       const h = harness();
       const store = new ConfigStore(h.db);
