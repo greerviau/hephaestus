@@ -116,6 +116,8 @@ export interface Issue {
   body: string;
   author: string;
   state: "OPEN" | "CLOSED";
+  /** When GitHub last changed the issue, as the open-issue list gives it. */
+  updatedAt?: string;
 }
 
 /** An issue as the REST API gives it; `pull_request` is set when the number belongs to a PR. */
@@ -471,7 +473,13 @@ export class GitHub {
 
   async openIssues(repo: string): Promise<Issue[]> {
     const issues = await this.json<
-      { number: number; title: string; body: string; author: { login: string } | null }[]
+      {
+        number: number;
+        title: string;
+        body: string;
+        author: { login: string } | null;
+        updatedAt: string;
+      }[]
     >(
       [
         "issue",
@@ -483,7 +491,7 @@ export class GitHub {
         "--limit",
         String(OPEN_ISSUES_LIMIT),
         "--json",
-        "number,title,body,author",
+        "number,title,body,author,updatedAt",
       ],
       INTAKE_READ_TIMEOUT_MS,
     );
@@ -493,6 +501,7 @@ export class GitHub {
       body: issue.body,
       author: issue.author?.login ?? "",
       state: "OPEN",
+      updatedAt: issue.updatedAt,
     }));
   }
 
@@ -504,8 +513,17 @@ export class GitHub {
       body: string;
       author: { login: string } | null;
       state: "OPEN" | "CLOSED";
+      updatedAt: string;
     }>(
-      ["issue", "view", String(number), "-R", repo, "--json", "number,title,body,author,state"],
+      [
+        "issue",
+        "view",
+        String(number),
+        "-R",
+        repo,
+        "--json",
+        "number,title,body,author,state,updatedAt",
+      ],
       timeoutMs,
     );
     return { ...issue, author: issue.author?.login ?? "" };

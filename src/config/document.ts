@@ -103,6 +103,8 @@ export interface FactorySettings {
   models: { claude: JobModelChoice; codex: JobModelChoice };
   /** The owner is told about an admitted task the lead has neither queued nor deferred after this many minutes; 0 never tells. */
   triageAlertMinutes: number;
+  /** Whether the screener suggests a verdict for each outside issue on the Triage page. */
+  suggestions: boolean;
   /** The owner's own provider instance and model that run deploy and sign-in threads on a worker. */
   setup: ModelChoice & { instanceId: string };
   limits: {
@@ -145,6 +147,7 @@ export interface UsageAccount {
 export const DEFAULT_FACTORY: FactorySettings = {
   threadSkills: [],
   triageAlertMinutes: 30,
+  suggestions: true,
   models: { claude: { model: "claude-sonnet-5-5" }, codex: { model: "gpt-6.2-sol" } },
   setup: { instanceId: "claudeAgent", model: "claude-sonnet-5-5" },
   limits: {
@@ -390,6 +393,9 @@ export function validateConfig(value: unknown): FactoryConfig {
       (factory.triageAlertMinutes as number) < 0
     ) {
       problems.push("factory.triageAlertMinutes must be a whole number of 0 or more");
+    }
+    if (typeof factory.suggestions !== "boolean") {
+      problems.push("factory.suggestions must be true or false");
     }
     const limits = object("factory.limits", factory.limits) ?? {};
     for (const name of ["tasksPerWorker", "threadsPerWorker", "threads", "startsPerDay"]) {

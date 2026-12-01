@@ -1,0 +1,297 @@
+import { createHash } from "node:crypto";
+import type { Database } from "better-sqlite3";
+import type { FactoryConfig } from "../config/document.js";
+import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
+import type { GitHub } from "./github.js";
+import type { Intake } from "./intake.js";
+import { SCREENER_CALL_LIMIT, type Screener, type Suggestion } from "./screener.js";
+
+/** How long one screener run may take before Hephaestus stops it. */
+export const SUGGESTION_TIMEOUT_MS = 5 * 60_000;
+
+/** The most of a failed run's error kept as its reason. */
+const MAX_REASON = 300;
+
+/**
+ * Where an outside issue's suggestion stands: suggestions are off; a run is queued or running
+ * and no current suggestion exists; a stored suggestion was made from older text; the last run
+ * failed, with the reason; or the suggestion is current.
+ */
+export type SuggestionState =
+  | { kind: "off" }
+  | { kind: "reading" }
+  | { kind: "stale"; suggestion: Suggestion }
+  | { kind: "failed"; reason: string }
+  | { kind: "ready"; suggestion: Suggestion };
+
+export interface SuggestionsOptions {
+  db: Database;
+  intake: Intake;
+  github: Pick<GitHub, "readIssue">;
+  screener: Screener;
+  config: () => FactoryConfig | undefined;
+  /** Runs `hermes` against the factory root; undefined while it has no screener profile. */
+  hermes: () => HermesRun | undefined;
+  now?: () => Date;
+}
+
+interface IssueRow {
+  repo: string;
+  number: number;
+  github_updated_at: string | null;
+  checked_updated_at: string | null;
+  text_hash: string | null;
+  suggest_queued_at: string | null;
+  suggest_manual: number;
+}
+
+/** An outside issue that waits for the owner, as SQL; Triage lists the same issues. */
+const OUTSIDE = "provenance = 'external' AND state = 'awaiting-owner' AND closed = 0";
+
+/**
+ * Identifies an issue's title, body, and comments, the text a suggestion is made from. GitHub
+ * gives at most 100 comments in one read, so the count of all of them is part of it too.
+ */
+export function issueTextHash(issue: {
+  title: string;
+  body: string;
+  commentCount: number;
+  comments: readonly { author: string; body: string }[];
+}): string {
+  const text = [
+    issue.title,
+    issue.body,
+    issue.commentCount,
+    issue.comments.map((each) => [each.author, each.body]),
+  ];
+  return createHash("sha256").update(JSON.stringify(text)).digest("hex");
+}
+
+/**
+ * Keeps each outside issue's suggestion current. After each intake poll, `sweep` reads the issues
+ * GitHub changed since they were last read, with their comments, and queues a screener run when
+ * the text differs from what was read before and from what the stored suggestion was made from,
+ * so a label or assignee change starts nothing. Runs go one at a time across the factory, oldest
+ * issue first, each a fresh `hermes -p screener chat -q` session. A run takes its issue off the
+ * queue as it starts, and one that fails is not tried again until the issue's text changes or the
+ * owner asks.
+ */
+export class Suggestions {
+  private readonly now: () => Date;
+  private draining: Promise<void> | undefined;
+
+  constructor(private readonly options: SuggestionsOptions) {
+    this.now = options.now ?? (() => new Date());
+  }
+
+  enabled(): boolean {
+    const config = this.options.config();
+    return config !== undefined && config.factory.suggestions;
+  }
+
+  /** Ends the runs a stopped Hephaestus left open, so the server answers none of them. */
+  recover(): void {
+    this.options.screener.recover();
+  }
+
+  /** Reads the outside issues GitHub changed since they were last read, then runs what is queued. */
+  async sweep(): Promise<void> {
+    if (!this.enabled()) return;
+    const changed = this.options.db
+      .prepare(
+        `SELECT * FROM issues WHERE ${OUTSIDE}
+           AND (checked_updated_at IS NULL OR checked_updated_at <> coalesce(github_updated_at, ''))
+         ORDER BY created_at, number`,
+      )
+      .all() as IssueRow[];
+    for (const row of changed) {
+      // Suggestions turned off, or the project removed, during the sweep stop further reads.
+      if (!this.enabled()) return;
+      if (!this.inProject(row.repo)) continue;
+      try {
+        await this.read(row);
+      } catch (error) {
+        console.error(`Reading ${row.repo}#${String(row.number)} for its suggestion failed`, error);
+      }
+    }
+    await this.drain();
+  }
+
+  /** Queues a run for an issue whatever its text, as Suggest again does, and runs what is queued. */
+  async suggestAgain(repo: string, number: number): Promise<void> {
+    if (!this.enabled() || !this.inProject(repo)) return;
+    this.options.db
+      .prepare(
+        `UPDATE issues SET suggest_queued_at = coalesce(suggest_queued_at, ?), suggest_manual = 1
+         WHERE repo = ? COLLATE NOCASE AND number = ? AND ${OUTSIDE}`,
+      )
+      .run(this.now().toISOString(), repo, number);
+    await this.drain();
+  }
+
+  state(repo: string, number: number): SuggestionState {
+    if (!this.enabled()) return { kind: "off" };
+    const row = this.row(repo, number);
+    const suggestion = this.options.screener.suggestion(repo, number);
+    const current = suggestion !== undefined && suggestion.sourceHash === (row?.text_hash ?? null);
+    if (row?.suggest_queued_at != null || this.options.screener.running(repo, number)) {
+      return suggestion !== undefined && !current
+        ? { kind: "stale", suggestion }
+        : { kind: "reading" };
+    }
+    const last = this.options.screener.latestRun(repo, number);
+    if (last?.outcome === "failed") {
+      return { kind: "failed", reason: last.error ?? "The run ended without a suggestion." };
+    }
+    if (suggestion === undefined) return { kind: "reading" };
+    return current ? { kind: "ready", suggestion } : { kind: "stale", suggestion };
+  }
+
+  /**
+   * Runs queued issues one at a time until none is left; a call while running joins that run.
+   * Work queued just as the last check found none is picked up before the call settles.
+   */
+  drain(): Promise<void> {
+    this.draining ??= this.loop().then(
+      (end) => {
+        this.draining = undefined;
+        return end === "empty" && this.next() !== undefined ? this.drain() : undefined;
+      },
+      (error: unknown) => {
+        this.draining = undefined;
+        throw error;
+      },
+    );
+    return this.draining;
+  }
+
+  private inProject(repo: string): boolean {
+    return Object.keys(this.options.config()?.projects ?? {}).some(
+      (key) => key.toLowerCase() === repo.toLowerCase(),
+    );
+  }
+
+  /** Reads the issue's text and records its hash; returns the hash. */
+  private async hashOf(row: IssueRow): Promise<string> {
+    return issueTextHash(await this.options.github.readIssue(row.repo, row.number));
+  }
+
+  private async read(row: IssueRow): Promise<void> {
+    const hash = await this.hashOf(row);
+    const made = this.options.screener.suggestion(row.repo, row.number)?.sourceHash ?? null;
+    const changed = hash !== row.text_hash && hash !== made;
+    // Text back to what the suggestion was made from needs no run, unless the owner asked.
+    const covered = hash === made;
+    // A read that GitHub changed the issue during is stale; a newer one records the newer text.
+    this.options.db
+      .prepare(
+        `UPDATE issues SET text_hash = ?, checked_updated_at = ?,
+           suggest_queued_at = CASE
+             WHEN ? THEN coalesce(suggest_queued_at, ?)
+             WHEN ? AND suggest_manual = 0 THEN NULL
+             ELSE suggest_queued_at END
+         WHERE repo = ? AND number = ? AND github_updated_at IS ?`,
+      )
+      .run(
+        hash,
+        row.github_updated_at ?? "",
+        changed ? 1 : 0,
+        this.now().toISOString(),
+        covered ? 1 : 0,
+        row.repo,
+        row.number,
+        row.github_updated_at,
+      );
+  }
+
+  /** The oldest queued issue that still waits in a project of the config. */
+  private next(): IssueRow | undefined {
+    const queued = this.options.db
+      .prepare(
+        `SELECT * FROM issues WHERE suggest_queued_at IS NOT NULL AND ${OUTSIDE}
+         ORDER BY created_at, number`,
+      )
+      .all() as IssueRow[];
+    return queued.find((row) => this.inProject(row.repo));
+  }
+
+  private async loop(): Promise<"empty" | "blocked"> {
+    for (;;) {
+      if (!this.enabled()) return "blocked";
+      const hermes = this.options.hermes();
+      if (hermes === undefined) return "blocked";
+      // An issue admitted or rejected while it waited needs no suggestion.
+      this.options.db
+        .prepare(
+          `UPDATE issues SET suggest_queued_at = NULL, suggest_manual = 0
+           WHERE suggest_queued_at IS NOT NULL AND NOT (${OUTSIDE})`,
+        )
+        .run();
+      const next = this.next();
+      if (next === undefined) return "empty";
+      // Taken off the queue as it starts, so a change or a request during the run queues it again,
+      // and a run cut off by a restart is not run again.
+      this.options.db
+        .prepare(
+          "UPDATE issues SET suggest_queued_at = NULL, suggest_manual = 0 WHERE repo = ? AND number = ?",
+        )
+        .run(next.repo, next.number);
+      try {
+        await this.run(next, hermes);
+      } catch (error) {
+        console.error(`The suggestion run for ${next.repo}#${String(next.number)} failed`, error);
+        return "blocked";
+      }
+    }
+  }
+
+  private async run(row: IssueRow, hermes: HermesRun): Promise<void> {
+    const { screener } = this.options;
+    // The run is made from the text as it is now, which a request before any sweep has not read.
+    let hash: string;
+    try {
+      hash = await this.hashOf(row);
+    } catch (error) {
+      console.error(`Reading ${row.repo}#${String(row.number)} for its suggestion failed`, error);
+      const id = screener.open(row.repo, row.number, row.text_hash);
+      screener.close(id, "failed", "Hephaestus could not read the issue from GitHub.");
+      return;
+    }
+    this.options.db
+      .prepare("UPDATE issues SET text_hash = ? WHERE repo = ? AND number = ?")
+      .run(hash, row.repo, row.number);
+    const id = screener.open(row.repo, row.number, hash);
+    let failure: string | undefined;
+    try {
+      await hermes(
+        ["-p", "screener", "chat", "-q", `Check issue ${row.repo}#${String(row.number)}.`],
+        { timeoutMs: SUGGESTION_TIMEOUT_MS },
+      );
+    } catch (error) {
+      failure =
+        error instanceof HermesTimeoutError
+          ? "The run took longer than 5 minutes, so Hephaestus stopped it."
+          : `The run failed: ${(error instanceof Error ? error.message : String(error)).slice(0, MAX_REASON)}`;
+    }
+    const run = screener.run(id);
+    if (failure !== undefined) {
+      screener.close(id, "failed", failure);
+    } else if (run?.submitted === true) {
+      screener.close(id, "suggested");
+    } else if ((run?.calls ?? 0) >= SCREENER_CALL_LIMIT) {
+      screener.close(
+        id,
+        "failed",
+        `The run reached its limit of ${String(SCREENER_CALL_LIMIT)} tool calls without a suggestion.`,
+      );
+    } else {
+      screener.close(id, "failed", "The run ended without a suggestion.");
+    }
+  }
+
+  private row(repo: string, number: number): IssueRow | undefined {
+    return this.options.db
+      .prepare("SELECT * FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?")
+      .get(repo, number) as IssueRow | undefined;
+  }
+}

@@ -210,6 +210,18 @@ export class Screener {
     })();
   }
 
+  /** Ends every open run as failed: at startup, each belongs to a Hephaestus that stopped. */
+  recover(): void {
+    for (const open of this.openRuns()) {
+      this.end(open, "failed", "Hephaestus stopped during the run.");
+    }
+  }
+
+  /** Whether a run for the issue is open now. */
+  running(repo: string, number: number): boolean {
+    return this.openRuns().some((run) => same(run.repo, repo) && run.number === number);
+  }
+
   /** Ends a run with its outcome, and the reason when it failed. */
   close(id: number, outcome: RunOutcome, error?: string): void {
     const run = this.run(id);
@@ -220,6 +232,17 @@ export class Screener {
   run(id: number): ScreenerRun | undefined {
     const row = this.db.prepare("SELECT * FROM screener_runs WHERE id = ?").get(id) as
       RunRow | undefined;
+    return row === undefined ? undefined : toRun(row);
+  }
+
+  /** The issue's latest run that has ended. */
+  latestRun(repo: string, number: number): ScreenerRun | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM screener_runs WHERE repo = ? COLLATE NOCASE AND number = ?
+           AND ended_at IS NOT NULL ORDER BY id DESC LIMIT 1`,
+      )
+      .get(repo, number) as RunRow | undefined;
     return row === undefined ? undefined : toRun(row);
   }
 

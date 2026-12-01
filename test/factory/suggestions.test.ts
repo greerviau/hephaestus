@@ -1,0 +1,449 @@
+import { describe, expect, it } from "vitest";
+import { Screener, SCREENER_CALL_LIMIT } from "../../src/factory/screener.js";
+import {
+  SUGGESTION_TIMEOUT_MS,
+  Suggestions,
+  issueTextHash,
+} from "../../src/factory/suggestions.js";
+import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
+import { harness, type Harness } from "./harness.js";
+
+const SUGGESTION = {
+  verdict: "admit" as const,
+  reason: "The crash is real.",
+  size: "S" as const,
+  urgency: "high" as const,
+  urgency_reason: "Merges fail.",
+  related: [],
+  duplicates: [],
+  summary: "Guard the merge.",
+  addressed_to_agent: false,
+};
+
+type Behavior = "submit" | "silent" | "timeout" | "limit" | "crash" | "late";
+
+/**
+ * A Hermes that stands in for `hermes -p screener chat -q`: it acts through the same Screener the
+ * MCP server uses, so a run's calls and submission land where a real run's would.
+ */
+function fakeHermes(screener: Screener): {
+  run: HermesRun;
+  calls: { args: string[]; timeoutMs: number | undefined }[];
+  behave: Behavior[];
+  /** Resolves the run in progress, for a test that holds one open. */
+  hold: boolean;
+  /** Stands for a factory Hermes without a screener profile, where runs wait. */
+  off: boolean;
+  release: () => void;
+} {
+  const fake = {
+    calls: [] as { args: string[]; timeoutMs: number | undefined }[],
+    behave: [] as Behavior[],
+    hold: false,
+    off: false,
+    release: (): void => undefined,
+    run: (async (args, options) => {
+      fake.calls.push({ args, timeoutMs: options?.timeoutMs });
+      if (fake.hold) {
+        await new Promise<void>((resolve) => {
+          fake.release = resolve;
+        });
+      }
+      const behavior = fake.behave.shift() ?? "submit";
+      if (behavior === "timeout") throw new HermesTimeoutError("hermes -p screener timed out");
+      if (behavior === "late") {
+        screener.charge();
+        screener.scope({});
+        screener.submit(SUGGESTION);
+        throw new HermesTimeoutError("hermes -p screener timed out");
+      }
+      if (behavior === "crash") throw new Error("hermes -p screener failed: model refused");
+      if (behavior === "limit") {
+        for (let index = 0; index < SCREENER_CALL_LIMIT; index += 1) {
+          screener.charge();
+          try {
+            screener.scope({});
+          } catch {
+            // The server refuses the call after the limit, as it would a real run's.
+          }
+        }
+        return "Stopped.";
+      }
+      if (behavior === "submit") {
+        screener.charge();
+        screener.scope({});
+        screener.submit(SUGGESTION);
+      }
+      return "Done.";
+    }) as HermesRun,
+  };
+  return fake;
+}
+
+function setUp(configure?: Parameters<typeof harness>[0]): {
+  h: Harness;
+  screener: Screener;
+  hermes: ReturnType<typeof fakeHermes>;
+  suggestions: Suggestions;
+} {
+  const h = harness(configure);
+  const screener = new Screener({ db: h.db, tasks: h.tasks, intake: h.intake });
+  const hermes = fakeHermes(screener);
+  const suggestions = new Suggestions({
+    db: h.db,
+    intake: h.intake,
+    github: h.github,
+    screener,
+    config: () => h.config,
+    hermes: () => (hermes.off ? undefined : hermes.run),
+  });
+  return { h, screener, hermes, suggestions };
+}
+
+/** An outside issue as GitHub lists it, which the next poll reads. */
+function open(
+  h: Harness,
+  number: number,
+  updatedAt: string,
+  title = `Issue ${String(number)}`,
+): void {
+  h.github.issues.set(number, {
+    number,
+    title,
+    body: "Body",
+    author: "stranger",
+    state: "OPEN",
+    updatedAt,
+  });
+}
+
+async function poll(h: Harness, suggestions: Suggestions): Promise<void> {
+  await h.intake.poll();
+  await suggestions.sweep();
+}
+
+const runsFor = (hermes: ReturnType<typeof fakeHermes>): string[] =>
+  hermes.calls.map((call) => call.args.join(" "));
+
+describe("Suggestions", () => {
+  it("runs the screener once for a new outside issue, in a fresh one-shot session with a 5-minute timeout", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+
+    await poll(h, suggestions);
+    await poll(h, suggestions);
+
+    expect(runsFor(hermes)).toEqual(["-p screener chat -q Check issue octo/app#7."]);
+    expect(hermes.calls[0]?.timeoutMs).toBe(SUGGESTION_TIMEOUT_MS);
+    expect(SUGGESTION_TIMEOUT_MS).toBe(300_000);
+    expect(screener.suggestion("octo/app", 7)?.verdict).toBe("admit");
+    expect(suggestions.state("octo/app", 7).kind).toBe("ready");
+  });
+
+  it("runs again after a new comment, and not after a change that leaves the text as it was", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await poll(h, suggestions);
+
+    // A label or assignee change moves updatedAt and nothing else.
+    open(h, 7, "2026-11-25T11:00:00Z");
+    await poll(h, suggestions);
+    expect(hermes.calls).toHaveLength(1);
+    // One read when the issue appeared, one as its run started, and one after the change.
+    expect(h.github.reads).toEqual([7, 7, 7]);
+
+    h.github.comments.push({ repo: "octo/app", number: 7, body: "It crashes on main too." });
+    open(h, 7, "2026-11-25T12:00:00Z");
+    await poll(h, suggestions);
+    expect(hermes.calls).toHaveLength(2);
+
+    // Nothing moved, so the issue is not read again.
+    await poll(h, suggestions);
+    expect(h.github.reads).toEqual([7, 7, 7, 7, 7]);
+  });
+
+  it("runs once per issue, oldest first, one at a time across the factory", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 9, "2026-11-25T10:00:00Z");
+    h.setClock(Date.parse("2026-11-25T08:00:00Z"));
+    await h.intake.poll();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    h.setClock(Date.parse("2026-11-25T09:00:00Z"));
+    await h.intake.poll();
+    hermes.hold = true;
+
+    const sweep = suggestions.sweep();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(hermes.calls).toHaveLength(1);
+    expect(runsFor(hermes)).toEqual(["-p screener chat -q Check issue octo/app#9."]);
+    expect(suggestions.state("octo/app", 9).kind).toBe("reading");
+    expect(suggestions.state("octo/app", 7).kind).toBe("reading");
+    hermes.hold = false;
+    hermes.release();
+    await sweep;
+
+    expect(runsFor(hermes)).toEqual([
+      "-p screener chat -q Check issue octo/app#9.",
+      "-p screener chat -q Check issue octo/app#7.",
+    ]);
+  });
+
+  it("leaves the suggestion failed with the reason on a timeout, the call limit, a run without a suggestion, or an error", async () => {
+    const reasons: Record<Exclude<Behavior, "submit">, RegExp> = {
+      timeout: /took longer than 5 minutes/,
+      late: /took longer than 5 minutes/,
+      limit: /limit of 30 tool calls/,
+      silent: /ended without a suggestion/,
+      crash: /model refused/,
+    };
+    for (const [behavior, reason] of Object.entries(reasons)) {
+      const { h, hermes, suggestions, screener } = setUp();
+      hermes.behave.push(behavior as Behavior);
+      open(h, 7, "2026-11-25T10:00:00Z");
+
+      await poll(h, suggestions);
+
+      const state = suggestions.state("octo/app", 7);
+      expect(state.kind, behavior).toBe("failed");
+      expect(state.kind === "failed" ? state.reason : "", behavior).toMatch(reason);
+      const runs = h.db.prepare("SELECT id FROM screener_runs").all() as { id: number }[];
+      expect(runs).toHaveLength(1);
+      expect(screener.run(runs[0]?.id ?? 0)).toMatchObject({ outcome: "failed" });
+      expect(screener.run(runs[0]?.id ?? 0)?.durationMs).toBeGreaterThanOrEqual(0);
+
+      // Nothing retries it until the issue changes.
+      await poll(h, suggestions);
+      expect(hermes.calls, behavior).toHaveLength(1);
+      open(h, 7, "2026-11-25T11:00:00Z");
+      (h.github.issues.get(7) as { body: string }).body = "Steps: merge.";
+      await poll(h, suggestions);
+      expect(hermes.calls, behavior).toHaveLength(2);
+      expect(suggestions.state("octo/app", 7).kind).toBe("ready");
+    }
+  });
+
+  it("keeps the owner's request made while the issue's run is going, and runs it after", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await h.intake.poll();
+    hermes.hold = true;
+    const sweep = suggestions.sweep();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(hermes.calls).toHaveLength(1);
+    expect(suggestions.state("octo/app", 7).kind).toBe("reading");
+
+    const again = suggestions.suggestAgain("octo/app", 7);
+    hermes.hold = false;
+    hermes.release();
+    await Promise.all([sweep, again]);
+
+    expect(hermes.calls).toHaveLength(2);
+  });
+
+  it("does not run an issue again after a restart cut its run off, and shows why", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await h.intake.poll();
+    hermes.hold = true;
+    void suggestions.sweep();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // A new service on the same database, as after a restart.
+    const restarted = new Suggestions({
+      db: h.db,
+      intake: h.intake,
+      github: h.github,
+      screener,
+      config: () => h.config,
+      hermes: () => hermes.run,
+    });
+    restarted.recover();
+    hermes.hold = false;
+    await restarted.sweep();
+
+    expect(hermes.calls).toHaveLength(1);
+    const state = restarted.state("octo/app", 7);
+    expect(state.kind === "failed" ? state.reason : "").toMatch(/stopped during the run/);
+  });
+
+  it("drops a queued run when the text goes back to what the suggestion was made from", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await poll(h, suggestions);
+    hermes.off = true;
+
+    open(h, 7, "2026-11-25T11:00:00Z");
+    (h.github.issues.get(7) as { body: string }).body = "Edited.";
+    await poll(h, suggestions);
+    expect(suggestions.state("octo/app", 7).kind).toBe("stale");
+    open(h, 7, "2026-11-25T12:00:00Z");
+    await poll(h, suggestions);
+    expect(suggestions.state("octo/app", 7).kind).toBe("ready");
+
+    hermes.off = false;
+    await suggestions.sweep();
+    expect(hermes.calls).toHaveLength(1);
+  });
+
+  it("keeps the owner's request when the text goes back to what the suggestion was made from", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await poll(h, suggestions);
+    hermes.off = true;
+
+    await suggestions.suggestAgain("octo/app", 7);
+    open(h, 7, "2026-11-25T11:00:00Z");
+    await poll(h, suggestions);
+
+    hermes.off = false;
+    await suggestions.sweep();
+    expect(hermes.calls).toHaveLength(2);
+  });
+
+  it("counts every comment in the text a suggestion is made from, past the first 100 read", () => {
+    const issue = { title: "T", body: "B", commentCount: 100, comments: [] };
+    expect(issueTextHash(issue)).not.toBe(issueTextHash({ ...issue, commentCount: 101 }));
+  });
+
+  it("reads and runs nothing for a project that is no longer in the config", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await h.intake.poll();
+    delete h.config.projects["octo/app"];
+
+    await suggestions.sweep();
+    await suggestions.suggestAgain("octo/app", 7);
+
+    expect(h.github.reads).toEqual([]);
+    expect(hermes.calls).toEqual([]);
+  });
+
+  it("keeps a read that finished late from replacing a newer one", async () => {
+    const { h, hermes, screener } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z", "First");
+    await h.intake.poll();
+    let release: () => void = () => undefined;
+    let first = true;
+    const github = {
+      readIssue: async (repo: string, number: number) => {
+        const detail = await h.github.readIssue(repo, number);
+        if (first) {
+          first = false;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return detail;
+      },
+    };
+    const suggestions = new Suggestions({
+      db: h.db,
+      intake: h.intake,
+      github,
+      screener,
+      config: () => h.config,
+      hermes: () => hermes.run,
+    });
+    const slow = suggestions.sweep();
+    await new Promise((resolve) => setImmediate(resolve));
+    open(h, 7, "2026-11-25T11:00:00Z", "Second");
+    await h.intake.poll();
+    await suggestions.sweep();
+    release();
+    await slow;
+
+    const hashes = h.db.prepare("SELECT text_hash FROM issues WHERE number = 7").get() as {
+      text_hash: string;
+    };
+    expect(screener.suggestion("octo/app", 7)?.sourceHash).toBe(hashes.text_hash);
+    expect(hermes.calls).toHaveLength(1);
+  });
+
+  it("runs again when the owner asks, even when nothing changed", async () => {
+    const { h, hermes, suggestions } = setUp();
+    hermes.behave.push("silent");
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await poll(h, suggestions);
+
+    await suggestions.suggestAgain("octo/app", 7);
+
+    expect(hermes.calls).toHaveLength(2);
+    expect(suggestions.state("octo/app", 7).kind).toBe("ready");
+  });
+
+  it("shows a stored suggestion as out of date while a run for the issue's new text is queued", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await poll(h, suggestions);
+    h.github.comments.push({ repo: "octo/app", number: 7, body: "More detail." });
+    open(h, 7, "2026-11-25T11:00:00Z");
+    hermes.hold = true;
+
+    await h.intake.poll();
+    const sweep = suggestions.sweep();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const state = suggestions.state("octo/app", 7);
+    expect(state.kind).toBe("stale");
+    expect(state.kind === "stale" ? state.suggestion : undefined).toEqual(
+      screener.suggestion("octo/app", 7),
+    );
+    hermes.hold = false;
+    hermes.release();
+    await sweep;
+    expect(suggestions.state("octo/app", 7).kind).toBe("ready");
+  });
+
+  it("starts no run while suggestions are off, and catches up once they are on", async () => {
+    const { h, hermes, suggestions } = setUp((config) => {
+      config.factory.suggestions = false;
+    });
+    open(h, 7, "2026-11-25T10:00:00Z");
+
+    await poll(h, suggestions);
+    await suggestions.suggestAgain("octo/app", 7);
+
+    expect(hermes.calls).toEqual([]);
+    expect(h.github.reads).toEqual([]);
+    expect(suggestions.state("octo/app", 7).kind).toBe("off");
+
+    h.config.factory.suggestions = true;
+    await poll(h, suggestions);
+    expect(hermes.calls).toHaveLength(1);
+  });
+
+  it("runs nothing for an issue that no longer waits for the owner", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await h.intake.poll();
+    await h.intake.reject("octo/app", 7);
+
+    await suggestions.sweep();
+
+    expect(hermes.calls).toEqual([]);
+  });
+
+  it("starts no run while the factory Hermes has no screener, and runs it once there is one", async () => {
+    const h = harness();
+    const screener = new Screener({ db: h.db, tasks: h.tasks, intake: h.intake });
+    const hermes = fakeHermes(screener);
+    let ready = false;
+    const suggestions = new Suggestions({
+      db: h.db,
+      intake: h.intake,
+      github: h.github,
+      screener,
+      config: () => h.config,
+      hermes: () => (ready ? hermes.run : undefined),
+    });
+    open(h, 7, "2026-11-25T10:00:00Z");
+
+    await poll(h, suggestions);
+    expect(hermes.calls).toEqual([]);
+    expect(suggestions.state("octo/app", 7).kind).toBe("reading");
+
+    ready = true;
+    await suggestions.sweep();
+    expect(hermes.calls).toHaveLength(1);
+  });
+});
