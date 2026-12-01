@@ -391,8 +391,9 @@ export class WebResearch {
         `"${redactCredentials(target)}" is not a URL. Give a full URL such as https://example.com/docs.`,
       );
     }
-    url.hash = "";
+    // The fragment is checked with the rest of the URL, then dropped, since it is never sent.
     const pinned = await this.destination(settings, url);
+    url.hash = "";
     this.checkCaps(settings, address);
     this.recordRequest(address, "fetch", url.toString());
     const page = await this.get(settings, url, pinned);
@@ -490,7 +491,9 @@ export class WebResearch {
 
   private checkPrivate(settings: ResearchSettings, text: string, what: "query" | "URL"): void {
     if (settings.sendPrivateContent) return;
-    const sent = plain(what === "URL" ? decoded(text) : text);
+    // A URL is read whole and decoded, host, path, query, and fragment alike, so no part of it slips past.
+    const carried = what === "URL" ? decoded(text) : text;
+    const sent = plain(carried);
     const { repos, issues } = this.options.privateText();
     const blocked = (reason: string): never => {
       throw new ResearchRefusal(
@@ -510,19 +513,10 @@ export class WebResearch {
         `(^|[^a-z0-9])${source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9])`,
       ).test(sent);
       const distinct = source.includes(" ") || source.length >= MIN_PRIVATE_TEXT;
-      // An issue may link a public page, so only a query, not a URL, is refused for being part of one.
+      // A URL is not refused for being a part of an issue, but only for the runs of words below.
       const excerpt = what === "query" && sent.length >= MIN_PRIVATE_TEXT && source.includes(sent);
       if ((distinct && whole) || sent === source || excerpt) {
         blocked("carries text from a factory issue");
-      }
-    }
-    // A URL's host and path may be a public page an issue links, so only its query string is read for passages.
-    let carried = text;
-    if (what === "URL") {
-      try {
-        carried = decoded(new URL(text).search);
-      } catch {
-        carried = decoded(text);
       }
     }
     const runs = passages(carried);
@@ -594,7 +588,6 @@ export class WebResearch {
           );
         }
         const next = new URL(location, url);
-        next.hash = "";
         try {
           address = await this.destination(settings, next);
         } catch (error) {
@@ -605,6 +598,7 @@ export class WebResearch {
             ),
           );
         }
+        next.hash = "";
         url = next;
         continue;
       }

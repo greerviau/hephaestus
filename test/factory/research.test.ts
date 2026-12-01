@@ -518,8 +518,69 @@ describe("review: private issue passages", () => {
     const { research, sent } = setup({ access: "open" }, {}, privateText);
     await research.search(CHAT, "ledger export to billing");
     await research.search(CHAT, "customer rows from postgres");
-    await research.fetchUrl(CHAT, "https://example.com/the/export/job/reads/customer/rows");
+    await research.fetchUrl(CHAT, "https://example.com/docs/export/ledger-format#customer-rows");
     expect(sent).toHaveLength(3);
+  });
+
+  it("review: private issue passage in a URL path is refused", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    for (const url of [
+      "https://example.com/search/reads%20customer%20rows%20from%20the%20ledger",
+      "https://example.com/search/reads-customer-rows-from-the-ledger",
+      "https://example.com/reads/customer/rows/from/the/ledger",
+      "https://example.com/reads_customer_rows_from+the+ledger.html",
+      "https://example.com/q/reads%2520customer%2520rows%2520from%2520the%2520ledger",
+    ]) {
+      expect(await refusal(research.fetchUrl(CHAT, url)), url).toContain(
+        "factory.research.sendPrivateContent",
+      );
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("review: private issue passage in a URL fragment is refused", async () => {
+    const { research, sent } = setup({ access: "open" }, {}, privateText);
+    expect(
+      await refusal(
+        research.fetchUrl(CHAT, "https://example.com/page#reads-customer-rows-from-the-ledger"),
+      ),
+    ).toContain("factory.research.sendPrivateContent");
+    expect(sent).toEqual([]);
+  });
+
+  it("review: private issue passage in a redirect's path is not followed", async () => {
+    const { research, sent } = setup(
+      { access: "open" },
+      {
+        "https://example.com/start": {
+          status: 301,
+          location: "/search/reads%20customer%20rows%20from%20the%20ledger",
+        },
+      },
+      privateText,
+    );
+    expect(await refusal(research.fetchUrl(CHAT, "https://example.com/start"))).toContain(
+      "factory.research.sendPrivateContent",
+    );
+    expect(sent.map((each) => each.url)).toEqual(["https://example.com/start"]);
+  });
+
+  it("review: private issue passages leave an unrelated URL alone", async () => {
+    const { research, sent } = setup(
+      { access: "open" },
+      { "https://example.com/go": { status: 302, location: "/docs/ledger#rows" } },
+      privateText,
+    );
+    await research.fetchUrl(
+      CHAT,
+      "https://docs.example.com/guides/getting-started?lang=en#install",
+    );
+    await research.fetchUrl(CHAT, "https://example.com/go");
+    expect(sent.map((each) => each.url)).toEqual([
+      "https://docs.example.com/guides/getting-started?lang=en",
+      "https://example.com/go",
+      "https://example.com/docs/ledger",
+    ]);
   });
 
   it("review: private issue passages stay out of a redirect's parameters", async () => {

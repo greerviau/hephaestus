@@ -142,7 +142,7 @@ The chat agent can search the web and read public pages, such as another tool's 
 | Read-only      | Any public page, and search. Only the query or URL is sent, and local and private network addresses are refused.              |
 | Open           | Anywhere, including local and private network addresses such as the dashboard and Hermes on the Hermes host's network.        |
 
-At every level above Off, fetched text reaches the agent marked as untrusted data, every search and fetch shows on the Activity page with its query or URL and conversation, a cap limits how many requests one conversation makes in all and another how many all conversations make in a UTC day, and a query or URL that names a factory project or carries an issue's text is refused unless the owner allows private text. A refusal names the level, allowlist, cap, or setting that blocked it, and the agent tells you, so you can ask the owner to change it. [Research](factory.md#research) describes the checks.
+At every level above Off, fetched text reaches the agent marked as untrusted data, every search and fetch shows on the Activity page with its query or URL and conversation, a cap limits how many requests one conversation makes in all and another how many all conversations make in a UTC day, and a query or URL that names a factory project or carries an issue's text is refused unless the owner allows private text. A URL is checked whole, its path and fragment as well as its query, so a passage of an issue cannot leave in any part of it. A refusal names the level, allowlist, cap, or setting that blocked it, and the agent tells you, so you can ask the owner to change it. [Research](factory.md#research) describes the checks.
 
 ### Requests and their threads
 
