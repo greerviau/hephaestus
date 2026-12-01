@@ -365,15 +365,20 @@ interface Request {
  * The forms Triage posts carry a whole selection, which can name every issue that waits, so
  * they may be larger than the dashboard's other forms.
  */
-const MAX_TRIAGE_FORM_BYTES = 256 * 1024;
+const MAX_TRIAGE_FORM_BYTES = 1024 * 1024;
+
+/** How many refused issues the address back names; more would make it too long to load. */
+const MAX_NAMED_REFUSALS = 20;
 
 /** The issues a Reject left rejected on Hephaestus but unchanged on GitHub, as links. */
 function githubRefusals(url: URL): string {
-  const refused = named(url.searchParams.getAll("github"));
+  const refused = named(url.searchParams.getAll("github")).slice(0, MAX_NAMED_REFUSALS);
   if (refused.length === 0) return "";
-  const links = refused
-    .map(({ repo, number }) => externalLink(issueUrl(repo, number), `#${String(number)}`))
-    .join(", ");
+  const more = Number(url.searchParams.get("github-more"));
+  const links =
+    refused
+      .map(({ repo, number }) => externalLink(issueUrl(repo, number), `#${String(number)}`))
+      .join(", ") + (Number.isInteger(more) && more > 0 ? ` and ${String(more)} more` : "");
   return callout(
     "err",
     "GitHub was not updated",
@@ -470,10 +475,20 @@ export function triageRoutes(factory: FactoryPages): Route[] {
           redirect(context.response, withNotice("/triage", "too-large"));
           return;
         }
+        const picks = fields.getAll("pick");
+        const waiting = named(picks).some(({ repo, number }) => {
+          const issue = factory.intake.issue(repo, number);
+          return issue !== undefined && isOutside(issue);
+        });
+        // A page posted to has no address to reload, so an empty selection goes back to the list.
+        if (!waiting) {
+          redirect(context.response, withNotice("/triage", "triage-none"));
+          return;
+        }
         render(context, {
           sort: fields.get("sort") === "new" ? "new" : "old",
           issue: null,
-          picks: fields.getAll("pick"),
+          picks,
           rejecting: true,
         });
       },
@@ -495,21 +510,23 @@ export function triageRoutes(factory: FactoryPages): Route[] {
           return;
         }
         const admissions = admissionsFor(factory.intake);
-        let refused = 0;
+        const started: typeof chosen = [];
         const runs: Promise<boolean>[] = [];
         for (const { repo, number } of chosen) {
           const issue = factory.intake.issue(repo, number);
-          if (issue === undefined || issue.state !== "awaiting-owner") {
-            refused += 1;
-            continue;
-          }
+          if (issue === undefined || issue.state !== "awaiting-owner") continue;
+          started.push({ repo, number });
           runs.push(admissions.start(repo, number));
         }
         const ended = await Promise.race([
           Promise.all(runs),
           delay(factory.admitWaitMs ?? ADMIT_WAIT_MS),
         ]);
-        const failed = refused + (ended?.filter((ok) => !ok).length ?? 0);
+        // An admission that failed by now counts even while others in the selection still run.
+        const failed =
+          chosen.length -
+          started.length +
+          started.filter(({ repo, number }) => admissions.state(repo, number) === "failed").length;
         const several = chosen.length > 1;
         let key: NoticeKey;
         if (failed === chosen.length) {
@@ -567,7 +584,10 @@ export function triageRoutes(factory: FactoryPages): Route[] {
                 ? "rejected-several"
                 : "rejected";
         const query = new URLSearchParams();
-        for (const value of github) query.append("github", value);
+        for (const value of github.slice(0, MAX_NAMED_REFUSALS)) query.append("github", value);
+        if (github.length > MAX_NAMED_REFUSALS) {
+          query.set("github-more", String(github.length - MAX_NAMED_REFUSALS));
+        }
         const extra = query.toString();
         redirect(response, `${withNotice(back, key)}${extra === "" ? "" : `&${extra}`}`);
       },

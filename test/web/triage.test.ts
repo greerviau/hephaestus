@@ -499,6 +499,40 @@ describe("Triage actions", () => {
       'GitHub refused the comment or the close on <a href="https://github.com/octo/app/issues/42"',
     );
   });
+
+  it("names at most 20 issues GitHub refused, so the address back stays short", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    for (let number = 1; number <= 25; number += 1) await outside(h, number, 30 - number);
+    h.github.setIssueState = () => Promise.reject(new Error("HTTP 502"));
+
+    const response = await postForm(dashboard, "/triage/reject", [
+      ...Array.from({ length: 25 }, (_, index): [string, string] => [
+        "issue",
+        `octo/app#${String(index + 1)}`,
+      ]),
+      ["close", "1"],
+    ]);
+
+    const location = response.headers.get("location") ?? "";
+    expect(new URL(location, dashboard.base).searchParams.getAll("github")).toHaveLength(20);
+    expect(location).toContain("&github-more=5");
+    const { html } = await dashboard.get(location);
+    expect(html).toContain("and 5 more");
+  });
+
+  it("goes back to the list when none of the selection still waits", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    await dashboard.h.intake.reject("octo/app", 42);
+
+    const response = await postForm(dashboard, "/triage/reject-selected", [
+      ["pick", "octo/app#42"],
+    ]);
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/triage?notice=triage-none");
+  });
 });
 
 describe("Triage layout", () => {

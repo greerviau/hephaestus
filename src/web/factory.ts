@@ -524,7 +524,7 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   "triage-none": {
     kind: "err",
     title: "No issue was chosen",
-    text: "Select the issues to admit or reject first.",
+    text: "None of the issues chosen still waits for you. Select the issues to admit or reject.",
   },
   "issue-filed": {
     kind: "info",
