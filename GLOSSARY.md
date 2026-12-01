@@ -26,7 +26,11 @@ The Hermes role that takes each admitted task once. It reads the issue, then que
 
 ## Improver
 
-The Hermes role that runs nightly, reads the day's threads, and files config proposals.
+The Hermes role behind self-improvement. It runs nightly, reads the day's threads, and files config proposals.
+
+## Self-improvement
+
+The factory's nightly review of its own threads and the config proposals that come from it, which wait for the owner on the Self-improvement page (`/proposals`). The improver files these proposals, and an update that ships new starter skills files one too. A proposal changes nothing until the owner approves it. The dashboard, chat alerts, and docs call this feature self-improvement, never the nightly review or Proposals.
 
 ## Screener
 
