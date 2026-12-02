@@ -250,7 +250,9 @@ label.choice .hint { grid-column: 2; }
 .form.wide { max-width: none; }
 input.w-220, textarea.w-220 { width: 220px; }
 .schedule { display: grid; gap: 8px; justify-items: start; }
-.reserves { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.reserves { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.reserve-lines { display: grid; gap: 8px; }
+.reserve-line { min-width: 56px; font-size: 13px; font-weight: 500; color: var(--ink-2); }
 .schedule details.fold { margin-top: 0; }
 .schedule .fold-body { display: grid; gap: 4px; max-width: 280px; }
 .row.job .aside input.w-144 { width: 144px; }
@@ -557,6 +559,7 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   ol.log li { grid-template-columns: 32px minmax(0, 1fr); }
   ol.log .what { grid-column: 1 / -1; }
   .setting { grid-template-columns: minmax(0, 1fr); }
+  .reserve-line { flex-basis: 100%; }
   ol.setup li { grid-template-columns: 32px minmax(0, 1fr); align-items: start; }
   ol.setup li .btn { grid-column: 2; justify-self: start; }
 }
