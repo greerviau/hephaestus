@@ -359,6 +359,19 @@ describe("rolePrompt", () => {
     expect(improver).toContain("The message must say which loads it.");
   });
 
+  it("tell the improver to read the past day by default and look further back to scope a trend", () => {
+    const improver = collapse(shippedInstructions("improver"));
+    expect(improver).toContain("read the record of the past day's factory threads");
+    expect(improver).toContain("read back over a longer window, such as the past 7 to 30 days");
+    expect(improver).toContain("the message must cite the older threads that show it");
+  });
+
+  it("let the improver make several small proposals in one run, one per area", () => {
+    const improver = collapse(shippedInstructions("improver"));
+    expect(improver).toContain("You may make several proposals in one run");
+    expect(improver).toContain("each with its own `propose_version` call");
+  });
+
   it("tell the lead to read the issue, docs, and code through its read tools before it queues", () => {
     const lead = collapse(shippedInstructions("lead"));
     expect(lead).toContain("read its issue with `read_issue`");
