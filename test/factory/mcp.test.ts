@@ -842,6 +842,87 @@ describe("FactoryMcp", () => {
     await c.close();
   });
 
+  describe("holding a merge from chat", () => {
+    it("holds the task of an issue filed with hold_merge, and says so", async () => {
+      const { h, url } = await start();
+      const c = await client(url, TOKENS.communicator);
+      const filed = json(
+        await c.callTool({
+          name: "file_issue",
+          arguments: { repo: "octo/app", title: "Add a flag", body: "B", hold_merge: true },
+        }),
+      );
+      expect(filed).toMatchObject({ task_id: 1, hold_merge: true });
+      expect(filed.reply).toMatch(/waits for the owner's merge approval/);
+      expect(h.tasks.get(1).holdMerge).toBe(true);
+      await c.close();
+    });
+
+    it("holds nothing for an issue filed without hold_merge", async () => {
+      const { h, url } = await start();
+      const c = await client(url, TOKENS.communicator);
+      const filed = json(
+        await c.callTool({
+          name: "file_issue",
+          arguments: { repo: "octo/app", title: "Add a flag", body: "B" },
+        }),
+      );
+      expect(filed).toMatchObject({ task_id: 1, hold_merge: false });
+      expect(filed.reply).not.toMatch(/merge approval|hold/);
+      expect(h.tasks.get(1).holdMerge).toBe(false);
+      expect(h.tasks.events(1).some((event) => event.kind === "hold-merge")).toBe(false);
+      await c.close();
+    });
+
+    it("sets and clears the hold on a task and says what changed", async () => {
+      const { h, url, mcp } = await start();
+      const id = h.tasks.create({ repo: "octo/app", issueNumber: 5, title: "t" }).id;
+      const c = await client(url, TOKENS.communicator);
+
+      const set = json(
+        await c.callTool({ name: "set_merge_hold", arguments: { task_id: id, hold: true } }),
+      );
+      expect(set).toMatchObject({ hold_merge: true, changed: true });
+      expect(set.change).toBe(
+        `Task ${String(id)}'s PR now waits for the owner's merge approval, whatever the project's policy.`,
+      );
+      expect(h.tasks.get(id).holdMerge).toBe(true);
+
+      const again = json(
+        await c.callTool({ name: "set_merge_hold", arguments: { task_id: id, hold: true } }),
+      );
+      expect(again).toMatchObject({ changed: false });
+      expect(again.change).toMatch(/already held.*nothing changed/);
+
+      const cleared = json(
+        await c.callTool({ name: "set_merge_hold", arguments: { task_id: id, hold: false } }),
+      );
+      expect(cleared).toMatchObject({ hold_merge: false, changed: true });
+      expect(cleared.change).toBe(
+        `Task ${String(id)}'s PR merges under the project's policy again.`,
+      );
+      expect(JSON.stringify([set, again, cleared])).not.toMatch(
+        /\b(lead|communicator|improver)\b/i,
+      );
+      expect(mcp.calls().map((call) => call.tool)).toEqual([
+        "set_merge_hold",
+        "set_merge_hold",
+        "set_merge_hold",
+      ]);
+      await c.close();
+    });
+
+    it("is offered to the communicator only", async () => {
+      const { url } = await start();
+      for (const [role, token] of Object.entries(TOKENS)) {
+        const c = await client(url, token);
+        const names = (await c.listTools()).tools.map((tool) => tool.name);
+        expect(names.includes("set_merge_hold")).toBe(role === "communicator");
+        await c.close();
+      }
+    });
+  });
+
   describe("parking from chat", () => {
     /** A task the engineer had a question on, handed to the owner, as the lead's escalate leaves it. */
     async function askedOwner(h: Harness): Promise<number> {

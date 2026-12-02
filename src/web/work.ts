@@ -278,6 +278,9 @@ const EVENT_TITLES: Record<string, string> = {
 
 export function eventTitle(event: TaskEvent): string {
   if (isSentBack(event)) return "Sent back to Implementing";
+  if (event.kind === "hold-merge") {
+    return event.detail === "on" ? "Merge held for your approval" : "Merge hold cleared";
+  }
   if (event.kind === "stage:Escalated") {
     return event.detail.startsWith("to the owner: ") ? NEEDS_DECISION : "Sent for replanning";
   }
@@ -824,6 +827,20 @@ function workerLabels(factory: FactoryPages): Map<string, string> {
   return new Map((workers.ok ? workers.value : []).map((view) => [view.environmentId, view.label]));
 }
 
+/** Whether the owner holds the task's PR for their approval, with the button that changes it. */
+function mergeHold(item: Task): string {
+  const state = item.holdMerge
+    ? statusText("you", "Held for your merge approval")
+    : '<span class="muted">Merges under the project&#39;s policy</span>';
+  if (isFinished(item)) return state;
+  const button = postButton(
+    `/work/${String(item.id)}/hold-merge`,
+    item.holdMerge ? "Let it merge under the policy" : "Hold for my approval",
+    { fields: { hold: item.holdMerge ? "off" : "on", back: `/work/${String(item.id)}` } },
+  );
+  return `${state} ${button}`;
+}
+
 function details(item: Task, labels: Map<string, string>, now: number): string {
   const head = item.headSha === null ? "" : ` at ${sha(item.headSha)}`;
   const main: [string, string][] = [
@@ -853,6 +870,7 @@ function details(item: Task, labels: Map<string, string>, now: number): string {
       item.workerEnv === null ? "Not chosen" : (labels.get(item.workerEnv) ?? item.workerEnv),
     ),
   ]);
+  main.push(["Merge", mergeHold(item)]);
   if (item.mergeSha !== null) {
     main.push([
       "Merge commit",
@@ -1686,6 +1704,26 @@ export function workRoutes(factory: FactoryPages): Route[] {
           await factory.pipeline.abandon(id, `The owner abandoned it: ${typed}`, version);
         } catch (error) {
           key = failureNotice(error, "abandon-failed");
+        }
+        redirect(context.response, withNotice(back, key));
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/work\/(\d+)\/hold-merge$/,
+      handle: async (context) => {
+        const id = Number(context.params[0]);
+        const fields = await form(context);
+        const back = backTo(fields?.get("back") ?? null, `/work/${String(id)}`);
+        const hold = fields?.get("hold") === "on";
+        let key: NoticeKey = hold ? "merge-held" : "merge-hold-cleared";
+        try {
+          if (fields?.get("hold") !== "on" && fields?.get("hold") !== "off") {
+            throw new Error("The hold is neither on nor off.");
+          }
+          await factory.pipeline.setHoldMerge(id, hold);
+        } catch (error) {
+          key = failureNotice(error, "merge-hold-failed");
         }
         redirect(context.response, withNotice(back, key));
       },

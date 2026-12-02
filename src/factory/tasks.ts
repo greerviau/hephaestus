@@ -104,6 +104,8 @@ export interface Task {
    * can be parked.
    */
   ownerQuestion: boolean;
+  /** The owner holds the task's PR for their merge approval, whatever the project's policy. */
+  holdMerge: boolean;
   /**
    * The issue's title and body as kept for the task, which every implement thread gets: the text
    * the owner admitted, or changed text they accepted later. Null until it is kept.
@@ -207,6 +209,7 @@ interface Row {
   defer_after: number | null;
   defer_until: string | null;
   owner_question: number;
+  hold_merge: number;
   defer_mark: number | null;
   issue_title: string | null;
   issue_body: string | null;
@@ -262,6 +265,7 @@ const COLUMNS: Record<keyof Omit<Task, "id" | "createdAt" | "updatedAt" | "versi
   deferAfter: "defer_after",
   deferUntil: "defer_until",
   ownerQuestion: "owner_question",
+  holdMerge: "hold_merge",
   deferMark: "defer_mark",
   triageSince: "triage_since",
   triageAlerted: "triage_alerted",
@@ -319,6 +323,7 @@ function toTask(row: Row): Task {
     deferAfter: row.defer_after,
     deferUntil: row.defer_until,
     ownerQuestion: row.owner_question === 1,
+    holdMerge: row.hold_merge === 1,
     deferMark: row.defer_mark,
     triageSince: row.triage_since,
     triageAlerted: row.triage_alerted === 1,
@@ -543,7 +548,8 @@ export class TaskStore {
         key === "reverting" ||
         key === "triageAlerted" ||
         key === "parkPending" ||
-        key === "ownerQuestion"
+        key === "ownerQuestion" ||
+        key === "holdMerge"
           ? value === true
             ? 1
             : 0
