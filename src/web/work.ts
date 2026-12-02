@@ -419,7 +419,7 @@ function queueSections(items: Task[], places: Map<number, number>, now: number):
 }
 
 /**
- * Each admitted, open container issue that heads its tree, with how many of its leaf issues at
+ * Each admitted, open container issue that heads its tree among those in the picked project, with how many of its leaf issues at
  * every depth are closed and a row for each leaf issue: linked to its task when it has one, and
  * to GitHub otherwise, as for one in a repo that is not a factory project.
  */
@@ -429,10 +429,11 @@ function issueTrees(factory: FactoryPages, inProject: (item: { repo: string }) =
     .filter((issue) => issue.container && !issue.closed);
   const key = (ref: { repo: string; number: number }): string =>
     `${ref.repo.toLowerCase()}#${String(ref.number)}`;
-  const open = new Set(admitted.map(key));
-  const tops = admitted.filter(
-    (issue) => inProject(issue) && (issue.parent === null || !open.has(key(issue.parent))),
-  );
+  // Only those the picker shows, so a part in the picked project under another project's
+  // container issue heads its own tree.
+  const shown = admitted.filter(inProject);
+  const open = new Set(shown.map(key));
+  const tops = shown.filter((issue) => issue.parent === null || !open.has(key(issue.parent)));
   if (tops.length === 0) return "";
   const body = tops
     .map((top) => {

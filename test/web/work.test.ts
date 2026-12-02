@@ -2755,6 +2755,60 @@ describe("Work with issue trees", () => {
     expect(section).not.toMatch(/<a [^>]*href="\/work\/[^"]*"[^>]*>[^<]*Outside part/);
   });
 
+  it("keeps counting the leaf issues of a nested container issue after it closes", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await admittedTree(h);
+    const close = (issue: { state: string; stateReason?: string | null } | undefined): void => {
+      if (issue === undefined) throw new Error("no issue");
+      issue.state = "CLOSED";
+      issue.stateReason = "COMPLETED";
+    };
+    close(h.github.issues.get(3));
+    close(h.github.issues.get(4));
+    close(h.github.elsewhere.get("octo/other#6"));
+    await h.intake.poll();
+    expect(h.github.issues.get(2)?.state).toBe("CLOSED");
+
+    await h.intake.poll();
+    const section = trees((await dashboard.get("/work")).html);
+
+    expect(section).toContain("3 of 4 done");
+    expect(section).toContain("octo/other#6 Outside part");
+  });
+
+  it("shows a container issue in the picked project that sits under another project's", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    const document = sampleConfig();
+    document.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
+    const version = dashboard.store.createVersion({
+      document,
+      author: "t",
+      message: "second",
+      parentId: dashboard.store.list()[0]?.id ?? 1,
+    });
+    dashboard.store.approve(version.id);
+    dashboard.store.markDeployed(version.id);
+    h.config.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.addIn("octo/site", { number: 20, title: "Site part", parent: 1 });
+    h.github.addIn("octo/site", {
+      number: 21,
+      title: "Site step",
+      parent: { repo: "octo/site", number: 20 },
+    });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    await h.intake.poll();
+
+    const section = trees(await getAs(dashboard, "/work", "octo/site"));
+
+    expect(section).not.toContain("#1 Epic");
+    expect(section).toContain("#20 Site part");
+    expect(section).toContain("0 of 1 done");
+  });
+
   it("leaves a closed container issue off the list", async () => {
     dashboard = await startDashboard();
     const { h } = dashboard;

@@ -817,8 +817,8 @@ export class Intake {
 
   /**
    * Reads the sub-issue list of each open container issue that waits for the owner or is
-   * admitted, and then of each sub-issue in a repo that is not a factory project that has
-   * sub-issues of its own, level by level, and keeps them for the pages. A list that could not be
+   * admitted, and then of each sub-issue on those lists that has sub-issues of its own, open or
+   * closed, level by level, and keeps them for the pages. A list that could not be
    * read keeps what the last read found. Returns the keys of the issues whose list it read.
    */
   private async readSubIssueLists(): Promise<Set<string>> {
@@ -870,11 +870,8 @@ export class Intake {
               sub.stateReason,
               sub.container ? 1 : 0,
             );
-            if (
-              sub.container &&
-              projectFor(projects, repo) === undefined &&
-              !read.has(refKey(sub))
-            ) {
+            // Closed ones too, so a tree keeps the leaf issues of a part that is finished.
+            if (sub.container && !read.has(refKey({ repo, number: sub.number }))) {
               next.push({ repo, number: sub.number });
             }
           });
