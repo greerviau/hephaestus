@@ -482,7 +482,8 @@ describe("Work", () => {
     });
 
     it("names the provider reserve that holds each set of workers", async () => {
-      // 70% used leaves 30%: below the 35% Codex default, and below worker three's 50% Codex reserve.
+      // 70% used leaves 30%: below the 35% Codex default, and below worker three's own 35% Codex
+      // reserve, which reads differently, so worker three gets a box of its own.
       // Claude keeps the 40% in limits, which 55% used does not reach.
       const usage = await holdsOn(
         new Map([
@@ -493,7 +494,7 @@ describe("Work", () => {
         new Map([["w1", { usedPercent: 55, resetsAt: RESET }]]),
         (config) => {
           config.factory.providerReserves = { codex: { reserveFiveHourPercent: 35 } };
-          config.factory.workers = { w3: { codex: { reserveFiveHourPercent: 50 } } };
+          config.factory.workers = { w3: { codex: { reserveFiveHourPercent: 35 } } };
         },
       );
       dashboard = await startDashboard({ usage });
@@ -508,7 +509,7 @@ describe("Work", () => {
         "Codex on worker one and worker two have used 70% of their 5-hour window, which leaves less than the 35% default Codex reserve, and it resets at 2026-11-25 15:00 UTC.",
       );
       expect(html).toContain(
-        "Codex on worker three has used 70% of its 5-hour window, which leaves less than its 50% Codex reserve, and it resets at 2026-11-25 15:00 UTC.",
+        "Codex on worker three has used 70% of its 5-hour window, which leaves less than its 35% Codex reserve, and it resets at 2026-11-25 15:00 UTC.",
       );
     });
   });
