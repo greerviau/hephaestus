@@ -28,7 +28,7 @@ import { hermesModel } from "./hermes/model.js";
 import { PLUGIN_NAME } from "./hermes/plugin.js";
 import { Messaging, proposalAlerts } from "./messaging.js";
 import { readHost, systemProbe } from "./host-health.js";
-import { resourceAlertSettings } from "./config/resource-alerts.js";
+import { deployedResourceAlerts } from "./config/resource-alerts.js";
 import { ResourceAlerts } from "./resource-alerts.js";
 import { RequestThreads } from "./request-threads.js";
 import { GATEWAY_SERVICE_NAME, resolvePaths } from "./paths.js";
@@ -704,11 +704,7 @@ async function main(argv: string[]): Promise<number> {
       const resourceAlerts = new ResourceAlerts({
         db,
         tasks: engine.tasks,
-        thresholds: () =>
-          resourceAlertSettings(
-            store.list().find((version) => version.state === "deployed")?.document.factory
-              .resourceAlerts,
-          ),
+        thresholds: () => deployedResourceAlerts(store),
         // Alerts need no service states, and asking systemd each minute would cost two spawns.
         host: () =>
           readHost({ path: homedir(), probe: { ...systemProbe, serviceState: () => undefined } }),

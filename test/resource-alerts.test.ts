@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfigValidationError, normalizeConfig, validateConfig } from "../src/config/document.js";
 import {
   DEFAULT_RESOURCE_ALERTS,
+  deployedResourceAlerts,
   resourceAlertSettings,
   type ResourceAlertSettings,
 } from "../src/config/resource-alerts.js";
+import { ConfigStore } from "../src/config/store.js";
 import { TaskStore } from "../src/factory/tasks.js";
 import type { HostReadings } from "../src/host-health.js";
 import { Messaging } from "../src/messaging.js";
@@ -278,6 +280,34 @@ describe("resource alert settings", () => {
       host: { diskPercent: 80, memoryPercent: 90, cpuPercent: 0 },
       workers: { diskPercent: 90, memoryPercent: 90, cpuPercent: 300 },
     });
+  });
+
+  it("applies the deployed version's thresholds, not a newer draft's or approved version's", () => {
+    const store = new ConfigStore(openStore(":memory:"));
+    expect(deployedResourceAlerts(store)).toEqual(DEFAULT_RESOURCE_ALERTS);
+
+    const deployedConfig = sampleConfig();
+    deployedConfig.factory.resourceAlerts = { host: { diskPercent: 80 } };
+    const deployed = store.createVersion({
+      document: deployedConfig,
+      author: "owner",
+      message: "",
+    });
+    store.approve(deployed.id);
+    store.markDeployed(deployed.id);
+    for (const approve of [false, true]) {
+      const next = sampleConfig();
+      next.factory.resourceAlerts = { host: { diskPercent: 50 } };
+      const version = store.createVersion({
+        document: next,
+        author: "owner",
+        message: "",
+        parentId: deployed.id,
+      });
+      if (approve) store.approve(version.id);
+    }
+
+    expect(deployedResourceAlerts(store).host.diskPercent).toBe(80);
   });
 
   it("refuses an unknown machine or metric, and a threshold out of range", () => {

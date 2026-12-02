@@ -87,3 +87,15 @@ export function resourceAlertsProblems(value: unknown): string[] {
   }
   return problems;
 }
+
+/** The thresholds that apply: the deployed version's, since a draft or approved one is not live yet. */
+export function deployedResourceAlerts(store: {
+  list(): readonly {
+    state: string;
+    document: { factory: { resourceAlerts?: ResourceAlertsConfig } };
+  }[];
+}): ResourceAlertSettings {
+  return resourceAlertSettings(
+    store.list().find((version) => version.state === "deployed")?.document.factory.resourceAlerts,
+  );
+}
