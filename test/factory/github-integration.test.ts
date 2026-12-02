@@ -78,13 +78,8 @@ describe.runIf(enabled)("GitHub integration", () => {
         });
         expect(same(found(middle)?.parent)).toBe(target.toLowerCase());
         expect(found(leaf)).toMatchObject({ parent: { number: middle }, container: false });
-        expect(found(leaf)?.blockedBy).toEqual([
-          {
-            repo: expect.stringMatching(new RegExp(`^${target}$`, "i")) as unknown,
-            number: blocker,
-            state: "OPEN",
-          },
-        ]);
+        expect(found(leaf)?.blockedBy).toMatchObject([{ number: blocker, state: "OPEN" }]);
+        expect(same(found(leaf)?.blockedBy[0])).toBe(target.toLowerCase());
         expect(found(blocker)?.blockedBy).toEqual([]);
       } finally {
         for (const number of created.reverse()) {

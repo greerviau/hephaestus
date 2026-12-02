@@ -13,6 +13,7 @@ import {
   OPEN_ISSUES_LIMIT,
   type GitHub,
   type Issue,
+  type IssueLinks,
   type IssueRef,
   type OpenIssue,
 } from "./github.js";
@@ -378,7 +379,7 @@ export class Intake {
    * Keeps each listed issue's parent, container flag, and blockers as GitHub has them now. A repo
    * that is a factory project takes the config's spelling, so its issues are found by either.
    */
-  private recordLinks(repo: string, open: readonly OpenIssue[]): void {
+  private recordLinks(repo: string, open: readonly (IssueLinks & { number: number })[]): void {
     const projects = this.options.config()?.projects;
     const spelled = (ref: IssueRef): IssueRef => ({
       ...ref,
@@ -540,6 +541,17 @@ export class Intake {
         const issue = await this.lookup(repo, candidate.number);
         const state = issue?.state;
         if (state === "OPEN") seenOpen.add(candidate.number);
+        // The open list leaves this issue out, so its own read keeps its links current.
+        if (issue?.parent !== undefined && issue.container !== undefined) {
+          this.recordLinks(repo, [
+            {
+              ...issue,
+              parent: issue.parent,
+              container: issue.container,
+              blockedBy: issue.blockedBy ?? [],
+            },
+          ]);
+        }
         if (issue !== undefined && candidate.keeps === 1) {
           this.options.tasks.recordGitHubText(repo, [issue]);
         }
@@ -579,7 +591,10 @@ export class Intake {
   }
 
   /** The issue as GitHub has it, or undefined when it could not be read; either way it goes to the back of the line. */
-  private async lookup(repo: string, number: number): Promise<Issue | undefined> {
+  private async lookup(
+    repo: string,
+    number: number,
+  ): Promise<(Issue & Partial<IssueLinks>) | undefined> {
     this.db
       .prepare(
         `UPDATE issues SET read_order = (SELECT COALESCE(MAX(read_order), 0) + 1 FROM issues)

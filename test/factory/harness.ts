@@ -9,6 +9,7 @@ import {
   type CheckSummary,
   type Issue,
   type IssueDetail,
+  type IssueLinks,
   type IssueRef,
   type OpenIssue,
   type IssueSummary,
@@ -187,6 +188,17 @@ export class FakeGitHub {
     if (issue === undefined) throw new Error(`no issue ${String(number)}`);
     issue.parent = ref(parent);
   }
+  /** The issue with the links GitHub's GraphQL read gives for it. */
+  private linked(issue: FakeIssue): OpenIssue {
+    return {
+      ...issue,
+      parent: issue.parent ?? null,
+      container: [...this.issues.values()].some(
+        (other) => other.parent?.repo === "octo/app" && other.parent.number === issue.number,
+      ),
+      blockedBy: issue.blockedBy ?? [],
+    };
+  }
   /** Like the GraphQL read: the newest open issues, at most the limit, with their links. */
   openIssues(): Promise<OpenIssue[]> {
     return Promise.resolve(
@@ -194,19 +206,14 @@ export class FakeGitHub {
         .filter((issue) => issue.state === "OPEN")
         .sort((a, b) => b.number - a.number)
         .slice(0, OPEN_ISSUES_LIMIT)
-        .map((issue) => ({
-          ...issue,
-          parent: issue.parent ?? null,
-          container: [...this.issues.values()].some(
-            (other) => other.parent?.repo === "octo/app" && other.parent.number === issue.number,
-          ),
-          blockedBy: issue.blockedBy ?? [],
-        })),
+        .map((issue) => this.linked(issue)),
     );
   }
-  issue(_repo: string, number: number): Promise<Issue> {
+  issue(_repo: string, number: number): Promise<Issue & Partial<IssueLinks>> {
     const issue = this.issues.get(number);
-    return issue === undefined ? Promise.reject(new Error("no issue")) : Promise.resolve(issue);
+    return issue === undefined
+      ? Promise.reject(new Error("no issue"))
+      : Promise.resolve(this.linked(issue));
   }
   /** Reopens that fail before one goes through. */
   reopenFailures = 0;

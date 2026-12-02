@@ -126,8 +126,8 @@ export interface IssueRef {
   number: number;
 }
 
-/** An open issue as intake lists it, with its links to other issues. */
-export interface OpenIssue extends Issue {
+/** An issue's links to other issues, as GitHub's GraphQL API gives them. */
+export interface IssueLinks {
   /** The issue this one is a sub-issue of, or null. */
   parent: IssueRef | null;
   /**
@@ -139,26 +139,34 @@ export interface OpenIssue extends Issue {
   blockedBy: (IssueRef & { state: "OPEN" | "CLOSED" })[];
 }
 
+/** An open issue as intake lists it, with its links to other issues. */
+export interface OpenIssue extends Issue, IssueLinks {}
+
 /** The most blockers one read gives for each open issue. */
 export const BLOCKERS_READ = 10;
 
 /** Open issues one GraphQL page holds, the most GitHub serves. */
 const OPEN_ISSUES_PAGE = 100;
 
+/** The fields of an issue that intake reads, its links included. */
+const ISSUE_FIELDS = `number title body state updatedAt
+  author { login }
+  parent { number repository { nameWithOwner } }
+  subIssuesSummary { total }
+  blockedBy(first: ${String(BLOCKERS_READ)}) { nodes { number state repository { nameWithOwner } } }`;
+
 const OPEN_ISSUES_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
   rateLimit { cost remaining }
   repository(owner: $owner, name: $name) {
     issues(states: OPEN, first: ${String(OPEN_ISSUES_PAGE)}, after: $cursor, orderBy: {field: CREATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
-      nodes {
-        number title body updatedAt
-        author { login }
-        parent { number repository { nameWithOwner } }
-        subIssuesSummary { total }
-        blockedBy(first: ${String(BLOCKERS_READ)}) { nodes { number state repository { nameWithOwner } } }
-      }
+      nodes { ${ISSUE_FIELDS} }
     }
   }
+}`;
+
+const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { ${ISSUE_FIELDS} } }
 }`;
 
 interface GraphQLIssueRef {
@@ -166,26 +174,49 @@ interface GraphQLIssueRef {
   repository: { nameWithOwner: string };
 }
 
+interface GraphQLIssue {
+  number: number;
+  title: string;
+  body: string;
+  state: "OPEN" | "CLOSED";
+  updatedAt: string;
+  author: { login: string } | null;
+  parent: GraphQLIssueRef | null;
+  subIssuesSummary: { total: number } | null;
+  blockedBy: { nodes: (GraphQLIssueRef & { state: "OPEN" | "CLOSED" })[] } | null;
+}
+
 interface OpenIssuesPage {
-  data?: {
-    rateLimit?: { cost: number; remaining: number } | null;
-    repository: {
-      issues: {
-        pageInfo: { hasNextPage: boolean; endCursor: string | null };
-        nodes: {
-          number: number;
-          title: string;
-          body: string;
-          updatedAt: string;
-          author: { login: string } | null;
-          parent: GraphQLIssueRef | null;
-          subIssuesSummary: { total: number } | null;
-          blockedBy: { nodes: (GraphQLIssueRef & { state: "OPEN" | "CLOSED" })[] } | null;
-        }[];
-      };
-    } | null;
+  rateLimit?: { cost: number; remaining: number } | null;
+  repository: {
+    issues: {
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
+      nodes: GraphQLIssue[];
+    };
+  } | null;
+}
+
+function fromGraphQL(node: GraphQLIssue): Issue & IssueLinks {
+  return {
+    number: node.number,
+    title: node.title,
+    body: node.body,
+    author: node.author?.login ?? "",
+    state: node.state,
+    updatedAt: node.updatedAt,
+    parent: node.parent === null ? null : toRef(node.parent),
+    container: (node.subIssuesSummary?.total ?? 0) > 0,
+    blockedBy: (node.blockedBy?.nodes ?? []).map((blocker) => ({
+      ...toRef(blocker),
+      state: blocker.state,
+    })),
   };
-  errors?: { message: string }[];
+}
+
+/** Splits `owner/name`. */
+function ownerAndName(repo: string): [string, string] {
+  const [owner = "", name = ""] = repo.split("/");
+  return [owner, name];
 }
 
 function toRef(ref: GraphQLIssueRef): IssueRef {
@@ -549,79 +580,95 @@ export class GitHub {
    * per call, and the log gets each page's rate-limit cost.
    */
   async openIssues(repo: string): Promise<OpenIssue[]> {
-    const [owner = "", name = ""] = repo.split("/");
+    const [owner, name] = ownerAndName(repo);
     const issues: OpenIssue[] = [];
     let cursor: string | null = null;
     for (let page = 1; issues.length < OPEN_ISSUES_LIMIT; page++) {
-      const result: OpenIssuesPage = await this.json<OpenIssuesPage>(
-        [
-          "api",
-          "graphql",
-          "-f",
-          `query=${OPEN_ISSUES_QUERY}`,
-          "-f",
-          `owner=${owner}`,
-          "-f",
-          `name=${name}`,
-          ...(cursor === null ? [] : ["-f", `cursor=${cursor}`]),
-        ],
+      const data: OpenIssuesPage = await this.graphql<OpenIssuesPage>(
+        OPEN_ISSUES_QUERY,
+        { owner, name, ...(cursor === null ? {} : { cursor }) },
         INTAKE_READ_TIMEOUT_MS,
       );
-      if (result.errors !== undefined && result.errors.length > 0) {
-        throw new Error(
-          `GitHub refused the open-issue read of ${repo}: ${result.errors.map((error) => error.message).join("; ")}`,
-        );
-      }
-      const connection = result.data?.repository?.issues;
+      const connection = data.repository?.issues;
       if (connection === undefined) throw new Error(`GitHub returned no issues for ${repo}.`);
-      const cost = result.data?.rateLimit?.cost;
+      const cost = data.rateLimit?.cost;
       console.log(
         `Read the open issues of ${repo}, page ${String(page)}: GraphQL cost ${cost === undefined ? "unknown" : String(cost)}`,
       );
-      for (const node of connection.nodes) {
-        issues.push({
-          number: node.number,
-          title: node.title,
-          body: node.body,
-          author: node.author?.login ?? "",
-          state: "OPEN",
-          updatedAt: node.updatedAt,
-          parent: node.parent === null ? null : toRef(node.parent),
-          container: (node.subIssuesSummary?.total ?? 0) > 0,
-          blockedBy: (node.blockedBy?.nodes ?? []).map((blocker) => ({
-            ...toRef(blocker),
-            state: blocker.state,
-          })),
-        });
-      }
+      for (const node of connection.nodes) issues.push({ ...fromGraphQL(node), state: "OPEN" });
       if (!connection.pageInfo.hasNextPage || connection.pageInfo.endCursor === null) break;
       cursor = connection.pageInfo.endCursor;
     }
     return issues.slice(0, OPEN_ISSUES_LIMIT);
   }
 
-  /** One issue; intake passes a timeout, so a stalled read cannot hold up its poll. */
-  async issue(repo: string, number: number, timeoutMs?: number): Promise<Issue> {
-    const issue = await this.json<{
-      number: number;
-      title: string;
-      body: string;
-      author: { login: string } | null;
-      state: "OPEN" | "CLOSED";
-      updatedAt: string;
-    }>(
-      [
-        "issue",
-        "view",
-        String(number),
-        "-R",
-        repo,
-        "--json",
-        "number,title,body,author,state,updatedAt",
-      ],
+  /**
+   * A GraphQL call's data. gh exits with an error when the answer holds errors, even beside data,
+   * such as a blocker in a repo the account cannot read; that data is still taken, and the
+   * errors go to the log. Without data, the call fails with GitHub's message, not the query.
+   */
+  private async graphql<T>(
+    query: string,
+    variables: Record<string, string | number>,
+    timeoutMs?: number,
+  ): Promise<T> {
+    const args = ["api", "graphql", "-f", `query=${query}`];
+    for (const [key, value] of Object.entries(variables)) {
+      // -F sends a number as a GraphQL Int; -f always sends a string.
+      args.push(typeof value === "number" ? "-F" : "-f", `${key}=${String(value)}`);
+    }
+    let output: string;
+    let failure: unknown;
+    try {
+      output = await this.gh(args, timeoutMs);
+    } catch (error) {
+      failure = error;
+      output = (error as { cause?: { stdout?: unknown } }).cause?.stdout as string;
+    }
+    let result: { data?: T | null; errors?: { message: string }[] } | undefined;
+    try {
+      result =
+        typeof output === "string" && output !== ""
+          ? (JSON.parse(output) as { data?: T | null; errors?: { message: string }[] })
+          : undefined;
+    } catch {
+      result = undefined;
+    }
+    const messages = (result?.errors ?? []).map((error) => error.message).join("; ");
+    if (result?.data === undefined || result.data === null) {
+      const stderr = (failure as { cause?: { stderr?: unknown } } | undefined)?.cause?.stderr;
+      const reason =
+        messages !== ""
+          ? messages
+          : typeof stderr === "string" && stderr.trim() !== ""
+            ? stderr.trim()
+            : "no answer";
+      throw new Error(`GitHub's GraphQL API failed: ${reason}`, { cause: failure });
+    }
+    if (messages !== "") console.error(`GitHub's GraphQL API answered with errors: ${messages}`);
+    return result.data;
+  }
+
+  /**
+   * One issue with its links; intake passes a timeout, so a stalled read cannot hold up its poll.
+   * The links are optional so a caller can stand in a read that has none.
+   */
+  async issue(
+    repo: string,
+    number: number,
+    timeoutMs?: number,
+  ): Promise<Issue & Partial<IssueLinks>> {
+    const [owner, name] = ownerAndName(repo);
+    const data = await this.graphql<{ repository: { issue: GraphQLIssue | null } | null }>(
+      ISSUE_QUERY,
+      { owner, name, number },
       timeoutMs,
     );
-    return { ...issue, author: issue.author?.login ?? "" };
+    const issue = data.repository?.issue;
+    if (issue === undefined || issue === null) {
+      throw new Error(`Issue ${repo}#${String(number)} does not exist.`);
+    }
+    return fromGraphQL(issue);
   }
 
   /**

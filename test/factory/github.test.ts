@@ -502,10 +502,8 @@ describe("GitHub", () => {
     const timeouts: (number | undefined)[] = [];
     const exec: CommandRun = (_file, args, _cwd, timeoutMs) => {
       timeouts.push(timeoutMs);
-      if (args[1] === "view") {
-        return Promise.resolve('{"number":7,"title":"t","body":"","author":null,"state":"OPEN"}');
-      }
       if (args[1] === "create") return Promise.resolve("https://github.com/octo/app/issues/42\n");
+      if (args.includes("number=7")) return Promise.resolve(issueAnswer(openNode(7)));
       if (args[1] === "graphql") return Promise.resolve(openPage([], false));
       return Promise.resolve("[]");
     };
@@ -560,11 +558,24 @@ function openPage(
   });
 }
 
+/** The single-issue GraphQL query's answer. */
+function issueAnswer(node: Record<string, unknown>): string {
+  return JSON.stringify({ data: { repository: { issue: node } } });
+}
+
+/** How the command runner fails when gh exits with an error after printing `stdout`. */
+function ghFailure(stdout: string): Error {
+  return new Error("gh api graphql failed: gh: error", {
+    cause: Object.assign(new Error("exit 1"), { stdout, stderr: "gh: error" }),
+  });
+}
+
 function openNode(number: number, fields: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     number,
     title: `Issue ${String(number)}`,
     body: "Body",
+    state: "OPEN",
     updatedAt: "2026-12-01T00:00:00Z",
     author: { login: "someone" },
     parent: null,
@@ -675,12 +686,66 @@ describe("GitHub.openIssues", () => {
     expect(logged[1]).toMatch(/octo\/app.*page 2.*cost 3/);
   });
 
-  it("passes on a GraphQL error", async () => {
+  it("fails with GitHub's message, not the query, when GraphQL gives no data", async () => {
     const exec: CommandRun = () =>
-      Promise.resolve(JSON.stringify({ errors: [{ message: "Something went wrong" }] }));
-    await expect(new GitHub("gh", exec).openIssues("octo/app")).rejects.toThrow(
-      /Something went wrong/,
-    );
+      Promise.reject(ghFailure(JSON.stringify({ errors: [{ message: "Something went wrong" }] })));
+    const failed = new GitHub("gh", exec).openIssues("octo/app");
+    await expect(failed).rejects.toThrow(/Something went wrong/);
+    await expect(failed).rejects.not.toThrow(/rateLimit/);
+  });
+
+  it("takes the data GitHub gives beside errors, which gh reports as a failure", async () => {
+    const answer = JSON.parse(openPage([openNode(4)], false)) as Record<string, unknown>;
+    answer.errors = [{ message: "Resource not accessible by integration" }];
+    const exec: CommandRun = () => Promise.reject(ghFailure(JSON.stringify(answer)));
+    const failed = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const issues = await new GitHub("gh", exec).openIssues("octo/app");
+      expect(issues.map((issue) => issue.number)).toEqual([4]);
+      expect(failed).toHaveBeenCalledWith(expect.stringMatching(/Resource not accessible/));
+    } finally {
+      failed.mockRestore();
+    }
+  });
+});
+
+describe("GitHub.issue", () => {
+  it("reads one issue with its links through GraphQL", async () => {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push(args);
+      return Promise.resolve(
+        issueAnswer(
+          openNode(7, {
+            state: "CLOSED",
+            parent: { number: 2, repository: { nameWithOwner: "octo/app" } },
+            subIssuesSummary: { total: 3 },
+          }),
+        ),
+      );
+    };
+    expect(await new GitHub("gh", exec).issue("octo/app", 7)).toMatchObject({
+      number: 7,
+      state: "CLOSED",
+      parent: { repo: "octo/app", number: 2 },
+      container: true,
+      blockedBy: [],
+    });
+    // A number goes as a GraphQL Int.
+    expect(calls[0]).toEqual(expect.arrayContaining(["-F", "number=7"]));
+  });
+
+  it("says when the issue does not exist", async () => {
+    const exec: CommandRun = () =>
+      Promise.reject(
+        ghFailure(
+          JSON.stringify({
+            data: { repository: { issue: null } },
+            errors: [{ message: "Could not resolve to an Issue with the number of 9." }],
+          }),
+        ),
+      );
+    await expect(new GitHub("gh", exec).issue("octo/app", 9)).rejects.toThrow(/does not exist/);
   });
 });
 
