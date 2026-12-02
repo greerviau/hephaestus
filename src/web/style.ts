@@ -291,9 +291,20 @@ details.xrow > summary::after { content: "+"; color: var(--accent); }
 details.xrow[open] > summary::after { content: "-"; }
 details.xrow .xbody { padding: 8px 8px 24px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 details.xrow > summary .title { color: var(--ink); font-weight: 500; overflow-wrap: anywhere; justify-self: start; }
+details.xrow > summary .who { display: grid; justify-items: start; gap: 4px; min-width: 0; }
+.who-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }
+.who-facts .sys { color: var(--muted); }
+.chip { display: inline-flex; align-items: center; font-size: 12px; line-height: 18px; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--sunk); color: var(--ink-2); overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chips-item { display: inline-flex; align-items: center; gap: 2px; }
+button.chip-x { min-height: 24px; min-width: 24px; padding: 0; border-color: transparent; color: var(--muted); }
+button.chip-x:hover { border-color: var(--ctl); color: var(--ink); }
+form.chip-add { gap: 8px; }
+form.chip-add input[type=text] { width: 160px; min-height: 28px; }
 details.xrow .xbody .box { margin-bottom: 0; }
 details.xrow .xbody .savebar { padding-top: 0; gap: 8px; }
 dl.kv .note { display: block; font-size: 13px; }
+dl.kv .kv-sub { display: block; font-size: 13px; color: var(--muted); margin-top: 2px; }
 details.menu { position: relative; display: inline-block; }
 details.menu > summary { list-style: none; cursor: pointer; min-width: 32px; min-height: 32px; border: 1px solid var(--ctl); border-radius: var(--r); display: inline-flex; align-items: center; justify-content: center; }
 details.menu > summary:hover, details.menu[open] > summary { border-color: var(--ink); }
@@ -550,6 +561,8 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .grid-row > :first-child { grid-column: 1 / -1; }
   details.xrow > summary { grid-template-columns: minmax(0, 1fr) 16px; }
   details.xrow > summary > :nth-child(2), details.xrow > summary > :nth-child(3) { grid-column: 1; }
+  button.chip-x { min-height: 44px; min-width: 44px; }
+  form.chip-add input[type=text] { min-height: 44px; }
   dl.kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   dl.kv dd { margin-bottom: 8px; }
   ol.tl li { grid-template-columns: minmax(0, 1fr); }

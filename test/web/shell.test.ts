@@ -55,6 +55,8 @@ function ownerStepWorker(): WorkerView {
     deployedVersion: 1,
     deployedSha: "abc",
     instances: {},
+    facts: null,
+    ownerLabels: [],
     tasks: {},
     claude: "unknown",
     codex: "unknown",

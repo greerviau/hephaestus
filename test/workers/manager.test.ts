@@ -1256,3 +1256,93 @@ describe("WorkerManager usage reads", () => {
     expect(manager.usageRead("env-1")).toEqual({ claude: failed, codex: failed });
   });
 });
+
+describe("WorkerManager machine facts and labels", () => {
+  const linuxFacts = (docker: string | null): string =>
+    `FACTS ${JSON.stringify({
+      system: "Linux",
+      release: "6.8.0",
+      machine: "x86_64",
+      linux: 'NAME="Ubuntu"\nVERSION_ID="24.04"\n',
+      tools: {
+        xcode: null,
+        msvc: null,
+        docker,
+        node: "v22.11.0",
+        python: "Python 3.12.3",
+        git: null,
+      },
+    })}`;
+
+  it("has no facts before the worker reports any, and a deploy without them still makes it ready", async () => {
+    await makeReady();
+    expect(viewOf("env-1")).toMatchObject({ facts: null, ownerLabels: [], ready: true });
+  });
+
+  it("stores the facts each deploy reports, and keeps the last ones when a deploy reports none", async () => {
+    await manager.deployVersion(1);
+    finishThread(
+      "t1",
+      `\`\`\`\n${linuxFacts("Docker version 27.3.1, build ce12230")}\n${deployed(1, SHA)}\n\`\`\``,
+    );
+    await manager.tick();
+    expect(manager.worker("env-1")?.facts).toMatchObject({
+      at: "2026-11-25T12:00:00.000Z",
+      os: { name: "Ubuntu", version: "24.04" },
+      arch: "x86_64",
+      tools: { docker: { present: true, version: "27.3.1" }, git: { present: false } },
+    });
+    finishThread("t2", "FACTORY-READY");
+    finishThread("t3", "FACTORY-READY");
+    await manager.tick();
+    expect(viewOf("env-1").ready).toBe(true);
+
+    clock += 60_000;
+    await manager.deploy("env-1");
+    finishThread("t4", `${linuxFacts(null)}\n${deployed(1, SHA)}`);
+    await manager.tick();
+    expect(manager.worker("env-1")?.facts).toMatchObject({
+      at: "2026-11-25T12:01:00.000Z",
+      tools: { docker: { present: false } },
+    });
+
+    clock += 60_000;
+    finishThread("t5", "FACTORY-READY");
+    finishThread("t6", "FACTORY-READY");
+    await manager.tick();
+    await manager.deploy("env-1");
+    finishThread("t7", `FACTS {broken\n${deployed(1, SHA)}`);
+    await manager.tick();
+    expect(manager.latestTask("env-1", "deploy")?.status).toBe("succeeded");
+    expect(manager.worker("env-1")?.facts?.at).toBe("2026-11-25T12:01:00.000Z");
+  });
+
+  it("stores the facts a usage read reports", async () => {
+    await makeReady();
+    await manager.startUsageRead("env-1");
+    const read = `t${String(t3.launches.length)}`;
+    finishThread(read, `${linuxFacts(null)}\nUSAGE-FAILED claude x\nUSAGE-FAILED codex y`);
+    await manager.tick();
+    expect(manager.worker("env-1")?.facts?.os).toEqual({ name: "Ubuntu", version: "24.04" });
+  });
+
+  it("adds and removes the owner's labels, which a deploy keeps", async () => {
+    manager.addLabel("env-1", " gpu ");
+    manager.addLabel("env-1", "GPU");
+    manager.addLabel("env-1", "big disk");
+    expect(manager.worker("env-1")?.ownerLabels).toEqual(["gpu", "big disk"]);
+    manager.removeLabel("env-1", "GPU");
+    expect(manager.worker("env-1")?.ownerLabels).toEqual(["big disk"]);
+    manager.addLabel("env-1", "gpu");
+
+    await makeReady();
+    manager.setEnabled("env-1", "mark-01", true);
+    expect(manager.worker("env-1")?.ownerLabels).toEqual(["big disk", "gpu"]);
+  });
+
+  it("refuses a label for a machine that is not a worker", () => {
+    expect(() => {
+      manager.addLabel("env-9", "gpu");
+    }).toThrow("Use the machine as a worker first.");
+  });
+});

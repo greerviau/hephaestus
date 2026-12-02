@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# Reads the usage of the factory's Claude and Codex sign-ins on this worker, one line per provider.
+# Reads the usage of the factory's Claude and Codex sign-ins on this worker, one line per provider,
+# after a line of facts about the machine.
 # It prints only usage percents and reset times, never a token.
 # Usage: read-usage.sh <Claude model for the one-token request>
 set -euo pipefail
+# The machine's facts for the Workers page. A failed read never stops this script.
+python3 - <<'PY' || true
+# @facts.py
+PY
 settings=${T3CODE_HOME:-$HOME/.t3}/userdata/settings.json
 python3 - "$settings" "$1" <<'PY'
 import json, os, queue, subprocess, sys, threading, time, urllib.error, urllib.request

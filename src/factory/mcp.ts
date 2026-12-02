@@ -12,6 +12,8 @@ import { MAX_TITLE_LENGTH, type ConfigStore } from "../config/store.js";
 import { formatHostHealth, hostHealth, type HostHealth } from "../host-health.js";
 import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
 import { finalMessage } from "../workers/scripts.js";
+import { factsSummary } from "../workers/facts.js";
+import { readWorkers } from "../workers/manager.js";
 import { totalRounds, type Task, type TaskStore } from "./tasks.js";
 import {
   CHANGE_SHAPES,
@@ -944,7 +946,7 @@ export class FactoryMcp {
     );
     register(
       "get_status",
-      "One task's stage, PR, and threads, or with no task_id a summary of every factory project.",
+      "One task's stage, PR, and threads, or with no task_id a summary of every factory project and of each worker's machine: its OS, CPU architecture, toolchains, and the owner's labels.",
       ({ task_id }) => {
         if (task_id !== undefined) {
           return { ...summary(tasks.get(task_id)), events: tasks.events(task_id).slice(-20) };
@@ -969,7 +971,12 @@ export class FactoryMcp {
             ]),
           ),
         }));
-        return { paused: pipeline.paused(), projects };
+        const workers = readWorkers(this.options.db)
+          .filter((worker) => worker.enabled)
+          .map((worker) =>
+            factsSummary(worker.environmentId, worker.label, worker.facts, worker.ownerLabels),
+          );
+        return { paused: pipeline.paused(), projects, workers };
       },
     );
     register("list_tasks", "Tasks, newest first, optionally in one stage.", ({ stage }) => {
