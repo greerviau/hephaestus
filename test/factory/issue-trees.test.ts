@@ -479,3 +479,96 @@ describe("Sub-issue lists", () => {
     expect(h.intake.subIssues("octo/app", 1).map((sub) => sub.number)).toEqual([2]);
   });
 });
+
+describe("Closing container issues", () => {
+  /** Closes an issue on GitHub, with the reason GitHub gives for it. */
+  function close(
+    h: Harness,
+    number: number,
+    reason: "COMPLETED" | "NOT_PLANNED" | "DUPLICATE",
+  ): void {
+    const issue = h.github.issues.get(number);
+    if (issue === undefined) throw new Error(`no issue ${String(number)}`);
+    issue.state = "CLOSED";
+    issue.stateReason = reason;
+  }
+
+  it("closes the parent and then the top issue, in one poll, once the last leaf issue closes", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    h.github.add({ number: 3, title: "Step", parent: 2 });
+    h.github.add({ number: 4, title: "Other step", parent: 2 });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    await h.intake.poll();
+    close(h, 3, "COMPLETED");
+    await h.intake.poll();
+    expect(h.github.closed).toEqual([]);
+
+    close(h, 4, "NOT_PLANNED");
+    await h.intake.poll();
+
+    expect(h.github.closed).toEqual([
+      { number: 2, reason: "completed" },
+      { number: 1, reason: "completed" },
+    ]);
+    await h.intake.poll();
+    expect(h.github.closed).toHaveLength(2);
+  });
+
+  it("closes a container issue as not planned when no sub-issue was completed", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    h.github.add({ number: 3, title: "Other part", parent: 1 });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    close(h, 2, "NOT_PLANNED");
+    close(h, 3, "DUPLICATE");
+
+    await h.intake.poll();
+
+    expect(h.github.closed).toEqual([{ number: 1, reason: "not_planned" }]);
+  });
+
+  it("makes no close call for a container issue someone already closed", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    close(h, 2, "COMPLETED");
+    close(h, 1, "COMPLETED");
+
+    await h.intake.poll();
+
+    expect(h.github.writes).not.toContain("close");
+  });
+
+  it("leaves a container issue open while any sub-issue is open, one in another repo included", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    h.github.addIn("octo/other", { number: 6, title: "Outside part", parent: 1 });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    close(h, 2, "COMPLETED");
+
+    await h.intake.poll();
+
+    expect(h.github.closed).toEqual([]);
+  });
+
+  it("leaves a container issue that waits for the owner open", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    await h.intake.poll();
+    close(h, 2, "COMPLETED");
+
+    await h.intake.poll();
+
+    expect(h.github.closed).toEqual([]);
+  });
+});

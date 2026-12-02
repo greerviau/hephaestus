@@ -6,7 +6,7 @@ An open GitHub issue on a factory project that Hephaestus did not file. Intake r
 
 ## Container issue
 
-An issue with one or more sub-issues on GitHub. Intake reads whether an issue has sub-issues from GitHub's sub-issue count in its open-issue read and stores it on the issue's record as `container`. A container issue never gets a task: admitting it admits every leaf issue under it, now and whenever one is attached later, and rejecting it rejects its whole issue tree.
+An issue with one or more sub-issues on GitHub. Intake reads whether an issue has sub-issues from GitHub's sub-issue count in its open-issue read and stores it on the issue's record as `container`. A container issue never gets a task: admitting it admits every leaf issue under it, now and whenever one is attached later, and rejecting it rejects its whole issue tree. Hephaestus closes an admitted container issue once all its sub-issues are closed.
 
 ## Leaf issue
 

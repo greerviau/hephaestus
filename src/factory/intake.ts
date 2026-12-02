@@ -416,7 +416,7 @@ export class Intake {
       );
       await this.admitLegacyHeld(seenOpen);
       await this.settleTrees();
-      await this.readSubIssueLists();
+      await this.closeFinishedContainers(await this.readSubIssueLists());
     });
   }
 
@@ -814,7 +814,8 @@ export class Intake {
    * sub-issues of its own, level by level, and keeps them for the pages. A list that could not be
    * read keeps what the last read found.
    */
-  private async readSubIssueLists(): Promise<void> {
+  /** Reads the sub-issue lists, and returns the keys of the issues whose list it read. */
+  private async readSubIssueLists(): Promise<Set<string>> {
     const projects = this.options.config()?.projects;
     let parents: IssueRef[] = (
       this.db
@@ -825,6 +826,7 @@ export class Intake {
         .all() as IssueRef[]
     ).filter((issue) => projectFor(projects, issue.repo) !== undefined);
     const read = new Set<string>();
+    const fresh = new Set<string>();
     const replace = this.db.prepare(
       "DELETE FROM sub_issues WHERE parent_repo = ? COLLATE NOCASE AND parent_number = ?",
     );
@@ -839,13 +841,14 @@ export class Intake {
         lists = await this.options.github.subIssueLists(parents);
       } catch (error) {
         console.error("Reading the sub-issue lists failed", error);
-        return;
+        return fresh;
       }
       const next: IssueRef[] = [];
       this.db.transaction(() => {
         for (const parent of parents) {
           const list = lists.get(refKey(parent));
           if (list === undefined) continue;
+          fresh.add(refKey(parent));
           replace.run(parent.repo, parent.number);
           list.forEach((sub, position) => {
             const repo = projectKey(projects, sub.repo) ?? sub.repo;
@@ -885,6 +888,66 @@ export class Intake {
       for (const parent of kept)
         if (!read.has(refKey(parent))) drop.run(parent.repo, parent.number);
     })();
+    return fresh;
+  }
+
+  /**
+   * Closes each open admitted container issue of a factory project whose sub-issues are all
+   * closed, as the list read this poll gives them: as completed when any was completed, otherwise
+   * as not planned. GitHub's sub-issue counts lag behind writes, so only the lists decide, and a
+   * list that could not be read this poll closes nothing. A close can finish the container
+   * issue's parent, so the check runs again up the tree in the same poll. A container issue intake
+   * already saw closed gets no call, and GitHub's own close reads the issue's state first.
+   */
+  private async closeFinishedContainers(fresh: ReadonlySet<string>): Promise<void> {
+    const projects = this.options.config()?.projects;
+    const markClosed = this.db.prepare(
+      "UPDATE issues SET closed = 1 WHERE repo = ? COLLATE NOCASE AND number = ?",
+    );
+    // The parent's list was read before this close, so it still shows the issue open.
+    const markListed = this.db.prepare(
+      `UPDATE sub_issues SET state = 'CLOSED', state_reason = ?
+       WHERE repo = ? COLLATE NOCASE AND number = ?`,
+    );
+    for (let round = 0; round <= MAX_TREE_DEPTH; round++) {
+      const open = (
+        this.db
+          .prepare(
+            `SELECT repo, number FROM issues
+             WHERE state = 'admitted' AND container = 1 AND closed = 0 ORDER BY read_order`,
+          )
+          .all() as IssueRef[]
+      ).filter(
+        (issue) => fresh.has(refKey(issue)) && projectFor(projects, issue.repo) !== undefined,
+      );
+      let closed = 0;
+      for (const container of open) {
+        const subs = this.subIssues(container.repo, container.number);
+        if (subs.length === 0 || subs.some((sub) => sub.state !== "CLOSED")) continue;
+        const reason = subs.some((sub) => sub.stateReason === "COMPLETED")
+          ? "completed"
+          : "not_planned";
+        const label = `${container.repo}#${String(container.number)}`;
+        try {
+          await this.options.github.setIssueState(
+            container.repo,
+            container.number,
+            "closed",
+            reason,
+          );
+        } catch (error) {
+          console.error(`Closing container issue ${label} failed`, error);
+          continue;
+        }
+        console.log(`Closed container issue ${label} as ${reason}: its sub-issues are all closed`);
+        this.db.transaction(() => {
+          markClosed.run(container.repo, container.number);
+          markListed.run(reason.toUpperCase(), container.repo, container.number);
+        })();
+        closed += 1;
+      }
+      if (closed === 0) return;
+    }
   }
 
   /**
