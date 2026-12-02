@@ -828,6 +828,18 @@ export class Intake {
       })();
       parents = next;
     }
+    // A list nothing read this time belongs to an issue that is no longer an open container
+    // issue under a waiting or admitted tree, so it is dropped rather than shown stale.
+    const kept = this.db
+      .prepare("SELECT DISTINCT parent_repo AS repo, parent_number AS number FROM sub_issues")
+      .all() as IssueRef[];
+    const drop = this.db.prepare(
+      "DELETE FROM sub_issues WHERE parent_repo = ? COLLATE NOCASE AND parent_number = ?",
+    );
+    this.db.transaction(() => {
+      for (const parent of kept)
+        if (!read.has(refKey(parent))) drop.run(parent.repo, parent.number);
+    })();
   }
 
   /**

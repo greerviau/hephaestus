@@ -340,7 +340,7 @@ function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): str
   const rows = view.rows
     .map((row) => {
       const key = `${row.repo}#${String(row.number)}`;
-      const open = `<li class="q${row.issue !== undefined && row.issue === current ? " cur" : ""}${row.depth > MAX_INDENT ? " deep" : ""}" data-depth="${String(row.depth)}" data-key="${escapeHtml(key)}">`;
+      const open = `<li class="q${row.issue !== undefined && row.issue === current ? " cur" : ""}${row.depth >= MAX_INDENT ? " deep" : ""}" data-depth="${String(row.depth)}" data-key="${escapeHtml(key)}">`;
       const issue = row.issue;
       if (issue === undefined) {
         const meta = [
@@ -688,14 +688,22 @@ function treeRows(factory: FactoryPages): (top: TrackedIssue) => Row[] {
       { depth: 0, repo: top.repo, number: top.number, title: top.title, issue: top },
     ];
     const seen = new Set([lowerKey(top)]);
-    const walk = (parent: { repo: string; number: number }, depth: number): void => {
+    // Under a sub-issue Hephaestus does not track, intake's links break, so an issue there that
+    // waits heads a tree of its own and is only named here.
+    const walk = (
+      parent: { repo: string; number: number },
+      depth: number,
+      untracked = false,
+    ): void => {
       if (depth > MAX_TREE_DEPTH) return;
       for (const child of children(parent)) {
         const ref = "tracked" in child ? child.tracked : child.sub;
         if (seen.has(lowerKey(ref))) continue;
         seen.add(lowerKey(ref));
         const row = { depth, repo: ref.repo, number: ref.number, title: ref.title };
-        if ("tracked" in child) {
+        if ("tracked" in child && untracked) {
+          rows.push({ ...row, status: "Listed on its own" });
+        } else if ("tracked" in child) {
           const issue = child.tracked;
           if (isOutside(issue)) {
             rows.push({ ...row, issue });
@@ -707,14 +715,14 @@ function treeRows(factory: FactoryPages): (top: TrackedIssue) => Row[] {
                 ? "Admitted"
                 : issue.state === "rejected"
                   ? "Rejected"
-                  : "Closed";
+                  : "Waiting";
             rows.push({ ...row, status });
           }
         } else if (child.sub.state === "CLOSED") {
           rows.push({ ...row, status: "Closed" });
         } else if (projectFor(projects, child.sub.repo) === undefined) {
           rows.push({ ...row, status: "Not workable" });
-          if (child.sub.container) walk(child.sub, depth + 1);
+          if (child.sub.container) walk(child.sub, depth + 1, true);
         } else {
           rows.push({ ...row, status: "Not read yet" });
         }
@@ -745,13 +753,26 @@ export function triageRoutes(factory: FactoryPages): Route[] {
     const { response, url, shell } = context;
     const project = shell?.project;
     const admissions = admissionsFor(factory.intake);
-    const issues = read("issues", () =>
-      factory.intake
-        .issues(["awaiting-owner"])
-        .filter((issue) => isOutside(issue) && (project === undefined || issue.repo === project)),
+    // Every project's, since a tree can hold a waiting sub-issue of a project the picker leaves out.
+    const everyOutside = read("issues", () =>
+      factory.intake.issues(["awaiting-owner"]).filter(isOutside),
     );
+    const issues = everyOutside.ok
+      ? {
+          ok: true as const,
+          value: everyOutside.value.filter(
+            (issue) => project === undefined || issue.repo === project,
+          ),
+        }
+      : everyOutside;
     const { order } = request;
     const all = sorted(issues.ok ? issues.value : [], order.sort);
+    const outsideByKey = new Map(
+      (everyOutside.ok ? everyOutside.value : []).map((issue) => [
+        issueKey(issue).toLowerCase(),
+        issue,
+      ]),
+    );
     const tops = waitingTops(all);
     const suggestions = factory.suggestions;
     const suggesting = suggestions?.enabled() === true;
@@ -769,12 +790,18 @@ export function triageRoutes(factory: FactoryPages): Route[] {
     const shownOrder: Order = { sort: order.sort, verdict };
     const shownTops =
       verdict === undefined ? tops : tops.filter((issue) => verdictFor(issue) === verdict);
-    const rows = shownTops.flatMap(treeRows(factory));
+    // One object for each issue, so the list, the open issue, and the selection agree.
+    const rows = shownTops
+      .flatMap(treeRows(factory))
+      .map((row) =>
+        row.issue === undefined
+          ? row
+          : { ...row, issue: outsideByKey.get(issueKey(row.issue).toLowerCase()) ?? row.issue },
+      );
     const list = rows.flatMap((row) => (row.issue === undefined ? [] : [row.issue]));
     // An issue the address names opens even when the verdict filter leaves it out of the list.
-    const byKey = new Map(all.map((issue) => [issueKey(issue).toLowerCase(), issue]));
     const find = (value: string | null): TrackedIssue | undefined =>
-      value === null ? undefined : byKey.get(value.toLowerCase());
+      value === null ? undefined : outsideByKey.get(value.toLowerCase());
     const asked = find(request.issue);
     const picks = [...new Set(request.picks.map(find))].filter(
       (issue): issue is TrackedIssue => issue !== undefined,
@@ -790,7 +817,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       manyProjects: project === undefined && new Set(list.map((issue) => issue.repo)).size > 1,
       now: now(),
       states,
-      waiting: new Map(all.map((issue) => [issueKey(issue).toLowerCase(), issue])),
+      waiting: outsideByKey,
       ...(request.draft === undefined ? {} : { draft: request.draft }),
     };
     const filter = suggesting && all.length > 0 ? verdictFilter(tops, verdictFor, shownOrder) : "";

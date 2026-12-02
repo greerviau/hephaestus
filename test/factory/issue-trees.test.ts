@@ -453,6 +453,20 @@ describe("Sub-issue lists", () => {
     expect(h.intake.subIssues("octo/app", 3)).toEqual([]);
   });
 
+  it("drops the list of an issue that no longer has sub-issues", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.addIn("octo/other", { number: 6, title: "Outside part", parent: 1 });
+    await h.intake.poll();
+    expect(h.intake.subIssues("octo/app", 1).map((sub) => sub.number)).toEqual([6]);
+
+    const outsidePart = h.github.elsewhere.get("octo/other#6");
+    if (outsidePart !== undefined) outsidePart.parent = null;
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 1)?.container).toBe(false);
+    expect(h.intake.subIssues("octo/app", 1)).toEqual([]);
+  });
+
   it("keeps the last list when a read fails", async () => {
     const h = harness();
     threeLevels(h);

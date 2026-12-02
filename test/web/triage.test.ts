@@ -196,8 +196,13 @@ describe("Triage with issue trees", () => {
 
   /** Each row of the list as its depth and issue key, in order. */
   function rows(html: string): string[] {
-    return [...html.matchAll(/<li class="q[^"]*" data-depth="(\d+)" data-key="([^"]+)"/g)].map(
-      (match) => `${match[1] ?? ""} ${match[2] ?? ""}`,
+    return [
+      ...html.matchAll(
+        /<li class="q[^"]*" data-depth="(\d+)" data-key="([^"]+)">([\s\S]*?)<\/li>/g,
+      ),
+    ].map(
+      (match) =>
+        `${match[1] ?? ""} ${match[2] ?? ""}${(match[3] ?? "").includes("Listed on its own") ? " listed" : ""}`,
     );
   }
 
@@ -230,8 +235,58 @@ describe("Triage with issue trees", () => {
     expect(row).toContain("Outside part");
     expect(row).not.toContain('name="pick"');
     expect(row).not.toContain("data-triage-row");
+    // It has no pane of its own: naming it opens the first issue instead.
     const opened = await dashboard.get(`/triage?issue=${key(6, "octo/other")}`);
-    expect(detail(opened.html)).not.toContain("Admit #6");
+    expect(detail(opened.html)).toContain("Admit #1 and its tree");
+  });
+
+  it("opens a nested sub-issue that waits in its own pane, with buttons for its own tree", async () => {
+    dashboard = await startDashboard();
+    await tree(dashboard.h);
+
+    const { html } = await dashboard.get(`/triage?issue=${key(2)}`);
+    expect(detail(html)).toContain("Admit #2 and its tree");
+    expect(html).toContain(`aria-current="true" href="/triage?issue=${key(2)}"`);
+  });
+
+  it("lists an issue under a sub-issue in a repo that is not a factory project once, as its own tree", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await tree(h);
+    h.github.add({ number: 7, title: "Under outside", parent: { repo: "octo/other", number: 6 } });
+    await h.intake.poll();
+
+    const { html } = await dashboard.get("/triage");
+    expect(rows(html).filter((row) => row.startsWith("0 octo/app#7"))).toEqual(["0 octo/app#7"]);
+    expect(rows(html)).toContain("2 octo/app#7 listed");
+  });
+
+  it("opens a waiting sub-issue in another project while the picker is set to the top issue's", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    const document = sampleConfig();
+    document.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
+    const version = dashboard.store.createVersion({
+      document,
+      author: "t",
+      message: "second",
+      parentId: dashboard.store.list()[0]?.id ?? 1,
+    });
+    dashboard.store.approve(version.id);
+    dashboard.store.markDeployed(version.id);
+    h.config.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.addIn("octo/site", { number: 20, title: "Site part", parent: 1 });
+    await h.intake.poll();
+
+    const response = await fetch(`${dashboard.base}/triage?issue=${key(20, "octo/site")}`, {
+      headers: {
+        cookie: `${dashboard.cookie}; ${PROJECT_COOKIE}=${encodeURIComponent("octo/app")}`,
+      },
+    });
+    const html = await response.text();
+    expect(rows(html)).toEqual(["0 octo/app#1", "1 octo/site#20"]);
+    expect(detail(html)).toContain("Site part");
   });
 
   it("admits the whole tree from its top issue, and the tree leaves the list", async () => {
@@ -298,8 +353,16 @@ describe("Triage with issue trees", () => {
     h.github.add({ number: 11, title: "Epic two" });
     h.github.add({ number: 12, title: "Part two", parent: 11 });
     await h.intake.poll();
+    // The sub-issue picked with its top issue goes with the tree, and only the top is admitted.
+    const admitted: string[] = [];
+    const approve = h.intake.approve.bind(h.intake);
+    h.intake.approve = (repo, number) => {
+      admitted.push(`${repo}#${String(number)}`);
+      return approve(repo, number);
+    };
     await postForm(dashboard, "/triage/admit", [
       ["pick", "octo/app#11"],
+      ["pick", "octo/app#12"],
       ["pick", "octo/app#9"],
       ["back", "/triage"],
     ]);
@@ -310,6 +373,7 @@ describe("Triage with issue trees", () => {
         .map((task) => task.issueNumber)
         .sort(),
     ).toEqual([12, 9]);
+    expect(admitted.sort()).toEqual(["octo/app#11", "octo/app#9"]);
   });
 
   it("counts each tree once", async () => {
