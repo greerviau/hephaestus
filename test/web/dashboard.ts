@@ -1,4 +1,5 @@
 import type { FactoryPages } from "../../src/web/factory.js";
+import type { HostReadings } from "../../src/host-health.js";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Database } from "better-sqlite3";
@@ -26,6 +27,19 @@ import { SHA, harness, pr, type Harness } from "../factory/harness.js";
 
 /** Matches any factory role's name, for pages that must never name one. Built from the role list, so a new role is checked too. */
 export const ROLE_NAME = new RegExp(`\\b(${ROLE_NAMES.join("|")})\\b`, "i");
+
+const GIB = 1024 ** 3;
+
+/** What the test dashboard's Host page shows unless a test gives its own reading. */
+export const HOST: HostReadings = {
+  cores: 8,
+  load: { oneMinute: 0.5, fiveMinutes: 1, fifteenMinutes: 1.5 },
+  memory: { totalBytes: 16 * GIB, freeBytes: 4 * GIB, usedBytes: 12 * GIB, usedPercent: 75 },
+  disk: { totalBytes: 100 * GIB, freeBytes: 7.6 * GIB, usedPercent: 92.4 },
+  uptimeSeconds: 90_000,
+  service: "active",
+  hermesGateway: "active",
+};
 
 export const PASSWORD = "correct horse battery";
 export const NOW = Date.parse("2026-11-25T12:00:00Z");
@@ -87,6 +101,7 @@ export interface DashboardOptions {
   version?: FactoryPages["version"];
   updateBranch?: FactoryPages["updateBranch"];
   evidence?: FactoryPages["evidence"];
+  host?: FactoryPages["host"];
   /** Runs `hermes` for the screener's runs; without it, queued runs wait. */
   screenerHermes?: HermesRun;
 }
@@ -153,6 +168,8 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     ...(options.updateBranch === undefined ? {} : { updateBranch: options.updateBranch }),
     ...(options.evidence === undefined ? {} : { evidence: options.evidence }),
     hermesModel: () => options.hermesModel,
+    // A fixed reading, so no page test runs systemctl on the machine running the tests.
+    host: options.host ?? (() => HOST),
     now: () => NOW,
     t3WaitMs: options.t3WaitMs ?? 1000,
     ...(options.admitWaitMs === undefined ? {} : { admitWaitMs: options.admitWaitMs }),

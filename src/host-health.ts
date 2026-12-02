@@ -189,6 +189,79 @@ export function hostHealth(
   };
 }
 
+/** A reading the dashboard shows; null where the probe failed or gave a value no machine has. */
+export interface HostReadings {
+  cores: number | null;
+  load: { oneMinute: number; fiveMinutes: number; fifteenMinutes: number } | null;
+  memory: { totalBytes: number; freeBytes: number; usedBytes: number; usedPercent: number } | null;
+  disk: { totalBytes: number; freeBytes: number; usedPercent: number } | null;
+  uptimeSeconds: number | null;
+  service: string | null;
+  hermesGateway: string | null;
+}
+
+function attempt<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+const positive = (value: number | undefined): value is number =>
+  value !== undefined && Number.isFinite(value) && value > 0;
+
+/**
+ * The host's numbers for the Host page. Unlike `hostHealth`, which the chat
+ * report reads, each one is null when it cannot be read, so the page never
+ * shows a zero the system did not report.
+ */
+export function readHost(options: { path: string; probe?: HostProbe }): HostReadings {
+  const probe = options.probe ?? systemProbe;
+  const cores = attempt(() => probe.cpuCount());
+  const load = attempt(() => probe.loadAverage());
+  const total = attempt(() => probe.totalMemory());
+  const free = attempt(() => probe.freeMemory());
+  const disk = attempt(() => probe.disk(options.path));
+  const uptimeSeconds = attempt(() => probe.uptimeSeconds());
+  const [one, five, fifteen] = load ?? [];
+  const loadRead =
+    one !== undefined &&
+    five !== undefined &&
+    fifteen !== undefined &&
+    [one, five, fifteen].every((value) => Number.isFinite(value) && value >= 0);
+  const memoryRead =
+    positive(total) && free !== undefined && Number.isFinite(free) && free >= 0 && free <= total;
+  const diskRead =
+    disk !== undefined &&
+    positive(disk.total) &&
+    Number.isFinite(disk.free) &&
+    disk.free >= 0 &&
+    disk.free <= disk.total;
+  return {
+    cores: positive(cores) ? cores : null,
+    load: loadRead ? { oneMinute: one, fiveMinutes: five, fifteenMinutes: fifteen } : null,
+    memory: memoryRead
+      ? {
+          totalBytes: total,
+          freeBytes: free,
+          usedBytes: total - free,
+          usedPercent: percent(total - free, total),
+        }
+      : null,
+    disk: diskRead
+      ? {
+          totalBytes: disk.total,
+          freeBytes: disk.free,
+          usedPercent: percent(disk.total - disk.free, disk.total),
+        }
+      : null,
+    uptimeSeconds: positive(uptimeSeconds) ? Math.round(uptimeSeconds) : null,
+    service: attempt(() => probe.serviceState(SERVICE_NAME)) ?? null,
+    hermesGateway: attempt(() => probe.serviceState(GATEWAY_SERVICE_NAME)) ?? null,
+  };
+}
+
 /** A tool-call result or task detail is JSON; the message inside is what matters. */
 function errorText(raw: string): string {
   try {
@@ -200,7 +273,8 @@ function errorText(raw: string): string {
   return raw;
 }
 
-function duration(seconds: number): string {
+/** Seconds as days and hours, hours and minutes, or minutes. */
+export function duration(seconds: number): string {
   const days = Math.floor(seconds / 86_400);
   const hours = Math.floor((seconds % 86_400) / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
@@ -209,7 +283,8 @@ function duration(seconds: number): string {
   return `${String(minutes)} min`;
 }
 
-const gib = (bytes: number): string => (bytes / GIB).toFixed(1);
+/** Bytes as GiB with one decimal. */
+export const gib = (bytes: number): string => (bytes / GIB).toFixed(1);
 
 /** The health report as bullet lines for a chat, with no table. */
 export function formatHostHealth(health: HostHealth): string {
