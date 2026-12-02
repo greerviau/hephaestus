@@ -1349,14 +1349,14 @@ export function workRoutes(factory: FactoryPages): Route[] {
           const usage =
             shared === undefined ? undefined : read("provider usage", () => usagePanel(shared));
           failed ||= usage?.ok === false;
-          body = `<div class="bar"><p class="muted">${capacity.join(DOT)}</p></div>${why}${usage?.ok === true ? usage.value.holds : ""}${taskRows(
+          body = `<div class="bar"><p class="muted">${capacity.join(DOT)}</p></div>${why}${usage?.ok === true ? usage.value.holds : ""}<div class="sec">${taskRows(
             active,
             lines,
             now(),
             all.length === 0
               ? "No tasks yet. Request work to file the first one."
               : "No task is in progress.",
-          )}${usage?.ok === true ? usage.value.section : ""}`;
+          )}</div>${usage?.ok === true ? usage.value.section : ""}`;
         } else {
           body = taskRows(
             tab === "finished" ? finished : all,
