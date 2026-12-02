@@ -7,6 +7,7 @@ import {
   validateConfig,
 } from "../../src/config/document.js";
 import {
+  jobBackup,
   jobChoice,
   jobProvider,
   modelFor,
@@ -246,6 +247,59 @@ describe("coding job providers", () => {
     ]);
     config.factory.models.codex = { model: "m", provider: "gemini" as "claude" };
     expect(problems(config)).toEqual(['factory.models.codex.provider must be "claude" or "codex"']);
+  });
+
+  it("accepts a backup model on either provider, and leaves it out of the job's own choice", () => {
+    const config = sampleConfig();
+    config.factory.models.claude = {
+      model: "claude-opus-5-5",
+      effort: "high",
+      backup: { provider: "codex", model: "gpt-6.2-sol", effort: "ultra" },
+    };
+    config.factory.models.codex = {
+      model: "gpt-6.2-sol",
+      backup: { provider: "codex", model: "gpt-6.2-mini" },
+    };
+    expect(problems(config)).toEqual([]);
+    expect(jobChoice(config.factory, "implement")).toEqual({
+      model: "claude-opus-5-5",
+      effort: "high",
+    });
+    expect(jobBackup(config.factory, "implement")).toEqual({
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      effort: "ultra",
+    });
+    expect(jobBackup(config.factory, "review")).toEqual({
+      provider: "codex",
+      model: "gpt-6.2-mini",
+    });
+    expect(jobBackup(sampleConfig().factory, "implement")).toBeUndefined();
+  });
+
+  it("refuses a backup without a known provider or a model, with the wrong effort, or the same as the job's own", () => {
+    const config = sampleConfig();
+    config.factory.models.claude = {
+      model: "claude-opus-5-5",
+      backup: { provider: "gemini" as "codex", model: "" },
+    };
+    config.factory.models.codex = {
+      model: "gpt-6.2-sol",
+      backup: { provider: "claude", model: "claude-sonnet-5-5", effort: "ultra" },
+    };
+    expect(problems(config)).toEqual([
+      "factory.models.claude.backup.model must be a non-empty string",
+      'factory.models.claude.backup.provider must be "claude" or "codex"',
+      'factory.models.codex.backup.effort must be one of low, medium, high, xhigh, max, ultrathink for Claude, not "ultra"',
+    ]);
+    config.factory.models.claude = {
+      model: "claude-opus-5-5",
+      backup: { provider: "claude", model: "claude-opus-5-5", effort: "low" },
+    };
+    config.factory.models.codex = { model: "gpt-6.2-sol" };
+    expect(problems(config)).toEqual([
+      "factory.models.claude.backup must name another provider or model than the job's own",
+    ]);
   });
 
   it("gives a provider no job uses its default model, and a moved job's provider the other job's", () => {

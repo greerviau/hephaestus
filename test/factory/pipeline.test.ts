@@ -2651,6 +2651,207 @@ describe("Pipeline usage-limit waits", () => {
   });
 });
 
+/** A harness whose Implement job runs on Claude with a Codex backup. */
+function withBackup(): Harness {
+  return harness((config) => {
+    config.factory.models.claude = {
+      model: "claude-opus-5-5",
+      backup: { provider: "codex", model: "gpt-6.2-sol", effort: "high" },
+    };
+  });
+}
+
+describe("Pipeline backup models", () => {
+  it("moves a thread that stops on a usage limit to its job's backup model and continues it", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.t3.states.set("t1", {
+      status: "failed",
+      latestRunId: "r1",
+      snoozedUntil: "2026-11-25T17:00:00.000Z",
+    });
+    h.limit("t1", undefined, "r1");
+    await h.pipeline.tick();
+
+    expect(h.t3.configures).toEqual([
+      {
+        threadId: "t1",
+        providerInstanceId: FACTORY_CODEX,
+        model: "gpt-6.2-sol",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+    ]);
+    expect(h.t3.sends.map((send) => send.threadId)).toEqual(["t1"]);
+    expect(h.t3.sends[0]?.message).toMatch(/usage limit/);
+    expect(h.t3.sends[0]?.message).toContain("hephaestus-result");
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Implementing",
+      escalatedTo: null,
+      waiting: null,
+      limitUntil: null,
+    });
+    expect(h.events.thread("w1", "t1")).toMatchObject({
+      providerInstanceId: FACTORY_CODEX,
+      model: "gpt-6.2-sol",
+      effort: "high",
+      status: "starting",
+    });
+    expect(h.tasks.events(id).find((event) => event.kind === "limit:switched")?.detail).toBe(
+      "t1: from claude-opus-5-5 on hephaestus-claude to gpt-6.2-sol on hephaestus-codex",
+    );
+
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).stage).toBe("Reviewing");
+  });
+
+  it("waits when the backup stops on a usage limit too, and moves back once the first limit resets", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    // T3 reports no reset time, so Claude counts as limited for 30 minutes.
+    h.limit("t1", undefined, "r1");
+    await h.pipeline.tick();
+    expect(h.t3.configures.map((change) => change.model)).toEqual(["gpt-6.2-sol"]);
+
+    h.setClock(Date.parse("2026-11-25T12:10:00Z"));
+    h.t3.states.set("t1", { status: "failed", latestRunId: "r2", snoozedUntil: null });
+    h.limit("t1", "You've hit your usage limit.", "r2");
+    await h.pipeline.tick();
+    expect(h.t3.configures).toHaveLength(1);
+    expect(h.t3.sends).toHaveLength(1);
+    expect(h.tasks.get(id).waiting).toMatch(/^Codex reached its usage limit/);
+
+    // Claude's limit is past before Codex's.
+    h.setClock(Date.parse("2026-11-25T12:31:00Z"));
+    await h.pipeline.tick();
+    expect(h.t3.configures.map((change) => [change.providerInstanceId, change.model])).toEqual([
+      [FACTORY_CODEX, "gpt-6.2-sol"],
+      [FACTORY_CLAUDE, "claude-opus-5-5"],
+    ]);
+    expect(h.t3.sends).toHaveLength(2);
+    expect(h.tasks.get(id)).toMatchObject({ waiting: null, limitUntil: null });
+  });
+
+  it("keeps waiting on the usage limit when the backup's account is below its reserve", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.usage.holds.set("w1:codex", "Codex account openai is below its reserve.");
+    h.limit("t1", undefined, "r1");
+    await h.pipeline.tick();
+    expect(h.t3.configures).toHaveLength(0);
+    expect(h.t3.sends).toHaveLength(0);
+    expect(h.tasks.get(id).waiting).toMatch(/^Claude reached its usage limit/);
+
+    // The reserve frees up before the limit resets, and the thread moves then.
+    h.usage.holds.delete("w1:codex");
+    h.setClock(Date.parse("2026-11-25T12:05:00Z"));
+    await h.pipeline.tick();
+    expect(h.t3.configures.map((change) => change.model)).toEqual(["gpt-6.2-sol"]);
+    expect(h.t3.sends).toHaveLength(1);
+  });
+
+  it("does not move a thread while the factory is paused", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.pipeline.setPaused(true);
+    h.limit("t1", undefined, "r1");
+    await h.pipeline.tick();
+    expect(h.t3.configures).toHaveLength(0);
+    expect(h.tasks.get(id).limitUntil).not.toBeNull();
+
+    h.pipeline.setPaused(false);
+    await h.pipeline.tick();
+    expect(h.t3.configures).toHaveLength(1);
+    expect(h.t3.sends).toHaveLength(1);
+  });
+
+  it("sends the continue once T3 took the model change but the send's reply was lost", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.t3.sendLostReplies = 1;
+    h.limit("t1", undefined, "r1");
+    await h.pipeline.tick();
+    expect(h.t3.configures).toHaveLength(1);
+    expect(h.tasks.get(id).limitUntil).not.toBeNull();
+
+    await h.pipeline.tick();
+    // The thread already runs on the backup, so only the send is tried again, with the same id.
+    expect(h.t3.configures).toHaveLength(1);
+    expect(h.t3.sends).toHaveLength(1);
+    expect(h.tasks.get(id)).toMatchObject({ waiting: null, limitUntil: null });
+  });
+
+  it("waits on the usage limit as before when T3 refuses the model change", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.t3.configureFailures = 1;
+    h.limit("t1", undefined, "r1");
+    await h.pipeline.tick();
+    expect(h.t3.configures).toHaveLength(0);
+    expect(h.t3.sends).toHaveLength(0);
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", escalatedTo: null });
+    expect(h.tasks.get(id).waiting).toMatch(/^Claude reached its usage limit/);
+
+    h.setClock(Date.parse("2026-11-25T12:02:00Z"));
+    await h.pipeline.tick();
+    expect(h.t3.configures).toHaveLength(1);
+    expect(h.t3.sends).toHaveLength(1);
+  });
+
+  it("moves a review thread to the Review job's backup", async () => {
+    const h = harness((config) => {
+      config.factory.models.codex = {
+        model: "gpt-6.2-sol",
+        backup: { provider: "claude", model: "claude-sonnet-5-5" },
+      };
+    });
+    const id = admitted(h);
+    await toReview(h, id);
+    h.limit("t2", undefined, "r1");
+    await h.pipeline.tick();
+    expect(h.t3.configures).toEqual([
+      { threadId: "t2", providerInstanceId: FACTORY_CLAUDE, model: "claude-sonnet-5-5" },
+    ]);
+    expect(h.t3.sends[0]?.message).toContain('"verdict"');
+
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).escalatedTo).toBeNull();
+    // The review counts the provider that gave the verdict.
+    const review = h.db
+      .prepare("SELECT reviewer FROM review_results WHERE task_id = ?")
+      .get(id) as {
+      reviewer: string;
+    };
+    expect(review.reviewer).toBe("claude");
+  });
+
+  it("starts a new thread on the backup while the job's own account is below its reserve", async () => {
+    const h = withBackup();
+    h.usage.holds.set("w1:claude", "Claude account work is below its reserve.");
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    expect(h.t3.launches.map((launch) => [launch.providerInstanceId, launch.model])).toEqual([
+      [FACTORY_CODEX, "gpt-6.2-sol"],
+    ]);
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", implementer: "codex" });
+
+    // With both accounts held, the task waits on its own one.
+    const other = h.tasks.create({ repo: "octo/app", issueNumber: 5, title: "Again" }).id;
+    h.usage.holds.set("w1:codex", "Codex account openai is below its reserve.");
+    await h.pipeline.queue(other, "brief");
+    expect(h.t3.launches).toHaveLength(1);
+    expect(h.tasks.get(other).waiting).toBe("Claude account work is below its reserve.");
+  });
+});
+
 describe("Pipeline task limit", () => {
   /** A harness whose worker takes one task at a time, with thread limits that never bind. */
   function oneTask(): Harness {

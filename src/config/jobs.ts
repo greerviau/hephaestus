@@ -1,5 +1,6 @@
 import {
   DEFAULT_FACTORY,
+  type BackupModelChoice,
   type FactorySettings,
   type JobModelChoice,
   type ModelChoice,
@@ -15,11 +16,20 @@ export const JOB_SLOTS = { implement: "claude", review: "codex" } as const satis
   EffortProvider
 >;
 
-/** A job's model choice, without the provider it names. */
+/** A job's model choice, without the provider it names or its backup. */
 export function jobChoice(factory: Pick<FactorySettings, "models">, job: FactoryJob): ModelChoice {
   const choice: JobModelChoice = { ...factory.models[JOB_SLOTS[job]] };
   delete choice.provider;
+  delete choice.backup;
   return choice;
+}
+
+/** The model a job moves to when its own is out of usage, if the config sets one. */
+export function jobBackup(
+  factory: Pick<FactorySettings, "models">,
+  job: FactoryJob,
+): BackupModelChoice | undefined {
+  return factory.models[JOB_SLOTS[job]].backup;
 }
 
 /**

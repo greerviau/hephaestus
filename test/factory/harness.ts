@@ -295,6 +295,36 @@ export class FakeT3 {
     }
     return Promise.resolve();
   }
+  /** Each model change T3 applied, in order. */
+  configures: {
+    threadId: string;
+    providerInstanceId: string;
+    model: string;
+    options?: { id: string; value: string | boolean }[];
+  }[] = [];
+  /** Model changes T3 refuses before one goes through. */
+  configureFailures = 0;
+  configure(
+    _environmentId: string,
+    threadId: string,
+    selection: {
+      providerInstanceId: string;
+      model: string;
+      options?: { id: string; value: string | boolean }[];
+    },
+  ): Promise<void> {
+    if (this.configureFailures > 0) {
+      this.configureFailures -= 1;
+      return Promise.reject(new Error("the worker is offline"));
+    }
+    if (this.gone.has(threadId)) {
+      return Promise.reject(
+        new T3ToolError("t3_thread_configure", "thread_not_found", "no thread"),
+      );
+    }
+    this.configures.push({ threadId, ...selection });
+    return Promise.resolve();
+  }
   /** What T3 reports for each thread; a thread not listed failed in run r1 and is not snoozed. */
   states = new Map<
     string,

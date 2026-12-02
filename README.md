@@ -43,7 +43,7 @@ Install asks for a dashboard password of 12 or more characters, then starts the 
 3. **Projects**: add each repo and pick a policy preset.
 4. **Config > Versions**: approve and deploy a config version.
 5. **Config > Models > Planning and chat**: pick a provider, sign in, and choose the model the factory plans and chats with.
-6. **Config > Models** (optional): choose the provider and model for Implement and Review. A job you leave unset runs on the provider a worker has signed in. With both signed in, Implement runs on Claude and Review on Codex.
+6. **Config > Models** (optional): choose the provider and model for Implement and Review. A job you leave unset runs on the provider a worker has signed in. With both signed in, Implement runs on Claude and Review on Codex. Each job can also have a backup model, which its threads move to when the job's own model runs out of usage.
 7. **Chat** (optional): connect a Discord, Telegram, or Slack bot.
 
 ## Use it

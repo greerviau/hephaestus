@@ -140,6 +140,40 @@ describe("T3Adapter", () => {
     });
   });
 
+  it("moves a thread to another provider instance and model", async () => {
+    fake.tools.set("t3_thread_configure", () => ({ threadId: "t1" }));
+
+    await t3.configure("w1", "t1", {
+      providerInstanceId: "hephaestus-codex",
+      model: "gpt-6.2-sol",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    });
+    await t3.configure("w1", "t2", { providerInstanceId: "hephaestus-claude", model: "m" });
+
+    expect(fake.calls.map((call) => [call.name, call.args])).toEqual([
+      [
+        "t3_thread_configure",
+        {
+          environmentId: "w1",
+          threadId: "t1",
+          modelSelection: {
+            instanceId: "hephaestus-codex",
+            model: "gpt-6.2-sol",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+        },
+      ],
+      [
+        "t3_thread_configure",
+        {
+          environmentId: "w1",
+          threadId: "t2",
+          modelSelection: { instanceId: "hephaestus-claude", model: "m" },
+        },
+      ],
+    ]);
+  });
+
   it("reads a thread's status, latest run, and snooze", async () => {
     fake.tools.set("t3_thread_read", () => ({
       thread: {

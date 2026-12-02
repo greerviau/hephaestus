@@ -174,6 +174,26 @@ export class T3Adapter {
     });
   }
 
+  /**
+   * Moves a thread to another provider instance and model. Its next run, such as the one a
+   * message starts, runs there with the thread's history.
+   */
+  async configure(
+    environmentId: string,
+    threadId: string,
+    selection: Pick<LaunchOptions, "providerInstanceId" | "model" | "options">,
+  ): Promise<void> {
+    await this.connection.call("t3_thread_configure", {
+      environmentId,
+      threadId,
+      modelSelection: {
+        instanceId: selection.providerInstanceId,
+        model: selection.model,
+        ...(selection.options === undefined ? {} : { options: selection.options }),
+      },
+    });
+  }
+
   /** Activity items after `afterPosition`, oldest first, each with its whole text. */
   async read(environmentId: string, threadId: string, afterPosition: number): Promise<ThreadPage> {
     const result = (await this.connection.call("t3_thread_read", {

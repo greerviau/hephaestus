@@ -435,6 +435,9 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE issues ADD COLUMN question_url TEXT;
    ALTER TABLE issues ADD COLUMN question_at TEXT;
    ALTER TABLE issues ADD COLUMN question_comments INTEGER;`,
+  // The models a task's threads stopped on a usage limit on, as JSON keyed by instance and
+  // model, each with when the pipeline counts it as limited until.
+  `ALTER TABLE tasks ADD COLUMN limited_models TEXT;`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
