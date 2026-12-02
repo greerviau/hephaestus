@@ -136,6 +136,44 @@ describe("factory settings", () => {
     ]);
   });
 
+  it("takes optional reserves of 0 to 100 percent on each shared account and worker", () => {
+    expect(DEFAULT_FACTORY.workers).toEqual({});
+    const config = sampleConfig();
+    config.factory.accounts = {
+      work: {
+        provider: "claude",
+        home: "/accounts/work",
+        workers: ["w1"],
+        reserveFiveHourPercent: 0,
+        reserveWeeklyPercent: 100,
+      },
+      big: { provider: "codex", home: "/accounts/big", workers: [] },
+    };
+    config.factory.workers = { w1: { reserveWeeklyPercent: 10 }, "env-2": {} };
+    expect(problems(config)).toEqual([]);
+
+    config.factory.accounts.big = {
+      provider: "codex",
+      home: "/accounts/big",
+      workers: [],
+      reserveFiveHourPercent: -1,
+      reserveWeeklyPercent: 101,
+    };
+    config.factory.workers = {
+      w1: { reserveFiveHourPercent: 12.5, reserveWeeklyPercent: "10" as never },
+      w2: { threads: 3 } as never,
+      w3: 5 as never,
+    };
+    expect(problems(config)).toEqual([
+      "factory.accounts.big.reserveFiveHourPercent must be a whole number from 0 to 100",
+      "factory.accounts.big.reserveWeeklyPercent must be a whole number from 0 to 100",
+      "factory.workers.w1.reserveFiveHourPercent must be a whole number from 0 to 100",
+      "factory.workers.w1.reserveWeeklyPercent must be a whole number from 0 to 100",
+      "factory.workers.w2.threads is not a setting",
+      "factory.workers.w3 must be an object",
+    ]);
+  });
+
   it("accepts a thread skill that exists", () => {
     const config = sampleConfig();
     config.factory.threadSkills = ["triage"];

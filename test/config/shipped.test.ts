@@ -436,3 +436,17 @@ describe("rolePrompt", () => {
     }
   });
 });
+
+describe("the communicator's merge holds", () => {
+  it("tell it to judge a hold request from the message and to set nothing otherwise", () => {
+    const text = collapse(shippedInstructions("communicator"));
+    expect(text).toContain("`set_merge_hold`");
+    expect(text).toMatch(/"hold the PR for me", "don't auto-merge this one"/);
+    expect(text).toMatch(/Set a hold only when the message asks for one/);
+    expect(text).toMatch(/is not a hold request, so set nothing then\./);
+    expect(text).toMatch(/reply with the `change` it returns/);
+    expect(text).toMatch(
+      /pass `hold_merge` true to `file_issue`[^.]*; otherwise leave `hold_merge` out\./,
+    );
+  });
+});

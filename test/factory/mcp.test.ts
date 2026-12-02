@@ -12,6 +12,7 @@ import { FactoryMcp, ROLE_TOOLS, TOOL_NAMES, roleToolsDigest } from "../../src/f
 import { shippedInstructions } from "../../src/config/shipped.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { harness, type Harness } from "./harness.js";
+import type { Environment, Environments } from "../../src/t3/adapter.js";
 
 const TOKENS = {
   communicator: "communicator-token",
@@ -38,7 +39,9 @@ afterEach(async () => {
   server = undefined;
 });
 
-async function start(): Promise<{ h: Harness; url: string; store: ConfigStore; mcp: FactoryMcp }> {
+async function start(
+  links?: () => Promise<Environments>,
+): Promise<{ h: Harness; url: string; store: ConfigStore; mcp: FactoryMcp }> {
   const h = harness();
   const store = new ConfigStore(h.db);
   const first = store.createVersion({ document: sampleConfig(), author: "t", message: "first" });
@@ -59,7 +62,8 @@ async function start(): Promise<{ h: Harness; url: string; store: ConfigStore; m
     tokens: () => TOKENS,
     attachmentRoots: (role) => chatCacheDirs(join(caches ?? tmpdir(), role)),
     ...(caches === undefined ? {} : { chartDir: join(caches, "charts") }),
-    health: () => FAKE_HEALTH,
+    // With T3's links given, the report reads this host and the workers' stored facts.
+    ...(links === undefined ? { health: () => FAKE_HEALTH } : { environments: links }),
     projectDocs: PROJECT_DOCS,
     projectCode: PROJECT_CODE,
     chatTokens: (platform) => (platform === "slack" ? "xoxb-test" : undefined),
@@ -125,6 +129,7 @@ const FAKE_HEALTH = {
   uptimeSeconds: 120,
   hephaestus: { processUptimeSeconds: 60, service: "active", hermesGateway: "active" },
   workers: [],
+  workerLinks: "checked" as const,
   recentErrors: [],
   errorWindow: "24h",
 };
@@ -224,6 +229,66 @@ describe("FactoryMcp", () => {
     const status = (await lead.listTools()).tools.find((tool) => tool.name === "get_status");
     expect(Object.keys((status?.inputSchema.properties ?? {}) as object)).toEqual(["task_id"]);
     await lead.close();
+  });
+
+  it("reports an offline worker's resources as unavailable in host health, as the Workers page does", async () => {
+    const link = (environmentId: string, reachable: boolean): Environment => ({
+      environmentId,
+      label: environmentId,
+      reachable,
+      status: reachable ? "reachable" : "unreachable",
+      access: "full-access",
+      expiresAt: "2027-01-01T00:00:00.000Z",
+      lastCallFailed: false,
+    });
+    const { url, h } = await start(() =>
+      Promise.resolve({
+        localEnvironmentId: "local",
+        environments: [link("env-on", true), link("env-off", false)],
+      }),
+    );
+    const facts = JSON.stringify({
+      at: new Date(clock.now - 5 * 60 * 1000).toISOString(),
+      os: { name: null, version: null },
+      arch: null,
+      tools: {},
+      resources: {
+        cpu: { load: { oneMinute: 1, fiveMinutes: 1, fifteenMinutes: 1 }, cores: 4 },
+        memory: { totalBytes: 8 * 1024 ** 3, availableBytes: 2 * 1024 ** 3 },
+        disk: { totalBytes: 100 * 1024 ** 3, freeBytes: 10 * 1024 ** 3 },
+      },
+    });
+    h.db.exec("DELETE FROM workers");
+    h.db
+      .prepare(
+        `INSERT INTO workers (environment_id, label, enabled, facts, created_at, updated_at)
+         VALUES ('env-on', 'on-box', 1, ?, 'a', 'a'), ('env-off', 'off-box', 1, ?, 'a', 'a'),
+                ('env-gone', 'gone-box', 1, ?, 'a', 'a')`,
+      )
+      .run(facts, facts, facts);
+    const c = await client(url, TOKENS.communicator);
+
+    const host = json(await c.callTool({ name: "get_host_health", arguments: {} }));
+    const report = String(host.report);
+
+    expect(report).toContain("- Workers:\n");
+    const lines = report.split("\n");
+    const resources = (label: string): string =>
+      lines[lines.findIndex((line) => line.includes(`- ${label}:`)) + 1] ?? "";
+    expect(resources("on-box")).toContain("memory 75% used");
+    expect(resources("off-box")).toBe(
+      "    - Resources: CPU unavailable (the worker is offline); memory unavailable (the worker is offline); disk unavailable (the worker is offline).",
+    );
+    expect(resources("gone-box")).toContain("CPU unavailable (the worker is offline)");
+    await c.close();
+  });
+
+  it("says when T3 cannot say which workers are online", async () => {
+    const { url } = await start(() => Promise.reject(new Error("T3 is down")));
+    const c = await client(url, TOKENS.communicator);
+    const host = json(await c.callTool({ name: "get_host_health", arguments: {} }));
+    expect(host.workerLinks).toBe("unknown");
+    await c.close();
   });
 
   it("gives the lead each worker's machine facts and labels in the status summary", async () => {
@@ -840,6 +905,87 @@ describe("FactoryMcp", () => {
     );
     expect(escalated).toMatchObject({ stage: "Escalated", escalated_to: "owner" });
     await c.close();
+  });
+
+  describe("holding a merge from chat", () => {
+    it("holds the task of an issue filed with hold_merge, and says so", async () => {
+      const { h, url } = await start();
+      const c = await client(url, TOKENS.communicator);
+      const filed = json(
+        await c.callTool({
+          name: "file_issue",
+          arguments: { repo: "octo/app", title: "Add a flag", body: "B", hold_merge: true },
+        }),
+      );
+      expect(filed).toMatchObject({ task_id: 1, hold_merge: true });
+      expect(filed.reply).toMatch(/waits for the owner's merge approval/);
+      expect(h.tasks.get(1).holdMerge).toBe(true);
+      await c.close();
+    });
+
+    it("holds nothing for an issue filed without hold_merge", async () => {
+      const { h, url } = await start();
+      const c = await client(url, TOKENS.communicator);
+      const filed = json(
+        await c.callTool({
+          name: "file_issue",
+          arguments: { repo: "octo/app", title: "Add a flag", body: "B" },
+        }),
+      );
+      expect(filed).toMatchObject({ task_id: 1, hold_merge: false });
+      expect(filed.reply).not.toMatch(/merge approval|hold/);
+      expect(h.tasks.get(1).holdMerge).toBe(false);
+      expect(h.tasks.events(1).some((event) => event.kind === "hold-merge")).toBe(false);
+      await c.close();
+    });
+
+    it("sets and clears the hold on a task and says what changed", async () => {
+      const { h, url, mcp } = await start();
+      const id = h.tasks.create({ repo: "octo/app", issueNumber: 5, title: "t" }).id;
+      const c = await client(url, TOKENS.communicator);
+
+      const set = json(
+        await c.callTool({ name: "set_merge_hold", arguments: { task_id: id, hold: true } }),
+      );
+      expect(set).toMatchObject({ hold_merge: true, changed: true });
+      expect(set.change).toBe(
+        `Task ${String(id)}'s PR now waits for the owner's merge approval, whatever the project's policy.`,
+      );
+      expect(h.tasks.get(id).holdMerge).toBe(true);
+
+      const again = json(
+        await c.callTool({ name: "set_merge_hold", arguments: { task_id: id, hold: true } }),
+      );
+      expect(again).toMatchObject({ changed: false });
+      expect(again.change).toMatch(/already held.*nothing changed/);
+
+      const cleared = json(
+        await c.callTool({ name: "set_merge_hold", arguments: { task_id: id, hold: false } }),
+      );
+      expect(cleared).toMatchObject({ hold_merge: false, changed: true });
+      expect(cleared.change).toBe(
+        `Task ${String(id)}'s PR merges under the project's policy again.`,
+      );
+      expect(JSON.stringify([set, again, cleared])).not.toMatch(
+        /\b(lead|communicator|improver)\b/i,
+      );
+      expect(mcp.calls().map((call) => call.tool)).toEqual([
+        "set_merge_hold",
+        "set_merge_hold",
+        "set_merge_hold",
+      ]);
+      await c.close();
+    });
+
+    it("is offered to the communicator only", async () => {
+      const { url } = await start();
+      for (const [role, token] of Object.entries(TOKENS)) {
+        const c = await client(url, token);
+        const names = (await c.listTools()).tools.map((tool) => tool.name);
+        expect(names.includes("set_merge_hold")).toBe(role === "communicator");
+        await c.close();
+      }
+    });
   });
 
   describe("parking from chat", () => {

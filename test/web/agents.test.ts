@@ -435,11 +435,11 @@ describe("Instructions editor", () => {
     });
     expect(saved.document.roles.communicator).toEqual(agentsConfig().roles.communicator);
     const { html } = await dashboard.get(`/config/agents/lead?saved=${String(base + 1)}`);
-    expect(html).toContain(`Version ${String(base + 1)} is saved and deploying.`);
+    expect(html).toContain(`Version ${String(base + 1)} is saved and deployed.`);
     expect(html).toContain("Lead &lt;carefully&gt;.");
   });
 
-  it("answers a save before its deploy finishes, and deploys saves one after another", async () => {
+  it("answers a save before its deploy finishes, and refuses another save until it ends", async () => {
     let release: () => void = () => undefined;
     const held = new Promise<void>((done) => {
       release = done;
@@ -478,7 +478,10 @@ describe("Instructions editor", () => {
     const two = await post("/config/agents/lead", fields("Two."));
 
     expect(one.status).toBe(303);
-    expect(two.status).toBe(303);
+    expect(two.status).toBe(400);
+    expect(await two.text()).toContain(
+      "Version 3 is deploying. Saving opens again once the deploy ends.",
+    );
     expect((await dashboard.get("/config/agents/lead")).html).toContain("Deploying version");
     release();
     await dashboard.deploysSettled();

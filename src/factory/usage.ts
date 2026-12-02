@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import type { FactoryConfig, UsageAccount } from "../config/document.js";
+import type { FactoryConfig, UsageAccount, UsageReserves } from "../config/document.js";
 import { utcMinute } from "../time.js";
 import type { Provider } from "./tasks.js";
 
@@ -343,7 +343,7 @@ export interface UsageMonitorOptions {
   readers: Record<Provider, UsageReader>;
   /** The workers whose factory instances the monitor follows. */
   workers: () => { environmentId: string; label: string }[];
-  /** The workers' own sign-ins, read for every instance no shared account maps. */
+  /** Reads on each worker of its own sign-ins, which count for every instance no shared account maps. */
   workerReads?: WorkerUsageReads;
   now?: () => Date;
 }
@@ -367,6 +367,20 @@ function holdText(subject: string, shortfall: ReserveShortfall): string {
       ? ""
       : `, and it resets at ${utcMinute(Date.parse(shortfall.resetsAt))}`;
   return `${subject} has used ${String(shortfall.usedPercent)}% of its ${shortfall.window} window, which leaves less than its ${String(shortfall.reserve)}% reserve${resets}.`;
+}
+
+type Reserves = Required<UsageReserves>;
+
+const RESERVE_NAMES = ["reserveFiveHourPercent", "reserveWeeklyPercent"] as const;
+
+/** The reserves an instance holds to: the worker's own, then its shared account's, then `limits`. */
+function resolveReserves(...levels: (UsageReserves | undefined)[]): Reserves {
+  const pick = (name: keyof UsageReserves): number =>
+    levels.map((level) => level?.[name]).find((value) => value !== undefined) ?? 0;
+  return {
+    reserveFiveHourPercent: pick("reserveFiveHourPercent"),
+    reserveWeeklyPercent: pick("reserveWeeklyPercent"),
+  };
 }
 
 /**
@@ -420,16 +434,14 @@ export class UsageMonitor {
     ]);
   }
 
-  /** Starts a read on each worker with an instance no shared account maps. */
+  /**
+   * Starts a read on every worker, even one whose instances shared accounts all map, since the
+   * same thread reports the worker's CPU, memory, and disk use.
+   */
   private async startWorkerReads(): Promise<void> {
     const reads = this.options.workerReads;
     if (reads === undefined) return;
-    const workers = new Set(
-      this.instances()
-        .filter((instance) => instance.account === undefined)
-        .map((instance) => instance.environmentId),
-    );
-    for (const environmentId of workers) {
+    for (const { environmentId } of this.options.workers()) {
       try {
         await reads.start(environmentId);
       } catch (error) {
@@ -476,45 +488,103 @@ export class UsageMonitor {
     });
   }
 
+  /** The reserves a worker sets for itself, by environment id first, then by label; undefined for none. */
+  private workerReserves(environmentId: string, label: string): UsageReserves | undefined {
+    const workers = this.options.config()?.factory.workers ?? {};
+    const set = Object.fromEntries(
+      RESERVE_NAMES.flatMap((name) => {
+        const value = workers[environmentId]?.[name] ?? workers[label]?.[name];
+        return value === undefined ? [] : [[name, value]];
+      }),
+    );
+    return Object.keys(set).length === 0 ? undefined : set;
+  }
+
+  private accountEntry(name: string): UsageAccount | undefined {
+    return this.options.config()?.factory.accounts[name];
+  }
+
+  /** The subject and reserves a new thread on the instance is held by. */
+  private holder(instance: InstanceAccount): { subject: string; reserves: Reserves } | undefined {
+    const limits = this.options.config()?.factory.limits;
+    if (limits === undefined) return undefined;
+    const own = this.workerReserves(instance.environmentId, instance.label);
+    if (instance.account === undefined) {
+      return {
+        subject: workerSubject(instance.provider, instance.label),
+        reserves: resolveReserves(own, limits),
+      };
+    }
+    const subject = accountSubject(instance.provider, instance.account);
+    return {
+      // A worker with reserves of its own is held apart from the others on its account.
+      subject: own === undefined ? subject : `${subject} on ${instance.label}`,
+      reserves: resolveReserves(own, this.accountEntry(instance.account), limits),
+    };
+  }
+
   /** Every shared account and worker sign-in that holds new threads now. */
   holds(): UsageHold[] {
-    const holds: UsageHold[] = [];
-    for (const { name, provider, read } of this.usage()) {
-      const shortfall = this.shortfall(read);
-      if (shortfall === undefined) continue;
-      const subject = accountSubject(provider, name);
-      holds.push({
-        ...shortfall,
-        subject,
-        why: holdText(subject, shortfall),
-        provider,
-        worker: undefined,
-      });
-    }
-    for (const { label, provider, account, read } of this.instances()) {
-      if (account !== undefined) continue;
-      const shortfall = this.shortfall(read);
-      if (shortfall === undefined) continue;
-      const subject = workerSubject(provider, label);
-      holds.push({
-        ...shortfall,
-        subject,
-        why: holdText(subject, shortfall),
-        provider,
-        worker: label,
-      });
+    const limits = this.options.config()?.factory.limits;
+    if (limits === undefined) return [];
+    const instances = this.instances();
+    const hold = (
+      subject: string,
+      reserves: Reserves,
+      read: UsageRead | undefined,
+      provider: Provider,
+      worker: string | undefined,
+    ): UsageHold[] => {
+      const shortfall = this.shortfall(reserves, read);
+      return shortfall === undefined
+        ? []
+        : [{ ...shortfall, subject, why: holdText(subject, shortfall), provider, worker }];
+    };
+    const holds = this.usage().flatMap(({ name, provider, read }) => {
+      const mapped = instances.filter((instance) => instance.account === name);
+      const apart = mapped.filter(
+        (instance) => this.workerReserves(instance.environmentId, instance.label) !== undefined,
+      );
+      const shared =
+        mapped.length === 0 || apart.length < mapped.length
+          ? hold(
+              accountSubject(provider, name),
+              resolveReserves(this.accountEntry(name), limits),
+              read,
+              provider,
+              undefined,
+            )
+          : [];
+      // A hold on a shared account is never grouped with holds on workers' own sign-ins.
+      return [
+        ...shared,
+        ...apart.flatMap((instance) => {
+          const holder = this.holder(instance);
+          return holder === undefined
+            ? []
+            : hold(holder.subject, holder.reserves, read, provider, undefined);
+        }),
+      ];
+    });
+    for (const instance of instances) {
+      if (instance.account !== undefined) continue;
+      const holder = this.holder(instance);
+      if (holder === undefined) continue;
+      holds.push(
+        ...hold(holder.subject, holder.reserves, instance.read, instance.provider, instance.label),
+      );
     }
     return holds;
   }
 
   /** The first window of a read that is below its reserve, or undefined. */
-  private shortfall(read: UsageRead | undefined): ReserveShortfall | undefined {
-    const limits = this.options.config()?.factory.limits;
-    if (limits === undefined) return undefined;
+  private shortfall(reserves: Reserves, read: UsageRead | undefined): ReserveShortfall | undefined {
     const now = this.now().getTime();
     for (const window of read?.windows ?? []) {
       const reserve =
-        window.kind === "five-hour" ? limits.reserveFiveHourPercent : limits.reserveWeeklyPercent;
+        window.kind === "five-hour"
+          ? reserves.reserveFiveHourPercent
+          : reserves.reserveWeeklyPercent;
       // A window whose reset time has passed has reset, whatever the last read said.
       if (window.resetsAt !== null && Date.parse(window.resetsAt) <= now) continue;
       if (100 - window.usedPercent >= reserve) continue;
@@ -528,12 +598,6 @@ export class UsageMonitor {
     return undefined;
   }
 
-  /** Why a read of `subject` is below a reserve in any window, or undefined. */
-  private holdReason(subject: string, read: UsageRead | undefined): string | undefined {
-    const shortfall = this.shortfall(read);
-    return shortfall === undefined ? undefined : holdText(subject, shortfall);
-  }
-
   /**
    * Why a new thread on the worker's factory instance of `provider` must wait, or undefined.
    * An instance whose usage is unknown is never held.
@@ -543,11 +607,12 @@ export class UsageMonitor {
       (candidate) => candidate.environmentId === environmentId && candidate.provider === provider,
     );
     if (instance === undefined) return undefined;
-    if (instance.account === undefined) {
-      return this.holdReason(workerSubject(provider, instance.label), instance.read);
-    }
+    const holder = this.holder(instance);
+    if (holder === undefined) return undefined;
     const name = instance.account;
-    const account = this.usage().find((entry) => entry.name === name);
-    return this.holdReason(accountSubject(provider, name), account?.read);
+    const read =
+      name === undefined ? instance.read : this.usage().find((entry) => entry.name === name)?.read;
+    const shortfall = this.shortfall(holder.reserves, read);
+    return shortfall === undefined ? undefined : holdText(holder.subject, shortfall);
   }
 }

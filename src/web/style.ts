@@ -250,6 +250,7 @@ label.choice .hint { grid-column: 2; }
 .form.wide { max-width: none; }
 input.w-220, textarea.w-220 { width: 220px; }
 .schedule { display: grid; gap: 8px; justify-items: start; }
+.reserves { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .schedule details.fold { margin-top: 0; }
 .schedule .fold-body { display: grid; gap: 4px; max-width: 280px; }
 .row.job .aside input.w-144 { width: 144px; }
@@ -420,6 +421,7 @@ td.r, th.r { text-align: right; }
 .dlg-body { padding: 24px; display: grid; gap: 16px; }
 .dlg .choices { grid-template-columns: minmax(0, 1fr); }
 .dlg-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 16px 24px; border-top: 1px solid var(--line); }
+.dlg-foot .hint { flex: 1 1 100%; text-align: right; }
 
 /* setup checklist */
 ol.setup { list-style: none; margin: 0; padding: 0; counter-reset: s; }

@@ -10,16 +10,18 @@ import {
   readForm,
   saveVersion,
   savedNotice,
+  shownVersion,
   unchangedAttributes,
   versionSaveBar,
 } from "./config-page.js";
 import { applyLimitsAndSchedules, limitsAndSchedulesFields } from "./factory-settings.js";
 import { applyResearch, researchFields } from "./research-settings.js";
-import type { FactoryPages } from "./factory.js";
+import { read, type FactoryPages } from "./factory.js";
 import { empty, escapeHtml, field, input } from "./html.js";
 import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
 import { modelRoutes } from "./model.js";
 import { versionRoutes } from "./version-pages.js";
+import type { WorkerView } from "../workers/manager.js";
 
 export type { Deploy } from "./versions.js";
 
@@ -64,12 +66,18 @@ export function configRoutes(factory: FactoryPages): Route[] {
     ...versionRoutes(factory),
   ];
 
+  /** The workers whose reserves the Factory tab offers; none when they cannot be read. */
+  function workers(): WorkerView[] {
+    const views = read("workers", () => factory.workers?.views() ?? []);
+    return views.ok ? views.value : [];
+  }
+
   function factoryTab(context: RouteContext, errors?: string[], submitted?: URLSearchParams): void {
-    const current = store.current();
+    const current = shownVersion(factory);
     const body =
       current === undefined
         ? empty("No config version yet.")
-        : `${savedNotice(context.url)}${problems("Not saved", errors)}<form method="post" action="/config/factory"><input type="hidden" name="parentId" value="${String(current.id)}">${limitsAndSchedulesFields(current.document, submitted)}${researchFields(current.document, submitted)}${versionSaveBar("Save settings", current, submitted)}</form>`;
+        : `${savedNotice(context.url, factory)}${problems("Not saved", errors)}<form method="post" action="/config/factory"><input type="hidden" name="parentId" value="${String(current.id)}">${limitsAndSchedulesFields(current.document, submitted, workers())}${researchFields(current.document, submitted)}${versionSaveBar(factory, "Save settings", current, submitted)}</form>`;
     sendHtml(
       context.response,
       errors === undefined ? 200 : 400,
@@ -85,7 +93,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
       factoryTab(context, [STALE]);
       return;
     }
-    const applied = applyLimitsAndSchedules(base.document, form);
+    const applied = applyLimitsAndSchedules(base.document, form, workers());
     applyResearch(applied.config, form, applied.errors);
     const errors =
       applied.errors.length > 0
@@ -101,7 +109,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
   }
 
   function jsonTab(context: RouteContext, draft?: Draft): void {
-    const current = store.current();
+    const current = shownVersion(factory);
     // A refused edit keeps the version it was built from, so retrying cannot change its base.
     const parentId = draft?.parentId ?? (current === undefined ? "" : String(current.id));
     const text = draft?.text ?? editorText(current?.document ?? {});
@@ -117,7 +125,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
         factory,
         context,
         "json",
-        `${savedNotice(context.url)}${problems("The draft was not saved", draft?.errors)}<form class="form wide" method="post" action="/config/json"><p class="muted">Saves a draft built on v${parentId === "" ? "none" : escapeHtml(parentId)}.</p><input type="hidden" name="parentId" value="${escapeHtml(parentId)}">${input("message", "What changed", { value: draft?.message ?? "" })}${editor}<div><button type="submit" class="primary"${current === undefined || draft !== undefined ? "" : unchangedAttributes(current, undefined)}>Save as a draft</button></div></form>`,
+        `${savedNotice(context.url, factory)}${problems("The draft was not saved", draft?.errors)}<form class="form wide" method="post" action="/config/json"><p class="muted">Saves a draft built on v${parentId === "" ? "none" : escapeHtml(parentId)}.</p><input type="hidden" name="parentId" value="${escapeHtml(parentId)}">${input("message", "What changed", { value: draft?.message ?? "" })}${editor}<div><button type="submit" class="primary"${current === undefined || draft !== undefined ? "" : unchangedAttributes(current, undefined)}>Save as a draft</button></div></form>`,
       ),
     );
   }

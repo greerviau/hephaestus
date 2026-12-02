@@ -464,6 +464,53 @@ describe("Work", () => {
     });
   });
 
+  it("names a worker with its own reserve on a shared account apart from the account", async () => {
+    const config = sampleConfig();
+    config.factory.accounts = {
+      team: {
+        provider: "claude",
+        home: "/accounts/team",
+        workers: ["worker one", "worker two"],
+        reserveFiveHourPercent: 30,
+      },
+    };
+    config.factory.workers = { w2: { reserveFiveHourPercent: 50 } };
+    const usage = new UsageMonitor({
+      config: () => config,
+      readers: {
+        claude: () =>
+          Promise.resolve([
+            {
+              kind: "five-hour",
+              name: "5-hour",
+              usedPercent: 75,
+              resetsAt: "2026-11-25T15:00:00Z",
+            },
+          ]),
+        codex: () => Promise.resolve([]),
+      },
+      workers: () => [
+        { environmentId: "w1", label: "worker one" },
+        { environmentId: "w2", label: "worker two" },
+      ],
+      now: () => new Date(NOW),
+    });
+    await usage.poll();
+    dashboard = await startDashboard({ usage });
+
+    const { html } = await dashboard.get("/work");
+
+    // 75% used leaves 25%: below the account's 30% for worker one and worker two's own 50%.
+    expect(html).toContain("New threads wait on Claude account team<");
+    expect(html).toContain(
+      "Claude account team has used 75% of its 5-hour window, which leaves less than its 30% reserve, and it resets at 2026-11-25 15:00 UTC.",
+    );
+    expect(html).toContain("New threads wait on Claude account team on worker two");
+    expect(html).toContain(
+      "Claude account team on worker two has used 75% of its 5-hour window, which leaves less than its 50% reserve, and it resets at 2026-11-25 15:00 UTC.",
+    );
+  });
+
   it("says a worker's usage is not read yet before its first read", async () => {
     const usage = new UsageMonitor({
       config: () => sampleConfig(),
@@ -2581,5 +2628,63 @@ describe("An issue changed since admission", () => {
 
     expect(response.headers.get("location")).toBe(`/work/${String(id)}?notice=issue-text-refused`);
     expect(dashboard.h.tasks.get(id).issueBody).toBe("It crashes.");
+  });
+});
+
+describe("Holding a task's merge for the owner", () => {
+  it("shows the hold on the task's page and turns it on and off there", async () => {
+    dashboard = await startDashboard();
+    const id = dashboard.h.tasks.create({ repo: "octo/app", issueNumber: 11, title: "Held" }).id;
+    const page = `/work/${String(id)}`;
+
+    const before = (await dashboard.get(page)).html;
+    expect(before).toContain("Merges under the project&#39;s policy");
+    expect(before).toContain(`action="/work/${String(id)}/hold-merge"`);
+    expect(before).toContain("Hold for my approval");
+
+    const set = await dashboard.post(`/work/${String(id)}/hold-merge`, { hold: "on", back: page });
+    expect(set.headers.get("location")).toBe(`${page}?notice=merge-held`);
+    expect(dashboard.h.tasks.get(id).holdMerge).toBe(true);
+    const held = (await dashboard.get(`${page}?notice=merge-held`)).html;
+    expect(held).toContain("Held for your merge approval");
+    expect(held).toContain("Let it merge under the policy");
+    expect(held).toContain("Merge held for your approval");
+
+    const cleared = await dashboard.post(`/work/${String(id)}/hold-merge`, {
+      hold: "off",
+      back: page,
+    });
+    expect(cleared.headers.get("location")).toBe(`${page}?notice=merge-hold-cleared`);
+    expect(dashboard.h.tasks.get(id).holdMerge).toBe(false);
+    expect((await dashboard.get(page)).html).toContain("Merge hold cleared");
+  });
+
+  it("sends a task held only by its hold back to the merge gate when the hold is cleared there", async () => {
+    dashboard = await startDashboard();
+    const id = mergingTask(dashboard.h);
+    dashboard.h.github.prs.set(6, pr(6, SHA2));
+    await dashboard.h.pipeline.setHoldMerge(id, true);
+    dashboard.h.tasks.transition(id, "Escalated", "to the owner: held", {
+      escalatedTo: "owner",
+      ownerAction: "merge",
+      reason: "the task is held for the owner's merge approval, whatever the project's policy",
+    });
+
+    const home = (await dashboard.get("/")).html;
+    expect(home).toContain("Merge PR #6");
+
+    await dashboard.post(`/work/${String(id)}/hold-merge`, { hold: "off" });
+    expect(dashboard.h.tasks.get(id)).toMatchObject({ stage: "Merging", holdMerge: false });
+  });
+
+  it("refuses a change to a finished task and offers none", async () => {
+    dashboard = await startDashboard();
+    const id = dashboard.h.tasks.create({ repo: "octo/app", issueNumber: 11, title: "Gone" }).id;
+    dashboard.h.tasks.transition(id, "Abandoned", "gone");
+
+    expect((await dashboard.get(`/work/${String(id)}`)).html).not.toContain("hold-merge");
+    const response = await dashboard.post(`/work/${String(id)}/hold-merge`, { hold: "on" });
+    expect(response.headers.get("location")).toBe(`/work/${String(id)}?notice=merge-hold-failed`);
+    expect(dashboard.h.tasks.get(id).holdMerge).toBe(false);
   });
 });

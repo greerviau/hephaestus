@@ -7,6 +7,7 @@ import {
   type FactoryConfig,
   type JobModelChoice,
   type ModelChoice,
+  type UsageReserves,
 } from "../config/document.js";
 import {
   EFFORT,
@@ -68,13 +69,13 @@ const NUMBERS = [
     key: "reserveFiveHourPercent",
     label: "5-hour reserve (%)",
     full: "Usage reserve of the 5-hour window",
-    hint: "No new thread starts on a shared account with less of its 5-hour window left.",
+    hint: "No new thread starts on an account with less of its 5-hour window left, unless the account or worker sets its own below.",
   },
   {
     key: "reserveWeeklyPercent",
     label: "Weekly reserve (%)",
     full: "Usage reserve of each weekly window",
-    hint: "No new thread starts on a shared account with less of a weekly window left, per-model windows included.",
+    hint: "No new thread starts on an account with less of a weekly window left, per-model windows included, unless the account or worker sets its own below.",
   },
 ] as const;
 
@@ -93,10 +94,107 @@ function numberSetting(
   );
 }
 
-/** The Factory tab's fields: the thread limits, the triage alert wait, suggestions, and each scheduled job. */
+const RESERVES = [
+  { key: "reserveFiveHourPercent", label: "5-hour reserve (%)", id: "5h" },
+  { key: "reserveWeeklyPercent", label: "Weekly reserve (%)", id: "weekly" },
+] as const;
+
+/** A shared account or a worker whose reserves the Factory tab edits, by its form field prefix. */
+interface ReserveRow {
+  prefix: string;
+  title: string;
+  hint: string;
+  saved: UsageReserves;
+  /** What a blank field falls back to, for its placeholder. */
+  fallback: (key: keyof UsageReserves) => string;
+}
+
+/**
+ * How the Factory tab names a worker's entry in `factory.workers`: by the worker's label, with
+ * the entry's key when the worker has entries under both its environment id and its label.
+ */
+function workerEntryTitle(
+  workers: readonly Pick<WorkerView, "environmentId" | "label">[],
+  saved: readonly string[],
+  key: string,
+): string {
+  const worker = workers.find((each) => each.environmentId === key || each.label === key);
+  if (worker === undefined) return key;
+  const both =
+    worker.environmentId !== worker.label &&
+    saved.includes(worker.environmentId) &&
+    saved.includes(worker.label);
+  return both ? `${worker.label} (${key})` : worker.label;
+}
+
+function reserveRows(
+  config: FactoryConfig,
+  workers: readonly Pick<WorkerView, "environmentId" | "label">[],
+): ReserveRow[] {
+  const { accounts, limits } = config.factory;
+  const shared = Object.entries(accounts).map(([name, account]) => ({
+    prefix: `accounts.${name}`,
+    title: `${PROVIDER_LABELS[account.provider]} account ${name}`,
+    hint:
+      account.workers.length === 0
+        ? "Used by no worker."
+        : escapeHtml(`Used by ${account.workers.join(", ")}.`),
+    saved: account,
+    fallback: (key: keyof UsageReserves) => String(limits[key]),
+  }));
+  const saved = Object.keys(config.factory.workers);
+  const keys = new Set(saved);
+  const known = workers.flatMap((worker) => {
+    const own = [...new Set([worker.environmentId, worker.label])].filter((key) => keys.has(key));
+    for (const key of own) keys.delete(key);
+    const mapped = Object.values(accounts).some((account) =>
+      account.workers.some((each) => each === worker.environmentId || each === worker.label),
+    );
+    // Scheduling reads an entry under each name, so each one gets a row the owner can clear.
+    return (own.length === 0 ? [worker.environmentId] : own).map((key) => ({
+      key,
+      title: workerEntryTitle(workers, saved, key),
+      mapped,
+    }));
+  });
+  const unknown = [...keys].map((key) => ({
+    key,
+    title: key,
+    mapped: Object.values(accounts).some((account) => account.workers.includes(key)),
+  }));
+  return [
+    ...shared,
+    ...[...known, ...unknown].map(({ key, title, mapped }) => ({
+      prefix: `workers.${key}`,
+      title,
+      hint: mapped
+        ? "Comes before its shared account's reserves."
+        : "For the sign-ins made on this worker.",
+      saved: config.factory.workers[key] ?? {},
+      fallback: (name: keyof UsageReserves) => (mapped ? "account" : String(limits[name])),
+    })),
+  ];
+}
+
+function reserveSetting(row: ReserveRow, value: Value): string {
+  const slug = row.prefix.replace(/[^A-Za-z0-9_-]+/g, "-");
+  const inputs = RESERVES.map(({ key, label, id }) => {
+    const name = `${row.prefix}.${key}`;
+    return `<label class="inline-field">${escapeHtml(label)}<input type="number" id="${escapeHtml(`f-reserve-${slug}-${id}`)}" name="${escapeHtml(name)}" min="0" max="100" step="1" value="${escapeHtml(value(name, row.saved[key] === undefined ? "" : String(row.saved[key])))}" placeholder="${escapeHtml(row.fallback(key))}" aria-label="${escapeHtml(`${row.title} ${label}`)}"></label>`;
+  }).join("");
+  return setting(
+    `f-reserve-${slug}-5h`,
+    row.title,
+    row.hint,
+    `<div class="reserves">${inputs}</div>`,
+  );
+}
+
+/** The Factory tab's fields: the thread limits, usage reserves, the triage alert wait, suggestions, and each scheduled job. */
 export function limitsAndSchedulesFields(
   config: FactoryConfig,
   submitted?: URLSearchParams,
+  workers: readonly Pick<WorkerView, "environmentId" | "label">[] = [],
 ): string {
   const { factory } = config;
   const value = valueFrom(submitted);
@@ -131,7 +229,14 @@ export function limitsAndSchedulesFields(
         : ""
     }>`,
   );
-  return `<fieldset class="sec"><legend>Limits</legend>${limits}</fieldset><fieldset class="sec"><legend>Triage</legend>${suggestions}</fieldset>${
+  const rows = reserveRows(config, workers);
+  const reserves =
+    rows.length === 0
+      ? ""
+      : `<fieldset class="sec"><legend>Usage reserves</legend><p class="note">A worker's reserve comes first, then its shared account's, then the one in Limits. A blank field uses the next one.</p>${rows
+          .map((row) => reserveSetting(row, value))
+          .join("")}</fieldset>`;
+  return `<fieldset class="sec"><legend>Limits</legend>${limits}</fieldset>${reserves}<fieldset class="sec"><legend>Triage</legend>${suggestions}</fieldset>${
     jobs === "" ? "" : `<fieldset class="sec"><legend>Schedules</legend>${jobs}</fieldset>`
   }`;
 }
@@ -140,6 +245,7 @@ export function limitsAndSchedulesFields(
 export function applyLimitsAndSchedules(
   config: FactoryConfig,
   form: URLSearchParams,
+  workers: readonly Pick<WorkerView, "environmentId" | "label">[] = [],
 ): { config: FactoryConfig; errors: string[] } {
   const next = structuredClone(config);
   const errors: string[] = [];
@@ -157,6 +263,42 @@ export function applyLimitsAndSchedules(
     const value = whole(`limits.${key}`, full);
     if (value !== undefined) next.factory.limits[key] = value;
   }
+  next.factory.accounts = Object.fromEntries(
+    Object.entries(next.factory.accounts).map(
+      ([name, { provider, home, workers: names, ...saved }]) => [
+        name,
+        {
+          provider,
+          home,
+          workers: names,
+          ...postedReserves(
+            saved,
+            `accounts.${name}`,
+            `${PROVIDER_LABELS[provider]} account ${name}`,
+            form,
+            errors,
+          ),
+        },
+      ],
+    ),
+  );
+  const posted = [...form.keys()].flatMap((field) => {
+    const key = /^workers\.(.+)\.reserve(?:FiveHour|Weekly)Percent$/.exec(field)?.[1];
+    return key === undefined ? [] : [key];
+  });
+  const reserves = { ...next.factory.workers };
+  for (const key of new Set(posted)) {
+    reserves[key] = postedReserves(
+      reserves[key] ?? {},
+      `workers.${key}`,
+      workerEntryTitle(workers, Object.keys(config.factory.workers), key),
+      form,
+      errors,
+    );
+  }
+  next.factory.workers = Object.fromEntries(
+    Object.entries(reserves).filter(([, entry]) => Object.keys(entry).length > 0),
+  );
   const triageAlert = whole("triageAlertMinutes", "Tell me after (minutes)");
   if (triageAlert !== undefined) next.factory.triageAlertMinutes = triageAlert;
   // An unticked box sends nothing, so its absence turns suggestions off.
@@ -165,6 +307,27 @@ export function applyLimitsAndSchedules(
     for (const job of next.roles[role].cron ?? []) applyJob(role, job, form, errors);
   }
   return { config: next, errors };
+}
+
+/** An account's or worker's reserves as the form sets them: a blank field clears one, a missing field keeps it. */
+function postedReserves(
+  saved: UsageReserves,
+  prefix: string,
+  title: string,
+  form: URLSearchParams,
+  errors: string[],
+): UsageReserves {
+  const reserves: UsageReserves = {};
+  for (const { key, label } of RESERVES) {
+    const text = form.get(`${prefix}.${key}`)?.trim();
+    const value = text === undefined ? saved[key] : text === "" ? undefined : Number(text);
+    if (value !== undefined && (!Number.isInteger(value) || value < 0 || value > 100)) {
+      errors.push(`${title}, ${label}: give a whole number from 0 to 100, or leave it blank.`);
+    } else if (value !== undefined) {
+      reserves[key] = value;
+    }
+  }
+  return reserves;
 }
 
 /** The hour and minute of a schedule that runs once a day at a fixed minute; else undefined. */

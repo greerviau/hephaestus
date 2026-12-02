@@ -179,6 +179,8 @@ export interface GateInput {
   ownerApprovedAtHead: boolean;
   /** The PR's body, whose Deploy requirements section the policy may check; undefined skips it. */
   body?: string;
+  /** The owner holds the task for their merge approval, as the strict preset holds every task. */
+  holdMerge?: boolean;
 }
 
 export type GateDecision =
@@ -199,6 +201,7 @@ export const PAST_CHECKS = {
   deployMissing: "the PR body has no Deploy requirements section",
   deployUnparseable: "the PR's Deploy requirements section cannot be read",
   escalationPath: "the PR touches an escalation path",
+  held: "the task is held for the owner's merge approval, whatever the project's policy",
   ownerApproves: "the policy has the owner approve every merge",
   noAutoMerge: "the policy does not allow auto-merge",
 } as const;
@@ -262,6 +265,9 @@ export function decideMerge(input: GateInput): GateDecision {
       reason: `${PAST_CHECKS.escalationPath}: ${touched.join(", ")}`,
     };
   }
+  // Before the policy's own hold, so the owner learns the task waits because they held it.
+  if (input.holdMerge === true)
+    return { action: "escalate", to: "owner", reason: PAST_CHECKS.held };
   if (policy.ownerApprovesEveryMerge) {
     return {
       action: "escalate",

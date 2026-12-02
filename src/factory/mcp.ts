@@ -10,6 +10,7 @@ import { ROLE_NAMES, type RoleName } from "../config/document.js";
 import { shippedInstructions } from "../config/shipped.js";
 import { MAX_TITLE_LENGTH, type ConfigStore } from "../config/store.js";
 import { formatHostHealth, hostHealth, type HostHealth } from "../host-health.js";
+import type { Environments } from "../t3/adapter.js";
 import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
 import { finalMessage } from "../workers/scripts.js";
 import { factsSummary } from "../workers/facts.js";
@@ -108,6 +109,9 @@ import {
 import { researchSettings } from "../config/research.js";
 import { SCREENER_SHAPES, Screener, type ScreenerTool } from "./screener.js";
 
+/** How long the health report waits for T3 to say which workers are online. */
+const LINKS_WAIT_MS = 5_000;
+
 export interface FactoryMcpOptions {
   db: Database;
   tasks: TaskStore;
@@ -126,6 +130,8 @@ export interface FactoryMcpOptions {
   now?: () => Date;
   /** Reads the host's health; defaults to the system's. Tests supply their own. */
   health?: (window: string | undefined) => HostHealth;
+  /** T3's linked machines, which say whether each worker is online for the health report. */
+  environments?: () => Promise<Environments>;
   /** Reads each project's README and docs from GitHub; without it, project context is unavailable. */
   projectDocs?: ProjectDocsSource;
   /** Reads and changes the issues of factory projects; without it, the issue tools fail. */
@@ -158,6 +164,7 @@ type Tool =
   | "escalate"
   | "park_task"
   | "unpark_task"
+  | "set_merge_hold"
   | "propose_version"
   | "list_tasks"
   | "list_threads"
@@ -199,6 +206,12 @@ const TOOL_SHAPES = {
       .optional()
       .describe(
         "absolute paths of files the requester sent in the chat, as the chat gave them to you; at most 10 files of 10 MB each",
+      ),
+    hold_merge: z
+      .boolean()
+      .optional()
+      .describe(
+        "true only when the person asks that this work's PR wait for the owner to approve its merge; leave it out otherwise",
       ),
   },
   comment_issue: {
@@ -247,6 +260,14 @@ const TOOL_SHAPES = {
       .string()
       .min(1)
       .describe("the owner's answer, in their words, which the work goes on with"),
+  },
+  set_merge_hold: {
+    task_id: z.number().int(),
+    hold: z
+      .boolean()
+      .describe(
+        "true holds the task's PR for the owner's merge approval; false lets it merge under the project's policy",
+      ),
   },
   get_status: { task_id: z.number().int().optional() },
   list_tasks: { stage: z.string().optional() },
@@ -392,6 +413,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
     ...PR_TOOLS,
     "park_task",
     "unpark_task",
+    "set_merge_hold",
     "get_status",
     "list_tasks",
     "read_thread",
@@ -452,6 +474,7 @@ const READS_ONLY: Record<Tool, boolean> = {
   escalate: false,
   park_task: false,
   unpark_task: false,
+  set_merge_hold: false,
   propose_version: false,
   list_tasks: true,
   list_threads: true,
@@ -547,6 +570,8 @@ function taskSummary(
           },
     escalated_to: task.escalatedTo,
     reason: task.reason,
+    // The PR waits for the owner's merge approval whatever the project's policy.
+    hold_merge: task.holdMerge,
     waiting: task.waiting,
     pr: task.prNumber,
     // The recorded merge time; null when no merge is recorded, for example before merge times were kept.
@@ -589,6 +614,29 @@ export class FactoryMcp {
   private readonly reports: ScheduledReports;
   private readonly research: WebResearch;
   private readonly screener: Screener;
+
+  /** Whether T3 reaches each linked machine, or undefined when T3 is not given or does not answer in time. */
+  private async workerLinks(): Promise<Map<string, boolean> | undefined> {
+    const source = this.options.environments;
+    if (source === undefined) return undefined;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(undefined);
+      }, LINKS_WAIT_MS);
+    });
+    try {
+      const found = await Promise.race([source(), late]);
+      return found === undefined
+        ? undefined
+        : new Map(found.environments.map((each) => [each.environmentId, each.reachable]));
+    } catch (error) {
+      console.error("Reading T3's linked machines for host health failed", error);
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   constructor(private readonly options: FactoryMcpOptions) {
     this.now = options.now ?? (() => new Date());
@@ -883,8 +931,8 @@ export class FactoryMcp {
 
     register(
       "file_issue",
-      "File a GitHub issue on a factory project. Hephaestus admits it and creates a task when it is filed. To hand files from the request to the engineer, such as an attached image, pass their absolute paths, as the chat gave them to you, in attachments: at most 10 files, 10 MB each, any type. Only files the requester sent in the chat can be attached, not other files on the host or URLs. Hephaestus stores each file in the project's repo and links it in the issue, and the engineer can commit it. If any file is missing, unreadable, or too large, no issue is filed and the error names the file.",
-      async ({ repo, title, body, attachments }) => {
+      "File a GitHub issue on a factory project. Hephaestus admits it and creates a task when it is filed. To hand files from the request to the engineer, such as an attached image, pass their absolute paths, as the chat gave them to you, in attachments: at most 10 files, 10 MB each, any type. Only files the requester sent in the chat can be attached, not other files on the host or URLs. Hephaestus stores each file in the project's repo and links it in the issue, and the engineer can commit it. If any file is missing, unreadable, or too large, no issue is filed and the error names the file. Set hold_merge only when the person asks that the work's PR wait for the owner's merge approval.",
+      async ({ repo, title, body, attachments, hold_merge }) => {
         const issue = await intake.fileIssue(
           role,
           repo,
@@ -892,7 +940,15 @@ export class FactoryMcp {
           body,
           attachments,
           this.options.attachmentRoots?.(role),
+          hold_merge === true,
         );
+        // A retried filing may return the issue an earlier filing without the hold created.
+        const held =
+          issue.taskId === null
+            ? issue.holdMerge
+            : hold_merge === true
+              ? (await pipeline.setHoldMerge(issue.taskId, true)).holdMerge
+              : tasks.get(issue.taskId).holdMerge;
         return {
           issue: issue.number,
           url: `https://github.com/${issue.repo}/issues/${String(issue.number)}`,
@@ -900,8 +956,16 @@ export class FactoryMcp {
           task_id: issue.taskId,
           // Hephaestus finds the request's thread by this line and posts the work's progress there.
           tracking: trackingLine(issue.repo, issue.number),
-          reply:
-            "If the request came in a chat, reply in its thread with the issue's link and the tracking line exactly as given.",
+          hold_merge: held,
+          reply: `If the request came in a chat, reply in its thread with the issue's link and the tracking line exactly as given.${
+            hold_merge !== true
+              ? ""
+              : !held
+                ? " Say that the hold was not set, because the issue has no task yet."
+                : issue.taskId === null
+                  ? " Say that its PR will wait for the owner's merge approval once the issue is admitted."
+                  : " Say that its PR waits for the owner's merge approval, whatever the project's policy."
+          }`,
         };
       },
     );
@@ -943,6 +1007,22 @@ export class FactoryMcp {
       "unpark_task",
       "Take a parked task up again with the owner's answer, only when the owner gives it in the conversation; quote it as the answer. Work already started goes on from its branch and PR, and a task with no work started is queued again as new.",
       async ({ task_id, answer }) => summary(await pipeline.unpark(task_id, answer)),
+    );
+    register(
+      "set_merge_hold",
+      "Hold a task's PR for the owner's merge approval, or clear the hold so it merges under the project's policy, only when a person asks for it in the conversation. A held task never merges on its own and waits for the owner's approval on Home. Clearing the hold of a task that waits only because of it sends the task through the merge gate again. Reply with the change as given.",
+      async ({ task_id, hold }) => {
+        const before = tasks.get(task_id).holdMerge;
+        const task = await pipeline.setHoldMerge(task_id, hold);
+        const id = String(task.id);
+        const change =
+          before === hold
+            ? `Task ${id} was already ${hold ? "held for the owner's merge approval" : "merging under the project's policy"}; nothing changed.`
+            : hold
+              ? `Task ${id}'s PR now waits for the owner's merge approval, whatever the project's policy.`
+              : `Task ${id}'s PR merges under the project's policy again.${task.stage === "Merging" ? " It goes through the merge gate on the next pass." : ""}`;
+        return { ...summary(task), changed: before !== hold, change };
+      },
     );
     register(
       "get_status",
@@ -1111,11 +1191,16 @@ export class FactoryMcp {
     );
     register(
       "get_host_health",
-      "Read-only host health: CPU, memory, disk, uptime, the state of Hephaestus's services and workers, and recent errors.",
-      ({ window }) => {
+      "Read-only host health: CPU, memory, disk, uptime, the state of Hephaestus's services and workers, each worker's last reported CPU load, memory, and disk use, and recent errors.",
+      async ({ window }) => {
         const health =
           this.options.health?.(window) ??
-          hostHealth(this.options.db, { path: homedir(), window, now: this.now() });
+          hostHealth(this.options.db, {
+            path: homedir(),
+            window,
+            now: this.now(),
+            links: await this.workerLinks(),
+          });
         return { ...health, report: formatHostHealth(health) };
       },
     );

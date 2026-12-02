@@ -172,6 +172,9 @@ describe("worker scripts", () => {
       fact?.present === true ? fact.version : null;
     expect(version(facts?.tools.git)).toMatch(/^\d+\.\d+/);
     expect(version(facts?.tools.python)).toMatch(/^3\./);
+    expect(facts?.resources?.cpu?.cores).toBeGreaterThan(0);
+    expect(facts?.resources?.memory?.totalBytes).toBeGreaterThan(0);
+    expect(facts?.resources?.disk?.totalBytes).toBeGreaterThan(0);
   });
 
   it("deploy.sh installs files that .gitattributes marks export-ignore, and disables nested owner skills", () => {

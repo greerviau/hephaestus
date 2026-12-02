@@ -141,9 +141,20 @@ export interface FactorySettings {
    * each one's usage on the Hermes host and holds new threads on the workers mapped to it.
    */
   accounts: Record<string, UsageAccount>;
+  /**
+   * Usage reserves of single workers, keyed by worker label or environment id. A worker's value
+   * comes before its shared account's, and that before `limits`.
+   */
+  workers: Record<string, UsageReserves>;
 }
 
-export interface UsageAccount {
+/** Reserves that take the place of `limits` for one account or worker; an unset one falls through. */
+export interface UsageReserves {
+  reserveFiveHourPercent?: number;
+  reserveWeeklyPercent?: number;
+}
+
+export interface UsageAccount extends UsageReserves {
   provider: "claude" | "codex";
   /**
    * The folder on the Hermes host that holds the account's sign-in: a Claude config folder with
@@ -153,6 +164,8 @@ export interface UsageAccount {
   /** The workers, by label or environment id, whose factory instance of `provider` uses the account. */
   workers: string[];
 }
+
+const RESERVE_NAMES = ["reserveFiveHourPercent", "reserveWeeklyPercent"] as const;
 
 export const DEFAULT_FACTORY: FactorySettings = {
   threadSkills: [],
@@ -169,6 +182,7 @@ export const DEFAULT_FACTORY: FactorySettings = {
     reserveWeeklyPercent: 25,
   },
   accounts: {},
+  workers: {},
 };
 
 /** The whole factory config. A config version is one snapshot of it. */
@@ -427,15 +441,16 @@ export function validateConfig(value: unknown): FactoryConfig {
         problems.push(`factory.limits.${name} must be a whole number of 0 or more`);
       }
     }
-    for (const name of ["reserveFiveHourPercent", "reserveWeeklyPercent"]) {
-      if (
-        !Number.isInteger(limits[name]) ||
-        (limits[name] as number) < 0 ||
-        (limits[name] as number) > 100
-      ) {
-        problems.push(`factory.limits.${name} must be a whole number from 0 to 100`);
+    const reserves = (path: string, entry: Record<string, unknown>, required: boolean): void => {
+      for (const name of RESERVE_NAMES) {
+        const value = entry[name];
+        if (!required && value === undefined) continue;
+        if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 100) {
+          problems.push(`${path}.${name} must be a whole number from 0 to 100`);
+        }
       }
-    }
+    };
+    reserves("factory.limits", limits, true);
     for (const [name, value] of Object.entries(
       object("factory.accounts", factory.accounts) ?? {},
     )) {
@@ -453,6 +468,16 @@ export function validateConfig(value: unknown): FactoryConfig {
         account.workers.some((worker) => typeof worker !== "string" || worker === "")
       ) {
         problems.push(`${path}.workers must be a list of worker labels or environment ids`);
+      }
+      reserves(path, account, false);
+    }
+    for (const [name, value] of Object.entries(object("factory.workers", factory.workers) ?? {})) {
+      const path = `factory.workers.${name}`;
+      const worker = object(path, value);
+      if (worker === undefined) continue;
+      reserves(path, worker, false);
+      for (const key of Object.keys(worker)) {
+        if (!RESERVE_NAMES.includes(key as never)) problems.push(`${path}.${key} is not a setting`);
       }
     }
     if (

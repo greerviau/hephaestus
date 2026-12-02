@@ -13,6 +13,7 @@ export const UNCHANGED_SCRIPT_TAG = `<script src="${UNCHANGED_SCRIPT_PATH}" defe
  * a form the browser refilled after a reload still counts as changed. Without
  * scripts the button stays on, and the server answers an unchanged save.
  * A required field left blank, or holding only spaces, keeps it off too.
+ * Buttons a live refresh swaps in are watched the same way.
  */
 export const UNCHANGED_SCRIPT = `(function () {
   function fieldState(field, rendered) {
@@ -44,7 +45,8 @@ export const UNCHANGED_SCRIPT = `(function () {
 
   function watch(button) {
     var form = button.form;
-    if (!form) return;
+    if (!form || button.unchangedWatched) return;
+    button.unchangedWatched = true;
     var why = button.getAttribute("data-unchanged");
     var ignored = (button.getAttribute("data-unchanged-ignore") || "").split(" ");
     var ownTitle = button.getAttribute("title");
@@ -74,7 +76,13 @@ export const UNCHANGED_SCRIPT = `(function () {
     check();
   }
 
-  var buttons = document.querySelectorAll("button[data-unchanged]");
-  for (var i = 0; i < buttons.length; i++) watch(buttons[i]);
+  function watchAll() {
+    var buttons = document.querySelectorAll("button[data-unchanged]");
+    for (var i = 0; i < buttons.length; i++) watch(buttons[i]);
+  }
+
+  // A live refresh puts new buttons in the page, such as a save that a finished deploy let back on.
+  document.addEventListener("hephaestus:live-swap", watchAll);
+  watchAll();
 })();
 `;
