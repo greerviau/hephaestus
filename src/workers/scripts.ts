@@ -69,7 +69,7 @@ Reply with the second call's output in one fenced block, nothing else.`;
 
 /**
  * The first message of a usage read thread. The Claude model is the one a factory Claude thread
- * runs, for the one-token request that reports usage when the sign-in cannot read it directly.
+ * runs, for the one-token request that reports usage when the usage endpoint refuses the read.
  */
 export function usageReadMessage(claudeModel: string): string {
   const model = claudeModel.replace(/\[.*\]$/, "").replace(/'/g, "'\\''");
