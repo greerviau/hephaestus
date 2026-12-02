@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Removes finished factory tasks' worktrees and local branches; args are triples
-# of clone, task ref, and the PR's last head (- for none), which counts as
-# pushed after GitHub drops a merged branch. A review detaches its worktree, so
-# a detached one belongs to the branch its HEAD reflog last moved away from.
+# The PR's last head counts as pushed because GitHub may drop a merged branch, and a
+# review detaches its worktree, so a detached one belongs to the branch its HEAD reflog left.
 set -uo pipefail
 
 # Prints the WORKTREE-RETRY line for a failed git command, its output on one line.
@@ -93,7 +91,9 @@ clean_task() {
   if [ "$head" != "-" ] && git -C "$clone" cat-file -e "$head^{commit}" 2>/dev/null; then
     known+=("$head")
   fi
+  # A review branch only follows the PR, whose commits a force-push can leave on no remote.
   for branch in ${branches[@]+"${branches[@]}"}; do
+    [[ $branch == factory/* ]] || continue
     if ! output=$(git -C "$clone" rev-list --count "refs/heads/$branch" --not "${known[@]}" 2>&1); then
       retry "$ref" "count the unpushed commits on $branch" "$output"
       return

@@ -808,6 +808,20 @@ describe("remove-worktrees.sh", () => {
     expect(existsSync(implement)).toBe(false);
   });
 
+  it("removes a review worktree left on a commit the implement branch force-pushed over", () => {
+    const implement = join(root, "worktrees/factory-x-task-1");
+    git(implement, "commit", "-q", "--amend", "-m", "work, rebased");
+    git(implement, "push", "-q", "--force-with-lease", "origin", "factory/x-task-1");
+    const rebased = git(implement, "rev-parse", "HEAD");
+
+    const output = remove(clone, "x-task-1", rebased);
+
+    expect(output).not.toContain("WORKTREE-KEPT");
+    expect(parseWorktrees(output).removed).toEqual(["x-task-1"]);
+    expect(existsSync(join(root, "worktrees/review-x-task-1-1"))).toBe(false);
+    expect(branches()).toEqual(["main"]);
+  });
+
   it("counts commits in the PR's head as pushed after GitHub deleted the merged branch", () => {
     git(clone, "update-ref", "-d", "refs/remotes/origin/factory/x-task-1");
 
