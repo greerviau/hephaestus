@@ -2,7 +2,7 @@ import type { FactoryPages } from "../../src/web/factory.js";
 import type { HostReadings } from "../../src/host-health.js";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { hashPassword, writePasswordHash } from "../../src/auth.js";
+import { Sessions } from "../../src/auth.js";
 import { ROLE_NAMES } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { analytics } from "../../src/factory/analytics.js";
@@ -12,11 +12,11 @@ import { Suggestions } from "../../src/factory/suggestions.js";
 import type { HermesRun } from "../../src/hermes/cli.js";
 import { DEFAULT_METRICS } from "../../src/config/metrics.js";
 import { readSamples } from "../../src/metrics.js";
-import { createDashboardServer } from "../../src/server.js";
+import { SESSION_COOKIE, createDashboardServer } from "../../src/server.js";
 import { type Database, openStore } from "../../src/store.js";
 import type { Environments } from "../../src/t3/adapter.js";
 import type { WorkerView } from "../../src/workers/manager.js";
-import { workersRoutes, type EnvironmentSource } from "../../src/web/workers.js";
+import { workersRoutes } from "../../src/web/workers.js";
 import { dashboardRoutes } from "../../src/web/dashboard.js";
 import { shellSource } from "../../src/web/shell.js";
 import { BackgroundDeploys } from "../../src/web/deploys.js";
@@ -42,7 +42,6 @@ export const HOST: HostReadings = {
   hermesGateway: "active",
 };
 
-export const PASSWORD = "correct horse battery";
 export const NOW = Date.parse("2026-11-25T12:00:00Z");
 const DAY = 86_400_000;
 
@@ -84,32 +83,36 @@ export interface Dashboard {
   close(): Promise<void>;
 }
 
-export interface DashboardOptions {
-  environments?: EnvironmentSource;
+/**
+ * Overrides for the dashboard's `FactoryPages`, spread over the defaults as given,
+ * plus shorthands for the pieces the fixture builds or keeps state for.
+ */
+export type DashboardOptions = Omit<
+  Partial<FactoryPages>,
+  "workers" | "deploys" | "configRepo" | "setConfigRepo" | "hermesModel"
+> & {
   workers?: WorkerView[];
   deploy?: Deploy;
-  t3WaitMs?: number;
-  admitWaitMs?: number;
-  sendWaitMs?: number;
-  github?: { repos(): Promise<string[]>; canonicalName(repo: string): Promise<string> };
   configRepo?: string;
   hermesModel?: string;
-  messaging?: FactoryPages["messaging"];
-  usage?: FactoryPages["usage"];
-  model?: FactoryPages["model"];
-  updater?: FactoryPages["updater"];
-  updating?: FactoryPages["updating"];
-  version?: FactoryPages["version"];
-  updateBranch?: FactoryPages["updateBranch"];
-  evidence?: FactoryPages["evidence"];
-  host?: FactoryPages["host"];
-  metrics?: FactoryPages["metrics"];
   /** Runs `hermes` for the screener's runs; without it, queued runs wait. */
   screenerHermes?: HermesRun;
-}
+};
 
-/** A dashboard on a factory harness. Sessions live in a database of their own, so tests can break the factory's. */
+/**
+ * A dashboard on a factory harness, signed in with a session made directly: it stores
+ * no password, so it runs no scrypt, and test/server.test.ts covers sign-in itself.
+ * Sessions live in a database of their own, so tests can break the factory's.
+ */
 export async function startDashboard(options: DashboardOptions = {}): Promise<Dashboard> {
+  const {
+    workers,
+    deploy,
+    configRepo: initialRepo,
+    hermesModel,
+    screenerHermes,
+    ...pages
+  } = options;
   const h = harness();
   const store = new ConfigStore(h.db);
   const first = store.createVersion({ document: sampleConfig(), author: "t", message: "first" });
@@ -136,14 +139,13 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     github: h.github,
     screener,
     config: () => store.list().find((version) => version.state === "deployed")?.document,
-    hermes: () => options.screenerHermes,
+    hermes: () => screenerHermes,
     now: () => new Date(NOW),
   });
   const sessions = openStore(":memory:");
-  writePasswordHash(sessions, hashPassword(PASSWORD));
-  const workers = options.workers;
-  const deploys = options.deploy === undefined ? undefined : new BackgroundDeploys(options.deploy);
-  let configRepo = options.configRepo;
+  const cookie = `${SESSION_COOKIE}=${new Sessions(sessions).create()}`;
+  const deploys = deploy === undefined ? undefined : new BackgroundDeploys(deploy);
+  let configRepo = initialRepo;
   const factory: FactoryPages = {
     tasks: h.tasks,
     intake: h.intake,
@@ -153,33 +155,23 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     store,
     suggestions,
     analytics: (query) => analytics(h.db, { ...query, now: new Date(NOW) }),
-    metrics: options.metrics ?? {
+    metrics: {
       settings: () => DEFAULT_METRICS,
       samples: (source, since, until) => readSamples(h.db, source, since, until),
     },
     ...(workers === undefined ? {} : { workers: { views: () => workers } }),
-    environments: options.environments ?? { environments: () => Promise.resolve(linked()) },
+    environments: { environments: () => Promise.resolve(linked()) },
     ...(deploys === undefined ? {} : { deploys }),
-    ...(options.github === undefined ? {} : { github: options.github }),
     configRepo: () => configRepo,
     setConfigRepo: (slug) => {
       configRepo = slug;
     },
-    ...(options.messaging === undefined ? {} : { messaging: options.messaging }),
-    ...(options.usage === undefined ? {} : { usage: options.usage }),
-    ...(options.model === undefined ? {} : { model: options.model }),
-    ...(options.updater === undefined ? {} : { updater: options.updater }),
-    ...(options.updating === undefined ? {} : { updating: options.updating }),
-    ...(options.version === undefined ? {} : { version: options.version }),
-    ...(options.updateBranch === undefined ? {} : { updateBranch: options.updateBranch }),
-    ...(options.evidence === undefined ? {} : { evidence: options.evidence }),
-    hermesModel: () => options.hermesModel,
+    hermesModel: () => hermesModel,
     // A fixed reading, so no page test runs systemctl on the machine running the tests.
-    host: options.host ?? (() => HOST),
+    host: () => HOST,
     now: () => NOW,
-    t3WaitMs: options.t3WaitMs ?? 1000,
-    ...(options.admitWaitMs === undefined ? {} : { admitWaitMs: options.admitWaitMs }),
-    ...(options.sendWaitMs === undefined ? {} : { sendWaitMs: options.sendWaitMs }),
+    t3WaitMs: 1000,
+    ...pages,
   };
   const server: Server = createDashboardServer({
     db: sessions,
@@ -188,18 +180,11 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     routes: [
       ...dashboardRoutes(factory),
       // Without worker setup, which needs a real manager; the Workers tests cover that.
-      ...workersRoutes(factory.environments, () => NOW, undefined, options.t3WaitMs ?? 1000),
+      ...workersRoutes(factory.environments, () => NOW, undefined, factory.t3WaitMs),
     ],
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
-  const login = await fetch(`${base}/login`, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ password: PASSWORD }).toString(),
-    redirect: "manual",
-  });
-  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
   return {
     base,
     cookie,
