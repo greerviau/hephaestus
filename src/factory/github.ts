@@ -1495,15 +1495,17 @@ export class GitHub {
    */
   /**
    * The files under an evidence ref the engineer pushed, such as screenshots,
-   * or undefined when the ref does not exist. At most `limit` files of up to
+   * or undefined when the ref does not exist. "unchanged" when the ref's tree
+   * is `posted`, before any file is read. At most `limit` files of up to
    * `maxBytes` each are read.
    */
   async evidence(
     repo: string,
     ref: string,
+    posted: string | undefined,
     limit = 6,
     maxBytes = 8 * 1024 * 1024,
-  ): Promise<{ tree: string; files: { name: string; data: Buffer }[] } | undefined> {
+  ): Promise<{ tree: string; files: { name: string; data: Buffer }[] } | "unchanged" | undefined> {
     let commit: string;
     try {
       commit = (
@@ -1517,6 +1519,7 @@ export class GitHub {
       "api",
       `repos/${repo}/git/commits/${commit}`,
     ]);
+    if (tree.sha === posted) return "unchanged";
     const listing = await this.json<{
       tree: { path: string; type: string; sha: string; size?: number }[];
     }>(["api", `repos/${repo}/git/trees/${tree.sha}`]);

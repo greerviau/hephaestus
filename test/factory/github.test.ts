@@ -1283,3 +1283,66 @@ describe("GitHub sub-issue links", () => {
     });
   });
 });
+
+describe("GitHub.evidence", () => {
+  const ref = "hephaestus/evidence/0123abcd-task-1";
+  /** A gh holding one evidence commit with tree `t1` and two files, which records every call. */
+  function fake(): { exec: CommandRun; calls: string[] } {
+    const calls: string[] = [];
+    const answers: Record<string, unknown> = {
+      [`repos/octo/app/git/ref/${ref}`]: { object: { sha: "c1" } },
+      "repos/octo/app/git/commits/c1": { tree: { sha: "t1" } },
+      "repos/octo/app/git/trees/t1": {
+        tree: [
+          { path: "a.png", type: "blob", sha: "b1", size: 3 },
+          { path: "b.txt", type: "blob", sha: "b2", size: 2 },
+        ],
+      },
+      "repos/octo/app/git/blobs/b1": {
+        content: Buffer.from("png").toString("base64"),
+        encoding: "base64",
+      },
+      "repos/octo/app/git/blobs/b2": {
+        content: Buffer.from("ok").toString("base64"),
+        encoding: "base64",
+      },
+    };
+    const exec: CommandRun = (_file, args) => {
+      const endpoint = args.find((arg) => arg.startsWith("repos/")) ?? "";
+      calls.push(endpoint);
+      const answer = answers[endpoint];
+      return answer === undefined
+        ? Promise.reject(new Error("gh api failed: gh: Not Found (HTTP 404)"))
+        : Promise.resolve(JSON.stringify(answer));
+    };
+    return { exec, calls };
+  }
+
+  it("reads the files of a tree not posted yet", async () => {
+    for (const posted of [undefined, "t0"]) {
+      const gh = fake();
+      const evidence = await new GitHub("gh", gh.exec).evidence("octo/app", ref, posted);
+      expect(evidence).toEqual({
+        tree: "t1",
+        files: [
+          { name: "a.png", data: Buffer.from("png") },
+          { name: "b.txt", data: Buffer.from("ok") },
+        ],
+      });
+      expect(gh.calls).toContain("repos/octo/app/git/trees/t1");
+    }
+  });
+
+  it("stops at the commit when its tree is the one already posted", async () => {
+    const gh = fake();
+    expect(await new GitHub("gh", gh.exec).evidence("octo/app", ref, "t1")).toBe("unchanged");
+    expect(gh.calls).toEqual([`repos/octo/app/git/ref/${ref}`, "repos/octo/app/git/commits/c1"]);
+  });
+
+  it("gives no evidence when the ref does not exist", async () => {
+    const gh = fake();
+    expect(
+      await new GitHub("gh", gh.exec).evidence("octo/app", "hephaestus/evidence/none", "t1"),
+    ).toBeUndefined();
+  });
+});
