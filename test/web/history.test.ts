@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { HOST_SOURCE, recordSample, workerSource } from "../../src/metrics.js";
+import { HOST_SOURCE, readSamples, recordSample, workerSource } from "../../src/metrics.js";
 import type { WorkerView } from "../../src/workers/manager.js";
 import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -123,6 +123,23 @@ describe("Host page history", () => {
     expect(history((await current().get("/host")).html)).toContain(
       "Sampled every hour. Samples are kept 1 day.",
     );
+  });
+  it("widens each point's span to the sample interval when the interval is longer", async () => {
+    await start({
+      metrics: {
+        settings: () => ({ intervalMinutes: 120, retentionDays: 30 }),
+        samples: (source, since, until) => readSamples(current().h.db, source, since, until),
+      },
+    });
+    sample(HOST_SOURCE, 2 * HOUR + 10 * 60_000, 1);
+    sample(HOST_SOURCE, 3 * HOUR + 50 * 60_000, 2);
+    const section = history((await current().get("/host")).html);
+    expect(section).toContain("over the last 24 hours, averaged per 2 hours.");
+    const loads = tips(section).filter((tip) => tip.includes("Load"));
+    expect(loads).toHaveLength(13);
+    expect(loads).toContain("Nov 25 08:00 UTC | Load 1.50");
+    expect(loads).toContain("Nov 25 10:00 UTC | Load: no reading");
+    expect(loads.join()).not.toContain("09:00");
   });
 });
 
