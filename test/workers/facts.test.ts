@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   RESOURCES_STALE_MS,
@@ -272,6 +277,54 @@ describe("resourceReadings", () => {
         reason: "never",
         lastReportAt: null,
       });
+    }
+  });
+});
+
+describe("facts.py on macOS", () => {
+  it("reads memory from vm_stat output longer than a tool's version line", () => {
+    const bin = mkdtempSync(join(tmpdir(), "facts-mac-"));
+    try {
+      writeFileSync(join(bin, "sysctl"), "#!/bin/sh\necho 17179869184\n", { mode: 0o755 });
+      // Real vm_stat output runs well past 300 characters, and the counters used come late in it.
+      const stats = [
+        "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+        "Pages active:                             301234.",
+        "Pages wired down:                         150000.",
+        "Pages purgeable:                           12000.",
+        '"Translation faults":                  912345678.',
+        "Pages copy-on-write:                    23456789.",
+        "Pages zero filled:                     345678901.",
+        "Pages reactivated:                       1234567.",
+        "Pages purged:                             654321.",
+        "File-backed pages:                        200000.",
+        "Anonymous pages:                          250000.",
+        "Pages stored in compressor:               100000.",
+        "Pages occupied by compressor:              50000.",
+        "Pages free:                               100000.",
+        "Pages inactive:                           150000.",
+        "Pages speculative:                         10000.",
+      ].join("\n");
+      expect(stats.length).toBeGreaterThan(300);
+      writeFileSync(join(bin, "vm_stat"), `#!/bin/sh\ncat <<'OUT'\n${stats}\nOUT\n`, {
+        mode: 0o755,
+      });
+      const probe = fileURLToPath(new URL("../../templates/worker/facts.py", import.meta.url));
+      const output = execFileSync(
+        "python3",
+        [
+          "-c",
+          "import platform, sys; platform.system = lambda: 'Darwin'; exec(compile(open(sys.argv[1]).read(), sys.argv[1], 'exec'))",
+          probe,
+        ],
+        { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` } },
+      );
+      expect(parseFacts(output, AT)?.resources?.memory).toEqual({
+        totalBytes: 17179869184,
+        availableBytes: (100000 + 150000 + 10000) * 16384,
+      });
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
     }
   });
 });
