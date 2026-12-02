@@ -11,6 +11,8 @@ import { FactoryMcp } from "../../src/factory/mcp.js";
 import { Screener } from "../../src/factory/screener.js";
 import { Suggestions } from "../../src/factory/suggestions.js";
 import type { HermesRun } from "../../src/hermes/cli.js";
+import { DEFAULT_METRICS } from "../../src/config/metrics.js";
+import { readSamples } from "../../src/metrics.js";
 import { createDashboardServer } from "../../src/server.js";
 import { openStore } from "../../src/store.js";
 import type { Environments } from "../../src/t3/adapter.js";
@@ -102,6 +104,7 @@ export interface DashboardOptions {
   updateBranch?: FactoryPages["updateBranch"];
   evidence?: FactoryPages["evidence"];
   host?: FactoryPages["host"];
+  metrics?: FactoryPages["metrics"];
   /** Runs `hermes` for the screener's runs; without it, queued runs wait. */
   screenerHermes?: HermesRun;
 }
@@ -151,6 +154,10 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     store,
     suggestions,
     analytics: (query) => analytics(h.db, { ...query, now: new Date(NOW) }),
+    metrics: options.metrics ?? {
+      settings: () => DEFAULT_METRICS,
+      samples: (source, since, until) => readSamples(h.db, source, since, until),
+    },
     ...(workers === undefined ? {} : { workers: { views: () => workers } }),
     environments: options.environments ?? { environments: () => Promise.resolve(linked()) },
     ...(deploys === undefined ? {} : { deploys }),

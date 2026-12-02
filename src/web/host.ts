@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
 import { duration, gib, readHost, type HostReadings } from "../host-health.js";
+import { HOST_SOURCE } from "../metrics.js";
 import type { FactoryPages } from "./factory.js";
+import { historySection, hostCadence, pagePeriod } from "./history.js";
 import { keyValues, layout, pageHead, section, statusText, type StatusTone } from "./html.js";
 import { sendHtml, type Route } from "./http.js";
 
@@ -71,18 +73,31 @@ export function hostBody(host: HostReadings): string {
   ].join("");
 }
 
-/** The Host page: the CPU, memory, disk, uptime, and services of the machine that runs Hephaestus. */
-export function hostRoutes(factory: Pick<FactoryPages, "host">): Route[] {
+/**
+ * The Host page: the CPU, memory, disk, uptime, and services of the machine that runs Hephaestus,
+ * and charts of its CPU, memory, and disk over a period.
+ */
+export function hostRoutes(factory: Pick<FactoryPages, "host" | "metrics" | "now">): Route[] {
   const read = factory.host ?? (() => readHost({ path: homedir() }));
+  const now = factory.now ?? Date.now;
   return [
     {
       method: "GET",
       path: new RegExp(`^${HOST_PATH}$`),
-      handle: ({ response, shell }) => {
+      handle: ({ response, shell, url }) => {
+        const history = historySection({
+          history: factory.metrics,
+          source: HOST_SOURCE,
+          period: pagePeriod(url),
+          now: now(),
+          subject: "the host",
+          cadence: hostCadence,
+          href: (period) => (period === "24h" ? HOST_PATH : `${HOST_PATH}?period=${period}`),
+        });
         sendHtml(
           response,
           200,
-          layout("Host", `${pageHead({ title: "Host" })}${hostBody(read())}`, {
+          layout("Host", `${pageHead({ title: "Host" })}${hostBody(read())}${history}`, {
             section: HOST_PATH,
             shell,
             refreshSeconds: RELOAD_SECONDS,

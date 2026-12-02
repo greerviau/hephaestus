@@ -5,6 +5,7 @@ import {
   RETIRED_POLICY_SETTINGS,
   type Policy,
 } from "./policy.js";
+import { metricsProblems, type MetricsConfig } from "./metrics.js";
 import { researchProblems, type ResearchConfig } from "./research.js";
 import { resourceAlertsProblems, type ResourceAlertsConfig } from "./resource-alerts.js";
 
@@ -139,6 +140,8 @@ export interface FactorySettings {
   research?: ResearchConfig;
   /** Disk, memory, and CPU thresholds that alert the owner. Absent means the defaults. */
   resourceAlerts?: ResourceAlertsConfig;
+  /** How often the host's and workers' resource use is sampled and how long samples are kept. Absent means the defaults. */
+  metrics?: MetricsConfig;
   /**
    * The Claude and Codex accounts factory threads share with the owner, by name. Hephaestus reads
    * each one's usage on the Hermes host and holds new threads on the workers mapped to it.
@@ -491,6 +494,7 @@ export function validateConfig(value: unknown): FactoryConfig {
     }
     problems.push(...researchProblems(factory.research));
     problems.push(...resourceAlertsProblems(factory.resourceAlerts));
+    problems.push(...metricsProblems(factory.metrics));
   }
 
   const projects = object("projects", root.projects) ?? {};
