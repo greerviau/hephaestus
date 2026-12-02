@@ -171,7 +171,10 @@ describe("schedule_report", () => {
     const refusals: [Record<string, unknown>, RegExp][] = [
       [{ time: "9am" }, /not a time of day.*HH:MM/],
       [{ time: "24:00" }, /not a time of day/],
-      [{ time_zone: "Mars/Olympus" }, /not a time zone.*IANA/],
+      [
+        { time_zone: "Mars/Olympus" },
+        /not a time zone.*IANA.*leave it out for the Hephaestus host's\./,
+      ],
       [{ window: "forever" }, /window "forever" is not valid/],
       [{ report: "chart" }, /chart report needs a metric/],
       [{ metric: "merges_per_day" }, /Only a chart report takes a metric/],
