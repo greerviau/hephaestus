@@ -47,10 +47,8 @@ interface Platform {
    */
   appToken?: { key: string; shape: RegExp; text: string };
   /**
-   * The platform's request channel, where the bot answers without an @mention:
-   * on Telegram it is the owner's direct chat unless a group is named, on Slack
-   * it is optional and every other channel takes a mention, and Discord has
-   * none, so every request there is a mention.
+   * The chat that takes requests without an @mention: Telegram's defaults to the direct chat,
+   * Slack's is optional, and Discord has none.
    */
   request: "direct" | "optional" | "none";
   /** What the platform calls the place a bot reads. */

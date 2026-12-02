@@ -154,9 +154,8 @@ export class RequestThreads {
   }
 
   /**
-   * The Slack side of `link`: Hermes answers each request in a thread under its message, so the
-   * threads of every channel the bot reads are looked at. A channel that cannot be read does not
-   * stop the others; its error is thrown once they are done.
+   * The Slack side of `link`: a request is answered in a thread in any channel the bot reads.
+   * One channel's error is thrown only after the others are read.
    */
   private async linkSlack(): Promise<void> {
     const credentials = this.options.messaging.credentials("slack");
