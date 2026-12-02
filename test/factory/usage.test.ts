@@ -354,6 +354,144 @@ describe("UsageMonitor reserves per account and per worker", () => {
   });
 });
 
+describe("UsageMonitor reserves per provider", () => {
+  const AT = "2026-11-25T11:50:00.000Z";
+  // 55% used leaves 45% of the 5-hour window, and 70% weekly leaves 30%; neither is below
+  // the 40% and 25% in limits.
+  const both = [window("five-hour", 55), window("weekly", 70)];
+  const reads = { "claude:/accounts/work": both, "codex:/accounts/openai": both };
+  const own = { "env-2": { claude: { at: AT, windows: both }, codex: { at: AT, windows: both } } };
+  const RESETS = "and it resets at 2026-11-25 15:00 UTC.";
+
+  it("uses a provider's default over limits, for that provider's accounts and workers only", async () => {
+    const { usage, config } = monitor(
+      reads,
+      (config) => {
+        config.factory.providerReserves = { claude: { reserveFiveHourPercent: 50 } };
+      },
+      own,
+    );
+    await usage.poll();
+    expect(usage.holdBecause("env-1", "claude")).toBe(
+      `Claude account work has used 55% of its 5-hour window, which leaves less than the 50% default Claude reserve, ${RESETS}`,
+    );
+    expect(usage.holdBecause("env-2", "claude")).toBe(
+      `Claude on w2 has used 55% of its 5-hour window, which leaves less than the 50% default Claude reserve, ${RESETS}`,
+    );
+    expect(usage.holdBecause("env-1", "codex")).toBeUndefined();
+    expect(usage.holdBecause("env-2", "codex")).toBeUndefined();
+    expect(usage.holds().map((hold) => [hold.subject, hold.source])).toEqual([
+      ["Claude account work", "provider"],
+      ["Claude on w2", "provider"],
+    ]);
+
+    // 0 is a reserve of its own, so the 35% weekly in limits does not apply to Codex.
+    config.factory.limits.reserveWeeklyPercent = 35;
+    config.factory.providerReserves = { codex: { reserveWeeklyPercent: 0 } };
+    expect(usage.holdBecause("env-1", "codex")).toBeUndefined();
+    expect(usage.holdBecause("env-2", "codex")).toBeUndefined();
+    expect(usage.holdBecause("env-2", "claude")).toBe(
+      `Claude on w2 has used 70% of its weekly window, which leaves less than its 35% reserve, ${RESETS}`,
+    );
+  });
+
+  it("uses an account's reserve over its provider's default", async () => {
+    const { usage } = monitor(
+      reads,
+      (config) => {
+        config.factory.providerReserves = { claude: { reserveFiveHourPercent: 50 } };
+        config.factory.accounts.work = {
+          provider: "claude",
+          home: "/accounts/work",
+          workers: ["w1"],
+          reserveFiveHourPercent: 0,
+        };
+      },
+      own,
+    );
+    await usage.poll();
+    expect(usage.holdBecause("env-1", "claude")).toBeUndefined();
+    expect(usage.holdBecause("env-2", "claude")).toMatch(/the 50% default Claude reserve/);
+  });
+
+  it("uses a worker's reserve for both providers over its account's and its provider's default", async () => {
+    const { usage } = monitor(
+      reads,
+      (config) => {
+        config.factory.providerReserves = { claude: { reserveFiveHourPercent: 50 } };
+        config.factory.workers = {
+          w1: { reserveWeeklyPercent: 35 },
+          "env-2": { reserveFiveHourPercent: 0 },
+        };
+      },
+      own,
+    );
+    await usage.poll();
+    expect(usage.holdBecause("env-1", "claude")).toBe(
+      `Claude account work on w1 has used 55% of its 5-hour window, which leaves less than the 50% default Claude reserve, ${RESETS}`,
+    );
+    expect(usage.holdBecause("env-1", "codex")).toBe(
+      `Codex account openai on w1 has used 70% of its weekly window, which leaves less than its 35% reserve, ${RESETS}`,
+    );
+    expect(usage.holdBecause("env-2", "claude")).toBeUndefined();
+  });
+
+  it("uses a worker's reserve for one provider over its reserve for both", async () => {
+    const { usage, config } = monitor(
+      reads,
+      (config) => {
+        config.factory.workers = {
+          w2: { reserveFiveHourPercent: 0, claude: { reserveFiveHourPercent: 50 } },
+        };
+      },
+      own,
+    );
+    await usage.poll();
+    expect(usage.holdBecause("env-2", "claude")).toBe(
+      `Claude on w2 has used 55% of its 5-hour window, which leaves less than its 50% Claude reserve, ${RESETS}`,
+    );
+    expect(usage.holdBecause("env-2", "codex")).toBeUndefined();
+
+    // 0 for one provider stands over the worker's 50% for both, and only for that provider.
+    config.factory.workers = {
+      w2: { reserveFiveHourPercent: 50, codex: { reserveFiveHourPercent: 0 } },
+    };
+    expect(usage.holdBecause("env-2", "codex")).toBeUndefined();
+    expect(usage.holdBecause("env-2", "claude")).toBe(
+      `Claude on w2 has used 55% of its 5-hour window, which leaves less than its 50% reserve, ${RESETS}`,
+    );
+
+    // A reserve for one provider under either key comes before one for both under the other.
+    config.factory.workers = {
+      "env-2": { reserveFiveHourPercent: 0 },
+      w2: { claude: { reserveFiveHourPercent: 50 } },
+    };
+    expect(usage.holdBecause("env-2", "claude")).toMatch(/its 50% Claude reserve/);
+  });
+
+  it("holds a worker with a reserve for one provider apart from its shared account", async () => {
+    const { usage } = monitor(
+      reads,
+      (config) => {
+        config.factory.accounts.work = {
+          provider: "claude",
+          home: "/accounts/work",
+          workers: ["w1", "w2"],
+        };
+        config.factory.workers = { w1: { claude: { reserveWeeklyPercent: 35 } } };
+      },
+      own,
+    );
+    await usage.poll();
+    expect(usage.holdBecause("env-1", "claude")).toBe(
+      `Claude account work on w1 has used 70% of its weekly window, which leaves less than its 35% Claude reserve, ${RESETS}`,
+    );
+    expect(usage.holdBecause("env-2", "claude")).toBeUndefined();
+    expect(usage.holdBecause("env-1", "codex")).toBeUndefined();
+    expect(usage.holds().map((hold) => hold.subject)).toEqual(["Claude account work on w1"]);
+  });
+});
+
 describe("parseUsageRead", () => {
   const AT = "2026-11-25T12:00:00.000Z";
 

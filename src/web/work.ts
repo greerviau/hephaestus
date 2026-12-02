@@ -8,7 +8,7 @@ import {
   type TaskEvent,
 } from "../factory/tasks.js";
 import type { TrackedIssue } from "../factory/intake.js";
-import type { UsageHold, UsageRead } from "../factory/usage.js";
+import { reserveName, type UsageHold, type UsageRead } from "../factory/usage.js";
 import {
   DEFAULT_PARK_HOURS,
   VALIDATION_FAILED,
@@ -145,7 +145,9 @@ function holdCallout({ subject, why }: UsageHold): string {
 
 /** One box for each set of workers whose own sign-ins of a provider are below the same window's reserve. */
 function workerHoldCallouts(holds: UsageHold[]): string[] {
-  const key = (hold: UsageHold) => `${hold.provider}:${hold.window}:${String(hold.reserve)}`;
+  // Keyed by what the box says of the reserve, so reserves from levels it names alike group together.
+  const key = (hold: UsageHold) =>
+    `${hold.provider}:${hold.window}:${reserveName(hold, hold.provider, "their")}`;
   // Every hold of a key shares its provider, window, and reserve, so the first one stands for all.
   const byKey = new Map<string, UsageHold>();
   for (const hold of holds) if (!byKey.has(key(hold))) byKey.set(key(hold), hold);
@@ -163,7 +165,7 @@ function workerHoldCallouts(holds: UsageHold[]): string[] {
     const first = byKey.get(groupKey) as UsageHold;
     if (workers.length === 1) return holdCallout(first);
     const subject = `${PROVIDER_NAMES[first.provider]} on ${nameList(workers)}`;
-    const reserve = `less than their ${String(first.reserve)}% reserve`;
+    const reserve = `less than ${reserveName(first, first.provider, "their")}`;
     const used =
       shared.used === undefined
         ? `have used so much of their ${first.window} window that it leaves ${reserve}`

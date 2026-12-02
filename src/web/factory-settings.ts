@@ -7,7 +7,10 @@ import {
   type FactoryConfig,
   type JobModelChoice,
   type ModelChoice,
+  type UsageProvider,
   type UsageReserves,
+  type WorkerReserves,
+  USAGE_PROVIDERS,
 } from "../config/document.js";
 import {
   EFFORT,
@@ -99,14 +102,21 @@ const RESERVES = [
   { key: "reserveWeeklyPercent", label: "Weekly reserve (%)", id: "weekly" },
 ] as const;
 
-/** A shared account or a worker whose reserves the Factory tab edits, by its form field prefix. */
-interface ReserveRow {
+/** One pair of reserve fields the Factory tab edits, by its form field prefix. */
+interface ReserveLine {
   prefix: string;
-  title: string;
-  hint: string;
+  /** The line's name within its row, such as "Claude"; empty for a row of one line. */
+  name: string;
   saved: UsageReserves;
   /** What a blank field falls back to, for its placeholder. */
   fallback: (key: keyof UsageReserves) => string;
+}
+
+/** A provider's default, a shared account, or a worker whose reserves the Factory tab edits. */
+interface ReserveRow {
+  title: string;
+  hint: string;
+  lines: ReserveLine[];
 }
 
 /**
@@ -131,62 +141,106 @@ function reserveRows(
   config: FactoryConfig,
   workers: readonly Pick<WorkerView, "environmentId" | "label">[],
 ): ReserveRow[] {
-  const { accounts, limits } = config.factory;
+  const { accounts, limits, providerReserves } = config.factory;
+  const byDefault = (provider: UsageProvider, key: keyof UsageReserves): number =>
+    providerReserves[provider]?.[key] ?? limits[key];
+  const defaults = USAGE_PROVIDERS.map((provider) => ({
+    title: `${PROVIDER_LABELS[provider]} default`,
+    hint: escapeHtml(
+      `For every ${PROVIDER_LABELS[provider]} account and worker that sets no reserve of its own.`,
+    ),
+    lines: [
+      {
+        prefix: `providerReserves.${provider}`,
+        name: "",
+        saved: providerReserves[provider] ?? {},
+        fallback: (key: keyof UsageReserves) => String(limits[key]),
+      },
+    ],
+  }));
   const shared = Object.entries(accounts).map(([name, account]) => ({
-    prefix: `accounts.${name}`,
     title: `${PROVIDER_LABELS[account.provider]} account ${name}`,
     hint:
       account.workers.length === 0
         ? "Used by no worker."
         : escapeHtml(`Used by ${account.workers.join(", ")}.`),
-    saved: account,
-    fallback: (key: keyof UsageReserves) => String(limits[key]),
+    lines: [
+      {
+        prefix: `accounts.${name}`,
+        name: "",
+        saved: account,
+        fallback: (key: keyof UsageReserves) => String(byDefault(account.provider, key)),
+      },
+    ],
   }));
   const saved = Object.keys(config.factory.workers);
   const keys = new Set(saved);
   const known = workers.flatMap((worker) => {
     const own = [...new Set([worker.environmentId, worker.label])].filter((key) => keys.has(key));
     for (const key of own) keys.delete(key);
-    const mapped = Object.values(accounts).some((account) =>
-      account.workers.some((each) => each === worker.environmentId || each === worker.label),
-    );
     // Scheduling reads an entry under each name, so each one gets a row the owner can clear.
     return (own.length === 0 ? [worker.environmentId] : own).map((key) => ({
       key,
       title: workerEntryTitle(workers, saved, key),
-      mapped,
+      names: [worker.environmentId, worker.label],
     }));
   });
-  const unknown = [...keys].map((key) => ({
-    key,
-    title: key,
-    mapped: Object.values(accounts).some((account) => account.workers.includes(key)),
-  }));
+  const unknown = [...keys].map((key) => ({ key, title: key, names: [key] }));
   return [
+    ...defaults,
     ...shared,
-    ...[...known, ...unknown].map(({ key, title, mapped }) => ({
-      prefix: `workers.${key}`,
-      title,
-      hint: mapped
-        ? "Comes before its shared account's reserves."
-        : "For the sign-ins made on this worker.",
-      saved: config.factory.workers[key] ?? {},
-      fallback: (name: keyof UsageReserves) => (mapped ? "account" : String(limits[name])),
-    })),
+    ...[...known, ...unknown].map(({ key, title, names }) => {
+      const entry = config.factory.workers[key] ?? {};
+      const account = (provider: UsageProvider) =>
+        Object.values(accounts).find(
+          (each) => each.provider === provider && each.workers.some((name) => names.includes(name)),
+        );
+      const next = (provider: UsageProvider, key: keyof UsageReserves): number =>
+        account(provider)?.[key] ?? byDefault(provider, key);
+      const mapped = USAGE_PROVIDERS.some((provider) => account(provider) !== undefined);
+      return {
+        title,
+        hint: mapped
+          ? "Comes before its shared account's reserves."
+          : "For the sign-ins made on this worker.",
+        lines: [
+          {
+            prefix: `workers.${key}`,
+            name: "Both",
+            saved: entry,
+            fallback: (name: keyof UsageReserves) => {
+              const [claude, codex] = USAGE_PROVIDERS.map((provider) => next(provider, name));
+              return claude === codex ? String(claude) : `${String(claude)}/${String(codex)}`;
+            },
+          },
+          ...USAGE_PROVIDERS.map((provider) => ({
+            prefix: `workers.${key}.${provider}`,
+            name: PROVIDER_LABELS[provider],
+            saved: entry[provider] ?? {},
+            fallback: (name: keyof UsageReserves) => String(entry[name] ?? next(provider, name)),
+          })),
+        ],
+      };
+    }),
   ];
 }
 
 function reserveSetting(row: ReserveRow, value: Value): string {
-  const slug = row.prefix.replace(/[^A-Za-z0-9_-]+/g, "-");
-  const inputs = RESERVES.map(({ key, label, id }) => {
-    const name = `${row.prefix}.${key}`;
-    return `<label class="inline-field">${escapeHtml(label)}<input type="number" id="${escapeHtml(`f-reserve-${slug}-${id}`)}" name="${escapeHtml(name)}" min="0" max="100" step="1" value="${escapeHtml(value(name, row.saved[key] === undefined ? "" : String(row.saved[key])))}" placeholder="${escapeHtml(row.fallback(key))}" aria-label="${escapeHtml(`${row.title} ${label}`)}"></label>`;
-  }).join("");
+  const slug = (prefix: string) => prefix.replace(/[^A-Za-z0-9_-]+/g, "-");
+  const lines = row.lines.map((line, index) => {
+    const inputs = RESERVES.map(({ key, label, id }) => {
+      const name = `${line.prefix}.${key}`;
+      // A worker's first line holds its reserves for both providers, so its fields keep the row's name alone.
+      const which = index === 0 ? "" : ` ${line.name}`;
+      return `<label class="inline-field">${escapeHtml(label)}<input type="number" id="${escapeHtml(`f-reserve-${slug(line.prefix)}-${id}`)}" name="${escapeHtml(name)}" min="0" max="100" step="1" value="${escapeHtml(value(name, line.saved[key] === undefined ? "" : String(line.saved[key])))}" placeholder="${escapeHtml(line.fallback(key))}" aria-label="${escapeHtml(`${row.title}${which} ${label}`)}"></label>`;
+    }).join("");
+    return `<div class="reserves">${line.name === "" ? "" : `<span class="reserve-line">${escapeHtml(line.name)}</span>`}${inputs}</div>`;
+  });
   return setting(
-    `f-reserve-${slug}-5h`,
+    `f-reserve-${slug(row.lines[0]?.prefix ?? "")}-5h`,
     row.title,
     row.hint,
-    `<div class="reserves">${inputs}</div>`,
+    lines.length === 1 ? (lines[0] ?? "") : `<div class="reserve-lines">${lines.join("")}</div>`,
   );
 }
 
@@ -229,13 +283,12 @@ export function limitsAndSchedulesFields(
         : ""
     }>`,
   );
-  const rows = reserveRows(config, workers);
-  const reserves =
-    rows.length === 0
-      ? ""
-      : `<fieldset class="sec"><legend>Usage reserves</legend><p class="note">A worker's reserve comes first, then its shared account's, then the one in Limits. A blank field uses the next one.</p>${rows
-          .map((row) => reserveSetting(row, value))
-          .join("")}</fieldset>`;
+  const reserves = `<fieldset class="sec"><legend>Usage reserves</legend><p class="note">A worker's reserve for one provider comes first, then its reserve for both, then its shared account's, then the provider's default, then the one in Limits. A blank field uses the next one, which its placeholder shows; where Claude's and Codex's differ, a worker's Both line shows Claude's, then Codex's.</p>${reserveRows(
+    config,
+    workers,
+  )
+    .map((row) => reserveSetting(row, value))
+    .join("")}</fieldset>`;
   return `<fieldset class="sec"><legend>Limits</legend>${limits}</fieldset>${reserves}<fieldset class="sec"><legend>Triage</legend>${suggestions}</fieldset>${
     jobs === "" ? "" : `<fieldset class="sec"><legend>Schedules</legend>${jobs}</fieldset>`
   }`;
@@ -282,22 +335,40 @@ export function applyLimitsAndSchedules(
       ],
     ),
   );
-  const posted = [...form.keys()].flatMap((field) => {
-    const key = /^workers\.(.+)\.reserve(?:FiveHour|Weekly)Percent$/.exec(field)?.[1];
-    return key === undefined ? [] : [key];
-  });
-  const reserves = { ...next.factory.workers };
-  for (const key of new Set(posted)) {
-    reserves[key] = postedReserves(
-      reserves[key] ?? {},
-      `workers.${key}`,
-      workerEntryTitle(workers, Object.keys(config.factory.workers), key),
+  const providerReserves: FactoryConfig["factory"]["providerReserves"] = {};
+  for (const provider of USAGE_PROVIDERS) {
+    const posted = postedReserves(
+      next.factory.providerReserves[provider] ?? {},
+      `providerReserves.${provider}`,
+      `${PROVIDER_LABELS[provider]} default`,
       form,
       errors,
     );
+    if (Object.keys(posted).length > 0) providerReserves[provider] = posted;
   }
+  next.factory.providerReserves = providerReserves;
+  const saved = Object.keys(config.factory.workers);
+  const keys = new Set([
+    ...saved,
+    ...workers.flatMap((worker) => [worker.environmentId, worker.label]),
+  ]);
   next.factory.workers = Object.fromEntries(
-    Object.entries(reserves).filter(([, entry]) => Object.keys(entry).length > 0),
+    [...keys].flatMap((key) => {
+      const entry = next.factory.workers[key] ?? {};
+      const title = workerEntryTitle(workers, saved, key);
+      const reserves: WorkerReserves = postedReserves(entry, `workers.${key}`, title, form, errors);
+      for (const provider of USAGE_PROVIDERS) {
+        const posted = postedReserves(
+          entry[provider] ?? {},
+          `workers.${key}.${provider}`,
+          `${title} ${PROVIDER_LABELS[provider]}`,
+          form,
+          errors,
+        );
+        if (Object.keys(posted).length > 0) reserves[provider] = posted;
+      }
+      return Object.keys(reserves).length === 0 ? [] : [[key, reserves]];
+    }),
   );
   const triageAlert = whole("triageAlertMinutes", "Tell me after (minutes)");
   if (triageAlert !== undefined) next.factory.triageAlertMinutes = triageAlert;
