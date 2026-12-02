@@ -428,6 +428,16 @@ describe("worker setup", () => {
     );
   });
 
+  it("links a worker's row to its resource history", async () => {
+    const { base, cookie } = await start(source, true);
+    expect(await page(base, cookie)).not.toContain("/history");
+    await post(base, cookie, "/workers/w1/enable");
+
+    expect(await page(base, cookie)).toContain(
+      '<dt>History</dt><dd><a href="/workers/w1/history">CPU, memory, and disk over time</a></dd>',
+    );
+  });
+
   it("shows a worker's CPU, memory, and disk with when each was reported", async () => {
     const { base, cookie } = await start(source, true);
     await post(base, cookie, "/workers/w1/enable");

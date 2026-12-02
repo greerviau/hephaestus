@@ -1,0 +1,202 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { HOST_SOURCE, recordSample, workerSource } from "../../src/metrics.js";
+import type { WorkerView } from "../../src/workers/manager.js";
+import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+let dashboard: Dashboard | undefined;
+
+afterEach(async () => {
+  await dashboard?.close();
+  dashboard = undefined;
+});
+
+function current(): Dashboard {
+  if (dashboard === undefined) throw new Error("no dashboard started");
+  return dashboard;
+}
+
+const worker = { environmentId: "w 1", label: "worker one" } as WorkerView;
+
+async function start(options: Parameters<typeof startDashboard>[0] = {}): Promise<Dashboard> {
+  dashboard = await startDashboard({ workers: [worker], ...options });
+  return dashboard;
+}
+
+function sample(source: string, ago: number, cpuLoad: number | null = 1.25): void {
+  recordSample(current().h.db, source, {
+    at: new Date(NOW - ago).toISOString(),
+    cpuLoad,
+    memoryPercent: 40,
+    diskPercent: 80.5,
+  });
+}
+
+/** The page's History section. */
+function history(html: string): string {
+  const at = html.indexOf("<h2>History");
+  expect(at).toBeGreaterThan(-1);
+  return html.slice(at, html.indexOf("</section>", at));
+}
+
+function tips(html: string): string[] {
+  return [...html.matchAll(/data-tip="([^"]*)"/g)].map((match) =>
+    (match[1] ?? "").replaceAll("&#10;", "\n").replaceAll("\n", " | "),
+  );
+}
+
+describe("Host page history", () => {
+  it("says the period has no samples instead of drawing empty charts", async () => {
+    await start();
+    sample(HOST_SOURCE, 3 * DAY);
+    const section = history((await current().get("/host")).html);
+    expect(section).toContain("No samples in the last 24 hours.");
+    expect(section).not.toContain("<svg");
+    expect(section).toContain("Sampled every 5 minutes. Samples are kept 30 days.");
+  });
+
+  it("charts CPU load, memory, and disk, each point's tip giving its time and value", async () => {
+    await start();
+    sample(HOST_SOURCE, 2 * HOUR + 50 * 60_000, 1);
+    sample(HOST_SOURCE, 2 * HOUR + 10 * 60_000, 2);
+    const section = history((await current().get("/host")).html);
+    expect(section.match(/<svg/g)).toHaveLength(3);
+    for (const title of ["CPU load (1 min)", "Memory used, %", "Disk used, %"]) {
+      expect(section).toContain(`<h3>${title}</h3>`);
+    }
+    const all = tips(section);
+    expect(all).toContain("Nov 25 09:00 UTC | Load 1.50");
+    expect(all).toContain("Nov 25 09:00 UTC | Memory used 40.0%");
+    expect(all).toContain("Nov 25 09:00 UTC | Disk used 80.5%");
+    expect(all).toContain("Nov 25 10:00 UTC | Load: no reading");
+    expect(section).toContain('src="/assets/chart-tip.js"');
+  });
+
+  it("shows the period the address names, 24 hours by default", async () => {
+    await start();
+    sample(HOST_SOURCE, 3 * DAY);
+    sample(HOST_SOURCE, 20 * DAY);
+    const week = history((await current().get("/host?period=7d")).html);
+    expect(week).toContain('<a href="/host?period=7d" aria-current="true">7 days</a>');
+    expect(week).toContain('<a href="/host">24 hours</a>');
+    expect(tips(week)).toContain("Nov 22 12:00 UTC | Load 1.25");
+    expect(tips(week).join()).not.toContain("Nov 5");
+    const month = history((await current().get("/host?period=30d")).html);
+    expect(tips(month)).toContain("Nov 5 | Load 1.25");
+    expect(tips(month)).toContain("Nov 22 | Load 1.25");
+    const unknown = history((await current().get("/host?period=1y")).html);
+    expect(unknown).toContain('<a href="/host" aria-current="true">24 hours</a>');
+  });
+
+  it("names a metric with no readings in the period", async () => {
+    await start();
+    sample(HOST_SOURCE, HOUR, null);
+    const section = history((await current().get("/host")).html);
+    expect(section).toContain("No CPU load readings in the last 24 hours.");
+    expect(section.match(/<svg/g)).toHaveLength(2);
+  });
+
+  it("says when the samples cannot be read and keeps the current readings", async () => {
+    await start({
+      metrics: {
+        settings: () => ({ intervalMinutes: 5, retentionDays: 30 }),
+        samples: () => {
+          throw new Error("disk I/O error");
+        },
+      },
+    });
+    const { status, html } = await current().get("/host");
+    expect(status).toBe(200);
+    expect(html).toContain("<h2>CPU");
+    expect(history(html)).toContain("The samples could not be read");
+  });
+
+  it("states the configured interval and retention", async () => {
+    await start({
+      metrics: {
+        settings: () => ({ intervalMinutes: 60, retentionDays: 1 }),
+        samples: () => [],
+      },
+    });
+    expect(history((await current().get("/host")).html)).toContain(
+      "Sampled every hour. Samples are kept 1 day.",
+    );
+  });
+});
+
+describe("Worker history page", () => {
+  it("charts the worker's own samples over the chosen period", async () => {
+    await start();
+    sample(workerSource("w 1"), 2 * DAY);
+    sample(HOST_SOURCE, HOUR);
+    const day = await current().get("/workers/w%201/history");
+    expect(day.status).toBe(200);
+    expect(day.html).toContain("<title>worker one history - Hephaestus</title>");
+    expect(history(day.html)).toContain("No samples in the last 24 hours.");
+    const week = await current().get("/workers/w%201/history?period=7d");
+    const section = history(week.html);
+    expect(section.match(/<svg/g)).toHaveLength(3);
+    expect(tips(section)).toContain("Nov 23 12:00 UTC | Memory used 40.0%");
+    expect(section).toContain('<a href="/workers/w%201/history">24 hours</a>');
+    expect(section).toContain("latest report, which comes about every 30 minutes");
+  });
+
+  it("is not found for a machine that is not a worker", async () => {
+    await start();
+    const { status, html } = await current().get("/workers/nope/history");
+    expect(status).toBe(404);
+    expect(html).toContain("No such worker.");
+  });
+});
+
+describe("metrics API", () => {
+  it("returns the samples in the period with the interval and retention", async () => {
+    await start();
+    sample(HOST_SOURCE, 2 * DAY);
+    sample(HOST_SOURCE, HOUR);
+    const response = await fetch(`${current().base}/api/metrics/host?period=7d`, {
+      headers: { cookie: current().cookie },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      period: "7d",
+      since: new Date(NOW - 7 * DAY).toISOString(),
+      until: new Date(NOW).toISOString(),
+      intervalMinutes: 5,
+      retentionDays: 30,
+      samples: [
+        {
+          at: new Date(NOW - 2 * DAY).toISOString(),
+          cpuLoad: 1.25,
+          memoryPercent: 40,
+          diskPercent: 80.5,
+        },
+        {
+          at: new Date(NOW - HOUR).toISOString(),
+          cpuLoad: 1.25,
+          memoryPercent: 40,
+          diskPercent: 80.5,
+        },
+      ],
+    });
+  });
+
+  it("defaults to 24 hours, reads a worker's samples, and refuses an unknown period", async () => {
+    await start();
+    sample(workerSource("w 1"), 2 * DAY);
+    sample(workerSource("w 1"), HOUR);
+    const get = (path: string) =>
+      fetch(`${current().base}${path}`, { headers: { cookie: current().cookie } });
+    const worker = (await (await get("/api/metrics/workers/w%201")).json()) as {
+      period: string;
+      samples: unknown[];
+    };
+    expect(worker.period).toBe("24h");
+    expect(worker.samples).toHaveLength(1);
+    const bad = await get("/api/metrics/host?period=1y");
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ error: "period must be one of 24h, 7d, 30d" });
+  });
+});

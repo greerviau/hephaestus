@@ -576,6 +576,10 @@ function machineRow(row: MachineRow): string {
       ["CPU", resourceFact(readings.cpu, cpuText, now)],
       ["Memory", resourceFact(readings.memory, memoryText, now)],
       ["Disk", resourceFact(readings.disk, diskText, now)],
+      [
+        "History",
+        `<a href="${escapeHtml(`${WORKERS_PATH}/${encodeURIComponent(id)}/history`)}">CPU, memory, and disk over time</a>`,
+      ],
       ["System", systemFacts(view.facts, now)],
       ["Tools", toolFacts(view.facts)],
       ["Labels", labelFacts(id, view.ownerLabels)],
