@@ -318,6 +318,152 @@ describe("Factory tab", () => {
     expect(saved?.document.roles.improver.cron?.[0]?.schedule).toBe("every 12h");
   });
 
+  it("shows and saves the usage reserves of each shared account and worker", async () => {
+    const worker = (environmentId: string, label: string): WorkerView => ({
+      environmentId,
+      label,
+      enabled: true,
+      home: "/home/w",
+      deployedVersion: 1,
+      deployedSha: "abc",
+      instances: {},
+      tasks: {},
+      claude: "signed-in",
+      codex: "signed-in",
+      runnable: ["claude", "codex"],
+      jobs: { implement: "claude", review: "codex" },
+      ready: true,
+      blocker: undefined,
+      ownerStep: false,
+      facts: null,
+      ownerLabels: [],
+    });
+    await start({ workers: [worker("env-1", "w1"), worker("env-2", "w2")] }, true);
+    const config = sampleConfig();
+    config.factory.accounts = {
+      work: {
+        provider: "claude",
+        home: "/accounts/work",
+        workers: ["w1"],
+        reserveFiveHourPercent: 30,
+      },
+    };
+    config.factory.workers = { w1: { reserveWeeklyPercent: 0 }, gone: { reserveWeeklyPercent: 5 } };
+    const id = deployVersion(config);
+
+    const { html } = await dashboard.get("/config");
+    expect(html).toContain("<legend>Usage reserves</legend>");
+    expect(html).toMatch(
+      /<input type="number" id="f-reserve-accounts-work-5h" name="accounts\.work\.reserveFiveHourPercent" min="0" max="100" step="1" value="30" placeholder="40" aria-label="Claude account work 5-hour reserve \(%\)">/,
+    );
+    expect(html).toContain(
+      'name="accounts.work.reserveWeeklyPercent" min="0" max="100" step="1" value=""',
+    );
+    // A worker's saved entry keeps its key, one without an entry is keyed by environment id,
+    // and an entry for a worker Hephaestus does not know still shows.
+    expect(html).toContain(
+      'name="workers.w1.reserveWeeklyPercent" min="0" max="100" step="1" value="0"',
+    );
+    expect(html).toContain(
+      'name="workers.env-2.reserveFiveHourPercent" min="0" max="100" step="1" value=""',
+    );
+    expect(html).toContain(
+      'name="workers.gone.reserveWeeklyPercent" min="0" max="100" step="1" value="5"',
+    );
+
+    const bad = await dashboard.post("/config/factory", {
+      ...FACTORY_FIELDS,
+      parentId: String(id),
+      "accounts.work.reserveFiveHourPercent": "101",
+      "workers.env-2.reserveWeeklyPercent": "2.5",
+    });
+    expect(bad.status).toBe(400);
+    const refused = await bad.text();
+    expect(refused).toContain(
+      "Claude account work, 5-hour reserve (%): give a whole number from 0 to 100, or leave it blank.",
+    );
+    expect(refused).toContain(
+      "w2, Weekly reserve (%): give a whole number from 0 to 100, or leave it blank.",
+    );
+    expect(dashboard.store.list()[0]?.id).toBe(id);
+
+    const response = await dashboard.post("/config/factory", {
+      ...FACTORY_FIELDS,
+      parentId: String(id),
+      "accounts.work.reserveFiveHourPercent": "",
+      "accounts.work.reserveWeeklyPercent": "15",
+      "workers.w1.reserveFiveHourPercent": "",
+      "workers.w1.reserveWeeklyPercent": "",
+      "workers.env-2.reserveFiveHourPercent": "0",
+      "workers.env-2.reserveWeeklyPercent": "",
+      "workers.gone.reserveFiveHourPercent": "",
+      "workers.gone.reserveWeeklyPercent": "5",
+    });
+    expect(response.status).toBe(303);
+    const saved = dashboard.store.list()[0];
+    expect(saved?.id).toBe(id + 1);
+    expect(saved?.document.factory.accounts.work).toEqual({
+      provider: "claude",
+      home: "/accounts/work",
+      workers: ["w1"],
+      reserveWeeklyPercent: 15,
+    });
+    expect(saved?.document.factory.workers).toEqual({
+      "env-2": { reserveFiveHourPercent: 0 },
+      gone: { reserveWeeklyPercent: 5 },
+    });
+  });
+
+  it("shows a worker's entries under both its environment id and its label, so either can be cleared", async () => {
+    const worker: WorkerView = {
+      environmentId: "env-1",
+      label: "w1",
+      enabled: true,
+      home: "/home/w",
+      deployedVersion: 1,
+      deployedSha: "abc",
+      instances: {},
+      tasks: {},
+      claude: "signed-in",
+      codex: "signed-in",
+      runnable: ["claude", "codex"],
+      jobs: { implement: "claude", review: "codex" },
+      ready: true,
+      blocker: undefined,
+      ownerStep: false,
+      facts: null,
+      ownerLabels: [],
+    };
+    await start({ workers: [worker] }, true);
+    const config = sampleConfig();
+    config.factory.workers = {
+      "env-1": { reserveFiveHourPercent: 10 },
+      w1: { reserveWeeklyPercent: 90 },
+    };
+    const id = deployVersion(config);
+
+    const { html } = await dashboard.get("/config");
+    expect(html).toContain(
+      'name="workers.env-1.reserveFiveHourPercent" min="0" max="100" step="1" value="10" placeholder="40" aria-label="w1 (env-1) 5-hour reserve (%)"',
+    );
+    expect(html).toContain(
+      'name="workers.w1.reserveWeeklyPercent" min="0" max="100" step="1" value="90" placeholder="25" aria-label="w1 (w1) Weekly reserve (%)"',
+    );
+
+    const response = await dashboard.post("/config/factory", {
+      ...FACTORY_FIELDS,
+      parentId: String(id),
+      "workers.env-1.reserveFiveHourPercent": "10",
+      "workers.env-1.reserveWeeklyPercent": "",
+      "workers.w1.reserveFiveHourPercent": "",
+      "workers.w1.reserveWeeklyPercent": "",
+    });
+    expect(response.status).toBe(303);
+    expect(dashboard.store.list()[0]?.document.factory.workers).toEqual({
+      "env-1": { reserveFiveHourPercent: 10 },
+    });
+  });
+
   it("turns suggestions on Triage off and on with a box that is ticked by default", async () => {
     await start({}, true);
     const id = deployVersion(sampleConfig());

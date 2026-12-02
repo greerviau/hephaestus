@@ -464,6 +464,53 @@ describe("Work", () => {
     });
   });
 
+  it("names a worker with its own reserve on a shared account apart from the account", async () => {
+    const config = sampleConfig();
+    config.factory.accounts = {
+      team: {
+        provider: "claude",
+        home: "/accounts/team",
+        workers: ["worker one", "worker two"],
+        reserveFiveHourPercent: 30,
+      },
+    };
+    config.factory.workers = { w2: { reserveFiveHourPercent: 50 } };
+    const usage = new UsageMonitor({
+      config: () => config,
+      readers: {
+        claude: () =>
+          Promise.resolve([
+            {
+              kind: "five-hour",
+              name: "5-hour",
+              usedPercent: 75,
+              resetsAt: "2026-11-25T15:00:00Z",
+            },
+          ]),
+        codex: () => Promise.resolve([]),
+      },
+      workers: () => [
+        { environmentId: "w1", label: "worker one" },
+        { environmentId: "w2", label: "worker two" },
+      ],
+      now: () => new Date(NOW),
+    });
+    await usage.poll();
+    dashboard = await startDashboard({ usage });
+
+    const { html } = await dashboard.get("/work");
+
+    // 75% used leaves 25%: below the account's 30% for worker one and worker two's own 50%.
+    expect(html).toContain("New threads wait on Claude account team<");
+    expect(html).toContain(
+      "Claude account team has used 75% of its 5-hour window, which leaves less than its 30% reserve, and it resets at 2026-11-25 15:00 UTC.",
+    );
+    expect(html).toContain("New threads wait on Claude account team on worker two");
+    expect(html).toContain(
+      "Claude account team on worker two has used 75% of its 5-hour window, which leaves less than its 50% reserve, and it resets at 2026-11-25 15:00 UTC.",
+    );
+  });
+
   it("says a worker's usage is not read yet before its first read", async () => {
     const usage = new UsageMonitor({
       config: () => sampleConfig(),

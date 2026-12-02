@@ -15,11 +15,12 @@ import {
 } from "./config-page.js";
 import { applyLimitsAndSchedules, limitsAndSchedulesFields } from "./factory-settings.js";
 import { applyResearch, researchFields } from "./research-settings.js";
-import type { FactoryPages } from "./factory.js";
+import { read, type FactoryPages } from "./factory.js";
 import { empty, escapeHtml, field, input } from "./html.js";
 import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
 import { modelRoutes } from "./model.js";
 import { versionRoutes } from "./version-pages.js";
+import type { WorkerView } from "../workers/manager.js";
 
 export type { Deploy } from "./versions.js";
 
@@ -64,12 +65,18 @@ export function configRoutes(factory: FactoryPages): Route[] {
     ...versionRoutes(factory),
   ];
 
+  /** The workers whose reserves the Factory tab offers; none when they cannot be read. */
+  function workers(): WorkerView[] {
+    const views = read("workers", () => factory.workers?.views() ?? []);
+    return views.ok ? views.value : [];
+  }
+
   function factoryTab(context: RouteContext, errors?: string[], submitted?: URLSearchParams): void {
     const current = store.current();
     const body =
       current === undefined
         ? empty("No config version yet.")
-        : `${savedNotice(context.url)}${problems("Not saved", errors)}<form method="post" action="/config/factory"><input type="hidden" name="parentId" value="${String(current.id)}">${limitsAndSchedulesFields(current.document, submitted)}${researchFields(current.document, submitted)}${versionSaveBar("Save settings", current, submitted)}</form>`;
+        : `${savedNotice(context.url)}${problems("Not saved", errors)}<form method="post" action="/config/factory"><input type="hidden" name="parentId" value="${String(current.id)}">${limitsAndSchedulesFields(current.document, submitted, workers())}${researchFields(current.document, submitted)}${versionSaveBar("Save settings", current, submitted)}</form>`;
     sendHtml(
       context.response,
       errors === undefined ? 200 : 400,
@@ -85,7 +92,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
       factoryTab(context, [STALE]);
       return;
     }
-    const applied = applyLimitsAndSchedules(base.document, form);
+    const applied = applyLimitsAndSchedules(base.document, form, workers());
     applyResearch(applied.config, form, applied.errors);
     const errors =
       applied.errors.length > 0
