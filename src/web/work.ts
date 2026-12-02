@@ -142,10 +142,13 @@ function holdCallout({ subject, why }: UsageHold): string {
 
 /** One box for each set of workers whose own sign-ins of a provider are below the same window's reserve. */
 function workerHoldCallouts(holds: UsageHold[]): string[] {
-  const byWorker = new Map(holds.map((hold) => [hold.worker, hold]));
+  const key = (hold: UsageHold) => `${hold.provider}:${hold.window}:${String(hold.reserve)}`;
+  // Every hold of a key shares its provider, window, and reserve, so the first one stands for all.
+  const byKey = new Map<string, UsageHold>();
+  for (const hold of holds) if (!byKey.has(key(hold))) byKey.set(key(hold), hold);
   const groups = groupWorkerNotices(
     holds.map((hold) => ({
-      key: `${hold.provider}:${hold.window}:${String(hold.reserve)}`,
+      key: key(hold),
       worker: hold.worker ?? "",
       details: {
         used: String(hold.usedPercent),
@@ -153,8 +156,8 @@ function workerHoldCallouts(holds: UsageHold[]): string[] {
       },
     })),
   );
-  return groups.map(({ workers, shared, perWorker }) => {
-    const first = byWorker.get(workers[0]) as UsageHold;
+  return groups.map(({ key: groupKey, workers, shared, perWorker }) => {
+    const first = byKey.get(groupKey) as UsageHold;
     if (workers.length === 1) return holdCallout(first);
     const subject = `${PROVIDER_NAMES[first.provider]} on ${nameList(workers)}`;
     const reserve = `less than their ${String(first.reserve)}% reserve`;
@@ -169,9 +172,9 @@ function workerHoldCallouts(holds: UsageHold[]): string[] {
     const lines = perWorker.map(({ worker, details }) => {
       const parts = [
         ...(details.used === undefined ? [] : [`${details.used}% used`]),
-        ...(details.resets === undefined || details.resets === ""
+        ...(details.resets === undefined
           ? []
-          : [`resets ${details.resets}`]),
+          : [details.resets === "" ? "no reset time" : `resets ${details.resets}`]),
       ];
       return `${worker}: ${parts.join(", ")}`;
     });

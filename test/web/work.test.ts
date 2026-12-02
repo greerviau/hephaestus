@@ -305,10 +305,13 @@ describe("Work", () => {
   describe("usage holds on several workers", () => {
     const AT = "2026-11-25T11:50:00Z";
     const RESET = "2026-11-25T15:00:00Z";
-    type Codex = { usedPercent: number; resetsAt: string };
+    type Read = { usedPercent: number; resetsAt: string | null };
 
-    /** A dashboard whose workers have no shared account, with each worker's own Codex 5-hour read. */
-    async function holdsOn(reads: Map<string, Codex>): Promise<UsageMonitor> {
+    /** A dashboard whose workers have no shared account, with each worker's own 5-hour reads. */
+    async function holdsOn(
+      reads: Map<string, Read>,
+      claudeReads = new Map<string, Read>(),
+    ): Promise<UsageMonitor> {
       const config = sampleConfig();
       config.factory.accounts = {};
       const usage = new UsageMonitor({
@@ -321,14 +324,14 @@ describe("Work", () => {
         ],
         workerReads: {
           read: (environmentId) => {
-            const codex = reads.get(environmentId);
+            const windows = (read: Read | undefined) => ({
+              at: AT,
+              windows:
+                read === undefined ? [] : [{ kind: "five-hour" as const, name: "5-hour", ...read }],
+            });
             return {
-              claude: { at: AT, windows: [] },
-              codex: {
-                at: AT,
-                windows:
-                  codex === undefined ? [] : [{ kind: "five-hour", name: "5-hour", ...codex }],
-              },
+              claude: windows(claudeReads.get(environmentId)),
+              codex: windows(reads.get(environmentId)),
             };
           },
           start: () => Promise.resolve(),
@@ -394,6 +397,43 @@ describe("Work", () => {
 
       expect(html).toContain(
         "Codex on worker one and worker two have used 97% of their 5-hour window, which leaves less than their 40% reserve.<br>worker one: resets 2026-11-25 15:00 UTC<br>worker two: resets 2026-11-25 16:30 UTC<br>Their waiting tasks",
+      );
+    });
+
+    it("keeps each provider's hold on a worker held on both in its own card", async () => {
+      const usage = await holdsOn(
+        new Map([["w1", { usedPercent: 97, resetsAt: RESET }]]),
+        new Map([
+          ["w1", { usedPercent: 97, resetsAt: RESET }],
+          ["w2", { usedPercent: 97, resetsAt: RESET }],
+        ]),
+      );
+      dashboard = await startDashboard({ usage });
+
+      const { html } = await dashboard.get("/work");
+
+      expect(cards(html)).toEqual([
+        "New threads wait on Claude on worker one and worker two",
+        "New threads wait on Codex on worker one",
+      ]);
+      expect(html).toContain(
+        "Codex on worker one has used 97% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC.",
+      );
+    });
+
+    it("says a worker's window has no reset time when only the reset time differs", async () => {
+      const usage = await holdsOn(
+        new Map([
+          ["w1", { usedPercent: 97, resetsAt: null }],
+          ["w2", { usedPercent: 97, resetsAt: RESET }],
+        ]),
+      );
+      dashboard = await startDashboard({ usage });
+
+      const { html } = await dashboard.get("/work");
+
+      expect(html).toContain(
+        "which leaves less than their 40% reserve.<br>worker one: no reset time<br>worker two: resets 2026-11-25 15:00 UTC<br>",
       );
     });
 
