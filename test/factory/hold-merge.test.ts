@@ -131,6 +131,30 @@ describe("a task held for the owner's merge approval", () => {
     expect(h.tasks.get(id).reason).toBe(HELD);
   });
 
+  it("revokes the owner's earlier merge approval when a hold is set", async () => {
+    const h = harness();
+    const id = admitted(h, "strict");
+    await toReview(h, id);
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    await h.pipeline.approveMerge(id, SHA);
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Merging", ownerApprovedSha: SHA });
+
+    await h.pipeline.setHoldMerge(id, true);
+    expect(h.tasks.get(id).ownerApprovedSha).toBeNull();
+    await h.pipeline.tick();
+    expect(h.github.merged).toEqual([]);
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Escalated",
+      ownerAction: "merge",
+      reason: HELD,
+    });
+
+    await h.pipeline.approveMerge(id, SHA);
+    await h.pipeline.tick();
+    expect(h.github.merged).toEqual([5]);
+  });
+
   it("keeps the hold through a review round and a restart", async () => {
     const h = harness();
     const id = admitted(h, "yolo");

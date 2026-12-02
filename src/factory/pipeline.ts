@@ -849,7 +849,11 @@ export class Pipeline {
         );
       }
       if (task.holdMerge === hold) return task;
-      this.tasks.update(taskId, { holdMerge: hold });
+      // An approval given before the hold would merge past it; a revert's approval is not held.
+      this.tasks.update(
+        taskId,
+        hold && !task.reverting ? { holdMerge: true, ownerApprovedSha: null } : { holdMerge: hold },
+      );
       this.tasks.event(taskId, "hold-merge", hold ? "on" : "off");
       const heldOnly =
         task.stage === "Escalated" &&

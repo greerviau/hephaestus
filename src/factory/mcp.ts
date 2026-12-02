@@ -911,11 +911,15 @@ export class FactoryMcp {
           body,
           attachments,
           this.options.attachmentRoots?.(role),
+          hold_merge === true,
         );
+        // A retried filing may return the issue an earlier filing without the hold created.
         const held =
-          hold_merge === true && issue.taskId !== null
-            ? (await pipeline.setHoldMerge(issue.taskId, true)).holdMerge
-            : false;
+          issue.taskId === null
+            ? issue.holdMerge
+            : hold_merge === true
+              ? (await pipeline.setHoldMerge(issue.taskId, true)).holdMerge
+              : tasks.get(issue.taskId).holdMerge;
         return {
           issue: issue.number,
           url: `https://github.com/${issue.repo}/issues/${String(issue.number)}`,
@@ -927,9 +931,11 @@ export class FactoryMcp {
           reply: `If the request came in a chat, reply in its thread with the issue's link and the tracking line exactly as given.${
             hold_merge !== true
               ? ""
-              : held
-                ? " Say that its PR waits for the owner's merge approval, whatever the project's policy."
-                : " Say that the hold was not set, because the issue has no task yet."
+              : !held
+                ? " Say that the hold was not set, because the issue has no task yet."
+                : issue.taskId === null
+                  ? " Say that its PR will wait for the owner's merge approval once the issue is admitted."
+                  : " Say that its PR waits for the owner's merge approval, whatever the project's policy."
           }`,
         };
       },

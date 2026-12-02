@@ -32,7 +32,9 @@ function backToCardSchema(db: Database): void {
 
 /** Puts a current database back into the shape it had before tasks kept a merge hold. */
 function backToBeforeHoldMerge(db: Database): void {
-  db.exec("ALTER TABLE tasks DROP COLUMN hold_merge;");
+  db.exec(`ALTER TABLE tasks DROP COLUMN hold_merge;
+    ALTER TABLE pending_issues DROP COLUMN hold_merge;
+    ALTER TABLE issues DROP COLUMN hold_merge;`);
 }
 
 /** Puts a current database back into the shape it had before workers kept facts and labels. */
@@ -552,13 +554,16 @@ describe("store migrations", () => {
     const latest = db.pragma("user_version", { simple: true }) as number;
     backToBeforeHoldMerge(db);
     db.exec(`INSERT INTO tasks (id, repo, title, stage, created_at, updated_at)
-      VALUES (4, 'octo/app', 'Before holds', 'Merging', 'a', 'b');`);
+      VALUES (4, 'octo/app', 'Before holds', 'Merging', 'a', 'b');
+      INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
+      VALUES ('octo/app', 7, 'Before holds', 'hephaestus', 'factory', 'awaiting-owner', 'a', 'b');`);
     db.pragma(`user_version = ${String(latest - 1)}`);
     db.close();
 
     db = openStore(path);
     expect(db.pragma("user_version", { simple: true })).toBe(latest);
     expect(new TaskStore(db).get(4)).toMatchObject({ stage: "Merging", holdMerge: false });
+    expect(db.prepare("SELECT hold_merge FROM issues").get()).toEqual({ hold_merge: 0 });
     db.close();
   });
 

@@ -21,6 +21,7 @@ interface PendingRow {
   body: string;
   filed_by: string;
   attachments: string;
+  hold_merge: number;
   created_at: string;
 }
 
@@ -62,6 +63,8 @@ export interface TrackedIssue {
   author: string;
   provenance: "factory" | "external";
   filedBy: string | null;
+  /** The task admission creates holds its PR for the owner's merge approval. */
+  holdMerge: boolean;
   state: IssueState;
   taskId: number | null;
   /** Closed on GitHub while it waited for the owner; it returns to the queue if reopened. */
@@ -131,6 +134,7 @@ interface Row {
   author: string;
   provenance: "factory" | "external";
   filed_by: string | null;
+  hold_merge: number;
   state: IssueState;
   task_id: number | null;
   closed: number;
@@ -146,6 +150,7 @@ function toIssue(row: Row): TrackedIssue {
     author: row.author,
     provenance: row.provenance,
     filedBy: row.filed_by,
+    holdMerge: row.hold_merge === 1,
     state: row.state,
     taskId: row.task_id,
     closed: row.closed === 1,
@@ -218,6 +223,8 @@ export class Intake {
     attachments: readonly string[] = [],
     /** The only folders attachments may come from: the calling role's chat media caches. */
     attachmentRoots: readonly string[] = [],
+    /** Holds the PR of the issue's task for the owner's merge approval. */
+    holdMerge = false,
   ): Promise<TrackedIssue> {
     return this.serial(async () => {
       // The config's spelling, so the same repo under another casing shares its record.
@@ -243,8 +250,8 @@ export class Intake {
       // still found as factory-filed on the next poll.
       this.db
         .prepare(
-          `INSERT OR REPLACE INTO pending_issues (repo, title, body, filed_by, attachments, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT OR REPLACE INTO pending_issues (repo, title, body, filed_by, attachments, hold_merge, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           repo,
@@ -260,6 +267,7 @@ export class Intake {
               bytes: attachment.data.length,
             })),
           ),
+          holdMerge ? 1 : 0,
           this.now().toISOString(),
         );
       const number = await this.options.github.createIssue(repo, title, body);
@@ -271,6 +279,7 @@ export class Intake {
           author: "hephaestus",
           provenance: "factory",
           filedBy: role,
+          holdMerge,
         });
         // Before admission gives the issue a task, so no engineer starts without them.
         recordAttachments(this.db, repo, number, stored);
@@ -333,6 +342,7 @@ export class Intake {
         author: issue.author,
         provenance: "external",
         filedBy: null,
+        holdMerge: false,
       });
     }
     this.recordWaitingText(repo, open);
@@ -408,6 +418,7 @@ export class Intake {
           author: "hephaestus",
           provenance: "factory",
           filedBy: row.filed_by,
+          holdMerge: row.hold_merge === 1,
         });
         const insert = this.db.prepare(
           `INSERT OR IGNORE INTO issue_attachments (repo, number, path, name, commit_sha, sha256, bytes)
@@ -647,6 +658,7 @@ export class Intake {
       issueNumber: issue.number,
       title: text?.title ?? issue.title,
       ...(text === undefined ? {} : { issue: text }),
+      holdMerge: issue.holdMerge,
     });
     this.db
       .prepare(
@@ -676,8 +688,8 @@ export class Intake {
     const at = this.now().toISOString();
     this.db
       .prepare(
-        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, created_at, updated_at, read_order)
-         VALUES (?, ?, ?, ?, ?, ?, 'awaiting-owner', ?, ?, (SELECT COALESCE(MAX(read_order), 0) + 1 FROM issues))
+        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, hold_merge, state, created_at, updated_at, read_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'awaiting-owner', ?, ?, (SELECT COALESCE(MAX(read_order), 0) + 1 FROM issues))
          ON CONFLICT (repo, number) DO NOTHING`,
       )
       .run(
@@ -687,6 +699,7 @@ export class Intake {
         issue.author,
         issue.provenance,
         issue.filedBy,
+        issue.holdMerge ? 1 : 0,
         at,
         at,
       );

@@ -387,12 +387,14 @@ export class TaskStore {
     title: string;
     /** The issue's text the task keeps for its engineer. */
     issue?: IssueText;
+    /** Holds the task's PR for the owner's merge approval from the start. */
+    holdMerge?: boolean;
   }): Task {
     const at = this.now().toISOString();
     const result = this.db
       .prepare(
-        `INSERT INTO tasks (repo, issue_number, title, stage, issue_title, issue_body, created_at, updated_at)
-         VALUES (?, ?, ?, 'Admitted', ?, ?, ?, ?)`,
+        `INSERT INTO tasks (repo, issue_number, title, stage, issue_title, issue_body, hold_merge, created_at, updated_at)
+         VALUES (?, ?, ?, 'Admitted', ?, ?, ?, ?, ?)`,
       )
       .run(
         task.repo,
@@ -400,6 +402,7 @@ export class TaskStore {
         task.title,
         task.issue?.title ?? null,
         task.issue?.body ?? null,
+        task.holdMerge === true ? 1 : 0,
         at,
         at,
       );
@@ -409,6 +412,7 @@ export class TaskStore {
       "admitted",
       task.issueNumber === null ? task.title : `issue #${String(task.issueNumber)}`,
     );
+    if (task.holdMerge === true) this.event(id, "hold-merge", "on");
     return this.get(id);
   }
 
