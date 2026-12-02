@@ -10,7 +10,9 @@ path, model = sys.argv[1], sys.argv[2]
 TIMEOUT = 30
 
 def say(kind, provider, text):
-    print("%s %s %s" % (kind, provider, " ".join(str(text).split())[:300]), flush=True)
+    # A reason is cut short, but a payload stays whole so it still parses as JSON.
+    text = str(text) if kind == "USAGE" else " ".join(str(text).split())[:300]
+    print("%s %s %s" % (kind, provider, text), flush=True)
 
 def compact(value):
     return json.dumps(value, separators=(",", ":"))

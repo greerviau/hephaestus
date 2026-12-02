@@ -434,6 +434,9 @@ describe("read-usage.sh", () => {
   let requests: string[];
 
   const FIVE_HOUR = { utilization: 12, resets_at: "2026-11-25T15:00:00Z" };
+  /** What the fake usage endpoint answers, and the headers of the fake one-token reply. */
+  let usageBody: unknown;
+  let messageHeaders: Record<string, string>;
 
   beforeEach(async () => {
     home = mkdtempSync(join(tmpdir(), "hephaestus-usage-"));
@@ -451,31 +454,34 @@ for line in sys.stdin:
     elif message.get("id") == 2:
         if os.environ.get("CODEX_HOME") != os.path.join(os.environ["HOME"], ".hephaestus", "codex"):
             print(json.dumps({"id": 2, "error": {"message": "wrong CODEX_HOME"}}), flush=True)
+        elif os.path.exists(os.path.join(os.environ["HOME"], "codex-result.json")):
+            print(json.dumps({"id": 2, "result": json.load(open(os.path.join(os.environ["HOME"], "codex-result.json")))}), flush=True)
         else:
             print(json.dumps({"id": 2, "result": {"rateLimits": {"primary": {"usedPercent": 30, "windowDurationMins": 300, "resetsAt": 1795618800}}}}), flush=True)
 `,
       { mode: 0o755 },
     );
     requests = [];
+    usageBody = { five_hour: FIVE_HOUR };
+    messageHeaders = {
+      "anthropic-ratelimit-unified-5h-utilization": "0.25",
+      "anthropic-ratelimit-unified-5h-reset": "1795618800",
+      "anthropic-ratelimit-unified-7d-utilization": "0.5",
+    };
     server = createServer((request, response) => {
       requests.push(`${request.method ?? ""} ${request.url ?? ""}`);
       const token = request.headers.authorization;
       if (request.url === "/api/oauth/usage") {
         if (token === "Bearer full-token") {
           response.writeHead(200, { "content-type": "application/json" });
-          response.end(JSON.stringify({ five_hour: FIVE_HOUR }));
+          response.end(JSON.stringify(usageBody));
         } else {
           response.writeHead(token === "Bearer setup-token" ? 403 : 401);
           response.end("{}");
         }
         return;
       }
-      response.writeHead(200, {
-        "content-type": "application/json",
-        "anthropic-ratelimit-unified-5h-utilization": "0.25",
-        "anthropic-ratelimit-unified-5h-reset": "1795618800",
-        "anthropic-ratelimit-unified-7d-utilization": "0.5",
-      });
+      response.writeHead(200, { "content-type": "application/json", ...messageHeaders });
       response.end("{}");
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -577,6 +583,66 @@ for line in sys.stdin:
       ],
     });
     expect(requests).toEqual(["GET /api/oauth/usage", "POST /v1/messages"]);
+  });
+
+  it("keeps a usage reply longer than a reason whole, for both providers", async () => {
+    const weekly = (percent: number, model: string): Record<string, unknown> => ({
+      kind: "weekly_scoped",
+      percent,
+      resets_at: "2026-11-28T00:00:00Z",
+      scope: { model: { display_name: model } },
+    });
+    usageBody = {
+      five_hour: FIVE_HOUR,
+      seven_day: { utilization: 40, resets_at: "2026-11-28T00:00:00Z" },
+      limits: [weekly(76, "Opus"), weekly(20, "Sonnet"), weekly(5, "Haiku")],
+    };
+    const limit = (id: string, used: number): Record<string, unknown> => ({
+      limitId: id,
+      limitName: `limit ${id}`,
+      primary: { usedPercent: used, windowDurationMins: 300, resetsAt: 1795618800 },
+      secondary: { usedPercent: used + 1, windowDurationMins: 10080, resetsAt: 1795996800 },
+    });
+    const codexResult = {
+      rateLimitsByLimitId: { codex: limit("codex", 10), spark: limit("spark", 20) },
+    };
+    writeFileSync(join(home, "codex-result.json"), JSON.stringify(codexResult));
+    setUp("full-token", true);
+    let output = await read();
+    for (const line of output.trim().split("\n")) expect(line.length).toBeGreaterThan(300);
+    let reads = parseUsageRead(output, "now");
+    expect(reads.claude.windows?.map((window) => window.name)).toEqual([
+      "5-hour",
+      "weekly",
+      "weekly Opus",
+      "weekly Sonnet",
+      "weekly Haiku",
+    ]);
+    expect(
+      reads.codex.windows?.map((window) => `${window.name} ${String(window.usedPercent)}`),
+    ).toEqual(["5-hour 10", "weekly 11", "5-hour limit spark 20", "weekly limit spark 21"]);
+
+    // The one-token reply's headers, with the 5-hour, weekly, and per-model windows.
+    messageHeaders = {
+      "anthropic-ratelimit-unified-5h-utilization": "0.25",
+      "anthropic-ratelimit-unified-5h-reset": "1795618800",
+      "anthropic-ratelimit-unified-5h-status": "allowed",
+      "anthropic-ratelimit-unified-7d-utilization": "0.5",
+      "anthropic-ratelimit-unified-7d-reset": "1795996800",
+      "anthropic-ratelimit-unified-7d-status": "allowed",
+      "anthropic-ratelimit-unified-7d_opus-utilization": "0.8",
+      "anthropic-ratelimit-unified-7d_opus-reset": "1795996800",
+      "anthropic-ratelimit-unified-7d_sonnet-utilization": "0.1",
+      "anthropic-ratelimit-unified-7d_sonnet-reset": "1795996800",
+    };
+    setUp("setup-token", true);
+    output = await read();
+    const claudeLine = output.split("\n").find((line) => line.startsWith("USAGE claude-headers"));
+    expect(claudeLine?.length).toBeGreaterThan(300);
+    reads = parseUsageRead(output, "now");
+    expect(
+      reads.claude.windows?.map((window) => `${window.name} ${String(window.usedPercent)}`),
+    ).toEqual(["5-hour 25", "weekly 50", "weekly Opus 80", "weekly Sonnet 10"]);
   });
 
   it("names why each provider cannot be read: not signed in, refused, or not set up", async () => {
