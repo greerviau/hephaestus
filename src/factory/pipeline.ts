@@ -1321,9 +1321,12 @@ export class Pipeline {
       if (!still(current)) return undefined;
       // Everything is checked again after the preparation's awaits, on the same worker.
       const again = pending === undefined ? this.pickWorker(current) : worker;
-      // A replay goes to the instance it was first sent to, since T3 may already run its thread.
+      // A replay goes to the instance and model it was first sent to, since T3 may already run
+      // its thread.
       const options =
-        pending === undefined ? this.startOptions(current, worker, prepared) : prepared.options;
+        pending === undefined
+          ? this.startOptions(current, worker, prepared)
+          : this.replayOptions(request, prepared);
       const blocked =
         prepared.hold ??
         (!this.works(current)
@@ -1360,7 +1363,31 @@ export class Pipeline {
     const backup = withSelection(own, prepared.backup);
     const held = (options: LaunchOptions): boolean =>
       this.reserveHold(worker, options) !== undefined || this.limitedOn(task, options);
-    return held(own) && !held(backup) ? backup : own;
+    return held(own) && !held(backup) && this.runs(worker.environmentId, backup.providerInstanceId)
+      ? backup
+      : own;
+  }
+
+  /** A replay's options: the backup's when the launch was first sent to the backup. */
+  private replayOptions(
+    request: string,
+    prepared: { options: LaunchOptions; backup?: Selection },
+  ): LaunchOptions {
+    const launch = this.options.events.launch(request);
+    return prepared.backup !== undefined &&
+      launch !== undefined &&
+      limitKey(launch) === limitKey(prepared.backup)
+      ? withSelection(prepared.options, prepared.backup)
+      : prepared.options;
+  }
+
+  /** Whether the worker runs the provider behind a factory instance. */
+  private runs(environmentId: string, providerInstanceId: string): boolean {
+    const provider = providerOfInstance(providerInstanceId);
+    const view = this.options.workers
+      .readyWorkers()
+      .find((worker) => worker.environmentId === environmentId);
+    return provider !== undefined && view?.runnable.includes(provider) === true;
   }
 
   /** Whether the task's threads stopped on a usage limit on this model that has not reset yet. */
@@ -1449,10 +1476,31 @@ export class Pipeline {
   /**
    * The provider a launch whose reply was lost was first sent to. Its replay stays there, since
    * T3 may already run its thread, though the worker's sign-ins changed the job's provider since.
+   * A launch sent to the job's backup names none, so the job keeps its own provider and
+   * `replayOptions` sends the replay to the backup again.
    */
-  private replayedProvider(request: string): Provider | undefined {
+  private replayedProvider(request: string, job: FactoryJob): Provider | undefined {
     const launch = this.options.events.launch(request);
-    return launch?.status === "pending" ? providerOfInstance(launch.providerInstanceId) : undefined;
+    if (launch?.status !== "pending") return undefined;
+    const factory = this.options.config()?.document.factory;
+    const backup = factory === undefined ? undefined : jobBackup(factory, job);
+    const onBackup =
+      backup !== undefined &&
+      launch.providerInstanceId === INSTANCE[backup.provider] &&
+      launch.model === backup.model;
+    return onBackup ? undefined : providerOfInstance(launch.providerInstanceId);
+  }
+
+  /**
+   * The provider the task's implement thread runs on, read from the thread's instance, since the
+   * thread may have started on or moved to the job's backup.
+   */
+  private authorOf(task: Task): Provider {
+    const thread =
+      task.workerEnv === null || task.implementThread === null
+        ? undefined
+        : this.options.events.thread(task.workerEnv, task.implementThread);
+    return providerOfInstance(thread?.providerInstanceId ?? "") ?? task.implementer ?? "claude";
   }
 
   /**
@@ -1506,7 +1554,7 @@ export class Pipeline {
       async (worker) => {
         const provider =
           task.implementer ??
-          this.replayedProvider(request) ??
+          this.replayedProvider(request, "implement") ??
           this.jobProvider("implement", worker.environmentId);
         implementer = provider;
         // Project ids belong to one worker, so the id comes from the worker chosen now.
@@ -1559,17 +1607,21 @@ export class Pipeline {
         )
         .get(started.worker.environmentId, task.repo) as { id: string } | undefined
     )?.id;
+    // A replayed launch may answer with the thread an earlier attempt started on another
+    // provider, so the thread's own instance comes first, unless that is the job's backup: a
+    // task started on the backup keeps the job's own provider for its later threads.
+    const record = this.options.events.thread(started.worker.environmentId, started.threadId);
+    const backup = implementer === null ? undefined : this.selections("implement", implementer)[1];
+    const ran =
+      record !== undefined && backup !== undefined && limitKey(record) === limitKey(backup)
+        ? implementer
+        : providerOfInstance(record?.providerInstanceId ?? "");
     const fields = {
       workerEnv: started.worker.environmentId,
       projectId: projectId ?? null,
-      // A replayed launch may answer with the thread an earlier attempt started on another
-      // provider, so the thread's own instance comes first.
       implementer:
         task.implementer ??
-        providerOfInstance(
-          this.options.events.thread(started.worker.environmentId, started.threadId)
-            ?.providerInstanceId ?? "",
-        ) ??
+        ran ??
         implementer ??
         this.jobProvider("implement", started.worker.environmentId),
       implementThread: started.threadId,
@@ -1790,7 +1842,11 @@ export class Pipeline {
       if (this.limitedOn(task, choice)) return false;
       if (choice.providerInstanceId === record.providerInstanceId) return true;
       const other = providerOfInstance(choice.providerInstanceId);
-      return other === undefined || this.options.usage?.holdBecause(env, other) === undefined;
+      return (
+        other !== undefined &&
+        this.runs(env, choice.providerInstanceId) &&
+        this.options.usage?.holdBecause(env, other) === undefined
+      );
     });
     if (target === undefined) return undefined;
     const moved = limitKey(target) === limitKey(record);
@@ -1882,7 +1938,12 @@ export class Pipeline {
           `${threadId}: from ${record.model} on ${record.providerInstanceId} to ${target.model} on ${target.providerInstanceId}`,
         );
         // A pause or a cap that landed during the move holds the continue for a later pass.
-        if (this.continueBlocked(this.tasks.get(task.id), env, threadId) !== undefined) return true;
+        const after = this.tasks.get(task.id);
+        const held = this.continueBlocked(after, env, threadId);
+        if (held !== undefined) {
+          this.wait(after, `The thread moved to ${target.model} after the usage limit. ${held}`);
+          return true;
+        }
       }
       const digest = createHash("sha256")
         .update(`${threadId}\n${String(current.limitRun)}\n${due}\n${limitKey(target)}`)
@@ -1892,12 +1953,18 @@ export class Pipeline {
         threadId === current.reviewThread
           ? reviewBlock(current.headSha ?? "<head SHA>")
           : implementBlock();
-      await this.options.threads.send(
-        env,
-        threadId,
-        `${LIMIT_CONTINUE}\n\n${block}`,
-        `hephaestus-limit-${String(task.id)}-${digest}`,
-      );
+      try {
+        await this.options.threads.send(
+          env,
+          threadId,
+          `${LIMIT_CONTINUE}\n\n${block}`,
+          `hephaestus-limit-${String(task.id)}-${digest}`,
+        );
+      } catch (error) {
+        // The send goes again with the same request id, which T3 applies once, after a wait.
+        this.moveFailedAt.set(key, now);
+        throw error;
+      }
       this.moveFailedAt.delete(key);
       this.tasks.update(task.id, { limitUntil: null, limitRun: null, waiting: null });
       this.tasks.event(task.id, "limit:continued", threadId);
@@ -2208,7 +2275,8 @@ export class Pipeline {
       .events(task.id)
       .filter((event) => event.kind === "thread:review").length;
     const request = `hephaestus-review-${String(task.id)}-${String(attempt + 1)}`;
-    const reviewer = this.replayedProvider(request) ?? this.jobProvider("review", task.workerEnv);
+    const reviewer =
+      this.replayedProvider(request, "review") ?? this.jobProvider("review", task.workerEnv);
     const started = await this.launch(
       task,
       request,
@@ -2266,7 +2334,7 @@ export class Pipeline {
       if (await this.waitOnLimit(task, thread, reviewer, result, done)) return;
       return this.escalate(task, "lead", "the review thread gave no valid result block", done);
     }
-    const author = task.implementer ?? "claude";
+    const author = this.authorOf(task);
     this.tasks.recordReview({
       taskId: task.id,
       headSha: review.headSha,
@@ -2687,7 +2755,7 @@ export class Pipeline {
         taskId: task.id,
         headSha: review.headSha,
         reviewer,
-        author: task.implementer ?? "claude",
+        author: this.authorOf(task),
         verdict: "approve",
         threadId: task.reviewThread,
       });

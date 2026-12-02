@@ -374,6 +374,8 @@ export interface Harness {
     home: string | null;
     /** The provider each coding job runs on the worker, as its sign-ins set it. */
     jobs?: Record<FactoryJob, Provider>;
+    /** The providers the worker runs; both when a test sets none. */
+    runnable?: Provider[];
   }[];
   /** Each board change the pipeline mirrors, in order, for tasks with a Hermes task id. */
   board: string[];
@@ -423,6 +425,7 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
           implement: jobProvider(config.factory, "implement"),
           review: jobProvider(config.factory, "review"),
         },
+        runnable: ["claude", "codex"],
         ...worker,
       })),
     worker: (environmentId: string) =>
