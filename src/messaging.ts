@@ -1,7 +1,7 @@
 import { isProposal } from "./config/store.js";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Database } from "better-sqlite3";
+import type { Database } from "./store.js";
 import type { TaskStore } from "./factory/tasks.js";
 import type { HermesRun } from "./hermes/cli.js";
 import { getMeta, setMeta } from "./meta.js";

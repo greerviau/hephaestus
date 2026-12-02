@@ -1,8 +1,7 @@
-import type { Database } from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ConfigValidationError, MAX_CONFIG_BYTES } from "../../src/config/document.js";
 import { ConfigStore, MAX_TITLE_LENGTH, NothingToRevertError } from "../../src/config/store.js";
-import { openStore } from "../../src/store.js";
+import { type Database, openStore } from "../../src/store.js";
 import { sampleConfig } from "./fixtures.js";
 
 let db: Database;

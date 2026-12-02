@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import { type Database, transaction } from "./store.js";
 import type { MetricsSettings } from "./config/metrics.js";
 import type { HostReadings } from "./host-health.js";
 import { resourceReadings, type WorkerFacts } from "./workers/facts.js";
@@ -92,10 +92,13 @@ export class MetricsSampler {
     const now = this.now();
     const { intervalMinutes, retentionDays } = this.settings();
     pruneSamples(this.db, new Date(now.getTime() - retentionDays * 86_400_000));
-    this.last ??= this.db
-      .prepare("SELECT MAX(at) FROM metric_samples WHERE source = ?")
-      .pluck()
-      .get(HOST_SOURCE) as string | null;
+    this.last ??= (
+      this.db
+        .prepare("SELECT MAX(at) AS at FROM metric_samples WHERE source = ?")
+        .get(HOST_SOURCE) as {
+        at: string | null;
+      }
+    ).at;
     // Half a tick of slack keeps a timer that fires a little early from pushing a sample a tick
     // late, and a clock set back by more than an interval does not stall sampling.
     if (
@@ -113,12 +116,12 @@ export class MetricsSampler {
       diskPercent: host.disk?.usedPercent ?? null,
     };
     this.last = sample.at;
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       recordSample(this.db, HOST_SOURCE, sample);
       for (const [environmentId, worker] of this.workers(now)) {
         recordSample(this.db, workerSource(environmentId), worker);
       }
-    })();
+    });
   }
 
   /** Each worker's last fresh report as a sample stamped with the report's time. */

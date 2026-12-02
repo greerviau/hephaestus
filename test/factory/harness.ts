@@ -1,4 +1,3 @@
-import type { Database } from "better-sqlite3";
 import type { FactoryConfig } from "../../src/config/document.js";
 import { jobProvider, type FactoryJob } from "../../src/config/jobs.js";
 import { TaskStore } from "../../src/factory/tasks.js";
@@ -20,7 +19,7 @@ import {
 import { ATTACHMENT_BRANCH, type Attachment } from "../../src/factory/attachments.js";
 import { Intake } from "../../src/factory/intake.js";
 import { Pipeline, type PipelineBoard } from "../../src/factory/pipeline.js";
-import { openStore } from "../../src/store.js";
+import { type Database, openStore } from "../../src/store.js";
 import type { LaunchOptions, T3Adapter } from "../../src/t3/adapter.js";
 import { T3ToolError } from "../../src/t3/connection.js";
 import { ThreadEvents } from "../../src/t3/events.js";

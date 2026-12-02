@@ -2,7 +2,6 @@ import type { FactoryPages } from "../../src/web/factory.js";
 import type { HostReadings } from "../../src/host-health.js";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Database } from "better-sqlite3";
 import { hashPassword, writePasswordHash } from "../../src/auth.js";
 import { ROLE_NAMES } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
@@ -14,7 +13,7 @@ import type { HermesRun } from "../../src/hermes/cli.js";
 import { DEFAULT_METRICS } from "../../src/config/metrics.js";
 import { readSamples } from "../../src/metrics.js";
 import { createDashboardServer } from "../../src/server.js";
-import { openStore } from "../../src/store.js";
+import { type Database, openStore } from "../../src/store.js";
 import type { Environments } from "../../src/t3/adapter.js";
 import type { WorkerView } from "../../src/workers/manager.js";
 import { workersRoutes, type EnvironmentSource } from "../../src/web/workers.js";
@@ -227,8 +226,14 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     close: async () => {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
-      sessions.close();
-      if (h.db.open) h.db.close();
+      // A test may close a database itself, and a suite may close the same dashboard twice.
+      for (const db of [sessions, h.db]) {
+        try {
+          db.close();
+        } catch {
+          // Already closed.
+        }
+      }
     },
   };
 }

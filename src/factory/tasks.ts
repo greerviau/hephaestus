@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { installPrefix } from "../config.js";
 import type { PolicySettings } from "../config/policy.js";
-import type { Database } from "better-sqlite3";
+import { type Database, transaction } from "../store.js";
 import type { Stage } from "../hermes/board.js";
 
 /** The task event detail when a PR is sent back because it no longer merges cleanly. */
@@ -450,7 +450,7 @@ export class TaskStore {
         at,
         at,
       );
-    const id = Number(result.lastInsertRowid);
+    const id = result.lastInsertRowid;
     this.event(
       id,
       "admitted",
@@ -576,7 +576,7 @@ export class TaskStore {
       Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version" | "issueAncestors">
     >,
   ): Task {
-    return this.db.transaction(() => {
+    return transaction(this.db, () => {
       let order: number;
       if (before === undefined) {
         const last = this.db
@@ -612,7 +612,7 @@ export class TaskStore {
         return this.get(id);
       }
       return this.transition(id, "Queued", detail, queue);
-    })();
+    });
   }
 
   /** The id of the newest task event, or 0 when there is none. */
@@ -744,11 +744,11 @@ export class TaskStore {
          AND issue_body IS NOT NULL
          AND (github_title IS NOT ? OR github_body IS NOT ?)`,
     );
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       for (const issue of issues) {
         write.run(issue.title, issue.body, repo, issue.number, issue.title, issue.body);
       }
-    })();
+    });
   }
 
   /**
@@ -756,7 +756,7 @@ export class TaskStore {
    * get. `digest` names the text the owner was shown; text that changed again is refused.
    */
   acceptIssueText(id: number, digest: string): Task {
-    return this.db.transaction(() => {
+    return transaction(this.db, () => {
       const changed = changedIssueText(this.get(id));
       if (changed === undefined || issueTextDigest(changed) !== digest) {
         throw new Error(`The issue of task ${String(id)} does not have the text you were shown.`);
@@ -768,7 +768,7 @@ export class TaskStore {
       });
       this.event(id, "issue-text", "the owner accepted the issue's changed text");
       return this.get(id);
-    })();
+    });
   }
 
   /** Moves a task to `to` if the stage diagram allows it, and logs why. */
@@ -780,7 +780,7 @@ export class TaskStore {
       Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version" | "issueAncestors">
     > = {},
   ): Task {
-    return this.db.transaction(() => {
+    return transaction(this.db, () => {
       const task = this.get(id);
       if (!TRANSITIONS[task.stage].includes(to)) throw new TransitionError(task, to);
       this.db
@@ -789,7 +789,7 @@ export class TaskStore {
       this.update(id, fields);
       this.event(id, `stage:${to}`, detail);
       return this.get(id);
-    })();
+    });
   }
 
   event(taskId: number, kind: string, detail: string): void {
@@ -907,14 +907,14 @@ export class TaskStore {
 
   /** Records a revert PR someone else merged, with its audit event, in one write. */
   recordForeignRevert(repo: string, prNumber: number, mergeSha: string, taskId: number): void {
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       this.recordMerge(repo, prNumber, mergeSha, taskId, true, true);
       this.event(
         taskId,
         "foreign-merge",
         `revert PR #${String(prNumber)} merged outside Hephaestus`,
       );
-    })();
+    });
   }
 
   /** When the PR's merge was recorded, or null when none is. Unlike a task's update time, a later change does not move it. */

@@ -1,11 +1,12 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Database } from "better-sqlite3";
 import { ConfigStore } from "../src/config/store.js";
 import { TaskStore, totalRounds } from "../src/factory/tasks.js";
-import { openStore } from "../src/store.js";
+import { type Database, openStore, transaction, userVersion } from "../src/store.js";
 
 /**
  * Puts a current database back into the shape it had before "card" became "task", so a test can
@@ -230,7 +231,7 @@ describe("store migrations", () => {
     const path = join(dir, "state.db");
     // Rebuild the state right after the kind column was added.
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToCardSchema(db);
     db.exec(`ALTER TABLE merges DROP COLUMN foreign_merge;
       ALTER TABLE issues DROP COLUMN closed;
@@ -260,7 +261,7 @@ describe("store migrations", () => {
       INSERT INTO card_events (card_id, at, kind, detail)
       VALUES (1, 'x', 'stage:Implementing', ''), (1, 'x', 'stage:Reverting', ''),
              (2, 'x', 'stage:Reverting', ''), (2, 'x', 'stage:Implementing', '');`);
-    db.pragma(`user_version = ${String(latest - 43)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 43)}`);
     db.close();
 
     db = openStore(path);
@@ -276,14 +277,14 @@ describe("store migrations", () => {
       { id: 3, stage: "Queued", queue_order: 1 },
       { id: 4, stage: "Admitted", queue_order: null },
     ]);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     db.close();
   });
   it("renames cards to tasks and keeps every row and its links", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToCardSchema(db);
     db.exec(`INSERT INTO cards (id, repo, issue_number, title, stage, hermes_card_id, created_at, updated_at)
         VALUES (8, 'octo/app', 62, 'Rename', 'Implementing', 'kb-1', 'x', 'x');
@@ -298,11 +299,11 @@ describe("store migrations", () => {
         VALUES ('env', 't1', 'Rename', 'p', 'm', 1, '8', 'implement', 'running', 'x', 'x');
       INSERT INTO factory_launches (client_request_id, environment_id, title, provider_instance_id, model, config_version, card_id, kind, status, created_at, updated_at)
         VALUES ('hephaestus-implement-8-0', 'env', 'Rename', 'p', 'm', 1, '8', 'implement', 'pending', 'x', 'x');`);
-    db.pragma(`user_version = ${String(latest - 30)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 30)}`);
     db.close();
 
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%card%'").all()).toEqual([]);
     expect(db.prepare("SELECT * FROM tasks").get()).toMatchObject({
       id: 8,
@@ -322,7 +323,7 @@ describe("store migrations", () => {
     );
     expect(() => add.run(8)).not.toThrow();
     expect(() => add.run(99)).toThrow(/FOREIGN KEY/);
-    expect(db.pragma("foreign_key_check")).toEqual([]);
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(
       db
         .prepare(
@@ -337,12 +338,12 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeScheduledReports(db);
-    db.pragma(`user_version = ${String(latest - 21)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 21)}`);
     db.close();
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(db.prepare("SELECT COUNT(*) AS n FROM scheduled_reports").get()).toEqual({ n: 0 });
     db.close();
   });
@@ -351,15 +352,15 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeEffort(db);
     db.exec(`INSERT INTO factory_threads (environment_id, thread_id, title, provider_instance_id, model,
         config_version, task_id, kind, status, created_at, updated_at)
       VALUES ('w1', 't1', 'Implement', 'hephaestus-claude', 'm', 1, '1', 'implement', 'completed', 'x', 'x')`);
-    db.pragma(`user_version = ${String(latest - 22)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 22)}`);
     db.close();
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(db.prepare("SELECT thread_id, effort FROM factory_threads").all()).toEqual([
       { thread_id: "t1", effort: null },
     ]);
@@ -370,14 +371,14 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeIssueBody(db);
     db.exec(`INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Crash', 'stranger', 'external', 'awaiting-owner', 'x', 'x')`);
-    db.pragma(`user_version = ${String(latest - 17)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 17)}`);
     db.close();
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(db.prepare("SELECT number, title, body FROM issues").all()).toEqual([
       { number: 7, title: "Crash", body: null },
     ]);
@@ -388,12 +389,12 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeResearchRequests(db);
-    db.pragma(`user_version = ${String(latest - 18)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 18)}`);
     db.close();
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(db.prepare("SELECT COUNT(*) AS n FROM research_requests").get()).toEqual({ n: 0 });
     db.close();
   });
@@ -402,14 +403,14 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeRestarts(db);
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, rounds, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Implementing', 2, 'x', 'x')`);
-    db.pragma(`user_version = ${String(latest - 19)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 19)}`);
     db.close();
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(new TaskStore(db).get(4)).toMatchObject({ rounds: 2, earlierRounds: 0, restarts: 0 });
     expect(totalRounds(new TaskStore(db).get(4))).toBe(2);
     db.close();
@@ -419,14 +420,14 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeIssueText(db);
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Queued', 'x', 'x')`);
-    db.pragma(`user_version = ${String(latest - 20)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 20)}`);
     db.close();
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(
       db.prepare("SELECT id, issue_title, issue_body, github_title, github_body FROM tasks").all(),
     ).toEqual([
@@ -439,15 +440,15 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeProjectSkills(db);
     db.exec(
       "INSERT INTO worker_projects (environment_id, repo, project_id) VALUES ('w1', 'octo/app', 'p1')",
     );
-    db.pragma(`user_version = ${String(latest - 23)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 23)}`);
     db.close();
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     // A clone from before is covered by the deploys since, so it holds nothing back.
     expect(db.prepare("SELECT project_id, skills_cloned_at FROM worker_projects").all()).toEqual([
       { project_id: "p1", skills_cloned_at: null },
@@ -459,12 +460,12 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforePendingIssues(db);
-    db.pragma(`user_version = ${String(latest - 25)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 25)}`);
     db.close();
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(db.prepare("SELECT COUNT(*) AS n FROM pending_issues").get()).toEqual({ n: 0 });
     db.close();
   });
@@ -473,7 +474,7 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeParking(db);
     db.exec(`INSERT INTO tasks (id, repo, title, stage, escalated_to, reason, owner_action, created_at, updated_at)
       VALUES (1, 'octo/app', 'handed on', 'Escalated', 'owner', 'Which format?', NULL, 'x', 'x'),
@@ -488,11 +489,11 @@ describe("store migrations", () => {
              (3, 'x', 'stage:Escalated', 'to the owner: strict policy'),
              (4, 'x', 'stage:Escalated', 'to the owner: PR #5 comes from another repository'),
              (5, 'x', 'escalated:owner', 'Which format?');`);
-    db.pragma(`user_version = ${String(latest - 24)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 24)}`);
     db.close();
 
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(
       db.prepare("SELECT id, owner_question, defer_until FROM tasks ORDER BY id").all(),
     ).toEqual([
@@ -509,7 +510,7 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeQueue(db);
     db.exec(`INSERT INTO tasks (id, repo, title, stage, brief, implement_thread, started_at, worker_env, waiting, queued_at, created_at, updated_at)
       VALUES (1, 'octo/app', 'waiting for a thread', 'Implementing', 'b', NULL, NULL, 'w1', 'The limit is reached.', NULL, 'x', '2026-11-25T12:03:00Z'),
@@ -524,7 +525,7 @@ describe("store migrations", () => {
       VALUES ('hephaestus-implement-3-0', 'w1', 'Task 3', 'p', 'm', 1, '3', 'pending', 'x', 'x'),
              ('hephaestus-implement-7-0', 'w1', 'Task 7', 'p', 'm', 1, '7', 'launched', 'x', 'x'),
              ('hephaestus-implement-8-0', 'w1', 'Task 8', 'p', 'm', 1, '8', 'failed', 'x', 'x');`);
-    db.pragma(`user_version = ${String(latest - 27)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 27)}`);
     db.close();
 
     db = openStore(path);
@@ -592,11 +593,11 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeWorkerFacts(db);
     db.exec(`INSERT INTO workers (environment_id, label, enabled, deployed_version, created_at, updated_at)
       VALUES ('w1', 'mark-01', 1, 3, 'a', 'b');`);
-    db.pragma(`user_version = ${String(latest - 11)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 11)}`);
     db.close();
 
     db = openStore(path);
@@ -615,13 +616,13 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeMetricSamples(db);
-    db.pragma(`user_version = ${String(latest - 8)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 8)}`);
     db.close();
 
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(db.prepare("SELECT COUNT(*) AS n FROM metric_samples").get()).toEqual({ n: 0 });
     db.close();
   });
@@ -630,17 +631,17 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeHoldMerge(db);
     db.exec(`INSERT INTO tasks (id, repo, title, stage, created_at, updated_at)
       VALUES (4, 'octo/app', 'Before holds', 'Merging', 'a', 'b');
       INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Before holds', 'hephaestus', 'factory', 'awaiting-owner', 'a', 'b');`);
-    db.pragma(`user_version = ${String(latest - 10)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 10)}`);
     db.close();
 
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(new TaskStore(db).get(4)).toMatchObject({ stage: "Merging", holdMerge: false });
     expect(db.prepare("SELECT hold_merge FROM issues").get()).toEqual({ hold_merge: 0 });
     db.close();
@@ -650,7 +651,7 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToBeforeWorkerFacts(db);
     db.exec(`DROP TABLE worker_tasks;
       CREATE TABLE worker_tasks (
@@ -673,11 +674,11 @@ describe("store migrations", () => {
       INSERT INTO worker_tasks (id, environment_id, kind, client_request_id, thread_id, status,
         detail, created_seq, done_seq, created_at, updated_at)
       VALUES (7, 'w1', 'deploy', 'r7', 't7', 'succeeded', '{"instances":"wrote"}', 3, 4, 'a', 'b');`);
-    db.pragma(`user_version = ${String(latest - 12)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 12)}`);
     db.close();
 
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     expect(db.prepare("SELECT * FROM worker_tasks").all()).toEqual([
       {
         id: 7,
@@ -705,15 +706,15 @@ describe("store migrations", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
-    const latest = db.pragma("user_version", { simple: true }) as number;
+    const latest = userVersion(db);
     backToUntitledVersions(db);
     db.exec(`INSERT INTO config_versions (state, author, message, created_at, document)
       VALUES ('draft', 'improver', 'Tighten the review skill. It missed two failing tests.', 'x', '{}');`);
-    db.pragma(`user_version = ${String(latest - 26)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 26)}`);
     db.close();
 
     db = openStore(path);
-    expect(db.pragma("user_version", { simple: true })).toBe(latest);
+    expect(userVersion(db)).toBe(latest);
     const version = new ConfigStore(db).get(1);
     expect(version).toMatchObject({
       title: "Tighten the review skill",
@@ -721,5 +722,104 @@ describe("store migrations", () => {
       state: "draft",
     });
     db.close();
+  });
+});
+
+describe("transaction", () => {
+  function scratch(): Database {
+    const db = openStore(":memory:");
+    db.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
+    return db;
+  }
+  const texts = (db: Database): string[] =>
+    (db.prepare("SELECT text FROM notes ORDER BY id").all() as { text: string }[]).map(
+      (row) => row.text,
+    );
+
+  it("commits every write and returns the function's result", () => {
+    const db = scratch();
+    const result = transaction(db, () => {
+      db.prepare("INSERT INTO notes (text) VALUES (?)").run("a");
+      db.prepare("INSERT INTO notes (text) VALUES (?)").run("b");
+      return "done";
+    });
+    expect(result).toBe("done");
+    expect(texts(db)).toEqual(["a", "b"]);
+    db.close();
+  });
+
+  it("rolls back every write when the function throws, and rethrows", () => {
+    const db = scratch();
+    expect(() => {
+      transaction(db, () => {
+        db.prepare("INSERT INTO notes (text) VALUES (?)").run("a");
+        db.prepare("INSERT INTO notes (text) VALUES (?)").run(null);
+      });
+    }).toThrow(/NOT NULL/);
+    expect(texts(db)).toEqual([]);
+    // The connection is out of the failed transaction, so the next one commits.
+    transaction(db, () => db.prepare("INSERT INTO notes (text) VALUES (?)").run("c"));
+    expect(texts(db)).toEqual(["c"]);
+    db.close();
+  });
+
+  it("rolls back only a nested call's writes when it throws inside an outer transaction", () => {
+    const db = scratch();
+    transaction(db, () => {
+      db.prepare("INSERT INTO notes (text) VALUES (?)").run("outer");
+      expect(() =>
+        transaction(db, () => {
+          db.prepare("INSERT INTO notes (text) VALUES (?)").run("inner");
+          throw new Error("inner failed");
+        }),
+      ).toThrow("inner failed");
+      transaction(db, () => db.prepare("INSERT INTO notes (text) VALUES (?)").run("kept"));
+    });
+    expect(texts(db)).toEqual(["outer", "kept"]);
+    expect(() =>
+      transaction(db, () => {
+        transaction(db, () => db.prepare("INSERT INTO notes (text) VALUES (?)").run("nested"));
+        throw new Error("outer failed");
+      }),
+    ).toThrow("outer failed");
+    expect(texts(db)).toEqual(["outer", "kept"]);
+    db.close();
+  });
+
+  it("takes the write lock at the start of an immediate transaction", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    const first = openStore(path);
+    const second = openStore(path);
+    second.exec("PRAGMA busy_timeout = 0");
+    transaction(
+      first,
+      () => {
+        expect(() => {
+          second.exec("BEGIN IMMEDIATE");
+        }).toThrow(/locked/);
+      },
+      { immediate: true },
+    );
+    second.close();
+    first.close();
+  });
+});
+
+describe("openStore", () => {
+  it("prints no warning that SQLite is experimental", () => {
+    const store = fileURLToPath(new URL("../src/store.ts", import.meta.url));
+    const run = spawnSync(
+      process.execPath,
+      [
+        "--experimental-strip-types",
+        "--input-type=module",
+        "-e",
+        `import { openStore } from ${JSON.stringify(store)}; openStore(":memory:").close();`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr).not.toMatch(/SQLite/);
   });
 });

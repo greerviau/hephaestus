@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Database } from "better-sqlite3";
+import { type Database, transaction } from "../store.js";
 import { z } from "zod";
 import { isOutside, type Intake, type IssueTreeMember } from "./intake.js";
 import type { TaskStore } from "./tasks.js";
@@ -211,7 +211,7 @@ export class Screener {
     tree: readonly IssueTreeMember[] = [],
   ): number {
     const at = this.now().toISOString();
-    return this.db.transaction(() => {
+    return transaction(this.db, () => {
       for (const open of this.openRuns()) {
         this.end(open, "failed", "Hephaestus stopped during the run.");
       }
@@ -221,8 +221,8 @@ export class Screener {
            VALUES (?, ?, ?, ?, ?)`,
         )
         .run(repo, number, sourceHash, at, JSON.stringify(tree));
-      return Number(result.lastInsertRowid);
-    })();
+      return result.lastInsertRowid;
+    });
   }
 
   /** Ends every open run as failed: at startup, each belongs to a Hephaestus that stopped. */
@@ -376,7 +376,7 @@ export class Screener {
     };
     const related = keep(input.related);
     const duplicates = keep(input.duplicates).filter((number) => !related.includes(number));
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       this.db
         .prepare(
           `INSERT INTO issue_suggestions (repo, number, verdict, reason, size, urgency, urgency_reason,
@@ -408,7 +408,7 @@ export class Screener {
           this.now().toISOString(),
         );
       this.db.prepare("UPDATE screener_runs SET submitted = 1 WHERE id = ?").run(run.id);
-    })();
+    });
     return {
       stored: true,
       related,

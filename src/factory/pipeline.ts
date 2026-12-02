@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import { type Database, transaction } from "../store.js";
 import { projectFor, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
 import { EFFORT, effortOf, launchModel, providerOfInstance } from "../config/effort.js";
 import { jobBackup, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
@@ -819,10 +819,10 @@ export class Pipeline {
       ) {
         continue;
       }
-      this.options.db.transaction(() => {
+      transaction(this.options.db, () => {
         this.tasks.event(task.id, "blocked-loop", text);
         this.tasks.notify(text, task.id);
-      })();
+      });
     }
   }
 
@@ -2818,7 +2818,7 @@ export class Pipeline {
     const required = this.policy(task).requiredChecks.map((name) =>
       name.includes(":") ? name : `check:${name}`,
     );
-    const next = this.options.db.transaction(() => {
+    const next = transaction(this.options.db, () => {
       this.tasks.recordMerge(task.repo, pr.number, mergeSha, task.id, false);
       // The merge commit must finish every check the head ran, and every required one.
       return this.tasks.transition(
@@ -2827,7 +2827,7 @@ export class Pipeline {
         `merged PR #${String(pr.number)} as ${mergeSha}`,
         { mergeSha, expectedChecks: [...new Set([...pr.checkNames, ...required])], waiting: null },
       );
-    })();
+    });
     await this.mirror(next, "Validating");
   }
 
@@ -3599,13 +3599,13 @@ export class Pipeline {
     const since = Date.parse(task.triageSince ?? task.createdAt);
     if (this.now().getTime() - since < minutes * 60_000) return;
     // Together, so an alert that could not be recorded is tried again on the next pass.
-    this.options.db.transaction(() => {
+    transaction(this.options.db, () => {
       this.tasks.update(task.id, { triageAlerted: true });
       this.tasks.notify(
         `Task ${String(task.id)} in ${task.repo} has waited ${String(minutes)} minutes to be queued or deferred.`,
         task.id,
       );
-    })();
+    });
   }
 
   private async mirrorHandBack(task: Task, note: string): Promise<void> {

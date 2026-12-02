@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import { type Database, transaction } from "../store.js";
 import { projectFor, projectKey, type FactoryConfig } from "../config/document.js";
 import { resolvePolicy } from "../config/policy.js";
 import {
@@ -376,7 +376,7 @@ export class Intake {
           parent ?? null,
         );
       const number = await this.options.github.createIssue(repo, title, body);
-      this.db.transaction(() => {
+      transaction(this.db, () => {
         this.record({
           repo,
           number,
@@ -390,7 +390,7 @@ export class Intake {
         recordAttachments(this.db, repo, number, stored);
         this.keepParentToLink(repo, number, parent ?? null);
         this.dropPending(repo, title);
-      })();
+      });
       // Before admission, so the task gets the parent's text.
       const linked = (await this.linkParent(repo, number)) !== undefined;
       await this.admitFiled(repo, number, { title, body });
@@ -481,7 +481,7 @@ export class Intake {
       `UPDATE issues SET parent_repo = ?, parent_number = ?, container = ?, blocked_by = ?
        WHERE repo = ? COLLATE NOCASE AND number = ?`,
     );
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       for (const issue of open) {
         const parent = issue.parent === null ? null : spelled(issue.parent);
         write.run(
@@ -493,7 +493,7 @@ export class Intake {
           issue.number,
         );
       }
-    })();
+    });
   }
 
   /**
@@ -512,12 +512,12 @@ export class Intake {
       `UPDATE issues SET title = ?, body = ?
        WHERE repo = ? COLLATE NOCASE AND number = ? AND state = 'admitted' AND container = 1`,
     );
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       for (const issue of open) {
         write.run(issue.title, issue.body, issue.updatedAt ?? null, repo, issue.number);
         writeContainer.run(issue.title, issue.body, repo, issue.number);
       }
-    })();
+    });
   }
 
   private keepParentToLink(repo: string, number: number, parent: number | null): void {
@@ -560,7 +560,7 @@ export class Intake {
       return undefined;
     }
     const parent = row.link;
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       this.db
         .prepare(
           `UPDATE issues SET parent_repo = ?, parent_number = ?, link_parent = NULL
@@ -570,7 +570,7 @@ export class Intake {
       this.db
         .prepare("UPDATE issues SET container = 1 WHERE repo = ? COLLATE NOCASE AND number = ?")
         .run(repo, parent);
-    })();
+    });
     const above = this.issue(repo, parent);
     if (above?.state === "admitted" && above.taskId !== null) {
       try {
@@ -662,7 +662,7 @@ export class Intake {
         continue;
       }
       const attachments = JSON.parse(row.attachments) as PendingAttachment[];
-      this.db.transaction(() => {
+      transaction(this.db, () => {
         this.record({
           repo,
           number: match.number,
@@ -691,7 +691,7 @@ export class Intake {
         this.dropPending(repo, row.title);
         // The links as GitHub has them, so a link made before the reply was lost is not made again.
         this.recordLinks(repo, [match]);
-      })();
+      });
       const parent = await this.linkParent(repo, match.number);
       if (parent !== undefined) {
         linked.add(match.number);
@@ -973,7 +973,7 @@ export class Intake {
         return fresh;
       }
       const next: IssueRef[] = [];
-      this.db.transaction(() => {
+      transaction(this.db, () => {
         for (const parent of parents) {
           const list = lists.get(refKey(parent));
           if (list === undefined) continue;
@@ -999,7 +999,7 @@ export class Intake {
             }
           });
         }
-      })();
+      });
       parents = next;
     }
     // A list nothing read this time belongs to an issue that is no longer an open container
@@ -1010,10 +1010,10 @@ export class Intake {
     const drop = this.db.prepare(
       "DELETE FROM sub_issues WHERE parent_repo = ? COLLATE NOCASE AND parent_number = ?",
     );
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       for (const parent of kept)
         if (!read.has(refKey(parent))) drop.run(parent.repo, parent.number);
-    })();
+    });
     return fresh;
   }
 
@@ -1088,11 +1088,11 @@ export class Intake {
           } else {
             console.log(`Container issue ${label} was already closed on GitHub`);
           }
-          this.db.transaction(() => {
+          transaction(this.db, () => {
             markClosed.run(listKey(subs), container.repo, container.number);
             // Closed by someone else, its reason is not known until its parent's list is read.
             if (changed) markListed.run(reason.toUpperCase(), container.repo, container.number);
-          })();
+          });
         } catch (error) {
           console.error(`Closing container issue ${label} failed`, error);
           continue;
@@ -1418,12 +1418,12 @@ export class Intake {
          AND state = 'awaiting-owner'`,
       );
       const at = this.now().toISOString();
-      this.db.transaction(() => {
+      transaction(this.db, () => {
         if (write.run(at, repo, number).changes === 0) {
           throw new Error(`${repo}#${String(number)} is not waiting for you.`);
         }
         for (const issue of this.descendants(repo, number)) write.run(at, issue.repo, issue.number);
-      })();
+      });
       return Promise.resolve();
     });
     const failed: ("comment" | "close")[] = [];

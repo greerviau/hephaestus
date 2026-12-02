@@ -148,7 +148,13 @@ describe("syncFactoryHermes when the factory's MCP tools change", () => {
       mcpUrl: "http://127.0.0.1:7701/mcp",
       gatewayUnitPath: paths.gatewayUnit,
     };
-    return { options, gateway, close: () => db.close() };
+    return {
+      options,
+      gateway,
+      close: () => {
+        db.close();
+      },
+    };
   }
 
   it("restarts a gateway that runs from before an update added a tool, once", async () => {

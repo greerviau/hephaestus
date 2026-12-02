@@ -1,7 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Database } from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfigValidationError, normalizeConfig, validateConfig } from "../src/config/document.js";
 import {
@@ -15,7 +14,7 @@ import { TaskStore } from "../src/factory/tasks.js";
 import type { HostReadings } from "../src/host-health.js";
 import { Messaging } from "../src/messaging.js";
 import { ResourceAlerts } from "../src/resource-alerts.js";
-import { openStore } from "../src/store.js";
+import { type Database, openStore } from "../src/store.js";
 import { sampleConfig } from "./config/fixtures.js";
 
 const DISCORD_TOKEN = `${"M".repeat(24)}.${"G".repeat(6)}.${"x".repeat(27)}`;

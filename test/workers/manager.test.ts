@@ -1,7 +1,6 @@
-import type { Database } from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ConfigStore } from "../../src/config/store.js";
-import { openStore } from "../../src/store.js";
+import { type Database, openStore } from "../../src/store.js";
 import type { LaunchOptions, T3Adapter } from "../../src/t3/adapter.js";
 import { T3ToolError } from "../../src/t3/connection.js";
 import { ThreadEvents } from "../../src/t3/events.js";

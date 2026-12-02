@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import type { Database } from "../store.js";
 import { setAt } from "../config/diff.js";
 import {
   ConfigValidationError,
@@ -370,7 +370,7 @@ export class ChatChanges {
       )
       .run(id, input.summary, conversation, before ?? null, text, this.now().toISOString());
     return {
-      change: this.get(Number(result.lastInsertRowid)),
+      change: this.get(result.lastInsertRowid),
       diff: unifiedDiff(before, text, id),
     };
   }

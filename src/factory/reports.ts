@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import type { Database } from "../store.js";
 import { PLATFORMS, PLATFORM_NAMES, type PlatformName } from "../messaging.js";
 import { utcMinute } from "../time.js";
 import { CHART_METRICS, chartData, type ChartMetric } from "./chart.js";
@@ -360,7 +360,7 @@ export class ScheduledReports {
         new Date(nextRun(schedule, now.getTime())).toISOString(),
         now.toISOString(),
       );
-    return this.get(Number(result.lastInsertRowid)) as ScheduledReport;
+    return this.get(result.lastInsertRowid) as ScheduledReport;
   }
 
   private get(id: number): ScheduledReport | undefined {

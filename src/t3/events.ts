@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import { type Database, transaction } from "../store.js";
 import type { ThreadItem } from "./adapter.js";
 
 /** Thread statuses after which T3 runs nothing more until someone sends a message. */
@@ -261,7 +261,7 @@ export class ThreadEvents {
          position = excluded.position, type = excluded.type, status = excluded.status,
          text = excluded.text, run_id = excluded.run_id, updated_at = excluded.updated_at`,
     );
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       for (const item of items) {
         upsert.run(
           environmentId,
@@ -275,7 +275,7 @@ export class ThreadEvents {
           at,
         );
       }
-    })();
+    });
   }
 
   items(environmentId: string, threadId: string): ThreadItem[] {

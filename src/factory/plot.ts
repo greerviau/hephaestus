@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import type { Database } from "../store.js";
 import { SERIES_COLORS, type PlotFigure, type PlotPoint } from "./chart-image.js";
 import { parseWindow, type StatsWindow } from "./stats.js";
 

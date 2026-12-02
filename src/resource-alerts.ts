@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import type { Database } from "./store.js";
 import {
   RESOURCE_METRICS,
   type ResourceAlertSettings,

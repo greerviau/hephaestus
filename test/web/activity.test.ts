@@ -25,11 +25,9 @@ function recordCall(
 }
 
 function notify(dashboard: Dashboard, task: number, text: string, at: string): number {
-  return Number(
-    dashboard.h.db
-      .prepare("INSERT INTO notifications (at, task_id, text) VALUES (?, ?, ?)")
-      .run(at, task, text).lastInsertRowid,
-  );
+  return dashboard.h.db
+    .prepare("INSERT INTO notifications (at, task_id, text) VALUES (?, ?, ?)")
+    .run(at, task, text).lastInsertRowid;
 }
 
 /** The page's main region, so the sidebar's own links and forms do not match. */

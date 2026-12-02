@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
-import type { Database } from "better-sqlite3";
+import type { Database } from "../store.js";
 import type { SecretsFile } from "../config/secrets.js";
 import type { ConfigStore } from "../config/store.js";
 import type { Paths } from "../paths.js";
