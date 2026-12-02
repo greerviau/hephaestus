@@ -6,7 +6,7 @@ import type { FactoryConfig, UsageAccount } from "../config/document.js";
 import { utcMinute } from "../time.js";
 import type { Provider } from "./tasks.js";
 
-/** How often each shared account's usage is read. */
+/** How often each shared account's usage is read, and the workers' reads that are due are started. */
 export const USAGE_POLL_MS = 5 * 60_000;
 const READ_TIMEOUT_MS = 30_000;
 /** Windows up to a day long count against the 5-hour reserve, longer ones against the weekly one. */
@@ -140,6 +140,95 @@ export function codexWindows(result: unknown): UsageWindow[] {
   });
 }
 
+const HEADER_PREFIX = "anthropic-ratelimit-unified-";
+
+/**
+ * The windows in the rate-limit headers of a Claude reply: utilization as a fraction, and the
+ * reset as Unix seconds, for the 5-hour window, the weekly one, and each per-model weekly one.
+ */
+export function claudeHeaderWindows(headers: Record<string, string>): UsageWindow[] {
+  return Object.entries(headers).flatMap(([key, value]) => {
+    const claim = new RegExp(`^${HEADER_PREFIX}(.+)-utilization$`).exec(key.toLowerCase())?.[1];
+    if (claim === undefined) return [];
+    const scoped = /^7d[_-](.+)$/.exec(claim)?.[1];
+    const [kind, name]: [WindowKind, string] | [undefined, undefined] =
+      claim === "5h"
+        ? ["five-hour", "5-hour"]
+        : claim === "7d"
+          ? ["weekly", "weekly"]
+          : scoped !== undefined
+            ? ["weekly", `weekly ${scoped.charAt(0).toUpperCase()}${scoped.slice(1)}`]
+            : [undefined, undefined];
+    if (kind === undefined) return [];
+    const used = Number(value);
+    if (value.trim() === "" || !Number.isFinite(used)) {
+      throw new Error(`Claude reported its ${name} window without a readable percent used`);
+    }
+    const reset = Number(headers[`${HEADER_PREFIX}${claim}-reset`]);
+    return [
+      {
+        kind,
+        name,
+        usedPercent: used * 100,
+        resetsAt: Number.isFinite(reset) && reset > 0 ? isoTime(reset) : null,
+      },
+    ];
+  });
+}
+
+/** Each provider's latest read of a worker's own sign-in. */
+export type WorkerUsage = Partial<Record<Provider, UsageRead>>;
+
+/** The usage a worker's read-usage.sh reported, by provider, as of `at`. */
+export function parseUsageRead(text: string, at: string): Record<Provider, UsageRead> {
+  const found: Partial<Record<Provider, UsageRead>> = {};
+  for (const line of text.split("\n")) {
+    const match = /^\s*(USAGE|USAGE-FAILED) (claude-usage|claude-headers|claude|codex) (.*)$/.exec(
+      line,
+    );
+    if (match === null) continue;
+    const [, kind, source = "", rest = ""] = match;
+    const provider: Provider = source === "codex" ? "codex" : "claude";
+    if (kind === "USAGE-FAILED") {
+      found[provider] = { at, error: rest.trim() };
+      continue;
+    }
+    try {
+      const body = JSON.parse(rest) as unknown;
+      const windows =
+        source === "claude-usage"
+          ? claudeWindows(body)
+          : source === "claude-headers"
+            ? claudeHeaderWindows(stringValues(body))
+            : codexWindows(body);
+      found[provider] = { at, windows };
+    } catch (error) {
+      found[provider] = {
+        at,
+        error:
+          error instanceof SyntaxError
+            ? `the worker reported ${PROVIDER_NAMES[provider]}'s usage in a form Hephaestus cannot read`
+            : error instanceof Error
+              ? error.message
+              : String(error),
+      };
+    }
+  }
+  const missing = (provider: Provider): UsageRead => ({
+    at,
+    error: `the usage read on the worker did not report ${PROVIDER_NAMES[provider]}`,
+  });
+  return { claude: found.claude ?? missing("claude"), codex: found.codex ?? missing("codex") };
+}
+
+function stringValues(value: unknown): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(record(value) ?? {}).flatMap(([key, entry]) =>
+      typeof entry === "string" ? [[key, entry]] : [],
+    ),
+  );
+}
+
 /**
  * Reads a Codex account's usage through `codex app-server` run with the account's CODEX_HOME.
  * The app server reads the sign-in itself, so Hephaestus never handles a Codex token.
@@ -210,20 +299,39 @@ export function codexReader(command: readonly string[] = ["codex", "app-server"]
     });
 }
 
-/** A worker's factory instance of one provider, and the account it uses as the config maps it. */
+/** A worker's factory instance of one provider, and where its usage comes from. */
 export interface InstanceAccount {
   environmentId: string;
   label: string;
   provider: Provider;
-  /** The account's name, or undefined when the config maps the instance to none. */
+  /** The shared account the config maps the instance to, or undefined when it uses the worker's own sign-in. */
   account: string | undefined;
+  /** The latest read of the worker's own sign-in, for an instance no shared account maps. */
+  read: UsageRead | undefined;
+}
+
+/** A shared account or a worker's own sign-in that holds new threads, and why. */
+export interface UsageHold {
+  /** What the hold is on, such as "Claude account work" or "Codex on worker-2". */
+  subject: string;
+  why: string;
+}
+
+/** Reads of the sign-ins the factory set up on each worker, which run as threads on the worker. */
+export interface WorkerUsageReads {
+  /** The latest finished read of the worker, or undefined before its first. */
+  read(environmentId: string): WorkerUsage | undefined;
+  /** Starts a read on the worker when one is due; does nothing otherwise. */
+  start(environmentId: string): Promise<void>;
 }
 
 export interface UsageMonitorOptions {
   config: () => FactoryConfig | undefined;
   readers: Record<Provider, UsageReader>;
-  /** The workers whose factory instances the config maps to accounts. */
+  /** The workers whose factory instances the monitor follows. */
   workers: () => { environmentId: string; label: string }[];
+  /** The workers' own sign-ins, read for every instance no shared account maps. */
+  workerReads?: WorkerUsageReads;
   now?: () => Date;
 }
 
@@ -232,9 +340,19 @@ function readKey(name: string, account: UsageAccount): string {
   return JSON.stringify([name, account.provider, account.home]);
 }
 
+function accountSubject(provider: Provider, name: string): string {
+  return `${PROVIDER_NAMES[provider]} account ${name}`;
+}
+
+function workerSubject(provider: Provider, label: string): string {
+  return `${PROVIDER_NAMES[provider]} on ${label}`;
+}
+
 /**
- * Keeps the latest usage read of each shared account in `factory.accounts`, and says when a
- * worker's factory instance must not start a new thread because its account is below a reserve.
+ * Keeps the latest usage read of each shared account in `factory.accounts` and of each worker's
+ * own sign-ins, and says when a worker's factory instance must not start a new thread because
+ * the account behind it is below a reserve. A shared account that names a worker takes the
+ * place of that worker's own sign-in for its provider.
  */
 export class UsageMonitor {
   private readonly reads = new Map<string, UsageRead>();
@@ -249,7 +367,7 @@ export class UsageMonitor {
     return Object.entries(this.options.config()?.factory.accounts ?? {});
   }
 
-  /** Reads every account once; a read already under way is joined, not repeated. */
+  /** Reads every account once, and starts the reads due on workers; a poll under way is joined. */
   poll(): Promise<void> {
     this.polling ??= this.readAll().finally(() => {
       this.polling = undefined;
@@ -263,8 +381,8 @@ export class UsageMonitor {
     for (const key of [...this.reads.keys()]) {
       if (!keys.has(key)) this.reads.delete(key);
     }
-    await Promise.all(
-      accounts.map(async ([name, account]) => {
+    await Promise.all([
+      ...accounts.map(async ([name, account]) => {
         let read: UsageRead;
         try {
           const windows = await this.options.readers[account.provider](account.home);
@@ -277,7 +395,26 @@ export class UsageMonitor {
         }
         this.reads.set(readKey(name, account), read);
       }),
+      this.startWorkerReads(),
+    ]);
+  }
+
+  /** Starts a read on each worker with an instance no shared account maps. */
+  private async startWorkerReads(): Promise<void> {
+    const reads = this.options.workerReads;
+    if (reads === undefined) return;
+    const workers = new Set(
+      this.instances()
+        .filter((instance) => instance.account === undefined)
+        .map((instance) => instance.environmentId),
     );
+    for (const environmentId of workers) {
+      try {
+        await reads.start(environmentId);
+      } catch (error) {
+        console.error(`Starting a usage read on ${environmentId} failed`, error);
+      }
+    }
   }
 
   /** Reads again now, as after a thread stopped on a usage limit; a failure is only logged. */
@@ -296,58 +433,78 @@ export class UsageMonitor {
     }));
   }
 
-  /** Each worker's Claude and Codex instance and the account the config maps it to. */
+  /** Each worker's Claude and Codex instance, the account the config maps it to, and its own read. */
   instances(): InstanceAccount[] {
     const accounts = this.accounts();
-    return this.options.workers().flatMap((worker) =>
-      (["claude", "codex"] as const).map((provider) => ({
-        environmentId: worker.environmentId,
-        label: worker.label,
-        provider,
-        account: accounts.find(
-          ([, account]) =>
-            account.provider === provider &&
-            account.workers.some((name) => name === worker.environmentId || name === worker.label),
-        )?.[0],
-      })),
-    );
+    return this.options.workers().flatMap((worker) => {
+      const own = this.options.workerReads?.read(worker.environmentId);
+      return (["claude", "codex"] as const).map((provider) => {
+        const account = accounts.find(
+          ([, entry]) =>
+            entry.provider === provider &&
+            entry.workers.some((name) => name === worker.environmentId || name === worker.label),
+        )?.[0];
+        return {
+          environmentId: worker.environmentId,
+          label: worker.label,
+          provider,
+          account,
+          read: account === undefined ? own?.[provider] : undefined,
+        };
+      });
+    });
   }
 
-  /** Why each account holds new threads now, keyed by account name. */
-  holds(): Map<string, string> {
-    const limits = this.options.config()?.factory.limits;
-    const holds = new Map<string, string>();
-    if (limits === undefined) return holds;
-    const now = this.now().getTime();
-    for (const { name, provider, read } of this.usage()) {
-      for (const window of read?.windows ?? []) {
-        const reserve =
-          window.kind === "five-hour" ? limits.reserveFiveHourPercent : limits.reserveWeeklyPercent;
-        // A window whose reset time has passed has reset, whatever the last read said.
-        if (window.resetsAt !== null && Date.parse(window.resetsAt) <= now) continue;
-        if (100 - window.usedPercent >= reserve) continue;
-        const resets =
-          window.resetsAt === null
-            ? ""
-            : `, and it resets at ${utcMinute(Date.parse(window.resetsAt))}`;
-        holds.set(
-          name,
-          `${PROVIDER_NAMES[provider]} account ${name} has used ${String(Math.round(window.usedPercent))}% of its ${window.name} window, which leaves less than its ${String(reserve)}% reserve${resets}.`,
-        );
-        break;
-      }
+  /** Every shared account and worker sign-in that holds new threads now. */
+  holds(): UsageHold[] {
+    const holds = this.usage().flatMap(({ name, provider, read }) => {
+      const subject = accountSubject(provider, name);
+      const why = this.holdReason(subject, read);
+      return why === undefined ? [] : [{ subject, why }];
+    });
+    for (const { label, provider, account, read } of this.instances()) {
+      if (account !== undefined) continue;
+      const subject = workerSubject(provider, label);
+      const why = this.holdReason(subject, read);
+      if (why !== undefined) holds.push({ subject, why });
     }
     return holds;
   }
 
+  /** Why a read of `subject` is below a reserve in any window, or undefined. */
+  private holdReason(subject: string, read: UsageRead | undefined): string | undefined {
+    const limits = this.options.config()?.factory.limits;
+    if (limits === undefined) return undefined;
+    const now = this.now().getTime();
+    for (const window of read?.windows ?? []) {
+      const reserve =
+        window.kind === "five-hour" ? limits.reserveFiveHourPercent : limits.reserveWeeklyPercent;
+      // A window whose reset time has passed has reset, whatever the last read said.
+      if (window.resetsAt !== null && Date.parse(window.resetsAt) <= now) continue;
+      if (100 - window.usedPercent >= reserve) continue;
+      const resets =
+        window.resetsAt === null
+          ? ""
+          : `, and it resets at ${utcMinute(Date.parse(window.resetsAt))}`;
+      return `${subject} has used ${String(Math.round(window.usedPercent))}% of its ${window.name} window, which leaves less than its ${String(reserve)}% reserve${resets}.`;
+    }
+    return undefined;
+  }
+
   /**
    * Why a new thread on the worker's factory instance of `provider` must wait, or undefined.
-   * An instance mapped to no account, or to one whose usage is unknown, is never held.
+   * An instance whose usage is unknown is never held.
    */
   holdBecause(environmentId: string, provider: Provider): string | undefined {
-    const account = this.instances().find(
-      (instance) => instance.environmentId === environmentId && instance.provider === provider,
-    )?.account;
-    return account === undefined ? undefined : this.holds().get(account);
+    const instance = this.instances().find(
+      (candidate) => candidate.environmentId === environmentId && candidate.provider === provider,
+    );
+    if (instance === undefined) return undefined;
+    if (instance.account === undefined) {
+      return this.holdReason(workerSubject(provider, instance.label), instance.read);
+    }
+    const name = instance.account;
+    const account = this.usage().find((entry) => entry.name === name);
+    return this.holdReason(accountSubject(provider, name), account?.read);
   }
 }

@@ -438,6 +438,31 @@ const MIGRATIONS: string[] = [
   // The models a task's threads stopped on a usage limit on, as JSON keyed by instance and
   // model, each with when the pipeline counts it as limited until.
   `ALTER TABLE tasks ADD COLUMN limited_models TEXT;`,
+  // Worker tasks gain the usage read; SQLite changes a CHECK only by rebuilding the table.
+  `CREATE TABLE worker_tasks_next (
+     id INTEGER PRIMARY KEY,
+     environment_id TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN
+       ('deploy', 'claude-sign-in', 'codex-sign-in', 'test-claude', 'test-codex', 'usage', 'cleanup')),
+     client_request_id TEXT NOT NULL UNIQUE,
+     message TEXT NOT NULL DEFAULT '',
+     thread_id TEXT,
+     version INTEGER,
+     sha TEXT,
+     status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed')),
+     detail TEXT NOT NULL DEFAULT '{}',
+     created_seq INTEGER NOT NULL DEFAULT 0,
+     done_seq INTEGER,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   );
+   INSERT INTO worker_tasks_next (id, environment_id, kind, client_request_id, message, thread_id,
+     version, sha, status, detail, created_seq, done_seq, created_at, updated_at)
+   SELECT id, environment_id, kind, client_request_id, message, thread_id, version, sha, status,
+     detail, created_seq, done_seq, created_at, updated_at FROM worker_tasks;
+   DROP TABLE worker_tasks;
+   ALTER TABLE worker_tasks_next RENAME TO worker_tasks;
+   CREATE INDEX worker_tasks_by_worker ON worker_tasks (environment_id, kind, id);`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */

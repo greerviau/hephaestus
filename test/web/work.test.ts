@@ -224,7 +224,7 @@ describe("Work", () => {
     }
   });
 
-  it("names each shared account's usage, why new threads wait, and instances whose usage is unknown", async () => {
+  it("names each shared account's usage, each worker's own usage, and why new threads wait", async () => {
     const config = sampleConfig();
     config.factory.accounts = {
       work: { provider: "claude", home: "/accounts/work", workers: ["worker one"] },
@@ -249,6 +249,29 @@ describe("Work", () => {
         { environmentId: "w1", label: "worker one" },
         { environmentId: "w2", label: "worker two" },
       ],
+      workerReads: {
+        read: (environmentId) =>
+          environmentId === "w2"
+            ? {
+                claude: {
+                  at: "2026-11-25T11:50:00Z",
+                  windows: [
+                    {
+                      kind: "weekly",
+                      name: "weekly",
+                      usedPercent: 80,
+                      resetsAt: "2026-11-28T00:00:00Z",
+                    },
+                  ],
+                },
+                codex: {
+                  at: "2026-11-25T11:50:00Z",
+                  error: "Codex is not signed in on this worker",
+                },
+              }
+            : undefined,
+        start: () => Promise.resolve(),
+      },
       now: () => new Date(NOW),
     });
     await usage.poll();
@@ -265,9 +288,35 @@ describe("Work", () => {
     expect(html).toContain(
       "Usage unknown: codex account authentication required. No reserve holds its threads.",
     );
+    // Worker two has no shared account, so its own sign-ins report its usage and hold its threads.
+    expect(html).toContain("Claude on worker two");
+    expect(html).toContain("weekly: 80% used, resets 2026-11-28 00:00 UTC");
+    expect(html).toContain("New threads wait on Claude on worker two");
     expect(html).toContain(
-      "Claude and Codex usage unknown. No shared account in factory.accounts maps them, so no reserve holds their threads.",
+      "Claude on worker two has used 80% of its weekly window, which leaves less than its 25% reserve, and it resets at 2026-11-28 00:00 UTC.",
     );
+    expect(html).toContain("Codex on worker two");
+    expect(html).toContain(
+      "Usage unknown: Codex is not signed in on this worker. No reserve holds its threads.",
+    );
+    expect(html).not.toContain("factory.accounts");
+  });
+
+  it("says a worker's usage is not read yet before its first read", async () => {
+    const usage = new UsageMonitor({
+      config: () => sampleConfig(),
+      readers: { claude: () => Promise.resolve([]), codex: () => Promise.resolve([]) },
+      workers: () => [{ environmentId: "w1", label: "worker one" }],
+      workerReads: { read: () => undefined, start: () => Promise.resolve() },
+      now: () => new Date(NOW),
+    });
+    dashboard = await startDashboard({ usage });
+
+    const { html } = await dashboard.get("/work");
+
+    expect(html).toContain("Claude on worker one");
+    expect(html).toContain("Not read yet.");
+    expect(html).not.toContain("factory.accounts");
   });
 
   it("shows the tasks in progress as a board of every stage, empty ones included", async () => {

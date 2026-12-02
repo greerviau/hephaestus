@@ -1173,3 +1173,86 @@ describe("WorkerManager", () => {
     expect(viewOf("env-1").blocker).toBe("No config version is deployed yet.");
   });
 });
+
+describe("WorkerManager usage reads", () => {
+  const usageLine = (percent: number): string =>
+    `USAGE claude-usage ${JSON.stringify({ five_hour: { utilization: percent, resets_at: "2026-11-25T15:00:00Z" } })}`;
+
+  it("reads a signed-in worker's usage on the worker, and again once the read is due", async () => {
+    // Not deployed: nothing to read yet.
+    await manager.startUsageRead("env-1");
+    expect(t3.launches).toHaveLength(0);
+
+    await makeReady();
+    const before = t3.launches.length;
+    await manager.startUsageRead("env-1");
+    expect(t3.launches).toHaveLength(before + 1);
+    const read = t3.launches.at(-1);
+    expect(read).toMatchObject({
+      title: "Hephaestus: read usage",
+      providerInstanceId: "claudeAgent",
+    });
+    expect(read?.message).toContain("bash read-usage.sh '");
+    expect(events.thread("env-1", `t${String(before + 1)}`)?.kind).toBe("setup");
+
+    // A read under way is not started twice, and the disabled worker is never read.
+    await manager.startUsageRead("env-1");
+    await manager.startUsageRead("env-2");
+    expect(t3.launches).toHaveLength(before + 1);
+
+    finishThread(
+      `t${String(before + 1)}`,
+      `\`\`\`\n${usageLine(61)}\nUSAGE-FAILED codex Codex is not signed in on this worker\n\`\`\``,
+    );
+    await manager.tick();
+    expect(manager.usageRead("env-1")).toEqual({
+      claude: {
+        at: "2026-11-25T12:00:00.000Z",
+        windows: [
+          {
+            kind: "five-hour",
+            name: "5-hour",
+            usedPercent: 61,
+            resetsAt: "2026-11-25T15:00:00.000Z",
+          },
+        ],
+      },
+      codex: { at: "2026-11-25T12:00:00.000Z", error: "Codex is not signed in on this worker" },
+    });
+
+    // Fresh: no new read until it is 30 minutes old.
+    await manager.startUsageRead("env-1");
+    expect(t3.launches).toHaveLength(before + 1);
+    clock += 30 * 60_000;
+    await manager.startUsageRead("env-1");
+    expect(t3.launches).toHaveLength(before + 2);
+  });
+
+  it("reads again right after a sign-in finishes, since the last read predates it", async () => {
+    await makeReady();
+    await manager.startUsageRead("env-1");
+    const readThread = `t${String(t3.launches.length)}`;
+    finishThread(readThread, "USAGE-FAILED claude Claude is not signed in on this worker");
+    await manager.tick();
+
+    await manager.startCodexSignIn("env-1");
+    finishThread(`t${String(t3.launches.length)}`, "CODEX-SIGNED-IN");
+    await manager.tick();
+    const launches = t3.launches.length;
+    await manager.startUsageRead("env-1");
+    expect(t3.launches).toHaveLength(launches + 1);
+    expect(t3.launches.at(-1)?.title).toBe("Hephaestus: read usage");
+  });
+
+  it("names the failed read as the reason both providers' usage is unknown", async () => {
+    await makeReady();
+    await manager.startUsageRead("env-1");
+    finishThread(`t${String(t3.launches.length)}`, "", "failed");
+    await manager.tick();
+    const failed = {
+      at: "2026-11-25T12:00:00.000Z",
+      error: "the usage read on the worker failed: the thread ended failed",
+    };
+    expect(manager.usageRead("env-1")).toEqual({ claude: failed, codex: failed });
+  });
+});

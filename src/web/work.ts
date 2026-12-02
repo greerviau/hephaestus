@@ -8,6 +8,7 @@ import {
   type TaskEvent,
 } from "../factory/tasks.js";
 import type { TrackedIssue } from "../factory/intake.js";
+import type { UsageRead } from "../factory/usage.js";
 import {
   DEFAULT_PARK_HOURS,
   VALIDATION_FAILED,
@@ -111,49 +112,48 @@ const DOT = ' <span aria-hidden="true">&middot;</span> ';
 
 const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
 
+/** A read's windows with their percent used and reset time, or why the usage is unknown. */
+function readText(read: UsageRead | undefined): string {
+  if (read === undefined) return "Not read yet.";
+  if (read.error !== undefined) {
+    return escapeHtml(`Usage unknown: ${read.error}. No reserve holds its threads.`);
+  }
+  if (read.windows.length === 0) return "No usage windows reported.";
+  return read.windows
+    .map((window) =>
+      escapeHtml(
+        `${window.name}: ${String(Math.round(window.usedPercent))}% used${window.resetsAt === null ? "" : `, resets ${utcMinute(Date.parse(window.resetsAt))}`}`,
+      ),
+    )
+    .join(DOT);
+}
+
 /**
- * Why each held account keeps new threads waiting, then every shared account's latest windows,
- * and the workers whose instances no shared account maps, so their usage is unknown.
+ * Why each held account or worker keeps new threads waiting, then every shared account's latest
+ * windows, and each worker instance no shared account maps with the read of its own sign-in.
  */
 function usagePanel(usage: NonNullable<FactoryPages["usage"]>): { holds: string; section: string } {
-  const holds = [...usage.holds()].map(([name, why]) => {
-    const account = usage.usage().find((entry) => entry.name === name);
-    const title = `New threads wait on ${account === undefined ? "" : `${PROVIDER_NAMES[account.provider]} account `}${name}`;
-    return callout(
-      "warn",
-      title,
-      `${escapeHtml(why)} Its waiting tasks start on their own once the window resets.`,
+  const holds = usage
+    .holds()
+    .map(({ subject, why }) =>
+      callout(
+        "warn",
+        `New threads wait on ${subject}`,
+        `${escapeHtml(why)} Its waiting tasks start on their own once the window resets.`,
+      ),
     );
-  });
   const accounts: Row[] = usage.usage().map(({ name, provider, read }) => ({
     title: `${PROVIDER_NAMES[provider]} account ${name}`,
-    sub:
-      read === undefined
-        ? "Not read yet."
-        : read.error !== undefined
-          ? escapeHtml(`Usage unknown: ${read.error}. No reserve holds its threads.`)
-          : read.windows.length === 0
-            ? "No usage windows reported."
-            : read.windows
-                .map((window) =>
-                  escapeHtml(
-                    `${window.name}: ${String(Math.round(window.usedPercent))}% used${window.resetsAt === null ? "" : `, resets ${utcMinute(Date.parse(window.resetsAt))}`}`,
-                  ),
-                )
-                .join(DOT),
+    sub: readText(read),
   }));
-  const unmapped = new Map<string, Provider[]>();
-  for (const instance of usage.instances()) {
-    if (instance.account !== undefined) continue;
-    unmapped.set(instance.label, [...(unmapped.get(instance.label) ?? []), instance.provider]);
-  }
-  const unknown: Row[] = [...unmapped].map(([label, providers]) => ({
-    title: label,
-    sub: escapeHtml(
-      `${providers.map((provider) => PROVIDER_NAMES[provider]).join(" and ")} usage unknown. No shared account in factory.accounts maps ${providers.length === 1 ? "it, so no reserve holds its" : "them, so no reserve holds their"} threads.`,
-    ),
-  }));
-  const rows = [...accounts, ...unknown];
+  const own: Row[] = usage
+    .instances()
+    .filter((instance) => instance.account === undefined)
+    .map(({ label, provider, read }) => ({
+      title: `${PROVIDER_NAMES[provider]} on ${label}`,
+      sub: readText(read),
+    }));
+  const rows = [...accounts, ...own];
   return {
     holds: holds.join(""),
     section: rows.length === 0 ? "" : section({ title: "Provider usage", body: rowList(rows) }),

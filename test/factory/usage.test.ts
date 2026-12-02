@@ -5,10 +5,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FactoryConfig } from "../../src/config/document.js";
 import {
   UsageMonitor,
+  claudeHeaderWindows,
   claudeReader,
   codexReader,
+  parseUsageRead,
   type UsageReader,
   type UsageWindow,
+  type WorkerUsage,
 } from "../../src/factory/usage.js";
 import { sampleConfig } from "../config/fixtures.js";
 
@@ -26,7 +29,14 @@ function window(
 function monitor(
   windows: Record<string, UsageWindow[] | Error>,
   configure: (config: FactoryConfig) => void = () => undefined,
-): { usage: UsageMonitor; setClock: (ms: number) => void; config: FactoryConfig } {
+  own: Record<string, WorkerUsage> = {},
+): {
+  usage: UsageMonitor;
+  setClock: (ms: number) => void;
+  config: FactoryConfig;
+  started: string[];
+} {
+  const started: string[] = [];
   let clock = NOW;
   const config = sampleConfig();
   config.factory.accounts = {
@@ -50,11 +60,19 @@ function monitor(
       { environmentId: "env-1", label: "w1" },
       { environmentId: "env-2", label: "w2" },
     ],
+    workerReads: {
+      read: (environmentId) => own[environmentId],
+      start: (environmentId) => {
+        started.push(environmentId);
+        return Promise.resolve();
+      },
+    },
     now: () => new Date(clock),
   });
   return {
     usage,
     config,
+    started,
     setClock: (ms) => {
       clock = ms;
     },
@@ -123,10 +141,22 @@ describe("UsageMonitor", () => {
         read: { at: "2026-11-25T12:00:00.000Z", error: "not signed in" },
       },
     ]);
-    // Worker w2 is signed into accounts the config maps to nothing.
+    // Worker w2 has no shared account and no read of its own sign-ins yet.
     expect(usage.instances().filter((instance) => instance.account === undefined)).toEqual([
-      { environmentId: "env-2", label: "w2", provider: "claude", account: undefined },
-      { environmentId: "env-2", label: "w2", provider: "codex", account: undefined },
+      {
+        environmentId: "env-2",
+        label: "w2",
+        provider: "claude",
+        account: undefined,
+        read: undefined,
+      },
+      {
+        environmentId: "env-2",
+        label: "w2",
+        provider: "codex",
+        account: undefined,
+        read: undefined,
+      },
     ]);
     expect(usage.holdBecause("env-2", "claude")).toBeUndefined();
   });
@@ -164,6 +194,137 @@ describe("UsageMonitor", () => {
     config.factory.accounts.work = { provider: "claude", home: "/accounts/new", workers: ["w1"] };
     expect(usage.holdBecause("env-1", "claude")).toBeUndefined();
     expect(usage.usage()[0]?.read).toBeUndefined();
+  });
+});
+
+describe("UsageMonitor with workers' own sign-ins", () => {
+  const AT = "2026-11-25T11:50:00.000Z";
+
+  it("holds a worker no shared account maps, from the read of its own sign-in", async () => {
+    const { usage, started } = monitor({}, () => undefined, {
+      "env-2": {
+        claude: { at: AT, windows: [window("five-hour", 61), window("weekly", 10)] },
+        codex: { at: AT, windows: [window("five-hour", 5), window("weekly", 76)] },
+      },
+    });
+    await usage.poll();
+    // Only w2 has an instance no shared account maps, so only it is read on the worker.
+    expect(started).toEqual(["env-2"]);
+    expect(usage.holdBecause("env-2", "claude")).toBe(
+      "Claude on w2 has used 61% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC.",
+    );
+    expect(usage.holdBecause("env-2", "codex")).toMatch(
+      /^Codex on w2 has used 76% of its weekly window/,
+    );
+    expect(usage.holds().map((hold) => hold.subject)).toEqual(["Claude on w2", "Codex on w2"]);
+  });
+
+  it("lets a shared account that names the worker take the place of its own sign-in", async () => {
+    const { usage, started } = monitor(
+      { "claude:/accounts/work": [window("five-hour", 10)] },
+      (config) => {
+        delete config.factory.accounts.openai;
+      },
+      {
+        "env-1": {
+          claude: { at: AT, windows: [window("five-hour", 99)] },
+          codex: { at: AT, windows: [window("five-hour", 70)] },
+        },
+      },
+    );
+    await usage.poll();
+    expect(started).toEqual(["env-1", "env-2"]);
+    // The account has room, so its 99% own read on the worker holds nothing.
+    expect(usage.holdBecause("env-1", "claude")).toBeUndefined();
+    expect(
+      usage.instances().find((i) => i.environmentId === "env-1" && i.provider === "claude"),
+    ).toMatchObject({ account: "work", read: undefined });
+    // Codex on w1 has no account any more, so the worker's own read holds it.
+    expect(usage.holdBecause("env-1", "codex")).toMatch(/^Codex on w1 has used 70%/);
+  });
+
+  it("holds nothing when the worker's read failed or has not happened", async () => {
+    const { usage } = monitor({}, () => undefined, {
+      "env-2": {
+        claude: { at: AT, error: "Claude is not signed in on this worker" },
+        codex: { at: AT, error: "the Codex app server did not answer" },
+      },
+    });
+    await usage.poll();
+    expect(usage.holdBecause("env-2", "claude")).toBeUndefined();
+    expect(usage.holdBecause("env-2", "codex")).toBeUndefined();
+    expect(usage.holds()).toEqual([]);
+  });
+});
+
+describe("parseUsageRead", () => {
+  const AT = "2026-11-25T12:00:00.000Z";
+
+  it("reads the usage endpoint's reply, the rate-limit headers, and the Codex app server's reply", () => {
+    const usage = JSON.stringify({
+      five_hour: { utilization: 12, resets_at: "2026-11-25T15:00:00Z" },
+    });
+    const codex = JSON.stringify({
+      rateLimits: { primary: { usedPercent: 30, windowDurationMins: 300, resetsAt: 1764082800 } },
+    });
+    expect(
+      parseUsageRead(`\`\`\`\nUSAGE claude-usage ${usage}\nUSAGE codex ${codex}\n\`\`\``, AT),
+    ).toEqual({
+      claude: { at: AT, windows: [window("five-hour", 12)] },
+      codex: { at: AT, windows: [window("five-hour", 30, "2025-11-25T15:00:00.000Z")] },
+    });
+    const headers = JSON.stringify({
+      "anthropic-ratelimit-unified-5h-utilization": "0.25",
+      "anthropic-ratelimit-unified-5h-reset": "1795618800",
+      "anthropic-ratelimit-unified-status": "allowed",
+    });
+    expect(parseUsageRead(`USAGE claude-headers ${headers}`, AT).claude).toEqual({
+      at: AT,
+      windows: [window("five-hour", 25, "2026-11-25T15:00:00.000Z")],
+    });
+  });
+
+  it("names the reason a provider could not be read, or that the worker did not report it", () => {
+    expect(
+      parseUsageRead(
+        "USAGE-FAILED claude Claude is not signed in on this worker\nUSAGE codex {oops",
+        AT,
+      ),
+    ).toEqual({
+      claude: { at: AT, error: "Claude is not signed in on this worker" },
+      codex: {
+        at: AT,
+        error: "the worker reported Codex's usage in a form Hephaestus cannot read",
+      },
+    });
+    expect(parseUsageRead("I could not run that.", AT)).toEqual({
+      claude: { at: AT, error: "the usage read on the worker did not report Claude" },
+      codex: { at: AT, error: "the usage read on the worker did not report Codex" },
+    });
+  });
+});
+
+describe("claudeHeaderWindows", () => {
+  it("reads the 5-hour, weekly, and per-model weekly windows, and skips other claims", () => {
+    expect(
+      claudeHeaderWindows({
+        "anthropic-ratelimit-unified-5h-utilization": "0.61",
+        "anthropic-ratelimit-unified-5h-reset": "1795618800",
+        "anthropic-ratelimit-unified-7d-utilization": "0.1",
+        "anthropic-ratelimit-unified-7d_opus-utilization": "0.76",
+        "anthropic-ratelimit-unified-overage-utilization": "0",
+      }),
+    ).toEqual([
+      window("five-hour", 61, "2026-11-25T15:00:00.000Z"),
+      window("weekly", 10, null),
+      window("weekly", 76, null, "weekly Opus"),
+    ]);
+  });
+
+  it("fails on a window whose percent cannot be read, so it shows as unknown, not as room", () => {
+    expect(() => claudeHeaderWindows({ "anthropic-ratelimit-unified-5h-utilization": "" })).toThrow(
+      "Claude reported its 5-hour window without a readable percent used",
+    );
   });
 });
 

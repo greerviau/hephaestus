@@ -275,6 +275,10 @@ function factoryEngine(
     config: () => deployed()?.document,
     readers: { claude: claudeReader(), codex: codexReader() },
     workers: () => workers.workers().filter((worker) => worker.enabled),
+    workerReads: {
+      read: (environmentId) => workers.usageRead(environmentId),
+      start: (environmentId) => workers.startUsageRead(environmentId),
+    },
   });
   // Intake abandons through the pipeline, which is built next.
   const late: { pipeline?: Pipeline } = {};
