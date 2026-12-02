@@ -112,6 +112,12 @@ export interface Task {
    */
   issueTitle: string | null;
   issueBody: string | null;
+  /**
+   * The issues above the task's issue in its issue tree, closest parent first, with the text they
+   * had when it was admitted, which every implement thread gets as background. Empty for an issue
+   * with no parent.
+   */
+  issueAncestors: IssueAncestor[];
   /** The issue's title and body as intake last read them from GitHub; null until it reads them. */
   githubTitle: string | null;
   githubBody: string | null;
@@ -213,6 +219,7 @@ interface Row {
   defer_mark: number | null;
   issue_title: string | null;
   issue_body: string | null;
+  issue_ancestors: string;
   github_title: string | null;
   github_body: string | null;
   triage_since: string | null;
@@ -223,7 +230,11 @@ interface Row {
   updated_at: string;
 }
 
-const COLUMNS: Record<keyof Omit<Task, "id" | "createdAt" | "updatedAt" | "version">, string> = {
+// A task's ancestors' text is kept once, at admission, so nothing updates it.
+const COLUMNS: Record<
+  keyof Omit<Task, "id" | "createdAt" | "updatedAt" | "version" | "issueAncestors">,
+  string
+> = {
   repo: "repo",
   issueNumber: "issue_number",
   title: "title",
@@ -330,6 +341,7 @@ function toTask(row: Row): Task {
     parkPending: row.park_pending === 1,
     issueTitle: row.issue_title,
     issueBody: row.issue_body,
+    issueAncestors: JSON.parse(row.issue_ancestors) as IssueAncestor[],
     githubTitle: row.github_title,
     githubBody: row.github_body,
     version: row.version,
@@ -347,6 +359,12 @@ export function totalRounds(task: Pick<Task, "rounds" | "earlierRounds">): numbe
 export interface IssueText {
   title: string;
   body: string;
+}
+
+/** An issue above a task's issue in its issue tree, with its text. */
+export interface IssueAncestor extends IssueText {
+  repo: string;
+  number: number;
 }
 
 /** Issue text as GitHub may hand it back: line endings and the trailing space can change. */
@@ -389,12 +407,15 @@ export class TaskStore {
     issue?: IssueText;
     /** Holds the task's PR for the owner's merge approval from the start. */
     holdMerge?: boolean;
+    /** The issues above it, closest parent first, which the task keeps as they are now. */
+    ancestors?: readonly IssueAncestor[];
   }): Task {
     const at = this.now().toISOString();
     const result = this.db
       .prepare(
-        `INSERT INTO tasks (repo, issue_number, title, stage, issue_title, issue_body, hold_merge, created_at, updated_at)
-         VALUES (?, ?, ?, 'Admitted', ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (repo, issue_number, title, stage, issue_title, issue_body, hold_merge,
+           issue_ancestors, created_at, updated_at)
+         VALUES (?, ?, ?, 'Admitted', ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         task.repo,
@@ -403,6 +424,14 @@ export class TaskStore {
         task.issue?.title ?? null,
         task.issue?.body ?? null,
         task.holdMerge === true ? 1 : 0,
+        JSON.stringify(
+          (task.ancestors ?? []).map(({ repo, number, title, body }) => ({
+            repo,
+            number,
+            title,
+            body,
+          })),
+        ),
         at,
         at,
       );
@@ -528,7 +557,9 @@ export class TaskStore {
     id: number,
     before: number | undefined,
     detail: string,
-    fields: Partial<Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version">>,
+    fields: Partial<
+      Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version" | "issueAncestors">
+    >,
   ): Task {
     return this.db.transaction(() => {
       let order: number;
@@ -590,7 +621,9 @@ export class TaskStore {
 
   update(
     id: number,
-    fields: Partial<Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version">>,
+    fields: Partial<
+      Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version" | "issueAncestors">
+    >,
   ): Task {
     const entries = Object.entries(fields) as [keyof typeof COLUMNS, unknown][];
     if (entries.length > 0) {
@@ -663,7 +696,9 @@ export class TaskStore {
     id: number,
     to: Stage,
     detail: string,
-    fields: Partial<Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version">> = {},
+    fields: Partial<
+      Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version" | "issueAncestors">
+    > = {},
   ): Task {
     return this.db.transaction(() => {
       const task = this.get(id);

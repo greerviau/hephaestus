@@ -541,6 +541,8 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE sub_issues ADD COLUMN body TEXT NOT NULL DEFAULT '';
    ALTER TABLE issues ADD COLUMN tree_hash TEXT;
    ALTER TABLE screener_runs ADD COLUMN tree TEXT NOT NULL DEFAULT '[]';`,
+  // The text of the issues above a task's issue when it was admitted, for its implement threads.
+  "ALTER TABLE tasks ADD COLUMN issue_ancestors TEXT NOT NULL DEFAULT '[]';",
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
