@@ -37,7 +37,7 @@ describe.runIf(enabled)("GitHub integration", () => {
       const target = repo ?? "";
       const stamp = new Date().toISOString();
       const created: number[] = [];
-      let failure: unknown;
+      let failure: Error | undefined;
       try {
         for (const level of ["top", "middle", "leaf", "blocker"]) {
           created.push(
@@ -83,7 +83,10 @@ describe.runIf(enabled)("GitHub integration", () => {
         expect(same(found(leaf)?.blockedBy[0])).toBe(target.toLowerCase());
         expect(found(blocker)?.blockedBy).toEqual([]);
       } catch (error) {
-        failure = error;
+        failure =
+          error instanceof Error
+            ? error
+            : new Error("The integration test failed", { cause: error });
       }
       // Every issue is tried, and the test fails if any is left behind on GitHub.
       const left: number[] = [];
@@ -98,9 +101,7 @@ describe.runIf(enabled)("GitHub integration", () => {
           left.push(number);
         }
       }
-      if (failure !== undefined) {
-        throw failure instanceof Error ? failure : new Error(String(failure));
-      }
+      if (failure !== undefined) throw failure;
       if (left.length > 0) {
         throw new Error(`Delete these test issues by hand: ${left.map(String).join(", ")}`);
       }
