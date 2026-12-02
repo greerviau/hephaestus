@@ -385,6 +385,13 @@ describe("rolePrompt", () => {
     }
   });
 
+  it("tell the lead to split a task into sub-issues of its issue, without escalating the original", () => {
+    const lead = collapse(shippedInstructions("lead"));
+    expect(lead).toContain("with `parent` set to the task's issue number");
+    expect(lead).toContain("Do not queue, defer, or escalate the original task");
+    expect(lead).not.toContain("escalate the original to the owner");
+  });
+
   it("tell the lead to check each task, leaving Triage to the page and the board status", () => {
     const lead = collapse(shippedInstructions("lead"));
     expect(lead).toContain("Check each task before you queue it.");

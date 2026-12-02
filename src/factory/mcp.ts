@@ -213,6 +213,12 @@ const TOOL_SHAPES = {
       .describe(
         "true only when the person asks that this work's PR wait for the owner to approve its merge; leave it out otherwise",
       ),
+    parent: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe("an issue of the same repo to file this one under as a sub-issue"),
   },
   comment_issue: {
     repo: z.string().describe("owner/repo of a factory project"),
@@ -931,8 +937,8 @@ export class FactoryMcp {
 
     register(
       "file_issue",
-      "File a GitHub issue on a factory project. Hephaestus admits it and creates a task when it is filed. To hand files from the request to the engineer, such as an attached image, pass their absolute paths, as the chat gave them to you, in attachments: at most 10 files, 10 MB each, any type. Only files the requester sent in the chat can be attached, not other files on the host or URLs. Hephaestus stores each file in the project's repo and links it in the issue, and the engineer can commit it. If any file is missing, unreadable, or too large, no issue is filed and the error names the file. Set hold_merge only when the person asks that the work's PR wait for the owner's merge approval.",
-      async ({ repo, title, body, attachments, hold_merge }) => {
+      "File a GitHub issue on a factory project. Hephaestus admits it and creates a task when it is filed. To hand files from the request to the engineer, such as an attached image, pass their absolute paths, as the chat gave them to you, in attachments: at most 10 files, 10 MB each, any type. Only files the requester sent in the chat can be attached, not other files on the host or URLs. Hephaestus stores each file in the project's repo and links it in the issue, and the engineer can commit it. If any file is missing, unreadable, or too large, no issue is filed and the error names the file. Set hold_merge only when the person asks that the work's PR wait for the owner's merge approval. Pass parent, the number of an issue of the same repo, to file the issue as its sub-issue; a parent that does not exist or is a pull request is refused before anything is filed.",
+      async ({ repo, title, body, attachments, hold_merge, parent }) => {
         const issue = await intake.fileIssue(
           role,
           repo,
@@ -941,6 +947,7 @@ export class FactoryMcp {
           attachments,
           this.options.attachmentRoots?.(role),
           hold_merge === true,
+          parent,
         );
         // A retried filing may return the issue an earlier filing without the hold created.
         const held =

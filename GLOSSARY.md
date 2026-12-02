@@ -18,7 +18,7 @@ A container issue plus every issue under it, at any depth. A sub-issue can be in
 
 ## Factory-filed issue
 
-An issue Hephaestus filed for a role, such as one the communicator files from a chat or one the lead files to split a task. Intake records it with `provenance = 'factory'` and admits it when it is filed.
+An issue Hephaestus filed for a role, such as one the communicator files from a chat or one the lead files to split a task, which the lead files as a sub-issue of the task's issue. Intake records it with `provenance = 'factory'` and admits it when it is filed.
 
 ## Admission
 

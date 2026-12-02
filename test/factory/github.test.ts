@@ -1166,3 +1166,95 @@ describe("GitHub project code", () => {
     getOnly(gh.calls);
   });
 });
+
+describe("GitHub sub-issue links", () => {
+  /** A gh that answers each GraphQL call with the next of `answers`, and records the calls. */
+  function graphqlExec(...answers: unknown[]): { exec: CommandRun; calls: string[][] } {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push(args);
+      return Promise.resolve(JSON.stringify({ data: answers[calls.length - 1] }));
+    };
+    return { exec, calls };
+  }
+  const variable = (args: string[] | undefined, name: string): string | undefined =>
+    args?.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+
+  it("accepts an issue of the same repo as a parent", async () => {
+    const { exec } = graphqlExec({
+      repository: {
+        issueOrPullRequest: { __typename: "Issue", repository: { nameWithOwner: "Octo/App" } },
+      },
+    });
+    await expect(new GitHub("gh", exec).checkParent("octo/app", 1)).resolves.toBeUndefined();
+  });
+
+  it("refuses a parent that is missing, a pull request, or answers from another repo", async () => {
+    const missing = graphqlExec({ repository: { issueOrPullRequest: null } });
+    await expect(new GitHub("gh", missing.exec).checkParent("octo/app", 9)).rejects.toThrow(
+      "Issue octo/app#9 does not exist",
+    );
+    const pull = graphqlExec({
+      repository: {
+        issueOrPullRequest: {
+          __typename: "PullRequest",
+          repository: { nameWithOwner: "octo/app" },
+        },
+      },
+    });
+    await expect(new GitHub("gh", pull.exec).checkParent("octo/app", 5)).rejects.toThrow(
+      "octo/app#5 is a pull request",
+    );
+    const moved = graphqlExec({
+      repository: {
+        issueOrPullRequest: { __typename: "Issue", repository: { nameWithOwner: "octo/lib" } },
+      },
+    });
+    await expect(new GitHub("gh", moved.exec).checkParent("octo/app", 3)).rejects.toThrow(
+      "octo/lib",
+    );
+  });
+
+  it("links a sub-issue by the two issues' node ids", async () => {
+    const { exec, calls } = graphqlExec(
+      { repository: { parent: { id: "I_parent" }, child: { id: "I_child" } } },
+      { addSubIssue: { issue: { number: 1 } } },
+    );
+    await new GitHub("gh", exec).addSubIssue("octo/app", 1, 7);
+    expect(calls).toHaveLength(2);
+    expect(variable(calls[0], "parent")).toBe("1");
+    expect(variable(calls[0], "child")).toBe("7");
+    expect(variable(calls[1], "query")).toContain("addSubIssue");
+    expect(variable(calls[1], "issue")).toBe("I_parent");
+    expect(variable(calls[1], "sub")).toBe("I_child");
+  });
+
+  it("reads an issue's parent and sub-issues with their states", async () => {
+    const { exec } = graphqlExec({
+      repository: {
+        issue: {
+          parent: {
+            number: 1,
+            title: "Epic",
+            state: "OPEN",
+            repository: { nameWithOwner: "octo/app" },
+          },
+          subIssues: {
+            nodes: [
+              {
+                number: 8,
+                title: "Part",
+                state: "CLOSED",
+                repository: { nameWithOwner: "octo/lib" },
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(await new GitHub("gh", exec).issueLinks("octo/app", 7)).toEqual({
+      parent: { repo: "octo/app", number: 1, title: "Epic", state: "OPEN" },
+      subIssues: [{ repo: "octo/lib", number: 8, title: "Part", state: "CLOSED" }],
+    });
+  });
+});

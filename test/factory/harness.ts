@@ -86,6 +86,34 @@ export class FakeGitHub {
     }
     return Promise.resolve(number);
   }
+  /** Sub-issue links added, in order, as parent and child numbers. */
+  subIssueLinks: { parent: number; child: number }[] = [];
+  /** Sub-issue links that fail before one goes through. */
+  linkFailures = 0;
+  addSubIssue(_repo: string, parent: number, child: number): Promise<void> {
+    if (this.linkFailures > 0) {
+      this.linkFailures -= 1;
+      return Promise.reject(new Error("GitHub's GraphQL API failed: timed out"));
+    }
+    const issue = this.issues.get(child);
+    if (issue === undefined) return Promise.reject(new Error(`no issue ${String(child)}`));
+    this.writes.push("link");
+    this.subIssueLinks.push({ parent, child });
+    issue.parent = ref(parent);
+    return Promise.resolve();
+  }
+  /** Like GitHub: refuses a number that is missing or a pull request's. */
+  checkParent(repo: string, number: number): Promise<void> {
+    if (this.pullNumbers.has(number)) {
+      return Promise.reject(
+        new Error(`${repo}#${String(number)} is a pull request, not an issue.`),
+      );
+    }
+    if (!this.issues.has(number)) {
+      return Promise.reject(new Error(`Issue ${repo}#${String(number)} does not exist.`));
+    }
+    return Promise.resolve();
+  }
   /** Comments posted, in order. */
   comments: { repo: string; number: number; body: string }[] = [];
   /** Numbers that belong to pull requests, which the issues API also answers for. */

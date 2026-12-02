@@ -874,3 +874,94 @@ describe("Blocked-by deferral", () => {
     expect(h.board.at(-1)).toContain(`h5 park: Deferred until task ${String(parser)} is finished`);
   });
 });
+
+describe("Filing sub-issues", () => {
+  /** Admits issue 1 as a task, as the original issue a split starts from. */
+  async function original(h: Harness): Promise<number> {
+    h.github.add({ number: 1, title: "Big change", body: "All of it." });
+    await h.intake.poll();
+    return (await only(h.intake.approve("octo/app", 1))).id;
+  }
+
+  it("files an issue under a parent, admits it with the parent's text, and abandons the parent's task on the next poll", async () => {
+    const h = harness();
+    const task = await original(h);
+
+    const part = await h.intake.fileIssue(
+      "lead",
+      "octo/app",
+      "First part",
+      "Do A.",
+      [],
+      [],
+      false,
+      1,
+    );
+
+    expect(h.github.subIssueLinks).toEqual([{ parent: 1, child: part.number }]);
+    expect(part).toMatchObject({ state: "admitted", parent: { repo: "octo/app", number: 1 } });
+    const partTask = h.tasks.get(part.taskId ?? 0);
+    expect(partTask.issueAncestors).toMatchObject([{ number: 1, title: "Big change" }]);
+
+    await h.intake.poll();
+
+    expect(h.tasks.get(task).stage).toBe("Abandoned");
+    expect(h.tasks.get(part.taskId ?? 0).stage).toBe("Admitted");
+    expect(h.tasks.notifications().filter((note) => note.kind === "escalation")).toEqual([]);
+  });
+
+  it("refuses a parent that does not exist or is a pull request before anything is filed", async () => {
+    const h = harness();
+    await original(h);
+    h.github.pullNumbers.add(5);
+    const writes = h.github.writes.length;
+
+    await expect(
+      h.intake.fileIssue("lead", "octo/app", "Part", "Do A.", [], [], false, 99),
+    ).rejects.toThrow("does not exist");
+    await expect(
+      h.intake.fileIssue("lead", "octo/app", "Part", "Do A.", [], [], false, 5),
+    ).rejects.toThrow("pull request");
+
+    expect(h.github.writes.slice(writes)).toEqual([]);
+  });
+
+  it("links a filing whose reply was lost when the next poll finds it", async () => {
+    const h = harness();
+    await original(h);
+    h.github.createIssueLostReplies = 1;
+
+    await expect(
+      h.intake.fileIssue("lead", "octo/app", "First part", "Do A.", [], [], false, 1),
+    ).rejects.toThrow("timed out");
+    await h.intake.poll();
+
+    const filed = h.intake.issues().find((issue) => issue.title === "First part");
+    expect(filed).toMatchObject({ provenance: "factory", state: "admitted" });
+    expect(h.github.subIssueLinks).toEqual([{ parent: 1, child: filed?.number }]);
+    expect(h.intake.issue("octo/app", filed?.number ?? 0)?.parent).toMatchObject({ number: 1 });
+  });
+
+  it("links the issue on the next poll when linking fails at filing", async () => {
+    const h = harness();
+    await original(h);
+    h.github.linkFailures = 1;
+
+    const part = await h.intake.fileIssue(
+      "lead",
+      "octo/app",
+      "First part",
+      "Do A.",
+      [],
+      [],
+      false,
+      1,
+    );
+    expect(part.state).toBe("admitted");
+    expect(h.github.subIssueLinks).toEqual([]);
+
+    await h.intake.poll();
+
+    expect(h.github.subIssueLinks).toEqual([{ parent: 1, child: part.number }]);
+  });
+});

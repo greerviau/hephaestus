@@ -404,6 +404,33 @@ describe("FactoryMcp", () => {
     await c.close();
   });
 
+  it("files a lead's split as sub-issues of the original, whose task is abandoned with no escalation", async () => {
+    const { h, url } = await start();
+    h.github.add({ number: 1, title: "Too big", body: "Everything." });
+    await h.intake.poll();
+    const [original] = await h.intake.approve("octo/app", 1);
+    const c = await client(url, TOKENS.lead);
+    const parts: number[] = [];
+    for (const title of ["First part", "Second part"]) {
+      const result = json(
+        await c.callTool({
+          name: "file_issue",
+          arguments: { repo: "octo/app", title, body: "One PR.", parent: 1 },
+        }),
+      );
+      expect(result.state).toBe("admitted");
+      parts.push(result.issue as number);
+    }
+    await c.close();
+
+    await h.intake.poll();
+
+    expect(h.github.subIssueLinks).toEqual(parts.map((child) => ({ parent: 1, child })));
+    expect(h.tasks.get(original?.id ?? 0).stage).toBe("Abandoned");
+    expect(h.intake.issue("octo/app", 1)?.container).toBe(true);
+    expect(h.tasks.notifications().filter((note) => note.kind === "escalation")).toEqual([]);
+  });
+
   describe("comment_issue", () => {
     it("posts a comment on an existing issue, returns its URL, and creates no task", async () => {
       const { h, url, mcp } = await start();

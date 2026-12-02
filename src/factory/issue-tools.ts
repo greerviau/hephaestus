@@ -1,7 +1,7 @@
 import { untrustedNotice, untrustedWrapper } from "./screener.js";
 import { z } from "zod";
 import { projectKey, type ProjectConfig } from "../config/document.js";
-import type { GitHub, IssueDetail, IssueSummary } from "./github.js";
+import type { GitHub, IssueDetail, IssueSummary, LinkedIssue } from "./github.js";
 import { NotAFactoryProjectError, type IssueTreeMember } from "./intake.js";
 
 /** The tools for finding and managing the issues of factory projects from a chat. */
@@ -82,7 +82,7 @@ export type IssueRegister = <T extends IssueTool>(
 
 export type IssueApi = Pick<
   GitHub,
-  "listIssues" | "readIssue" | "editIssue" | "setIssueState" | "labelIssue"
+  "listIssues" | "readIssue" | "issueLinks" | "editIssue" | "setIssueState" | "labelIssue"
 >;
 
 function cut(text: string, limit = MAX_ISSUE_TEXT): string {
@@ -118,6 +118,26 @@ function presentDetail(issue: IssueDetail): Record<string, unknown> {
     ...(issue.commentCount > shown
       ? { comments_note: `The first ${String(shown)} of ${String(issue.commentCount)} comments.` }
       : {}),
+  };
+}
+
+/**
+ * An issue's parent and sub-issues, each with its number, title, and state; `title` marks a title
+ * written outside the factory.
+ */
+function presentLinks(
+  links: Awaited<ReturnType<IssueApi["issueLinks"]>>,
+  title: (text: string) => string,
+): Record<string, unknown> {
+  const each = (linked: LinkedIssue): Record<string, unknown> => ({
+    repo: linked.repo,
+    issue: linked.number,
+    title: title(linked.title),
+    state: linked.state.toLowerCase(),
+  });
+  return {
+    parent: links.parent === null ? null : each(links.parent),
+    sub_issues: links.subIssues.map(each),
   };
 }
 
@@ -177,7 +197,11 @@ export class ProjectIssues {
 
   async read(repo: string, number: number): Promise<Record<string, unknown>> {
     const target = this.target(repo);
-    return presentDetail(await target.api.readIssue(target.repo, number));
+    const [issue, links] = await Promise.all([
+      target.api.readIssue(target.repo, number),
+      target.api.issueLinks(target.repo, number),
+    ]);
+    return { ...presentDetail(issue), ...presentLinks(links, (text) => text) };
   }
 
   /**
@@ -190,7 +214,10 @@ export class ProjectIssues {
     tree: readonly IssueTreeMember[] = [],
   ): Promise<Record<string, unknown>> {
     const target = this.target(repo);
-    const issue = await target.api.readIssue(target.repo, number);
+    const [issue, links] = await Promise.all([
+      target.api.readIssue(target.repo, number),
+      target.api.issueLinks(target.repo, number),
+    ]);
     // GitHub answers a transferred issue's old number with the issue in its new repo.
     const given = /github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)/.exec(issue.url);
     const answered = given === null ? issue.url : `${given[1] ?? ""}#${given[2] ?? ""}`;
@@ -211,6 +238,7 @@ export class ProjectIssues {
         url: comment.url,
         body: wrap(cut(comment.body)),
       })),
+      ...presentLinks(links, wrap),
       ...(tree.length === 0
         ? {}
         : {
@@ -313,7 +341,7 @@ export function registerIssueTools(
   );
   register(
     "read_issue",
-    `Read one issue of a factory project: its title, body, state, labels, and up to 100 comments, oldest first. It reads only. ${ISSUES_ONLY}`,
+    `Read one issue of a factory project: its title, body, state, labels, up to 100 comments, oldest first, its parent issue, and its sub-issues, each with its number, title, and state. It reads only. ${ISSUES_ONLY}`,
     ({ repo, issue_number }) =>
       untrusted
         ? issues.readUntrusted(repo, issue_number, treeOf?.(repo, issue_number))
