@@ -68,6 +68,7 @@ export interface FactoryPages {
     | "paused"
     | "setPaused"
     | "approveMerge"
+    | "setHoldMerge"
     | "sendToLead"
     | "park"
     | "unpark"
@@ -480,6 +481,21 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     text: "Its stage no longer allows it. The page shows its current state.",
   },
   admitted: { kind: "info", title: "Issue admitted", text: "It has a task now." },
+  "merge-held": {
+    kind: "info",
+    title: "Merge held for your approval",
+    text: "The task's PR waits for you on Home before it merges, whatever the project's policy.",
+  },
+  "merge-hold-cleared": {
+    kind: "info",
+    title: "Merge hold cleared",
+    text: "The task's PR merges under the project's policy again.",
+  },
+  "merge-hold-failed": {
+    kind: "err",
+    title: "The merge hold was not changed",
+    text: "The task is done or abandoned. The page shows its current state.",
+  },
   "issue-text-accepted": {
     kind: "info",
     title: "New issue text accepted",

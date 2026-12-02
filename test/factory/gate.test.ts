@@ -126,6 +126,47 @@ describe("decideMerge under each preset", () => {
   });
 });
 
+describe("decideMerge for a task held for the owner", () => {
+  const HELD = "the task is held for the owner's merge approval, whatever the project's policy";
+
+  it.each<PresetName>(["strict", "standard", "yolo"])(
+    "%s: a held task waits for the owner though its checks pass and its head is approved",
+    (preset) => {
+      expect(decideMerge(input(preset, { holdMerge: true }))).toEqual({
+        action: "escalate",
+        to: "owner",
+        reason: HELD,
+      });
+    },
+  );
+
+  it.each<[PresetName, string]>([
+    ["strict", "escalate:owner"],
+    ["standard", "merge"],
+    ["yolo", "merge"],
+  ])("%s: a task that is not held follows the policy", (preset, expected) => {
+    const decision = decideMerge(input(preset, { holdMerge: false }));
+    expect(decision.action === "escalate" ? `escalate:${decision.to}` : decision.action).toBe(
+      expected,
+    );
+    expect(decideMerge(input(preset, { holdMerge: false }))).toEqual(decideMerge(input(preset)));
+  });
+
+  it("merges a held task once the owner approves its head", () => {
+    expect(decideMerge(input("yolo", { holdMerge: true, ownerApprovedAtHead: true }))).toEqual({
+      action: "merge",
+    });
+  });
+
+  it("still waits on checks and the review before it asks the owner", () => {
+    expect(decideMerge(input("yolo", { holdMerge: true, checks: "pending" })).action).toBe("wait");
+    expect(decideMerge(input("yolo", { holdMerge: true, approvedAtHead: false }))).toMatchObject({
+      action: "escalate",
+      to: "lead",
+    });
+  });
+});
+
 const NONE_BODY = "Closes #5.\n\n## Deploy requirements\n\nnone\n";
 
 describe("parseDeployRequirements", () => {

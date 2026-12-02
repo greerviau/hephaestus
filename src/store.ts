@@ -467,6 +467,11 @@ const MIGRATIONS: string[] = [
   // owner's labels for it, as a JSON list.
   `ALTER TABLE workers ADD COLUMN facts TEXT;
    ALTER TABLE workers ADD COLUMN owner_labels TEXT NOT NULL DEFAULT '[]';`,
+  // Whether the owner holds the task's PR for their own merge approval, whatever the policy; a
+  // filing and its issue keep the hold asked for until admission gives the issue its task.
+  `ALTER TABLE tasks ADD COLUMN hold_merge INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE pending_issues ADD COLUMN hold_merge INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE issues ADD COLUMN hold_merge INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */

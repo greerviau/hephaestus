@@ -835,6 +835,54 @@ export class Pipeline {
     });
   }
 
+  /**
+   * Holds the task's PR for the owner's merge approval, or lets it merge under the project's
+   * policy again. The dashboard and the chat both change it here. A task that waits on the owner
+   * only because of the hold goes back to the merge gate when the hold is cleared.
+   */
+  setHoldMerge(taskId: number, hold: boolean): Promise<Task> {
+    return this.withTask(taskId, async () => {
+      const task = this.tasks.get(taskId);
+      if (task.stage === "Done" || task.stage === "Abandoned") {
+        throw new Error(
+          `Task ${String(taskId)} is ${task.stage.toLowerCase()}; its merge cannot be held.`,
+        );
+      }
+      if (task.holdMerge === hold) return task;
+      // An approval given before the hold would merge past it; a revert's approval is not held.
+      this.tasks.update(
+        taskId,
+        hold && !task.reverting ? { holdMerge: true, ownerApprovedSha: null } : { holdMerge: hold },
+      );
+      this.tasks.event(taskId, "hold-merge", hold ? "on" : "off");
+      const mergeWait =
+        task.stage === "Escalated" && task.escalatedTo === "owner" && task.ownerAction === "merge";
+      const heldOnly = mergeWait && task.reason === PAST_CHECKS.held;
+      const policyOnly =
+        mergeWait &&
+        (task.reason === PAST_CHECKS.ownerApproves || task.reason === PAST_CHECKS.noAutoMerge);
+      if (hold && policyOnly) {
+        // The gate names the hold before the policy's own wait, so the escalation says so too.
+        this.tasks.update(taskId, { reason: PAST_CHECKS.held });
+        this.tasks.event(taskId, "escalated:owner", PAST_CHECKS.held);
+        this.tasks.notify(
+          `Task ${String(taskId)} in ${task.repo} needs you: ${PAST_CHECKS.held}`,
+          taskId,
+          "escalation",
+        );
+      }
+      if (!hold && heldOnly) {
+        const next = this.tasks.transition(taskId, "Merging", "the owner cleared the merge hold", {
+          ownerAction: null,
+          escalatedTo: null,
+          reason: null,
+        });
+        await this.mirror(next, "Merging");
+      }
+      return this.tasks.get(taskId);
+    });
+  }
+
   /** The owner hands an escalated task back to the lead. */
   sendToLead(taskId: number, note: string, version?: string): Promise<Task> {
     return this.withTask(taskId, async () => {
@@ -2533,6 +2581,7 @@ export class Pipeline {
       approvedAtHead: this.tasks.approvedAt(task.id, pr.headSha),
       ownerApprovedAtHead: task.ownerApprovedSha === pr.headSha,
       body: pr.body,
+      holdMerge: task.holdMerge,
     });
     if (decision.action === "wait") {
       if (

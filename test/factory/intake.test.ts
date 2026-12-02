@@ -723,6 +723,29 @@ describe("Intake filing whose reply was lost", () => {
     expect(h.tasks.list()).toHaveLength(1);
   });
 
+  it("keeps a requested merge hold for the task of an issue found from a lost reply", async () => {
+    const h = harness();
+    h.github.createIssueLostReplies = 1;
+    await expect(
+      h.intake.fileIssue("communicator", "octo/app", "Add a flag", "Body", [], [], true),
+    ).rejects.toThrow(/timed out/);
+    await h.intake.poll();
+    const found = h.intake.issue("octo/app", 100);
+    expect(found).toMatchObject({ state: "admitted", holdMerge: true });
+    expect(h.tasks.get(found?.taskId ?? 0).holdMerge).toBe(true);
+    expect(h.tasks.events(found?.taskId ?? 0).map((event) => event.kind)).toContain("hold-merge");
+  });
+
+  it("holds nothing for an issue found from a lost reply that asked for no hold", async () => {
+    const h = harness();
+    h.github.createIssueLostReplies = 1;
+    await expect(
+      h.intake.fileIssue("communicator", "octo/app", "Add a flag", "Body"),
+    ).rejects.toThrow(/timed out/);
+    await h.intake.poll();
+    expect(h.tasks.get(h.intake.issue("octo/app", 100)?.taskId ?? 0).holdMerge).toBe(false);
+  });
+
   it("admits an issue found from a lost reply, however many of its project wait for work", async () => {
     const h = harness();
     for (let index = 0; index < 6; index += 1) {

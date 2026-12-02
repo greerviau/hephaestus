@@ -2630,3 +2630,61 @@ describe("An issue changed since admission", () => {
     expect(dashboard.h.tasks.get(id).issueBody).toBe("It crashes.");
   });
 });
+
+describe("Holding a task's merge for the owner", () => {
+  it("shows the hold on the task's page and turns it on and off there", async () => {
+    dashboard = await startDashboard();
+    const id = dashboard.h.tasks.create({ repo: "octo/app", issueNumber: 11, title: "Held" }).id;
+    const page = `/work/${String(id)}`;
+
+    const before = (await dashboard.get(page)).html;
+    expect(before).toContain("Merges under the project&#39;s policy");
+    expect(before).toContain(`action="/work/${String(id)}/hold-merge"`);
+    expect(before).toContain("Hold for my approval");
+
+    const set = await dashboard.post(`/work/${String(id)}/hold-merge`, { hold: "on", back: page });
+    expect(set.headers.get("location")).toBe(`${page}?notice=merge-held`);
+    expect(dashboard.h.tasks.get(id).holdMerge).toBe(true);
+    const held = (await dashboard.get(`${page}?notice=merge-held`)).html;
+    expect(held).toContain("Held for your merge approval");
+    expect(held).toContain("Let it merge under the policy");
+    expect(held).toContain("Merge held for your approval");
+
+    const cleared = await dashboard.post(`/work/${String(id)}/hold-merge`, {
+      hold: "off",
+      back: page,
+    });
+    expect(cleared.headers.get("location")).toBe(`${page}?notice=merge-hold-cleared`);
+    expect(dashboard.h.tasks.get(id).holdMerge).toBe(false);
+    expect((await dashboard.get(page)).html).toContain("Merge hold cleared");
+  });
+
+  it("sends a task held only by its hold back to the merge gate when the hold is cleared there", async () => {
+    dashboard = await startDashboard();
+    const id = mergingTask(dashboard.h);
+    dashboard.h.github.prs.set(6, pr(6, SHA2));
+    await dashboard.h.pipeline.setHoldMerge(id, true);
+    dashboard.h.tasks.transition(id, "Escalated", "to the owner: held", {
+      escalatedTo: "owner",
+      ownerAction: "merge",
+      reason: "the task is held for the owner's merge approval, whatever the project's policy",
+    });
+
+    const home = (await dashboard.get("/")).html;
+    expect(home).toContain("Merge PR #6");
+
+    await dashboard.post(`/work/${String(id)}/hold-merge`, { hold: "off" });
+    expect(dashboard.h.tasks.get(id)).toMatchObject({ stage: "Merging", holdMerge: false });
+  });
+
+  it("refuses a change to a finished task and offers none", async () => {
+    dashboard = await startDashboard();
+    const id = dashboard.h.tasks.create({ repo: "octo/app", issueNumber: 11, title: "Gone" }).id;
+    dashboard.h.tasks.transition(id, "Abandoned", "gone");
+
+    expect((await dashboard.get(`/work/${String(id)}`)).html).not.toContain("hold-merge");
+    const response = await dashboard.post(`/work/${String(id)}/hold-merge`, { hold: "on" });
+    expect(response.headers.get("location")).toBe(`/work/${String(id)}?notice=merge-hold-failed`);
+    expect(dashboard.h.tasks.get(id).holdMerge).toBe(false);
+  });
+});
