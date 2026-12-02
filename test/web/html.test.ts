@@ -551,12 +551,12 @@ describe("page building blocks", () => {
 
   it("links a segmented control as a labelled group", () => {
     expect(
-      segmented("View", [
-        { href: "/work", label: "List", current: true },
-        { href: "/work?view=board", label: "Board" },
+      segmented("Range", [
+        { href: "/analytics", label: "7 days", current: true },
+        { href: "/analytics?days=30", label: "30 days" },
       ]),
     ).toBe(
-      '<div class="seg" role="group" aria-label="View"><a href="/work" aria-current="true">List</a><a href="/work?view=board">Board</a></div>',
+      '<div class="seg" role="group" aria-label="Range"><a href="/analytics" aria-current="true">7 days</a><a href="/analytics?days=30">30 days</a></div>',
     );
   });
 
