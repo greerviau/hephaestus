@@ -73,6 +73,8 @@ export interface HostHealth {
     /** What the worker last reported of its CPU, memory, and disk, or why it is unavailable. */
     resources: ResourceReadings;
   }[];
+  /** Whether T3 said which workers are online; when it did not, no reading counts as offline. */
+  workerLinks: "checked" | "unknown";
   /** Failures Hephaestus recorded in the window, newest first. */
   recentErrors: { source: string; at: string; message: string }[];
   errorWindow: string;
@@ -91,7 +93,14 @@ function percent(used: number, total: number): number {
  */
 export function hostHealth(
   db: Database,
-  options: { path: string; window?: string | undefined; now?: Date; probe?: HostProbe },
+  options: {
+    path: string;
+    window?: string | undefined;
+    now?: Date;
+    probe?: HostProbe;
+    /** Whether T3 reaches each linked machine, by environment id; undefined when T3 did not answer. */
+    links?: ReadonlyMap<string, boolean> | undefined;
+  },
 ): HostHealth {
   const probe = options.probe ?? systemProbe;
   const now = options.now ?? new Date();
@@ -132,21 +141,24 @@ export function hostHealth(
   const workers = (
     db
       .prepare(
-        "SELECT label, enabled, deployed_version AS deployedVersion, instance_problem AS problem, facts FROM workers ORDER BY label",
+        "SELECT environment_id AS environmentId, label, enabled, deployed_version AS deployedVersion, instance_problem AS problem, facts FROM workers ORDER BY label",
       )
       .all() as {
+      environmentId: string;
       label: string;
       enabled: number;
       deployedVersion: number | null;
       problem: string | null;
       facts: string | null;
     }[]
-  ).map(({ facts, ...row }) => ({
+  ).map(({ facts, environmentId, ...row }) => ({
     ...row,
     enabled: row.enabled === 1,
     resources: resourceReadings(
       facts === null ? null : (JSON.parse(facts) as WorkerFacts),
       now.getTime(),
+      // A worker T3 no longer links is as unreachable as one whose link is down.
+      { offline: options.links !== undefined && options.links.get(environmentId) !== true },
     ),
   }));
 
@@ -171,6 +183,7 @@ export function hostHealth(
       hermesGateway: probe.serviceState(GATEWAY_SERVICE_NAME) ?? null,
     },
     workers,
+    workerLinks: options.links === undefined ? "unknown" : "checked",
     recentErrors: errors,
     errorWindow: window.label,
   };
@@ -221,7 +234,11 @@ export function formatHostHealth(health: HostHealth): string {
   lines.push(`- Hermes gateway service: ${state(health.hephaestus.hermesGateway)}.`);
   if (health.workers.length === 0) lines.push("- Workers: none set up.");
   else {
-    lines.push("- Workers:");
+    lines.push(
+      health.workerLinks === "checked"
+        ? "- Workers:"
+        : "- Workers (T3 did not answer, so whether each is online is unknown):",
+    );
     for (const worker of health.workers) {
       const parts = [
         worker.enabled ? "enabled" : "disabled",

@@ -104,6 +104,53 @@ describe("hostHealth", () => {
     expect(text).not.toMatch(/\|/);
   });
 
+  it("shows no resource values for a worker T3 says is offline, even with a fresh report", () => {
+    const db = openStore(":memory:");
+    const facts = JSON.stringify({
+      at: "2026-11-25T11:55:00.000Z",
+      os: { name: null, version: null },
+      arch: null,
+      tools: {},
+      resources: {
+        cpu: { load: { oneMinute: 1, fiveMinutes: 1, fifteenMinutes: 1 }, cores: 4 },
+        memory: { totalBytes: 8 * GIB, availableBytes: 2 * GIB },
+        disk: { totalBytes: 100 * GIB, freeBytes: 10 * GIB },
+      },
+    });
+    db.prepare(
+      `INSERT INTO workers (environment_id, label, enabled, facts, created_at, updated_at)
+       VALUES ('e1', 'Worker one', 1, ?, 'x', 'x'), ('e2', 'Worker two', 1, ?, 'x', 'x')`,
+    ).run(facts, facts);
+
+    const health = hostHealth(db, {
+      path: "/",
+      now: NOW,
+      probe,
+      links: new Map([
+        ["e1", false],
+        ["e2", true],
+      ]),
+    });
+
+    expect(health.workerLinks).toBe("checked");
+    expect(health.workers[0]?.resources.memory).toEqual({
+      available: false,
+      reason: "offline",
+      lastReportAt: "2026-11-25T11:55:00.000Z",
+    });
+    expect(health.workers[1]?.resources.memory.available).toBe(true);
+    const text = formatHostHealth(health);
+    expect(text).toContain("- Workers:\n");
+    const lines = text.split("\n");
+    const one = lines.findIndex((line) => line.includes("- Worker one:"));
+    expect(lines[one + 1]).toContain("memory unavailable (the worker is offline)");
+    expect(lines[one + 1]).not.toContain("75% used");
+    expect(lines[one + 3]).toContain("memory 75% used");
+    expect(formatHostHealth({ ...health, workerLinks: "unknown" })).toContain(
+      "- Workers (T3 did not answer, so whether each is online is unknown):",
+    );
+  });
+
   it("says when the disk cannot be read and no errors are recorded", () => {
     const db = openStore(":memory:");
     const health = hostHealth(db, {

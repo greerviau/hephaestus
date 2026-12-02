@@ -10,6 +10,7 @@ import { ROLE_NAMES, type RoleName } from "../config/document.js";
 import { shippedInstructions } from "../config/shipped.js";
 import { MAX_TITLE_LENGTH, type ConfigStore } from "../config/store.js";
 import { formatHostHealth, hostHealth, type HostHealth } from "../host-health.js";
+import type { Environments } from "../t3/adapter.js";
 import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
 import { finalMessage } from "../workers/scripts.js";
 import { factsSummary } from "../workers/facts.js";
@@ -108,6 +109,9 @@ import {
 import { researchSettings } from "../config/research.js";
 import { SCREENER_SHAPES, Screener, type ScreenerTool } from "./screener.js";
 
+/** How long the health report waits for T3 to say which workers are online. */
+const LINKS_WAIT_MS = 5_000;
+
 export interface FactoryMcpOptions {
   db: Database;
   tasks: TaskStore;
@@ -126,6 +130,8 @@ export interface FactoryMcpOptions {
   now?: () => Date;
   /** Reads the host's health; defaults to the system's. Tests supply their own. */
   health?: (window: string | undefined) => HostHealth;
+  /** T3's linked machines, which say whether each worker is online for the health report. */
+  environments?: () => Promise<Environments>;
   /** Reads each project's README and docs from GitHub; without it, project context is unavailable. */
   projectDocs?: ProjectDocsSource;
   /** Reads and changes the issues of factory projects; without it, the issue tools fail. */
@@ -589,6 +595,29 @@ export class FactoryMcp {
   private readonly reports: ScheduledReports;
   private readonly research: WebResearch;
   private readonly screener: Screener;
+
+  /** Whether T3 reaches each linked machine, or undefined when T3 is not given or does not answer in time. */
+  private async workerLinks(): Promise<Map<string, boolean> | undefined> {
+    const source = this.options.environments;
+    if (source === undefined) return undefined;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(undefined);
+      }, LINKS_WAIT_MS);
+    });
+    try {
+      const found = await Promise.race([source(), late]);
+      return found === undefined
+        ? undefined
+        : new Map(found.environments.map((each) => [each.environmentId, each.reachable]));
+    } catch (error) {
+      console.error("Reading T3's linked machines for host health failed", error);
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   constructor(private readonly options: FactoryMcpOptions) {
     this.now = options.now ?? (() => new Date());
@@ -1112,10 +1141,15 @@ export class FactoryMcp {
     register(
       "get_host_health",
       "Read-only host health: CPU, memory, disk, uptime, the state of Hephaestus's services and workers, each worker's last reported CPU load, memory, and disk use, and recent errors.",
-      ({ window }) => {
+      async ({ window }) => {
         const health =
           this.options.health?.(window) ??
-          hostHealth(this.options.db, { path: homedir(), window, now: this.now() });
+          hostHealth(this.options.db, {
+            path: homedir(),
+            window,
+            now: this.now(),
+            links: await this.workerLinks(),
+          });
         return { ...health, report: formatHostHealth(health) };
       },
     );
