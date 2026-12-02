@@ -109,6 +109,24 @@ interface ReserveRow {
   fallback: (key: keyof UsageReserves) => string;
 }
 
+/**
+ * How the Factory tab names a worker's entry in `factory.workers`: by the worker's label, with
+ * the entry's key when the worker has entries under both its environment id and its label.
+ */
+function workerEntryTitle(
+  workers: readonly Pick<WorkerView, "environmentId" | "label">[],
+  saved: readonly string[],
+  key: string,
+): string {
+  const worker = workers.find((each) => each.environmentId === key || each.label === key);
+  if (worker === undefined) return key;
+  const both =
+    worker.environmentId !== worker.label &&
+    saved.includes(worker.environmentId) &&
+    saved.includes(worker.label);
+  return both ? `${worker.label} (${key})` : worker.label;
+}
+
 function reserveRows(
   config: FactoryConfig,
   workers: readonly Pick<WorkerView, "environmentId" | "label">[],
@@ -124,16 +142,20 @@ function reserveRows(
     saved: account,
     fallback: (key: keyof UsageReserves) => String(limits[key]),
   }));
-  const keys = new Set(Object.keys(config.factory.workers));
-  const known = workers.map((worker) => {
-    const key =
-      [worker.environmentId, worker.label].find((each) => keys.has(each)) ?? worker.environmentId;
-    keys.delete(worker.environmentId);
-    keys.delete(worker.label);
+  const saved = Object.keys(config.factory.workers);
+  const keys = new Set(saved);
+  const known = workers.flatMap((worker) => {
+    const own = [...new Set([worker.environmentId, worker.label])].filter((key) => keys.has(key));
+    for (const key of own) keys.delete(key);
     const mapped = Object.values(accounts).some((account) =>
       account.workers.some((each) => each === worker.environmentId || each === worker.label),
     );
-    return { key, title: worker.label, mapped };
+    // Scheduling reads an entry under each name, so each one gets a row the owner can clear.
+    return (own.length === 0 ? [worker.environmentId] : own).map((key) => ({
+      key,
+      title: workerEntryTitle(workers, saved, key),
+      mapped,
+    }));
   });
   const unknown = [...keys].map((key) => ({
     key,
@@ -266,9 +288,13 @@ export function applyLimitsAndSchedules(
   });
   const reserves = { ...next.factory.workers };
   for (const key of new Set(posted)) {
-    const title =
-      workers.find((worker) => worker.environmentId === key || worker.label === key)?.label ?? key;
-    reserves[key] = postedReserves(reserves[key] ?? {}, `workers.${key}`, title, form, errors);
+    reserves[key] = postedReserves(
+      reserves[key] ?? {},
+      `workers.${key}`,
+      workerEntryTitle(workers, Object.keys(config.factory.workers), key),
+      form,
+      errors,
+    );
   }
   next.factory.workers = Object.fromEntries(
     Object.entries(reserves).filter(([, entry]) => Object.keys(entry).length > 0),
