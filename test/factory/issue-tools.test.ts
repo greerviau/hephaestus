@@ -23,6 +23,8 @@ interface Item {
   pull?: boolean;
   /** Belongs to another repo, as a search can return. */
   elsewhere?: boolean;
+  /** The issue of octo/app this one is a sub-issue of. */
+  parent?: number;
   comments: { body: string; user: { login: string }; html_url: string; created_at: string }[];
 }
 
@@ -39,6 +41,8 @@ class FakeRest {
   inputs: unknown[] = [];
   /** Every argument list, so a test can check what reached the command line. */
   calls: string[][] = [];
+  /** Makes the GraphQL read of an issue's links fail. */
+  linksFail = false;
 
   add(item: Partial<Item> & { number: number }): Item {
     const full: Item = {
@@ -87,6 +91,39 @@ class FakeRest {
       this.inputs.push(input === undefined ? undefined : JSON.parse(input));
     }
     let match: RegExpExecArray | null;
+    if (args[1] === "graphql") {
+      // Only the read of an issue's links, which read_issue makes beside the REST read.
+      const number = Number(
+        args.find((arg, index) => args[index - 1] === "-F" && arg.startsWith("number="))?.slice(7),
+      );
+      const linked = (item: Item): Record<string, unknown> => ({
+        number: item.number,
+        title: item.title,
+        state: item.state.toUpperCase(),
+        repository: { nameWithOwner: "octo/app" },
+      });
+      if (this.linksFail) return Promise.reject(new Error("gh: API rate limit exceeded"));
+      // Like GitHub, issue(number:) answers null for a pull request's number.
+      const found = this.items.get(number);
+      const item = found?.pull === true ? undefined : found;
+      const parent = item?.parent === undefined ? undefined : this.items.get(item.parent);
+      const subs = [...this.items.values()].filter((sub) => sub.parent === number);
+      return Promise.resolve(
+        JSON.stringify({
+          data: {
+            repository: {
+              issue:
+                item === undefined
+                  ? null
+                  : {
+                      parent: parent === undefined ? null : linked(parent),
+                      subIssues: { nodes: subs.map(linked) },
+                    },
+            },
+          },
+        }),
+      );
+    }
     if (path === "repos/octo/app/labels") return Promise.resolve(this.repoLabels.join("\n") + "\n");
     if (path === "repos/octo/app/issues") {
       const open = [...this.items.values()]
@@ -366,6 +403,48 @@ describe("read_issue", () => {
     expect(comments.map((c) => c.author)).toEqual(["a", "b"]);
     expect(comments[0]?.body).toBe("Seen too.");
     expect(comments[1]?.body).toMatch(/\[cut: 5 more characters\]$/);
+  });
+});
+
+describe("read_issue links", () => {
+  it("returns the issue's parent and its sub-issues, each with its number, title, and state", async () => {
+    const { gh, call } = await start();
+    gh.add({ number: 1, title: "Epic" });
+    gh.add({ number: 7, title: "Part", parent: 1 });
+    gh.add({ number: 8, title: "Step", parent: 7, state: "closed" });
+    gh.add({ number: 9, title: "Other step", parent: 7 });
+
+    const { error, value } = await call("read_issue", { repo: "octo/app", issue_number: 7 });
+
+    expect(error).toBe(false);
+    expect(value.parent).toEqual({ repo: "octo/app", issue: 1, title: "Epic", state: "open" });
+    expect(value.sub_issues).toEqual([
+      { repo: "octo/app", issue: 8, title: "Step", state: "closed" },
+      { repo: "octo/app", issue: 9, title: "Other step", state: "open" },
+    ]);
+  });
+
+  it("refuses a pull request's number as a pull request, even though its links cannot be read", async () => {
+    const { gh, call } = await start();
+    gh.add({ number: 8, title: "A PR", pull: true });
+
+    const { error, value } = await call("read_issue", { repo: "octo/app", issue_number: 8 });
+
+    expect(error).toBe(true);
+    expect(String(value.error)).toContain("is a pull request");
+  });
+
+  it("returns the issue and says so when its links cannot be read", async () => {
+    const { gh, call } = await start();
+    gh.add({ number: 7, title: "Part" });
+    gh.linksFail = true;
+
+    const { error, value } = await call("read_issue", { repo: "octo/app", issue_number: 7 });
+
+    expect(error).toBe(false);
+    expect(value.title).toBe("Part");
+    expect(value.parent).toBeUndefined();
+    expect(String(value.links_note)).toContain("could not be read");
   });
 });
 

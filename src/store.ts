@@ -547,6 +547,9 @@ const MIGRATIONS: string[] = [
   "ALTER TABLE issues ADD COLUMN closed_list TEXT;",
   // Whether a task's deferral is Hephaestus's own, for issues that block its issue on GitHub.
   "ALTER TABLE tasks ADD COLUMN defer_blocked INTEGER NOT NULL DEFAULT 0;",
+  // The parent a filing named, kept until GitHub has the filed issue under it.
+  `ALTER TABLE pending_issues ADD COLUMN parent INTEGER;
+   ALTER TABLE issues ADD COLUMN link_parent INTEGER;`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */

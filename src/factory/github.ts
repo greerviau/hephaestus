@@ -153,6 +153,12 @@ export interface SubIssue extends IssueRef {
   container: boolean;
 }
 
+/** An issue linked to another as its parent or one of its sub-issues. */
+export interface LinkedIssue extends IssueRef {
+  title: string;
+  state: "OPEN" | "CLOSED";
+}
+
 /** How many issues' sub-issue lists one GraphQL call reads. */
 const SUB_ISSUE_LISTS_PER_CALL = 20;
 
@@ -241,6 +247,21 @@ function ownerAndName(repo: string): [string, string] {
 function toRef(ref: GraphQLIssueRef): IssueRef {
   return { repo: ref.repository.nameWithOwner, number: ref.number };
 }
+
+type GraphQLLinkedIssue = GraphQLIssueRef & { title: string; state: "OPEN" | "CLOSED" };
+
+function toLinked(node: GraphQLLinkedIssue): LinkedIssue {
+  return { ...toRef(node), title: node.title, state: node.state };
+}
+
+const LINKED_FIELDS = "number title state repository { nameWithOwner }";
+
+const LINKS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) {
+    parent { ${LINKED_FIELDS} }
+    subIssues(first: ${String(100)}) { nodes { ${LINKED_FIELDS} } }
+  } }
+}`;
 
 /** An issue as the REST API gives it; `pull_request` is set when the number belongs to a PR. */
 interface RestIssue {
@@ -760,6 +781,100 @@ export class GitHub {
       throw new Error(`Issue ${repo}#${String(number)} does not exist.`);
     }
     return fromGraphQL(issue);
+  }
+
+  /** An issue's parent and its first 100 sub-issues, each with its title and state. */
+  async issueLinks(
+    repo: string,
+    number: number,
+  ): Promise<{ parent: LinkedIssue | null; subIssues: LinkedIssue[] }> {
+    const [owner, name] = ownerAndName(repo);
+    const data = await this.graphql<{
+      repository: {
+        issue: {
+          parent: GraphQLLinkedIssue | null;
+          subIssues: { nodes: GraphQLLinkedIssue[] };
+        } | null;
+      } | null;
+    }>(LINKS_QUERY, { owner, name, number }, INTAKE_READ_TIMEOUT_MS);
+    const issue = data.repository?.issue;
+    if (issue === undefined || issue === null) {
+      throw new Error(`Issue ${repo}#${String(number)} does not exist.`);
+    }
+    return {
+      parent: issue.parent === null ? null : toLinked(issue.parent),
+      subIssues: issue.subIssues.nodes.map(toLinked),
+    };
+  }
+
+  /**
+   * Refuses an issue number that cannot take sub-issues filed in `repo`: one that does not exist,
+   * a pull request's, or one GitHub answers from another repo, as for a transferred issue.
+   */
+  async checkParent(repo: string, number: number): Promise<void> {
+    const [owner, name] = ownerAndName(repo);
+    const data = await this.graphql<{
+      repository: {
+        issueOrPullRequest: {
+          __typename: string;
+          repository: { nameWithOwner: string };
+        } | null;
+      } | null;
+    }>(
+      `query($owner: String!, $name: String!, $number: Int!) {
+        repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) {
+          __typename ... on Issue { repository { nameWithOwner } }
+          ... on PullRequest { repository { nameWithOwner } }
+        } }
+      }`,
+      { owner, name, number },
+      INTAKE_READ_TIMEOUT_MS,
+    );
+    const label = `${repo}#${String(number)}`;
+    const found = data.repository?.issueOrPullRequest;
+    if (found === undefined || found === null) throw new Error(`Issue ${label} does not exist.`);
+    if (found.__typename !== "Issue") {
+      throw new Error(`${label} is a pull request, not an issue, so it cannot be a parent.`);
+    }
+    const answered = found.repository.nameWithOwner;
+    if (answered.toLowerCase() !== repo.toLowerCase()) {
+      throw new Error(
+        `${label} answers from ${answered}; a parent must be an issue of the same project.`,
+      );
+    }
+  }
+
+  /** Puts `child` under `parent` as a sub-issue; both are issues of `repo`. */
+  async addSubIssue(repo: string, parent: number, child: number): Promise<void> {
+    const [owner, name] = ownerAndName(repo);
+    const ids = await this.graphql<{
+      repository: { parent: { id: string } | null; child: { id: string } | null } | null;
+    }>(
+      `query($owner: String!, $name: String!, $parent: Int!, $child: Int!) {
+        repository(owner: $owner, name: $name) {
+          parent: issue(number: $parent) { id }
+          child: issue(number: $child) { id }
+        }
+      }`,
+      { owner, name, parent, child },
+    );
+    const parentId = ids.repository?.parent?.id;
+    const childId = ids.repository?.child?.id;
+    if (parentId === undefined || childId === undefined) {
+      throw new Error(
+        `Issue ${repo}#${String(parentId === undefined ? parent : child)} does not exist.`,
+      );
+    }
+    const linked = await this.graphql<{ addSubIssue: { issue: { number: number } | null } | null }>(
+      "mutation($issue: ID!, $sub: ID!) { addSubIssue(input: {issueId: $issue, subIssueId: $sub}) { issue { number } } }",
+      { issue: parentId, sub: childId },
+    );
+    // GitHub answers a refused link with errors beside a null payload, which still counts as data.
+    if (linked.addSubIssue?.issue == null) {
+      throw new Error(
+        `GitHub did not put ${repo}#${String(child)} under #${String(parent)}; the service log has its answer.`,
+      );
+    }
   }
 
   /**
