@@ -774,6 +774,20 @@ describe("remove-worktrees.sh", () => {
     expect(git(clone, "ls-remote", "origin", "factory/x-task-1")).toContain(head);
   });
 
+  it("removes a review worktree that the review detached from its branch, and not another task's", () => {
+    const review = join(root, "worktrees/review-x-task-1-1");
+    git(review, "checkout", "-q", "--detach", head);
+    git(review, "checkout", "-q", "--detach", "origin/main");
+    const other = worktree("review/x-task-10-1");
+    git(other, "checkout", "-q", "--detach", "origin/main");
+
+    expect(parseWorktrees(remove(clone, "x-task-1", head)).removed).toEqual(["x-task-1"]);
+    expect(existsSync(review)).toBe(false);
+    expect(worktrees()).not.toContain(review);
+    expect(existsSync(other)).toBe(true);
+    expect(worktrees()).toContain(other);
+  });
+
   it("counts commits in the PR's head as pushed after GitHub deleted the merged branch", () => {
     git(clone, "update-ref", "-d", "refs/remotes/origin/factory/x-task-1");
 

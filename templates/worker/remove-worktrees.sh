@@ -2,7 +2,9 @@
 # Removes the worktrees and local branches of finished factory tasks. Takes
 # triples of arguments: a project clone, a task's ref such as abcd1234-task-7,
 # and the head commit its PR last had on GitHub, or - for none. A task's
-# branches are factory/<ref>, factory/<ref>-retry-<n>, and review/<ref>-<n>.
+# branches are factory/<ref>, factory/<ref>-retry-<n>, and review/<ref>-<n>; a
+# worktree whose HEAD was detached, as a review detaches it, belongs to the
+# branch its HEAD last moved away from.
 # A worktree with uncommitted changes, or a branch with a commit that is on
 # no remote branch and not in the PR's head, keeps everything of that task.
 # Prints one line per task, then WORKTREES-DONE: WORKTREE-REMOVED, WORKTREE-KEPT
@@ -21,6 +23,24 @@ ours() {
   [[ $branch == "factory/$ref" || $branch =~ ^factory/"$ref"-retry-[0-9]+$ || $branch =~ ^review/"$ref"-[0-9]+$ ]]
 }
 
+# Prints the branch a detached worktree's HEAD last moved away from, if its reflog has one.
+detached_from() {
+  local path=$1 entry from
+  if ! entry=$(git -C "$path" reflog --format=%gs HEAD 2>&1); then
+    echo "$entry"
+    return 1
+  fi
+  while IFS= read -r entry; do
+    [[ $entry == "checkout: moving from "* ]] || continue
+    from=${entry#checkout: moving from }
+    from=${from% to *}
+    if [[ ! $from =~ ^[0-9a-f]{40}$ ]]; then
+      echo "$from"
+      return
+    fi
+  done <<<"$entry"
+}
+
 clean_task() {
   local clone=$1 ref=$2 head=$3
   if [[ ! $ref =~ ^[A-Za-z0-9._-]+$ ]]; then
@@ -32,7 +52,7 @@ clean_task() {
     echo "WORKTREE-REMOVED $ref"
     return
   fi
-  local paths=() branches=() path="" line branch output
+  local paths=() branches=() path="" line branch output detached=()
   if ! output=$(git -C "$clone" worktree prune 2>&1); then
     retry "$ref" "prune worktrees" "$output"
     return
@@ -48,8 +68,16 @@ clean_task() {
         branch=${line#branch refs/heads/}
         if ours "$ref" "$branch"; then paths+=("$path"); fi
         ;;
+      detached) detached+=("$path") ;;
     esac
   done <<<"$output"
+  for path in ${detached[@]+"${detached[@]}"}; do
+    if ! branch=$(detached_from "$path"); then
+      retry "$ref" "read the HEAD reflog of $path" "$branch"
+      return
+    fi
+    if ours "$ref" "$branch"; then paths+=("$path"); fi
+  done
   if ! output=$(git -C "$clone" for-each-ref --format='%(refname:short)' refs/heads/factory refs/heads/review 2>&1); then
     retry "$ref" "list branches" "$output"
     return
