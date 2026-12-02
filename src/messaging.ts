@@ -243,7 +243,7 @@ export function proposalAlerts(
     .filter((version) => isProposal(version) && version.state === "draft")
     .map((version) => ({
       key: `proposal-${String(version.id)}`,
-      text: `Config version ${String(version.id)} is proposed and waits for your approval on Proposals.`,
+      text: `Config version ${String(version.id)} is proposed and waits for your approval on Self-improvement.`,
       path: `proposals/${String(version.id)}`,
     }));
 }

@@ -195,6 +195,13 @@ describe("layout", () => {
     );
   });
 
+  it("calls the proposals page Self-improvement in the sidebar", () => {
+    const html = layout("Work", "", { shell: SHELL });
+
+    expect(navLink(html, "/proposals")).toContain(">Self-improvement<");
+    expect(navLink(html, "/proposals")).not.toContain("Proposals");
+  });
+
   it("shows no badge for a count of zero", () => {
     const html = layout("Work", "", { shell: { ...SHELL, needsYou: 0, proposals: 0 } });
 

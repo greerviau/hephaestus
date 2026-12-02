@@ -126,7 +126,7 @@ export function description(version: ConfigVersion): string {
   return section({ title: "What it does", body: `<p class="desc">${escapeHtml(message)}</p>` });
 }
 
-/** The Proposals pages: the improver's proposals with their diff and evidence, and the owner's gate. */
+/** The Self-improvement pages: the improver's proposals with their diff and evidence, and the owner's gate. */
 export function improvementRoutes(factory: FactoryPages): Route[] {
   const now = factory.now ?? Date.now;
   const { store } = factory;
@@ -148,7 +148,11 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
       layout(
         "Not found",
         `${pageHead({ title: "No such proposal" })}${empty("This is not a proposal.")}`,
-        { section: "/proposals", shell, crumbs: [["Proposals", "/proposals"], ["Not found"]] },
+        {
+          section: "/proposals",
+          shell,
+          crumbs: [["Self-improvement", "/proposals"], ["Not found"]],
+        },
       ),
     );
   }
@@ -217,8 +221,8 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
           response,
           200,
           layout(
-            "Proposals",
-            `${pageHead({ title: "Proposals" })}${notice(url)}${failed ? STORE_ERROR : ""}${waiting}${history}`,
+            "Self-improvement",
+            `${pageHead({ title: "Self-improvement" })}${notice(url)}${failed ? STORE_ERROR : ""}${waiting}${history}`,
             { section: "/proposals", shell },
           ),
         );
@@ -243,7 +247,7 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
             layout("Proposal", `${pageHead({ title: `Proposal v${String(id)}` })}${STORE_ERROR}`, {
               section: "/proposals",
               shell,
-              crumbs: [["Proposals", "/proposals"], [`v${String(id)}`]],
+              crumbs: [["Self-improvement", "/proposals"], [`v${String(id)}`]],
             }),
           );
           return;
@@ -303,7 +307,7 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
             `${head}${notice(url)}${description(version)}${section({ title: "Changes", count: diffBlocks(diff).length, body: changeDiffs(diff) })}${section(
               { title: "Evidence threads", count: evidence.length, body: threads },
             )}${dialogs}`,
-            { section: "/proposals", shell, crumbs: [["Proposals", "/proposals"], [name]] },
+            { section: "/proposals", shell, crumbs: [["Self-improvement", "/proposals"], [name]] },
           ),
         );
       },

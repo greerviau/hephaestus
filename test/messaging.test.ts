@@ -773,7 +773,7 @@ describe("alert links", () => {
     await own.sendAlerts();
 
     expect(calls.map((call) => call.input)).toEqual([
-      "Hephaestus: Config version 29 is proposed and waits for your approval on Proposals.\nhttp://192.168.1.5:7700/proposals/29",
+      "Hephaestus: Config version 29 is proposed and waits for your approval on Self-improvement.\nhttp://192.168.1.5:7700/proposals/29",
       "Hephaestus: mark-01: Sign in Codex.\nhttp://192.168.1.5:7700/workers?open=env-1",
       "Hephaestus: Something general\nhttp://192.168.1.5:7700/",
     ]);
@@ -781,7 +781,7 @@ describe("alert links", () => {
 });
 
 describe("proposalAlerts", () => {
-  it("asks for approval of each waiting proposal on the Proposals page, without naming a role", () => {
+  it("asks for approval of each waiting proposal on the Self-improvement page, without naming a role", () => {
     const alerts = proposalAlerts([
       { id: 4, author: "improver", state: "draft" },
       { id: 5, author: "improver", state: "rejected" },
@@ -792,12 +792,12 @@ describe("proposalAlerts", () => {
     expect(alerts).toEqual([
       {
         key: "proposal-4",
-        text: "Config version 4 is proposed and waits for your approval on Proposals.",
+        text: "Config version 4 is proposed and waits for your approval on Self-improvement.",
         path: "proposals/4",
       },
       {
         key: "proposal-7",
-        text: "Config version 7 is proposed and waits for your approval on Proposals.",
+        text: "Config version 7 is proposed and waits for your approval on Self-improvement.",
         path: "proposals/7",
       },
     ]);
