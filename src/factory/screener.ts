@@ -200,8 +200,9 @@ export class Screener {
   }
 
   /**
-   * Opens a run for one issue, with the issues under it, and returns its id. Runs are one at a time, so a run still open belongs to a
-   * Hephaestus that stopped during it, and it ends as failed.
+   * Opens a run for one issue, with the issues under it, and returns its id. Runs are one at a
+   * time, so a run still open belongs to a Hephaestus that stopped during it, and it ends as
+   * failed.
    */
   open(
     repo: string,

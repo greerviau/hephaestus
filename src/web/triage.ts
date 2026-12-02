@@ -1,10 +1,11 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { projectFor } from "../config/document.js";
 import {
   RejectedWithoutGitHubError,
   isOutside,
+  MAX_TREE_DEPTH,
   waitingTops,
   type TrackedIssue,
+  type TreeStatus,
 } from "../factory/intake.js";
 import type { Suggestion } from "../factory/screener.js";
 import type { SuggestionState } from "../factory/suggestions.js";
@@ -260,9 +261,6 @@ interface Row {
 /** The deepest a sub-issue's row is indented, so a deep tree still fits a phone. */
 const MAX_INDENT = 4;
 
-/** How deep Triage walks down a tree; GitHub nests sub-issues 8 levels at most. */
-const MAX_TREE_DEPTH = 10;
-
 interface View {
   /** The waiting issues in the order the list shows them, which j and k and Skip follow. */
   list: TrackedIssue[];
@@ -276,8 +274,11 @@ interface View {
   /** Whether the page shows more than one project, so each row names its repo. */
   manyProjects: boolean;
   now: number;
-  /** Each listed issue's suggestion, by its key; empty while suggestions are off. */
+  /** The suggestion of each waiting tree's top issue, by its key; empty while suggestions are off. */
   states: Map<string, SuggestionState>;
+  suggesting: boolean;
+  /** The top issue of the waiting tree an issue is in, across every project. */
+  topOf: (issue: TrackedIssue) => TrackedIssue;
   /** The outside issues that wait, by issue number in each repo, for related and duplicate links. */
   waiting: Map<string, TrackedIssue>;
   /** The open issue's question as the owner last typed it, when GitHub refused to post it. */
@@ -417,26 +418,14 @@ function suggestAgain(current: TrackedIssue, back: string, asLink: boolean): str
 /** A link in a draft question, which a hijacked suggestion could use to send the author elsewhere. */
 const LINK = /https?:\/\/|www\./i;
 
-/** The top issue of the tree an issue is nested in; undefined for an issue that heads one. */
-function treeTop(view: View, current: TrackedIssue): TrackedIssue | undefined {
-  const at = view.rows.findIndex(
-    (row) => row.issue !== undefined && lowerKey(row.issue) === lowerKey(current),
-  );
-  for (let index = at; index > 0 && view.rows[index]?.depth !== 0; index--) {
-    const above = view.rows[index - 1];
-    if (above?.depth === 0) return above.issue;
-  }
-  return undefined;
-}
-
 /**
  * The open issue's suggestion, in whatever state it is; nothing while suggestions are off. An
  * issue nested in a tree has none of its own: the screener suggests for the tree on its top issue.
  */
 function suggestionHtml(view: View, current: TrackedIssue): string {
-  const top = treeTop(view, current);
-  if (top !== undefined) {
-    if (!view.states.has(lowerKey(top))) return "";
+  const top = view.topOf(current);
+  if (lowerKey(top) !== lowerKey(current)) {
+    if (!view.suggesting) return "";
     return `<p class="hint">The suggestion covers the whole tree, on <a href="${escapeHtml(triageLink(view.order, { issue: top }))}">#${String(top.number)}</a>.</p>`;
   }
   const state = stateOf(view, current);
@@ -669,57 +658,37 @@ function lowerKey(ref: { repo: string; number: number }): string {
  * other shows its state: admitted, rejected, closed, or not workable for one in a repo that is
  * not a factory project, whose own sub-issues follow it.
  */
+const TREE_STATUS: Record<Exclude<TreeStatus, "waiting">, string> = {
+  filed: "Waiting",
+  admitted: "Admitted",
+  rejected: "Rejected",
+  closed: "Closed",
+  "not-workable": "Not workable",
+  "not-read": "Not read yet",
+  "own-tree": "Listed on its own",
+};
+
+/**
+ * Each waiting tree's rows: its top issue, then intake's walk of the tree under it. An outside
+ * issue that waits opens in the pane; any other issue shows its status.
+ */
 function treeRows(factory: FactoryPages): (top: TrackedIssue) => Row[] {
-  const projects = factory.store.list().find((version) => version.state === "deployed")
-    ?.document.projects;
-  return (top) => {
-    const rows: Row[] = [
-      { depth: 0, repo: top.repo, number: top.number, title: top.title, issue: top },
-    ];
-    const seen = new Set([lowerKey(top)]);
-    // Under a sub-issue Hephaestus does not track, intake's links break, so an issue there that
-    // waits heads a tree of its own and is only named here.
-    const walk = (
-      parent: { repo: string; number: number },
-      depth: number,
-      untracked = false,
-    ): void => {
-      if (depth > MAX_TREE_DEPTH) return;
-      for (const child of factory.intake.children(parent.repo, parent.number)) {
-        const ref = "tracked" in child ? child.tracked : child.sub;
-        if (seen.has(lowerKey(ref))) continue;
-        seen.add(lowerKey(ref));
-        const row = { depth, repo: ref.repo, number: ref.number, title: ref.title };
-        if ("tracked" in child && untracked) {
-          rows.push({ ...row, status: "Listed on its own" });
-        } else if ("tracked" in child) {
-          const issue = child.tracked;
-          if (isOutside(issue)) {
-            rows.push({ ...row, issue });
-            walk(issue, depth + 1);
-          } else {
-            const status = issue.closed
-              ? "Closed"
-              : issue.state === "admitted"
-                ? "Admitted"
-                : issue.state === "rejected"
-                  ? "Rejected"
-                  : "Waiting";
-            rows.push({ ...row, status });
-          }
-        } else if (child.sub.state === "CLOSED") {
-          rows.push({ ...row, status: "Closed" });
-        } else if (projectFor(projects, child.sub.repo) === undefined) {
-          rows.push({ ...row, status: "Not workable" });
-          if (child.sub.container) walk(child.sub, depth + 1, true);
-        } else {
-          rows.push({ ...row, status: "Not read yet" });
-        }
-      }
-    };
-    walk(top, 1);
-    return rows;
-  };
+  return (top) => [
+    { depth: 0, repo: top.repo, number: top.number, title: top.title, issue: top },
+    ...factory.intake.tree(top.repo, top.number).map((member): Row => {
+      const row = {
+        depth: member.depth,
+        repo: member.repo,
+        number: member.number,
+        title: member.title,
+      };
+      const issue =
+        member.status === "waiting" ? factory.intake.issue(member.repo, member.number) : undefined;
+      return issue !== undefined
+        ? { ...row, issue }
+        : { ...row, status: TREE_STATUS[member.status === "waiting" ? "filed" : member.status] };
+    }),
+  ];
 }
 
 /** The issues named, less any under another one named, which acting on that one covers. */
@@ -763,17 +732,31 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       ]),
     );
     const tops = waitingTops(all);
+    // The top issue of the waiting tree an issue is in, across every project. The screener
+    // suggests for that issue, which the picker or the filter may leave out of the list.
+    const topOf = (issue: TrackedIssue): TrackedIssue => {
+      let top = issue;
+      for (let depth = 0; depth < MAX_TREE_DEPTH && top.parent !== null; depth++) {
+        const above = outsideByKey.get(lowerKey(top.parent));
+        if (above === undefined) break;
+        top = above;
+      }
+      return top;
+    };
     const suggestions = factory.suggestions;
     const suggesting = suggestions?.enabled() === true;
     const states = new Map<string, SuggestionState>();
-    if (suggestions !== undefined && suggesting) {
-      // The screener suggests once for each tree, on its top issue.
-      for (const issue of tops) {
-        states.set(issueKey(issue).toLowerCase(), suggestions.state(issue.repo, issue.number));
-      }
-    }
+    const stateFor = (issue: TrackedIssue): SuggestionState | undefined => {
+      if (suggestions === undefined || !suggesting) return undefined;
+      const top = topOf(issue);
+      const known = states.get(lowerKey(top));
+      if (known !== undefined) return known;
+      const state = suggestions.state(top.repo, top.number);
+      states.set(lowerKey(top), state);
+      return state;
+    };
     const verdictFor = (issue: TrackedIssue): Verdict | undefined => {
-      const state = states.get(issueKey(issue).toLowerCase());
+      const state = stateFor(issue);
       return state === undefined ? undefined : verdictOf(state);
     };
     const verdict = suggesting ? order.verdict : undefined;
@@ -797,16 +780,20 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       (issue): issue is TrackedIssue => issue !== undefined,
     );
     const bulkReject = request.rejecting && picks.length > 0 && asked === undefined;
+    const current = bulkReject ? undefined : (asked ?? list[0]);
+    if (current !== undefined) stateFor(current);
     const view: View = {
       list,
       rows,
       order: shownOrder,
-      current: bulkReject ? undefined : (asked ?? list[0]),
+      current,
       picks: bulkReject ? picks : [],
       rejecting: request.rejecting && (bulkReject || asked !== undefined),
       manyProjects: project === undefined && new Set(list.map((issue) => issue.repo)).size > 1,
       now: now(),
       states,
+      suggesting,
+      topOf,
       waiting: outsideByKey,
       ...(request.draft === undefined ? {} : { draft: request.draft }),
     };
@@ -820,7 +807,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
               "Issues opened on GitHub outside Hephaestus land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
             )
           : ""
-        : `<div class="tri${open ? " open" : ""}" data-triage>${listHtml(view, admissions)}${list.length === 0 ? `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${empty("No issue has this suggestion.")}</div></section>` : detailHtml(view, admissions)}</div>${TRIAGE_SCRIPT_TAG}`;
+        : `<div class="tri${open ? " open" : ""}" data-triage>${listHtml(view, admissions)}${list.length === 0 && view.current === undefined ? `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${empty("No issue has this suggestion.")}</div></section>` : detailHtml(view, admissions)}</div>${TRIAGE_SCRIPT_TAG}`;
     sendHtml(
       response,
       200,

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { SuggestionInput } from "../../src/factory/screener.js";
+import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -67,6 +68,47 @@ function list(html: string): string {
 const SUGGEST_AGAIN = 'action="/triage/suggest-again"';
 
 describe("Triage suggestions", () => {
+  it("points a nested sub-issue named in the address to its tree's suggestion, though the filter hides the tree", async () => {
+    const d = await start();
+    d.h.github.add({ number: 1, title: "Epic" });
+    d.h.github.add({ number: 2, title: "Part", parent: 1 });
+    await d.h.intake.poll();
+    suggest(d, 1, { verdict: "reject" });
+
+    const pane = detail((await d.get(`/triage?verdict=admit&issue=${key(2)}`)).html);
+
+    expect(pane).toContain("The suggestion covers the whole tree, on");
+    expect(pane).toContain(`href="/triage?verdict=admit&amp;issue=${key(1)}"`);
+  });
+
+  it("points a sub-issue to its tree's suggestion while the picker shows only its project", async () => {
+    const d = await start();
+    const document = sampleConfig();
+    document.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
+    const version = d.store.createVersion({
+      document,
+      author: "t",
+      message: "second",
+      parentId: d.store.list()[0]?.id ?? 1,
+    });
+    d.store.approve(version.id);
+    d.store.markDeployed(version.id);
+    d.h.config.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
+    d.h.github.add({ number: 1, title: "Epic" });
+    d.h.github.addIn("octo/site", { number: 20, title: "Site part", parent: 1 });
+    await d.h.intake.poll();
+    suggest(d, 1, { verdict: "reject" });
+
+    const response = await fetch(`${d.base}/triage`, {
+      headers: { cookie: `${d.cookie}; ${PROJECT_COOKIE}=${encodeURIComponent("octo/site")}` },
+    });
+    const pane = detail(await response.text());
+
+    expect(pane).toContain("Site part");
+    expect(pane).not.toContain('aria-busy="true"');
+    expect(pane).toContain("The suggestion covers the whole tree, on");
+  });
+
   it("shows a tree's suggestion on its entry, and points a nested sub-issue's pane to it", async () => {
     const d = await start();
     d.h.github.add({ number: 1, title: "Epic" });

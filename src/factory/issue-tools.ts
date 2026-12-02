@@ -220,10 +220,11 @@ export class ProjectIssues {
               parent: `${member.parent.repo}#${String(member.parent.number)}`,
               depth: member.depth,
               state: member.state.toLowerCase(),
+              status: member.status,
               title: wrap(member.title),
               body: wrap(cut(member.body, MAX_SUB_ISSUE_TEXT)),
             })),
-            sub_issues_note: `These are the issues under this one in its issue tree, depth first: parent names the issue each sits under, and depth counts the levels below this one. A body longer than ${String(MAX_SUB_ISSUE_TEXT)} characters is cut; read_issue gives a sub-issue of a factory project in full.${tree.length > MAX_LISTED_SUB_ISSUES ? ` The tree has ${String(tree.length - MAX_LISTED_SUB_ISSUES)} more issues past these ${String(MAX_LISTED_SUB_ISSUES)}; read_issue gives each one in a factory project.` : ""}`,
+            sub_issues_note: `These are the issues under this one in its issue tree, depth first: parent names the issue each sits under, depth counts the levels below this one, and status says where each stands with the factory: waiting with this issue for the owner, filed by the factory and waiting, admitted, rejected, closed, not-workable for a repo that is not a factory project, not-read for one intake has not read yet, or own-tree for one the owner decides on separately. A body longer than ${String(MAX_SUB_ISSUE_TEXT)} characters is cut; read_issue gives a sub-issue of a factory project in full.${tree.length > MAX_LISTED_SUB_ISSUES ? ` The tree has ${String(tree.length - MAX_LISTED_SUB_ISSUES)} more issues past these ${String(MAX_LISTED_SUB_ISSUES)}; read_issue gives each one in a factory project.` : ""}`,
           }),
     };
   }

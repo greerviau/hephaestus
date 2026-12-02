@@ -617,6 +617,42 @@ describe("Suggestions for issue trees", () => {
     expect(hermes.calls).toHaveLength(4);
   });
 
+  it("leaves out an issue that heads a tree of its own under a sub-issue Hephaestus does not track", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.addIn("octo/other", { number: 6, title: "Outside part", parent: 1 });
+    h.github.add({ number: 7, title: "Leaf", parent: { repo: "octo/other", number: 6 } });
+    await poll(h, suggestions);
+    await poll(h, suggestions);
+
+    expect(runsFor(hermes).sort()).toEqual([
+      TREE_RUN,
+      "-p screener chat -q Check issue octo/app#7.",
+    ]);
+    expect(screener.latestRun("octo/app", 1)?.tree.map((member) => member.number)).toEqual([6]);
+  });
+
+  it("stops the tree at a sub-issue the owner rejected, so an issue added under it does not run the tree again", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    h.github.add({ number: 9, title: "Step", parent: 2 });
+    await poll(h, suggestions);
+    await h.intake.reject("octo/app", 2, { comment: false, close: false });
+    await poll(h, suggestions);
+    const runs = hermes.calls.length;
+    expect(
+      screener
+        .latestRun("octo/app", 1)
+        ?.tree.map((member) => `${String(member.number)} ${member.status}`),
+    ).toEqual(["2 rejected"]);
+
+    h.github.add({ number: 3, title: "Late step", parent: 2 });
+    await poll(h, suggestions);
+
+    expect(runsFor(hermes).slice(runs)).toEqual(["-p screener chat -q Check issue octo/app#3."]);
+  });
+
   it("suggests again for the whole tree when asked about a sub-issue in it", async () => {
     const { h, hermes, suggestions, screener } = setUp();
     await tree(h, suggestions);

@@ -246,9 +246,14 @@ export class Suggestions {
     return top;
   }
 
-  /** The issues under a top issue, which its run is given and its suggestion is made from. */
+  /**
+   * The issues under a top issue, which its run is given and its suggestion is made from. An
+   * issue that heads a tree of its own is left out, since it gets its own run.
+   */
   private treeOf(row: IssueRow): IssueTreeMember[] {
-    return this.options.intake.tree(row.repo, row.number);
+    return this.options.intake
+      .tree(row.repo, row.number)
+      .filter((member) => member.status !== "own-tree");
   }
 
   private inProject(repo: string): boolean {

@@ -104,6 +104,22 @@ export interface TrackedIssue {
 /** An issue directly under another: tracked by intake, on its sub-issue list, or both. */
 export type IssueChild = { tracked: TrackedIssue; sub?: SubIssue } | { sub: SubIssue };
 
+/**
+ * Where an issue in a waiting tree stands for Hephaestus: an outside issue that waits with it; a
+ * factory-filed issue that waits for admission; admitted, rejected, or closed; open in a repo that
+ * is not a factory project; open in a factory project that intake has not read; or tracked under a
+ * sub-issue Hephaestus does not track, which breaks intake's links, so it heads a tree of its own.
+ */
+export type TreeStatus =
+  | "waiting"
+  | "filed"
+  | "admitted"
+  | "rejected"
+  | "closed"
+  | "not-workable"
+  | "not-read"
+  | "own-tree";
+
 /** An issue in an issue tree below its top issue, with where it sits and its text. */
 export interface IssueTreeMember extends IssueRef {
   parent: IssueRef;
@@ -112,6 +128,7 @@ export interface IssueTreeMember extends IssueRef {
   title: string;
   body: string;
   state: "OPEN" | "CLOSED";
+  status: TreeStatus;
 }
 
 /** An outside issue that waits for the owner: what Triage lists and the screener reads. */
@@ -918,36 +935,61 @@ export class Intake {
   }
 
   /**
-   * Every issue under an issue, depth first in the order {@link children} gives, each with the
-   * title and body intake last read: from its sub-issue list when one holds it, which stays
-   * current for issues intake does not track. The issue itself is left out.
+   * The issue tree under a waiting issue, depth first in the order {@link children} gives, as
+   * Triage shows it and the screener reads it. The walk goes on below an outside issue that waits
+   * and below a sub-issue in a repo that is not a factory project, and stops at any other issue.
+   * Each issue has the title and body intake last read: from its sub-issue list when one holds
+   * it, which stays current for issues intake does not track. The issue itself is left out.
    */
   tree(repo: string, number: number): IssueTreeMember[] {
+    const projects = this.options.config()?.projects;
     const members: IssueTreeMember[] = [];
     const seen = new Set([refKey({ repo, number })]);
-    const walk = (parent: IssueRef, depth: number): void => {
+    const walk = (parent: IssueRef, depth: number, untracked: boolean): void => {
       if (depth > MAX_TREE_DEPTH) return;
       for (const child of this.children(parent.repo, parent.number)) {
         const ref = "tracked" in child ? child.tracked : child.sub;
         if (seen.has(refKey(ref))) continue;
         seen.add(refKey(ref));
-        const open =
-          child.sub !== undefined
-            ? child.sub.state === "OPEN"
-            : !("tracked" in child && child.tracked.closed);
+        const tracked = "tracked" in child ? child.tracked : undefined;
+        let status: TreeStatus;
+        if (tracked !== undefined) {
+          status = untracked
+            ? "own-tree"
+            : isOutside(tracked)
+              ? "waiting"
+              : tracked.closed
+                ? "closed"
+                : tracked.state === "awaiting-owner"
+                  ? "filed"
+                  : tracked.state;
+        } else {
+          const { sub } = child as { sub: SubIssue };
+          status =
+            sub.state === "CLOSED"
+              ? "closed"
+              : projectFor(projects, sub.repo) === undefined
+                ? "not-workable"
+                : "not-read";
+        }
+        const open = child.sub !== undefined ? child.sub.state === "OPEN" : !tracked?.closed;
         members.push({
           repo: ref.repo,
           number: ref.number,
           parent: { repo: parent.repo, number: parent.number },
           depth,
           title: child.sub?.title ?? ref.title,
-          body: child.sub?.body ?? ("tracked" in child ? (child.tracked.body ?? "") : ""),
+          body: child.sub?.body ?? tracked?.body ?? "",
           state: open ? "OPEN" : "CLOSED",
+          status,
         });
-        walk(ref, depth + 1);
+        if (status === "waiting") walk(ref, depth + 1, false);
+        else if (status === "not-workable" && child.sub?.container === true) {
+          walk(ref, depth + 1, true);
+        }
       }
     };
-    walk({ repo, number }, 1);
+    walk({ repo, number }, 1, false);
     return members;
   }
 
