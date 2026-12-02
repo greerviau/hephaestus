@@ -896,7 +896,7 @@ export class Pipeline {
 
   /** The owner's approval on the dashboard of the merge the task waits for, at the head shown there. */
   approveMerge(taskId: number, headSha: string, action?: "merge" | "revert-merge"): Promise<Task> {
-    return this.withTask(taskId, () => {
+    return this.withTask(taskId, async () => {
       const task = this.tasks.get(taskId);
       if (
         task.stage !== "Escalated" ||
@@ -910,14 +910,14 @@ export class Pipeline {
         );
       }
       const to = task.ownerAction === "merge" ? "Merging" : "Reverting";
-      return Promise.resolve(
-        this.tasks.transition(taskId, to, "the owner approved the merge", {
-          ownerApprovedSha: headSha,
-          ownerAction: null,
-          escalatedTo: null,
-          reason: null,
-        }),
-      );
+      const next = this.tasks.transition(taskId, to, "the owner approved the merge", {
+        ownerApprovedSha: headSha,
+        ownerAction: null,
+        escalatedTo: null,
+        reason: null,
+      });
+      await this.mirror(next, to);
+      return next;
     });
   }
 
@@ -1228,15 +1228,15 @@ export class Pipeline {
    * task's lock, it still has no thread and no unanswered launch.
    */
   abandonUnstarted(taskId: number, reason: string): Promise<Task> {
-    return this.withTask(taskId, () => {
+    return this.withTask(taskId, async () => {
       const task = this.tasks.get(taskId);
       const pending = this.options.db
         .prepare("SELECT 1 FROM factory_launches WHERE task_id = ? AND status = 'pending'")
         .get(String(taskId));
       if (task.startedAt !== null || task.implementThread !== null || pending !== undefined) {
-        return Promise.resolve(task);
+        return task;
       }
-      return Promise.resolve(this.tasks.transition(taskId, "Abandoned", reason, { reason }));
+      return this.toAbandoned(taskId, reason);
     });
   }
 
@@ -1245,8 +1245,14 @@ export class Pipeline {
       if (version !== undefined && version !== String(this.tasks.get(taskId).version)) {
         throw new Error(`Task ${String(taskId)} changed since the page was loaded.`);
       }
-      return Promise.resolve(this.tasks.transition(taskId, "Abandoned", reason, { reason }));
+      return this.toAbandoned(taskId, reason);
     });
+  }
+
+  private async toAbandoned(taskId: number, reason: string): Promise<Task> {
+    const next = this.tasks.transition(taskId, "Abandoned", reason, { reason });
+    await this.mirror(next, "Abandoned");
+    return next;
   }
 
   /** One pass over every active task. Passes never overlap. */
