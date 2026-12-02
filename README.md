@@ -74,6 +74,7 @@ Uninstall removes Hephaestus from every worker and the host. Afterwards, revoke 
 
 ## Documentation
 
+- [Architecture](docs/architecture.md)
 - [Install and uninstall](docs/install.md)
 - [Configuration](docs/configuration.md)
 - [Dashboard](docs/dashboard.md)
