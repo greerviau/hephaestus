@@ -151,7 +151,6 @@ interface TaskRow {
   environment_id: string;
   kind: TaskKind;
   client_request_id: string;
-  message: string;
   thread_id: string | null;
   version: number | null;
   sha: string | null;
@@ -175,6 +174,10 @@ interface WorkerRow {
   facts: string | null;
   owner_labels: string;
 }
+
+// The script a task sends is large and only its launch reads it, so the other reads leave it out.
+const TASK_COLUMNS =
+  "id, environment_id, kind, client_request_id, thread_id, version, sha, status, detail, created_seq, done_seq, created_at, updated_at";
 
 function toTask(row: TaskRow): WorkerTask {
   return {
@@ -371,7 +374,7 @@ export class WorkerManager {
   }
 
   task(id: number): WorkerTask | undefined {
-    const row = this.db.prepare("SELECT * FROM worker_tasks WHERE id = ?").get(id) as
+    const row = this.db.prepare(`SELECT ${TASK_COLUMNS} FROM worker_tasks WHERE id = ?`).get(id) as
       TaskRow | undefined;
     return row === undefined ? undefined : toTask(row);
   }
@@ -381,12 +384,12 @@ export class WorkerManager {
       status === undefined
         ? this.db
             .prepare(
-              "SELECT * FROM worker_tasks WHERE environment_id = ? AND kind = ? ORDER BY id DESC LIMIT 1",
+              `SELECT ${TASK_COLUMNS} FROM worker_tasks WHERE environment_id = ? AND kind = ? ORDER BY id DESC LIMIT 1`,
             )
             .get(environmentId, kind)
         : this.db
             .prepare(
-              "SELECT * FROM worker_tasks WHERE environment_id = ? AND kind = ? AND status = ? ORDER BY id DESC LIMIT 1",
+              `SELECT ${TASK_COLUMNS} FROM worker_tasks WHERE environment_id = ? AND kind = ? AND status = ? ORDER BY id DESC LIMIT 1`,
             )
             .get(environmentId, kind, status)
     ) as TaskRow | undefined;
@@ -396,7 +399,7 @@ export class WorkerManager {
   runningTasks(): WorkerTask[] {
     return (
       this.db
-        .prepare("SELECT * FROM worker_tasks WHERE status = 'running' ORDER BY id")
+        .prepare(`SELECT ${TASK_COLUMNS} FROM worker_tasks WHERE status = 'running' ORDER BY id`)
         .all() as TaskRow[]
     ).map(toTask);
   }
@@ -842,7 +845,7 @@ export class WorkerManager {
   usageRead(environmentId: string): WorkerUsage | undefined {
     const row = this.db
       .prepare(
-        "SELECT * FROM worker_tasks WHERE environment_id = ? AND kind = 'usage' AND status != 'running' ORDER BY id DESC LIMIT 1",
+        `SELECT ${TASK_COLUMNS} FROM worker_tasks WHERE environment_id = ? AND kind = 'usage' AND status != 'running' ORDER BY id DESC LIMIT 1`,
       )
       .get(environmentId) as TaskRow | undefined;
     if (row === undefined) return undefined;
@@ -908,8 +911,15 @@ export class WorkerManager {
    * answers with the thread it already started, if any.
    */
   private async launch(id: number): Promise<void> {
-    const row = this.db.prepare("SELECT * FROM worker_tasks WHERE id = ?").get(id) as
-      TaskRow | undefined;
+    const row = this.db
+      .prepare(
+        "SELECT environment_id, kind, client_request_id, message, version FROM worker_tasks WHERE id = ?",
+      )
+      .get(id) as
+      | (Pick<TaskRow, "environment_id" | "kind" | "client_request_id" | "version"> & {
+          message: string;
+        })
+      | undefined;
     if (row === undefined) return;
     const { environment_id: environmentId, kind, client_request_id: clientRequestId } = row;
     const config = this.config();
@@ -1032,16 +1042,20 @@ export class WorkerManager {
     if (task === undefined) return;
     const ends =
       fields.status !== undefined && fields.status !== "running" && task.status === "running";
+    const status = fields.status ?? task.status;
+    // A settled task is never launched again, so its script is dropped.
     this.db
       .prepare(
-        "UPDATE worker_tasks SET thread_id = ?, status = ?, detail = ?, done_seq = ?, updated_at = ? WHERE id = ?",
+        `UPDATE worker_tasks SET thread_id = ?, status = ?, detail = ?, done_seq = ?, updated_at = ?,
+           message = CASE WHEN ? = 'running' THEN message ELSE '' END WHERE id = ?`,
       )
       .run(
         fields.threadId ?? task.threadId,
-        fields.status ?? task.status,
+        status,
         JSON.stringify(fields.detail ?? task.detail),
         ends ? this.nextSeq() : task.doneSeq,
         this.now().toISOString(),
+        status,
         id,
       );
   }
@@ -1199,18 +1213,20 @@ export class WorkerManager {
   /** Runs a sign-in check again once a check that hit a usage limit is due. */
   private async recheckLimited(): Promise<void> {
     const at = this.now().getTime();
-    for (const view of this.views()) {
-      if (!view.enabled) continue;
+    const enabled = this.db
+      .prepare("SELECT environment_id FROM workers WHERE enabled = 1 ORDER BY label")
+      .all() as { environment_id: string }[];
+    for (const { environment_id: environmentId } of enabled) {
       // Not over a deploy or sign-in, whose own checks follow when they finish.
       const busy = (["deploy", "claude-sign-in", "codex-sign-in"] as const).some(
-        (kind) => view.tasks[kind]?.status === "running",
+        (kind) => this.latestTask(environmentId, kind)?.status === "running",
       );
-      if (busy || this.deployThreadRunning(view.environmentId)) continue;
+      if (busy || this.deployThreadRunning(environmentId)) continue;
       for (const kind of ["test-claude", "test-codex"] as const) {
-        const task = view.tasks[kind];
+        const task = this.latestTask(environmentId, kind);
         if (task?.status !== "failed" || task.detail.limited !== true) continue;
         if (at < limitRecheckAt(task)) continue;
-        await this.startOnce(view.environmentId, kind, testTurnMessage());
+        await this.startOnce(environmentId, kind, testTurnMessage());
       }
     }
   }
