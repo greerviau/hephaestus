@@ -1,4 +1,5 @@
 import type { UsageMonitor } from "../factory/usage.js";
+import type { HostReadings } from "../host-health.js";
 import type { SelfUpdate } from "../self-update.js";
 import type { FactoryModel } from "../hermes/factory-model.js";
 import type { Messaging } from "../messaging.js";
@@ -114,6 +115,8 @@ export interface FactoryPages {
   github?: { repos(): Promise<string[]>; canonicalName(repo: string): Promise<string> };
   /** The screenshots and evidence links on a task's PR, for the Proof section; absent in tests that leave it out. */
   evidence?: Pick<PullRequestEvidence, "list" | "image">;
+  /** The host's numbers for the Host page; absent, it reads the system. */
+  host?: () => HostReadings;
   now?: () => number;
   /** How long a page waits for T3 before it shows that section as loading. */
   t3WaitMs?: number;

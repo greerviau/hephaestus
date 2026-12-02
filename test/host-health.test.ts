@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatHostHealth, hostHealth, systemProbe, type HostProbe } from "../src/host-health.js";
+import {
+  formatHostHealth,
+  hostHealth,
+  readHost,
+  systemProbe,
+  type HostProbe,
+} from "../src/host-health.js";
 import { openStore } from "../src/store.js";
 
 const NOW = new Date("2026-11-25T12:00:00Z");
@@ -95,5 +101,17 @@ describe("hostHealth", () => {
     expect(health.cpu.cores).toBeGreaterThan(0);
     expect(health.memory.totalBytes).toBeGreaterThan(0);
     expect(health.uptimeSeconds).toBeGreaterThan(0);
+  });
+});
+
+describe("readHost", () => {
+  it("reads real numbers from the system", () => {
+    const host = readHost({ path: "/", probe: { ...systemProbe, serviceState: () => undefined } });
+    expect(host.cores).toBeGreaterThan(0);
+    expect(host.load).not.toBeNull();
+    expect(host.memory?.totalBytes).toBeGreaterThan(0);
+    expect(host.disk?.totalBytes).toBeGreaterThan(0);
+    expect(host.uptimeSeconds).toBeGreaterThan(0);
+    expect(host.service).toBeNull();
   });
 });

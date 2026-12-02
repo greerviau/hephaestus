@@ -84,6 +84,7 @@ const NAV = [
     [
       ["/projects", "Projects"],
       ["/workers", "Workers"],
+      ["/host", "Host"],
       ["/chat", "Chat"],
       ["/proposals", "Self-improvement"],
       ["/config", "Config"],
