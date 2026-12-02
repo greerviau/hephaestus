@@ -67,7 +67,7 @@ function ownerStepWorker(): WorkerView {
 }
 
 describe("the page shell", () => {
-  it("counts on Home what needs the owner, and on Proposals the drafts that wait", async () => {
+  it("counts on Home what needs the owner, and on Self-improvement the drafts that wait", async () => {
     dashboard = await startDashboard({ workers: [ownerStepWorker()] });
     const { h, store } = dashboard;
     const task = escalatedTask(h);
