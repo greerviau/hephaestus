@@ -8,7 +8,7 @@ import { ConfigStore } from "../../src/config/store.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
 import { Screener } from "../../src/factory/screener.js";
 import { FactoryBoard } from "../../src/hermes/board.js";
-import { hermesRunner } from "../../src/hermes/cli.js";
+import { hermesRunner, type HermesRun } from "../../src/hermes/cli.js";
 import { installModelPlugin } from "../../src/hermes/plugin.js";
 import { FactoryProfiles, roleSoul } from "../../src/hermes/profiles.js";
 import { openStore } from "../../src/store.js";
@@ -46,6 +46,15 @@ async function loadedSoul(bin: string, profileDir: string): Promise<string> {
     maxBuffer: 16 * 1024 * 1024,
   });
   return stdout;
+}
+/** Hermes's tool-prewarm thread can deadlock with its main thread's imports before any model call. */
+async function chat(run: HermesRun, args: string[]): Promise<string> {
+  try {
+    return await run(args);
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("_DeadlockError")) throw error;
+    return run(args);
+  }
 }
 const PLATFORMS = ["cli", "cron", "discord", "slack", "telegram"];
 /** Hermes's tool search, which reaches only the deferred tools the session's toolsets allow. */
@@ -152,7 +161,7 @@ describe.runIf(enabled)("Hermes integration", () => {
           await run(["-p", role, "config", "set", `model.${key ?? ""}`, value ?? ""]);
         }
         model.requests.length = 0;
-        await run(["-p", role, "chat", "-q", "Read /etc/hostname."]);
+        await chat(run, ["-p", role, "chat", "-q", "Read /etc/hostname."]);
         const last = model.requests.at(-1);
         const replies = (last?.messages ?? [])
           .filter((message) => message.role === "tool")
@@ -340,7 +349,7 @@ describe.runIf(enabled)("Hermes integration", () => {
       const screener = new Screener({ db: h.db, tasks: h.tasks, intake: h.intake });
       const opened = screener.open("octo/app", 7, "hash-7");
 
-      await run(["-p", "screener", "chat", "-q", "Check issue octo/app#7."]);
+      await chat(run, ["-p", "screener", "chat", "-q", "Check issue octo/app#7."]);
       screener.close(opened, "suggested");
 
       const last = model.requests.at(-1);
