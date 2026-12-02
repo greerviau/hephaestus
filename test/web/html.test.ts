@@ -164,7 +164,7 @@ describe("layout", () => {
     );
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(order.every((at) => at > factory && at < setup)).toBe(true);
-    for (const href of ["/projects", "/workers", "/chat", "/proposals", "/config"]) {
+    for (const href of ["/projects", "/workers", "/host", "/chat", "/proposals", "/config"]) {
       expect(html.indexOf(`<a href="${href}"`, setup)).toBeGreaterThan(setup);
     }
     for (const old of ["/pipeline", "/improvement", "/messaging", "/model", "/environments"]) {

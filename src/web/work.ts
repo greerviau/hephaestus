@@ -111,11 +111,16 @@ const DOT = ' <span aria-hidden="true">&middot;</span> ';
 
 const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
 
-/** A read's windows with their percent used and reset time, or why the usage is unknown. */
+/**
+ * A read's windows with their percent used and reset time, or why the usage is unknown. Unknown
+ * usage holds no thread, so the row says the reserve is not enforced.
+ */
 function readText(read: UsageRead | undefined): string {
-  if (read === undefined) return "Not read yet.";
+  if (read === undefined) return "Not read yet, so its reserve is not enforced.";
   if (read.error !== undefined) {
-    return escapeHtml(`Usage unknown: ${read.error}. No reserve holds its threads.`);
+    return escapeHtml(
+      `Usage unknown: ${read.error}. Its reserve is not enforced until a read succeeds.`,
+    );
   }
   if (read.windows.length === 0) return "No usage windows reported.";
   return read.windows

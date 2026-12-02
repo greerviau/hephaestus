@@ -600,7 +600,8 @@ export class UsageMonitor {
 
   /**
    * Why a new thread on the worker's factory instance of `provider` must wait, or undefined.
-   * An instance whose usage is unknown is never held.
+   * An instance whose usage is unknown is never held, so a failed read never stops the factory;
+   * a thread there that hits the provider's limit waits for its reset instead.
    */
   holdBecause(environmentId: string, provider: Provider): string | undefined {
     const instance = this.instances().find(

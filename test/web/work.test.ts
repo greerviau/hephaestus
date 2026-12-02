@@ -284,7 +284,7 @@ describe("Work", () => {
     expect(html).toContain("5-hour: 61% used, resets 2026-11-25 15:00 UTC");
     expect(html).toContain("weekly Opus: 12% used");
     expect(html).toContain(
-      "Usage unknown: codex account authentication required. No reserve holds its threads.",
+      "Usage unknown: codex account authentication required. Its reserve is not enforced until a read succeeds.",
     );
     // Worker two has no shared account, so its own sign-ins report its usage and hold its threads.
     expect(html).toContain("Claude on worker two");
@@ -295,7 +295,7 @@ describe("Work", () => {
     );
     expect(html).toContain("Codex on worker two");
     expect(html).toContain(
-      "Usage unknown: Codex is not signed in on this worker. No reserve holds its threads.",
+      "Usage unknown: Codex is not signed in on this worker. Its reserve is not enforced until a read succeeds.",
     );
     expect(html).not.toContain("factory.accounts");
   });
@@ -520,7 +520,7 @@ describe("Work", () => {
     const { html } = await dashboard.get("/work");
 
     expect(html).toContain("Claude on worker one");
-    expect(html).toContain("Not read yet.");
+    expect(html).toContain("Not read yet, so its reserve is not enforced.");
     expect(html).not.toContain("factory.accounts");
   });
 
