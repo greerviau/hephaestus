@@ -6,6 +6,7 @@ import {
   readForm,
   saveVersion,
   savedNotice,
+  shownVersion,
   versionSaveBar,
 } from "./config-page.js";
 import { ROLE_NAMES, ROLES } from "../config/document.js";
@@ -66,12 +67,12 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
   }
 
   function show(context: RouteContext, errors?: string[], submitted?: URLSearchParams): void {
-    const current = factory.store.current();
+    const current = shownVersion(factory);
     const shown = shownUnavailable(submitted);
     const coding =
       current === undefined
         ? empty("No config version yet.")
-        : `${problems("Not saved", errors)}<form method="post" action="/config/models"><input type="hidden" name="parentId" value="${String(current.id)}"><input type="hidden" name="unavailable" value="${shown.join(",")}">${codingModelsFields(current.document, submitted, shown)}${versionSaveBar("Save coding models", current, submitted)}</form>${PROVIDER_CHOICE_SCRIPT_TAG}`;
+        : `${problems("Not saved", errors)}<form method="post" action="/config/models"><input type="hidden" name="parentId" value="${String(current.id)}"><input type="hidden" name="unavailable" value="${shown.join(",")}">${codingModelsFields(current.document, submitted, shown)}${versionSaveBar(factory, "Save coding models", current, submitted)}</form>${PROVIDER_CHOICE_SCRIPT_TAG}`;
     sendHtml(
       context.response,
       errors === undefined ? 200 : 400,
@@ -79,7 +80,7 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
         factory,
         context,
         "models",
-        `${savedNotice(context.url)}${planning(factory)}${coding}${LAZY_SCRIPT_TAG}`,
+        `${savedNotice(context.url, factory)}${planning(factory)}${coding}${LAZY_SCRIPT_TAG}`,
       ),
     );
   }

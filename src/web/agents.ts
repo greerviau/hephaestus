@@ -45,9 +45,11 @@ import {
   readForm,
   saveVersion,
   savedNotice,
+  shownVersion,
   versionSaveBar,
 } from "./config-page.js";
 import type { FactoryPages } from "./factory.js";
+import { saveHold } from "./versions.js";
 import {
   callout,
   dialog,
@@ -228,7 +230,6 @@ function edit(run: () => FactoryConfig): { config: FactoryConfig } | { errors: s
 
 /** The Agents tab: each agent's instructions and the skills, with an editor for each. */
 export function agentsRoutes(factory: FactoryPages): Route[] {
-  const { store } = factory;
   const skill = `^/config/skills/(${SKILL_NAME})`;
   return [
     {
@@ -282,7 +283,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
   }
 
   function list(context: RouteContext, refused?: Refused): void {
-    const current = store.current();
+    const current = shownVersion(factory);
     if (current === undefined) {
       sendHtml(
         context.response,
@@ -330,6 +331,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         hint: "One sentence agents read to decide whether to load it.",
       })}${versionChoice("new-skill", current)}`,
       action: "/config/skills",
+      hold: saveHold(factory.deploys),
       fields: { parentId: String(current.id) },
       submit: "Create skill",
     });
@@ -340,7 +342,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         factory,
         context,
         "agents",
-        `${savedNotice(context.url)}${problems("Not saved", refused?.errors)}${section({
+        `${savedNotice(context.url, factory)}${problems("Not saved", refused?.errors)}${section({
           title: "Instructions",
           count: sets.length,
           body: rowList(sets),
@@ -361,7 +363,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
 
   function showSet(context: RouteContext, refused?: Refused): void {
     const name = context.params[0] ?? "";
-    const current = store.current();
+    const current = shownVersion(factory);
     if (!isInstructionSet(name) || current === undefined) {
       notFound(context, "agent");
       return;
@@ -387,7 +389,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
       configPage(
         context.shell,
         `${title} instructions`,
-        `${pageHead({ title: `${title} instructions` })}${savedNotice(context.url)}${stale ? conflict(current, typed, "the instructions and skills") : ""}${problems("Not saved", refused?.errors)}${shippedPart(name, saved.text)}<form class="form wide" method="post" action="${AGENTS}/${name}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, kept))}">${editor(
+        `${pageHead({ title: `${title} instructions` })}${savedNotice(context.url, factory)}${stale ? conflict(current, typed, "the instructions and skills") : ""}${problems("Not saved", refused?.errors)}${shippedPart(name, saved.text)}<form class="form wide" method="post" action="${AGENTS}/${name}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, kept))}">${editor(
           "instructions",
           "Your instructions",
           kept === undefined ? saved.text : formText(kept, "text"),
@@ -400,7 +402,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
             : choices
         }</div></fieldset>${input("message", "What changed", {
           value: typed?.get("message") ?? "",
-        })}${versionSaveBar("Save instructions", current, typed)}</form>${
+        })}${versionSaveBar(factory, "Save instructions", current, typed)}</form>${
           stale
             ? typedText(
                 typed,
@@ -417,7 +419,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
 
   async function saveSet(context: RouteContext): Promise<void> {
     const name = context.params[0] ?? "";
-    if (!isInstructionSet(name) || store.current() === undefined) {
+    if (!isInstructionSet(name) || shownVersion(factory) === undefined) {
       notFound(context, "agent");
       return;
     }
@@ -446,12 +448,20 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
     if (errors !== undefined) showSet(context, { errors, form });
   }
 
-  /** The current version when it has the skill the route names, else undefined after a 404. */
+  /**
+   * The shown version when it has the skill the route names, else undefined after a 404, or
+   * after a redirect to the Agents tab for a page a save led to.
+   */
   function withSkill(context: RouteContext): { current: ConfigVersion; name: string } | undefined {
     const name = context.params[0] ?? "";
-    const current = store.current();
+    const current = shownVersion(factory);
     if (current === undefined || skillFiles(current.document, name) === undefined) {
-      notFound(context, "skill");
+      // A skill a save created or renamed is gone again once its deploy fails, so the save's
+      // notice moves to the Agents tab, which says how the deploy ended.
+      const saved = context.url.searchParams.get("saved") ?? "";
+      if (context.request.method === "GET" && /^\d{1,9}$/.test(saved)) {
+        redirect(context.response, `${AGENTS}?saved=${saved}`);
+      } else notFound(context, "skill");
       return undefined;
     }
     return { current, name };
@@ -511,6 +521,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         action: `${here}/rename`,
         fields: parent,
         submit: "Rename skill",
+        hold: saveHold(factory.deploys),
       }),
       dialog({
         id: "delete-skill",
@@ -524,6 +535,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         fields: parent,
         submit: "Delete skill",
         danger: true,
+        hold: saveHold(factory.deploys),
       }),
     ].join("");
     sendHtml(
@@ -542,13 +554,13 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
             ],
             "Skill actions",
           ),
-        })}${savedNotice(context.url)}${stale ? conflict(current, sent, `the text of ${file}`) : ""}${problems("Not saved", refused?.errors)}<div class="bar"><div class="files">${picker}</div>${dialogButton("add-file", "Add file")}</div><form class="form wide" method="post" action="${here}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, editing))}"><input type="hidden" name="file" value="${escapeHtml(file)}">${editor(
+        })}${savedNotice(context.url, factory)}${stale ? conflict(current, sent, `the text of ${file}`) : ""}${problems("Not saved", refused?.errors)}<div class="bar"><div class="files">${picker}</div>${dialogButton("add-file", "Add file")}</div><form class="form wide" method="post" action="${here}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, editing))}"><input type="hidden" name="file" value="${escapeHtml(file)}">${editor(
           "skill-text",
           file,
           editing === undefined ? (isNew ? "" : (files[file] ?? "")) : formText(editing, "text"),
         )}${input("message", "What changed", {
           value: sent?.get("message") ?? "",
-        })}${versionSaveBar("Save skill", current, sent, !isNew)}</form>${stale ? typedText(sent) : ""}${dialogs}`,
+        })}${versionSaveBar(factory, "Save skill", current, sent, !isNew)}</form>${stale ? typedText(sent) : ""}${dialogs}`,
         crumbs(name),
       ),
     );

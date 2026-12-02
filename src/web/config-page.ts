@@ -19,7 +19,7 @@ import {
 } from "./html.js";
 import { readBody, redirect, sendHtml, type Route, type RouteContext } from "./http.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
-import { publishVersion } from "./versions.js";
+import { publishVersion, saveHold } from "./versions.js";
 
 export type ConfigTab = "factory" | "models" | "agents" | "versions" | "json";
 
@@ -130,10 +130,36 @@ export function problems(title: string, errors: readonly string[] | undefined): 
 }
 
 /**
- * The callout a page shows after a save: one that started a deploy, from the
- * `saved` query the save redirects with, or one that changed nothing, from `unchanged`.
+ * The version a settings page shows and builds on: while a deploy runs or
+ * waits, the newest version it deploys, since that is what the host now holds,
+ * else the version edits build on. Saving waits until the deploy ends.
  */
-export function savedNotice(url: URL): string {
+export function shownVersion(
+  factory: Pick<FactoryPages, "store" | "deploys">,
+): ConfigVersion | undefined {
+  const deploying = factory.deploys?.newest();
+  return deploying === undefined ? factory.store.current() : factory.store.get(deploying);
+}
+
+/** What a page's save notice calls the change, and what it does once deployed. */
+export interface SavedChange {
+  /** The notice's title, escaped. */
+  title: string;
+  /** A clause that starts in lower case and ends without a stop, such as "the policy applies to the next merge". Escaped. */
+  effect: string;
+}
+
+/**
+ * The callout a page shows after a save: one that created a version, from the
+ * `saved` query the save redirects with, which says where that version's deploy
+ * stands now, or one that changed nothing, from `unchanged`. `change` names the
+ * change in place of a plain "Saved".
+ */
+export function savedNotice(
+  url: URL,
+  factory: Pick<FactoryPages, "store" | "deploys">,
+  change?: SavedChange,
+): string {
   const same = url.searchParams.get("unchanged") ?? "";
   if (/^\d{1,9}$/.test(same)) {
     return callout(
@@ -143,13 +169,51 @@ export function savedNotice(url: URL): string {
     );
   }
   const id = url.searchParams.get("saved") ?? "";
-  return /^\d{1,9}$/.test(id)
-    ? callout(
-        "info",
-        "Saved",
-        `Version ${id} is saved and deploying. The sidebar shows how the deploy ends. <a href="/config/versions/${id}">See what changed</a>.`,
-      )
-    : "";
+  if (!/^\d{1,9}$/.test(id)) return "";
+  const version = Number(id);
+  const title = change?.title ?? "Saved";
+  const link = `<a href="/config/versions/${id}">`;
+  const effect = (deployed: boolean): string => {
+    if (change === undefined) return "";
+    const text = escapeHtml(change.effect);
+    return deployed
+      ? ` ${text.charAt(0).toUpperCase()}${text.slice(1)}.`
+      : ` Once it is deployed, ${text}.`;
+  };
+  if (factory.deploys?.has(version) === true) {
+    return callout(
+      "info",
+      title,
+      `Version ${id} is saved and deploying.${effect(false)} The sidebar shows how the deploy ends. ${link}See what changed</a>.`,
+    );
+  }
+  const last = factory.deploys?.status().last;
+  if (last?.version === version && last.outcome === "failed") {
+    return callout(
+      "err",
+      "Deploy failed",
+      `Version ${id} is saved, but its deploy failed. The service log has the error. ${link}Open the version</a> to deploy it again.`,
+    );
+  }
+  if (last?.version === version && last.outcome === "hermes-failed") {
+    return callout(
+      "warn",
+      title,
+      `Version ${id} is saved and deployed, but not applied to the factory Hermes root.${effect(true)} The service log has the error. ${link}Open the version</a> to deploy it again.`,
+    );
+  }
+  let state;
+  try {
+    ({ state } = factory.store.get(version));
+  } catch {
+    return "";
+  }
+  const deployed = state === "deployed";
+  return callout(
+    "info",
+    title,
+    `Version ${id} is saved${deployed ? " and deployed" : ""}.${effect(deployed)} ${link}See what changed</a>.`,
+  );
 }
 
 /** The Deploy now choice, ticked unless a refused form came back without it. */
@@ -174,19 +238,48 @@ export function unchangedAttributes(
 }
 
 /**
+ * The foot of a form that saves a config version: its button, the Deploy now
+ * choice, and `hint`. While a deploy runs or waits, the button is off and the
+ * hint gives the save hold instead. `label` and `hint` are escaped.
+ */
+export function configSaveBar(options: {
+  label: string;
+  hold: string | undefined;
+  deploy: string;
+  hint: string;
+  attributes?: string;
+}): string {
+  const { label, hold } = options;
+  const button =
+    hold === undefined
+      ? `<button type="submit" class="primary"${options.attributes ?? ""}>${escapeHtml(label)}</button>`
+      : `<button type="submit" class="primary" disabled title="${escapeHtml(hold)}">${escapeHtml(label)}</button>`;
+  const hint =
+    hold === undefined
+      ? `<span class="hint">${escapeHtml(options.hint)}</span>`
+      : `<span class="hint" role="status">${escapeHtml(hold)}</span>`;
+  return saveBar(`${button}${options.deploy}${hint}`);
+}
+
+/**
  * The foot of a form that saves a config version built from `base`. `label` is
  * escaped. `fresh` is false for a form whose rendered values already differ
  * from `base`, such as a new skill file, which saving creates.
  */
 export function versionSaveBar(
+  factory: Pick<FactoryPages, "deploys">,
   label: string,
   base: ConfigVersion,
   submitted: URLSearchParams | undefined,
   fresh = true,
 ): string {
-  return saveBar(
-    `<button type="submit" class="primary"${fresh ? unchangedAttributes(base, submitted) : ""}>${escapeHtml(label)}</button>${deployChoice(submitted)}<span class="hint">Builds on v${String(base.id)}.</span>`,
-  );
+  return configSaveBar({
+    label,
+    hold: saveHold(factory.deploys),
+    deploy: deployChoice(submitted),
+    hint: `Builds on v${String(base.id)}.`,
+    attributes: fresh ? unchangedAttributes(base, submitted) : "",
+  });
 }
 
 /** What the page says when a form is larger than its route reads, and where it leads back to. */
@@ -234,9 +327,9 @@ export function formText(form: URLSearchParams, name: string): string {
   return (form.get(name) ?? "").replace(/\r\n?/g, "\n");
 }
 
-/** The version a form was built from, when it is still the one edits build on. */
+/** The version a form was built from, when it is still the one the page shows. */
 export function baseOf(factory: FactoryPages, form: URLSearchParams): ConfigVersion | undefined {
-  const base = factory.store.current();
+  const base = shownVersion(factory);
   return base !== undefined && String(base.id) === (form.get("parentId") ?? "") ? base : undefined;
 }
 

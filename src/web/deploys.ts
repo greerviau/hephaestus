@@ -43,6 +43,11 @@ export class BackgroundDeploys {
     return this.current === id || this.waiting.includes(id);
   }
 
+  /** The version started last of those running or waiting, which is the one the workers end on. */
+  newest(): number | undefined {
+    return this.waiting.at(-1) ?? this.current;
+  }
+
   status(): DeployStatus {
     const status: DeployStatus = {};
     if (this.current !== undefined) {

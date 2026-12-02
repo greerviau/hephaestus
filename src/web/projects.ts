@@ -32,7 +32,6 @@ import {
   menu,
   pageHead,
   rowList,
-  saveBar,
   section,
   selectControl,
   setting,
@@ -41,7 +40,8 @@ import {
   type Shell,
 } from "./html.js";
 import { readBody, redirect, sendHtml, type Route, type RouteContext } from "./http.js";
-import { publishVersion } from "./versions.js";
+import { configSaveBar, savedNotice, shownVersion, type SavedChange } from "./config-page.js";
+import { publishVersion, saveHold } from "./versions.js";
 
 const MAX_FORM_BYTES = 64 * 1024;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -115,32 +115,22 @@ const PRESET_CHOICES: readonly (readonly [PresetName, string])[] = PRESET_NAMES.
 
 const ADD_DIALOG = "add-project";
 
-const NOTICES: Record<string, { kind: "info" | "err"; title: string; text: string }> = {
+/**
+ * The change each save on this page makes, by the `change` its redirect carries. It is not a
+ * `notice`, which a live refresh drops, since the notice follows the deploy until it ends.
+ */
+const CHANGES: Record<string, SavedChange> = {
   added: {
-    kind: "info",
     title: "Project added",
-    text: "The new version is deploying; intake reads the repo's issues on its next poll.",
+    effect: "intake reads the repo's issues on its next poll",
   },
-  saved: {
-    kind: "info",
-    title: "Policy saved",
-    text: "The new version is deploying; it applies to the next merge decision.",
-  },
-  skills: {
-    kind: "info",
-    title: "Skills saved",
-    text: "The new version is deploying; the project's next factory threads load them.",
-  },
+  saved: { title: "Policy saved", effect: "it applies to the next merge decision" },
+  skills: { title: "Skills saved", effect: "the project's next factory threads load them" },
   title: {
-    kind: "info",
     title: "T3 title saved",
-    text: "The new version is deploying; workers that clone the project from now on register it under this title.",
+    effect: "workers that clone the project from then on register it under this title",
   },
-  removed: {
-    kind: "info",
-    title: "Project removed",
-    text: "The new version is deploying; no new work starts on the repo.",
-  },
+  removed: { title: "Project removed", effect: "no new work starts on the repo" },
 };
 
 /** The Projects page: the repos the factory works on, and each one's merge policy. */
@@ -159,7 +149,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
   ];
 
   function current(): ConfigVersion | undefined {
-    return factory.store.current();
+    return shownVersion(factory);
   }
 
   async function listPage(
@@ -176,7 +166,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     const active = read("tasks", () =>
       factory.tasks.list().filter((task) => ACTIVE_STAGES.includes(task.stage)),
     );
-    const notice = lookup(NOTICES, url.searchParams.get("notice"));
+    const change = lookup(CHANGES, url.searchParams.get("change"));
     const parentId = version.value?.id;
     const dialogs: string[] = [];
     const rows = projects.map(([repo, project], index) => {
@@ -185,7 +175,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
         : undefined;
       const changed = Object.keys(project.policy.overrides).length;
       const removeId = `remove-${String(index)}`;
-      dialogs.push(removeDialog(removeId, repo, parentId, mine));
+      dialogs.push(removeDialog(removeId, repo, parentId, mine, saveHold(factory.deploys)));
       return {
         title: repo,
         href: projectPath(repo),
@@ -222,8 +212,9 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       action: "/projects/save",
       fields: { mode: "add", parentId: String(parentId ?? "") },
       submit: "Add project",
+      hold: saveHold(factory.deploys),
     });
-    const body = `${notice === undefined ? "" : callout(notice.kind, notice.title, escapeHtml(notice.text))}${notSaved(problem?.errors ?? [])}${pending()}${
+    const body = `${savedNotice(url, factory, change)}${notSaved(problem?.errors ?? [])}${pending()}${
       rows.length === 0
         ? empty("No project yet. Add a repo, and the factory starts reading its issues.")
         : rowList(rows)
@@ -284,9 +275,12 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
 <input type="hidden" name="mode" value="edit">
 <input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}">
 <input type="hidden" name="repo" value="${escapeHtml(repo)}">
-${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
-        `<button type="submit" class="primary">Save policy</button>${deployChoice(problem?.deploy)}<span class="hint">${escapeHtml(savingHint(parentId))}</span>`,
-      )}</form>`,
+${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
+        label: "Save policy",
+        hold: saveHold(factory.deploys),
+        deploy: deployChoice(problem?.deploy),
+        hint: savingHint(parentId),
+      })}</form>`,
     })}${section({
       title: "Skills",
       body: skillControls(
@@ -295,6 +289,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
         parentId,
         problem?.skills ?? project.skills ?? [],
         problem?.deploy,
+        saveHold(factory.deploys),
       ),
     })}${section({
       title: "T3 title",
@@ -303,11 +298,12 @@ ${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
         parentId,
         problem?.t3Title ?? project.t3Title ?? "",
         problem?.deploy,
+        saveHold(factory.deploys),
       ),
     })}${section({
       title: "Remove project",
       body: `<div class="row"><div class="main"><span class="subline">Stops new work on the repo. The repo itself is not changed.</span></div><div class="aside">${dialogButton(removeId, "Remove project", { variant: "danger" })}</div></div>`,
-    })}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined)}`;
+    })}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, saveHold(factory.deploys))}`;
     const crumbs: Crumb[] = [["Projects", "/projects"], [repo]];
     sendHtml(
       response,
@@ -504,7 +500,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
     document: FactoryConfig,
     parentId: number,
     message: string,
-    notice: string,
+    change: keyof typeof CHANGES,
     back: (errors: string[]) => Promise<void>,
   ): Promise<void> {
     let published;
@@ -527,7 +523,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
     if (published.state === "draft") {
       redirect(response, `/config/versions/${String(published.id)}`);
     } else {
-      redirect(response, `/projects?notice=${notice}`);
+      redirect(response, `/projects?change=${change}&saved=${String(published.id)}`);
     }
   }
 
@@ -551,9 +547,11 @@ ${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
 
   /**
    * A note when the projects shown are not the ones the factory works on: no version is deployed
-   * yet, or a version newer than the one edits build on is waiting.
+   * yet, or a version newer than the one edits build on is waiting. A deploy under way says nothing
+   * here, since the page already shows the version it deploys and the sidebar shows how it ends.
    */
   function pending(): string {
+    if (saveHold(factory.deploys) !== undefined) return "";
     const latest = read("versions", () => factory.store.list()[0]);
     const base = read("config", () => current());
     if (!latest.ok || !base.ok || latest.value === undefined) return "";
@@ -657,6 +655,7 @@ function removeDialog(
   repo: string,
   parentId: number | undefined,
   active: readonly Task[] | undefined,
+  hold: string | undefined,
 ): string {
   const working = active?.length ?? 0;
   const inFlight = active?.filter(mergeInFlight).length ?? 0;
@@ -669,6 +668,7 @@ function removeDialog(
     fields: { repo, parentId: String(parentId ?? ""), deploy: "on" },
     submit: "Remove and deploy",
     danger: true,
+    hold,
   });
 }
 
@@ -682,6 +682,7 @@ function skillControls(
   parentId: number | undefined,
   loaded: readonly string[],
   deploy: boolean | undefined,
+  hold: string | undefined,
 ): string {
   const every = config?.factory.threadSkills ?? [];
   const names = Object.keys(config?.skills ?? {})
@@ -699,8 +700,13 @@ function skillControls(
   if (names.length === 0) {
     return `<div class="sec-body">${intro}<p class="hint">No other skills yet. Add one on <a href="/config/agents">Agents</a>.</p></div>`;
   }
-  return `<form class="sec-body" method="post" action="/projects/skills"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${intro}<fieldset><legend class="sr-only">Skills</legend>${choices}</fieldset>${saveBar(
-    `<button type="submit" class="primary">Save skills</button>${deployChoice(deploy)}<span class="hint">${escapeHtml(savingHint(parentId))}</span>`,
+  return `<form class="sec-body" method="post" action="/projects/skills"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${intro}<fieldset><legend class="sr-only">Skills</legend>${choices}</fieldset>${configSaveBar(
+    {
+      label: "Save skills",
+      hold,
+      deploy: deployChoice(deploy),
+      hint: savingHint(parentId),
+    },
   )}</form>`;
 }
 
@@ -710,6 +716,7 @@ function titleControls(
   parentId: number | undefined,
   title: string,
   deploy: boolean | undefined,
+  hold: string | undefined,
 ): string {
   const fallback = t3ProjectTitle(repo, undefined);
   return `<form class="sec-body" method="post" action="/projects/title"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${input(
@@ -723,9 +730,12 @@ function titleControls(
       required: false,
       hint: `The name a worker's T3 lists the factory's clone under. Leave it blank for ${fallback}. A worker that already has the clone keeps the title it was registered under.`,
     },
-  )}${saveBar(
-    `<button type="submit" class="primary">Save title</button>${deployChoice(deploy)}<span class="hint">${escapeHtml(savingHint(parentId))}</span>`,
-  )}</form>`;
+  )}${configSaveBar({
+    label: "Save title",
+    hold,
+    deploy: deployChoice(deploy),
+    hint: savingHint(parentId),
+  })}</form>`;
 }
 
 /** The settings that let a PR merge without the owner, in a few words. */

@@ -653,6 +653,8 @@ export interface DialogOptions {
   submit: string;
   /** Makes the submit button the destructive one. */
   danger?: boolean;
+  /** Why submitting has to wait, shown beside the submit button, which is off while it is set. Escaped. */
+  hold?: string | undefined;
 }
 
 /**
@@ -663,7 +665,7 @@ export interface DialogOptions {
 export function dialog(options: DialogOptions): string {
   const id = escapeHtml(options.id);
   const close = `popovertarget="${id}" popovertargetaction="hide"`;
-  return `<div class="dlg" id="${id}" popover role="dialog" aria-labelledby="${id}-title"><form method="post" action="${escapeHtml(options.action)}">${hiddenFields(options.fields)}<div class="dlg-head"><h2 id="${id}-title">${escapeHtml(options.title)}</h2><button type="button" class="icon-btn" ${close} aria-label="Close">${icon("close")}</button></div><div class="dlg-body">${options.body}</div><div class="dlg-foot"><button type="button" ${close}>Cancel</button><button type="submit" class="${options.danger === true ? "danger solid" : "primary"}">${escapeHtml(options.submit)}</button></div></form></div>`;
+  return `<div class="dlg" id="${id}" popover role="dialog" aria-labelledby="${id}-title"><form method="post" action="${escapeHtml(options.action)}">${hiddenFields(options.fields)}<div class="dlg-head"><h2 id="${id}-title">${escapeHtml(options.title)}</h2><button type="button" class="icon-btn" ${close} aria-label="Close">${icon("close")}</button></div><div class="dlg-body">${options.body}</div><div class="dlg-foot">${options.hold === undefined ? "" : `<span class="hint" role="status">${escapeHtml(options.hold)}</span>`}<button type="button" ${close}>Cancel</button><button type="submit" class="${options.danger === true ? "danger solid" : "primary"}"${options.hold === undefined ? "" : ` disabled title="${escapeHtml(options.hold)}"`}>${escapeHtml(options.submit)}</button></div></form></div>`;
 }
 
 /** The button that opens the `dialog` with this id. `label` and `title`, its tooltip, are escaped. */

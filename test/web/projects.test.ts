@@ -128,14 +128,16 @@ describe("Projects", () => {
       added("octo/lib", base, { requireReview: "off", maxReviewRounds: "3" }),
     );
 
-    expect(response.headers.get("location")).toBe("/projects?notice=added");
+    expect(response.headers.get("location")).toMatch(/^\/projects\?change=added&saved=\d+$/);
     const version = dashboard.store.current();
     expect(version?.message).toBe("Add the project octo/lib");
     expect(version?.document.projects["octo/lib"]).toEqual({
       policy: { preset: "standard", overrides: { requireReview: false, maxReviewRounds: 3 } },
     });
     expect(deployed).toEqual([version?.id]);
-    expect((await dashboard.get("/projects?notice=added")).html).toContain("Project added");
+    expect((await dashboard.get(response.headers.get("location") ?? "")).html).toContain(
+      "Project added",
+    );
   });
 
   it("keeps a new project as a draft when asked", async () => {
@@ -222,7 +224,7 @@ describe("Projects", () => {
       parentId: String(next),
       deploy: "on",
     });
-    expect(removed.headers.get("location")).toBe("/projects?notice=removed");
+    expect(removed.headers.get("location")).toMatch(/^\/projects\?change=removed&saved=\d+$/);
     expect(dashboard.store.current()?.document.projects).toEqual({});
     expect((await dashboard.get("/projects")).html).toContain("No project yet.");
   });
@@ -268,7 +270,7 @@ describe("Projects", () => {
       ["skills", "migrations"],
       ["deploy", "on"],
     ]);
-    expect(saved.headers.get("location")).toBe("/projects?notice=skills");
+    expect(saved.headers.get("location")).toMatch(/^\/projects\?change=skills&saved=\d+$/);
     expect(dashboard.store.current()?.message).toBe("Change the skills of octo/app");
     expect(dashboard.store.current()?.document.projects["octo/app"]?.skills).toEqual([
       "migrations",
@@ -321,7 +323,7 @@ describe("Projects", () => {
       t3Title: "  App (factory)  ",
       deploy: "on",
     });
-    expect(saved.headers.get("location")).toBe("/projects?notice=title");
+    expect(saved.headers.get("location")).toMatch(/^\/projects\?change=title&saved=\d+$/);
     expect(dashboard.store.current()?.message).toBe("Change the T3 title of octo/app");
     expect(dashboard.store.current()?.document.projects["octo/app"]?.t3Title).toBe("App (factory)");
     expect((await dashboard.get("/projects/octo/app")).html).toContain('value="App (factory)"');
@@ -372,7 +374,7 @@ describe("Projects", () => {
     const base = dashboard.store.current()?.id ?? 0;
     const response = await dashboard.post("/projects/save", added("octo/lib", base));
     await dashboard.deploysSettled();
-    expect(response.headers.get("location")).toBe("/projects?notice=added");
+    expect(response.headers.get("location")).toMatch(/^\/projects\?change=added&saved=\d+$/);
     expect(dashboard.store.list()[0]?.state).toBe("approved");
     expect((await dashboard.get("/projects")).html).toContain("failed</span>");
   });
@@ -488,7 +490,7 @@ describe("Projects, under concurrent changes", () => {
       parentId: String(dashboard.store.current()?.id ?? 0),
       deploy: "on",
     });
-    expect(response.headers.get("location")).toBe("/projects?notice=removed");
+    expect(response.headers.get("location")).toMatch(/^\/projects\?change=removed&saved=\d+$/);
   });
 
   it("checks for a stale form before other errors, and keeps a draft a draft", async () => {
@@ -556,7 +558,7 @@ describe("Projects, under concurrent changes", () => {
       added("octo/lib", dashboard.store.current()?.id ?? 0),
     );
     await dashboard.deploysSettled();
-    expect(response.headers.get("location")).toBe("/projects?notice=added");
+    expect(response.headers.get("location")).toMatch(/^\/projects\?change=added&saved=\d+$/);
     expect((await dashboard.get("/projects")).html).toContain(
       "not applied to the factory Hermes root",
     );

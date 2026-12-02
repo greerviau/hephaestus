@@ -421,6 +421,7 @@ td.r, th.r { text-align: right; }
 .dlg-body { padding: 24px; display: grid; gap: 16px; }
 .dlg .choices { grid-template-columns: minmax(0, 1fr); }
 .dlg-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 16px 24px; border-top: 1px solid var(--line); }
+.dlg-foot .hint { flex: 1 1 100%; text-align: right; }
 
 /* setup checklist */
 ol.setup { list-style: none; margin: 0; padding: 0; counter-reset: s; }
