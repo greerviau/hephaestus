@@ -55,7 +55,7 @@ export const REPORT_SHAPES = {
       .string()
       .optional()
       .describe(
-        "the IANA time zone the time is read in, such as Europe/Berlin; leave it out for the Hermes host's time zone",
+        "the IANA time zone the time is read in, such as Europe/Berlin; leave it out for the Hephaestus host's time zone",
       ),
   },
   list_reports: { conversation },

@@ -26,7 +26,7 @@ The decision that an issue becomes a task: the owner's for an outside issue, and
 
 ## Hermes role
 
-One of the factory's agents that runs as a Hermes profile on the Hermes host: the communicator, the lead, the improver, and the screener. Each role reaches Hephaestus through its own MCP token and gets only the tools in `ROLE_TOOLS` (`src/factory/mcp.ts`). Text on the Chat pages, on the planning model page, and in chat messages never names a role.
+One of the factory's agents that runs as a Hermes profile on the Hephaestus host: the communicator, the lead, the improver, and the screener. Each role reaches Hephaestus through its own MCP token and gets only the tools in `ROLE_TOOLS` (`src/factory/mcp.ts`). Text on the Chat pages, on the planning model page, and in chat messages never names a role.
 
 ## Communicator
 

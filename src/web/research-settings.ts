@@ -29,7 +29,7 @@ export const LEVEL_HINTS: Record<ResearchAccess, string> = {
 
 /** The risk of `open` that the Config page warns of while it is chosen. */
 export const OPEN_RISK =
-  "Open also reaches local and private network addresses, such as this dashboard, Hermes, and other services on the Hermes host's network. A page it reads can carry instructions meant to steer it; it is told never to follow them, and pausing, cancelling, and the other control actions still need a person to confirm in chat, but that is a model's judgment, not a wall. Choose it only when you trust the people in your chats and accept that risk.";
+  "Open also reaches local and private network addresses, such as this dashboard, Hermes, and other services on the Hephaestus host's network. A page it reads can carry instructions meant to steer it; it is told never to follow them, and pausing, cancelling, and the other control actions still need a person to confirm in chat, but that is a model's judgment, not a wall. Choose it only when you trust the people in your chats and accept that risk.";
 
 const CAPS = [
   {

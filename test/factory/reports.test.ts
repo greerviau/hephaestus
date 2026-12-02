@@ -159,7 +159,7 @@ describe("schedule_report", () => {
     expect(body.posts_to).toBe(SLACK_THREAD);
   });
 
-  it("reads the time in the Hermes host's time zone when none is given, and says which", async () => {
+  it("reads the time in the Hephaestus host's time zone when none is given, and says which", async () => {
     const { call } = await start();
     const { body } = await call("schedule_report", { ...WEEKDAY_STATS, time_zone: undefined });
     expect(body.time_zone).toBe(hostTimeZone());

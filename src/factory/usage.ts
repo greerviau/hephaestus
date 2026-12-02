@@ -35,7 +35,7 @@ export interface AccountUsage {
   read: UsageRead | undefined;
 }
 
-/** Reads one account's windows from the folder on the Hermes host that holds its sign-in. */
+/** Reads one account's windows from the folder on the Hephaestus host that holds its sign-in. */
 export type UsageReader = (home: string) => Promise<UsageWindow[]>;
 
 const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex" };

@@ -485,7 +485,7 @@ interface RestPull {
 }
 
 /**
- * GitHub through the `gh` CLI on the Hermes host, signed in as the owner.
+ * GitHub through the `gh` CLI on the Hephaestus host, signed in as the owner.
  * Hephaestus reads checks itself, so the merge gate works without branch protection.
  */
 export class GitHub {
