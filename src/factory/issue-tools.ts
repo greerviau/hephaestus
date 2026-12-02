@@ -25,6 +25,9 @@ export const MAX_ISSUE_TEXT = 8_000;
 /** A sub-issue's body longer than this is cut in its tree, so a large tree fits one read. */
 const MAX_SUB_ISSUE_TEXT = 2_000;
 
+/** The most sub-issues one read of a tree's top issue lists, so a large tree fits one read. */
+export const MAX_LISTED_SUB_ISSUES = 50;
+
 const repo = z.string().describe("owner/repo of a factory project");
 const issueNumber = z.number().int().positive();
 const labelList = z.array(z.string().trim().min(1)).max(20);
@@ -184,10 +187,7 @@ export class ProjectIssues {
   async readUntrusted(
     repo: string,
     number: number,
-    { tree, leftOut }: { tree: readonly IssueTreeMember[]; leftOut: number } = {
-      tree: [],
-      leftOut: 0,
-    },
+    tree: readonly IssueTreeMember[] = [],
   ): Promise<Record<string, unknown>> {
     const target = this.target(repo);
     const issue = await target.api.readIssue(target.repo, number);
@@ -214,7 +214,7 @@ export class ProjectIssues {
       ...(tree.length === 0
         ? {}
         : {
-            sub_issues: tree.map((member) => ({
+            sub_issues: tree.slice(0, MAX_LISTED_SUB_ISSUES).map((member) => ({
               repo: member.repo,
               issue: member.number,
               parent: `${member.parent.repo}#${String(member.parent.number)}`,
@@ -223,7 +223,7 @@ export class ProjectIssues {
               title: wrap(member.title),
               body: wrap(cut(member.body, MAX_SUB_ISSUE_TEXT)),
             })),
-            sub_issues_note: `These are the issues under this one in its issue tree, depth first: parent names the issue each sits under, and depth counts the levels below this one. A body longer than ${String(MAX_SUB_ISSUE_TEXT)} characters is cut; read_issue gives a sub-issue of a factory project in full.${leftOut > 0 ? ` The tree has ${String(leftOut)} more issues that are left out.` : ""}`,
+            sub_issues_note: `These are the issues under this one in its issue tree, depth first: parent names the issue each sits under, and depth counts the levels below this one. A body longer than ${String(MAX_SUB_ISSUE_TEXT)} characters is cut; read_issue gives a sub-issue of a factory project in full.${tree.length > MAX_LISTED_SUB_ISSUES ? ` The tree has ${String(tree.length - MAX_LISTED_SUB_ISSUES)} more issues past these ${String(MAX_LISTED_SUB_ISSUES)}; read_issue gives each one in a factory project.` : ""}`,
           }),
     };
   }
@@ -303,7 +303,7 @@ export function registerIssueTools(
   register: IssueRegister,
   issues: ProjectIssues,
   untrusted = false,
-  treeOf?: (repo: string, number: number) => { tree: IssueTreeMember[]; leftOut: number },
+  treeOf?: (repo: string, number: number) => IssueTreeMember[],
 ): void {
   register(
     "list_issues",

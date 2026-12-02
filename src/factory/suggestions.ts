@@ -12,9 +12,6 @@ export const SUGGESTION_TIMEOUT_MS = 5 * 60_000;
 /** The most of a failed run's error kept as its reason. */
 const MAX_REASON = 300;
 
-/** The most issues under a tree's top issue that a run is given, so one read holds them. */
-export const MAX_SCREENED_SUB_ISSUES = 50;
-
 /**
  * Where an outside issue's suggestion stands: suggestions are off; a run is queued or running
  * and no current suggestion exists; a stored suggestion was made from older text; the last run
@@ -145,7 +142,7 @@ export class Suggestions {
       (row) =>
         row.checked_updated_at === null ||
         row.checked_updated_at !== (row.github_updated_at ?? "") ||
-        row.tree_hash !== treeTextHash(this.treeOf(row).tree),
+        row.tree_hash !== treeTextHash(this.treeOf(row)),
     );
     for (const row of changed) {
       // Suggestions turned off, or the project removed, during the sweep stop further reads.
@@ -249,13 +246,9 @@ export class Suggestions {
     return top;
   }
 
-  /** The issues under a top issue that its run is given, and how many more its tree has. */
-  private treeOf(row: IssueRow): { tree: IssueTreeMember[]; leftOut: number } {
-    const all = this.options.intake.tree(row.repo, row.number);
-    return {
-      tree: all.slice(0, MAX_SCREENED_SUB_ISSUES),
-      leftOut: Math.max(0, all.length - MAX_SCREENED_SUB_ISSUES),
-    };
+  /** The issues under a top issue, which its run is given and its suggestion is made from. */
+  private treeOf(row: IssueRow): IssueTreeMember[] {
+    return this.options.intake.tree(row.repo, row.number);
   }
 
   private inProject(repo: string): boolean {
@@ -267,7 +260,7 @@ export class Suggestions {
   private async read(row: IssueRow): Promise<void> {
     const detail = await this.options.github.readIssue(row.repo, row.number);
     // The tree is taken after the read, as intake has it when the result is recorded.
-    const treeHash = treeTextHash(this.treeOf(row).tree);
+    const treeHash = treeTextHash(this.treeOf(row));
     const hash = suggestionHash(issueTextHash(detail), treeHash);
     const made = this.options.screener.suggestion(row.repo, row.number)?.sourceHash ?? null;
     // While the owner's question waits for an answer, the question itself starts no run. More
@@ -367,13 +360,13 @@ export class Suggestions {
       screener.close(id, "failed", "Hephaestus could not read the issue from GitHub.");
       return;
     }
-    const { tree, leftOut } = this.treeOf(row);
+    const tree = this.treeOf(row);
     const treeHash = treeTextHash(tree);
     const hash = suggestionHash(issueHash, treeHash);
     this.options.db
       .prepare("UPDATE issues SET text_hash = ?, tree_hash = ? WHERE repo = ? AND number = ?")
       .run(hash, treeHash, row.repo, row.number);
-    const id = screener.open(row.repo, row.number, hash, tree, leftOut);
+    const id = screener.open(row.repo, row.number, hash, tree);
     const about = `${row.repo}#${String(row.number)}${tree.length === 0 ? "" : " and its sub-issues"}`;
     let failure: string | undefined;
     try {

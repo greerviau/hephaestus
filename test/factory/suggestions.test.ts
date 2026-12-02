@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Screener, SCREENER_CALL_LIMIT } from "../../src/factory/screener.js";
 import {
-  MAX_SCREENED_SUB_ISSUES,
   SUGGESTION_TIMEOUT_MS,
   Suggestions,
   issueTextHash,
@@ -628,18 +627,21 @@ describe("Suggestions for issue trees", () => {
     expect(screener.latestRun("octo/app", 3)).toBeUndefined();
   });
 
-  it("gives a run at most 50 issues of a larger tree and says how many it left out", async () => {
-    const { h, suggestions, screener } = setUp();
+  it("gives a run the whole of a large tree, and runs again when an issue past the 50th changes", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
     h.github.add({ number: 1, title: "Epic" });
     for (let number = 2; number <= 53; number++) {
       h.github.add({ number, title: `Part ${String(number)}`, parent: 1 });
     }
     await poll(h, suggestions);
+    expect(screener.latestRun("octo/app", 1)?.tree).toHaveLength(52);
 
-    const run = screener.latestRun("octo/app", 1);
-    expect(MAX_SCREENED_SUB_ISSUES).toBe(50);
-    expect(run?.tree).toHaveLength(50);
-    expect(run?.treeLeftOut).toBe(2);
+    const last = h.github.issues.get(53);
+    if (last === undefined) throw new Error("no issue 53");
+    last.body = "Now with detail.";
+    last.updatedAt = "2026-11-26T10:00:00Z";
+    await poll(h, suggestions);
+    expect(hermes.calls).toHaveLength(2);
   });
 
   it("keeps the run of an issue without sub-issues as it was", async () => {

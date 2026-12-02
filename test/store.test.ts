@@ -34,8 +34,7 @@ function backToCardSchema(db: Database): void {
 function backToBeforeScreenedTrees(db: Database): void {
   db.exec(`ALTER TABLE sub_issues DROP COLUMN body;
     ALTER TABLE issues DROP COLUMN tree_hash;
-    ALTER TABLE screener_runs DROP COLUMN tree;
-    ALTER TABLE screener_runs DROP COLUMN tree_left_out;`);
+    ALTER TABLE screener_runs DROP COLUMN tree;`);
 }
 
 /** Puts a current database back into the shape it had before intake kept sub-issue lists. */

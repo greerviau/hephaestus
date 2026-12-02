@@ -67,10 +67,8 @@ export interface ScreenerRun {
   durationMs: number | null;
   outcome: RunOutcome | null;
   error: string | null;
-  /** The issues under the run's issue that it was given, when the issue heads a tree. */
+  /** The issues under the run's issue, when the issue heads a tree. */
   tree: IssueTreeMember[];
-  /** How many more issues the tree had than the run was given. */
-  treeLeftOut: number;
 }
 
 export interface Suggestion {
@@ -104,7 +102,6 @@ interface RunRow {
   outcome: RunOutcome | null;
   error: string | null;
   tree: string;
-  tree_left_out: number;
 }
 
 interface SuggestionRow {
@@ -138,7 +135,6 @@ function toRun(row: RunRow): ScreenerRun {
     outcome: row.outcome,
     error: row.error,
     tree: JSON.parse(row.tree) as IssueTreeMember[],
-    treeLeftOut: row.tree_left_out,
   };
 }
 
@@ -204,8 +200,7 @@ export class Screener {
   }
 
   /**
-   * Opens a run for one issue, with the issues under it the run is given and how many more the
-   * tree has, and returns its id. Runs are one at a time, so a run still open belongs to a
+   * Opens a run for one issue, with the issues under it, and returns its id. Runs are one at a time, so a run still open belongs to a
    * Hephaestus that stopped during it, and it ends as failed.
    */
   open(
@@ -213,7 +208,6 @@ export class Screener {
     number: number,
     sourceHash: string | null = null,
     tree: readonly IssueTreeMember[] = [],
-    treeLeftOut = 0,
   ): number {
     const at = this.now().toISOString();
     return this.db.transaction(() => {
@@ -222,10 +216,10 @@ export class Screener {
       }
       const result = this.db
         .prepare(
-          `INSERT INTO screener_runs (repo, number, source_hash, started_at, tree, tree_left_out)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO screener_runs (repo, number, source_hash, started_at, tree)
+           VALUES (?, ?, ?, ?, ?)`,
         )
-        .run(repo, number, sourceHash, at, JSON.stringify(tree), treeLeftOut);
+        .run(repo, number, sourceHash, at, JSON.stringify(tree));
       return Number(result.lastInsertRowid);
     })();
   }
@@ -318,13 +312,11 @@ export class Screener {
     return { ...args, repo: spelled };
   }
 
-  /** The issues under an issue that the open run was given, when it is the run's issue. */
-  treeOf(repo: string, number: number): { tree: IssueTreeMember[]; leftOut: number } {
+  /** The issues under an issue in the open run's tree, when it is the run's issue. */
+  treeOf(repo: string, number: number): IssueTreeMember[] {
     const run = this.openRuns()[0];
-    if (run === undefined || !same(run.repo, repo) || run.number !== number) {
-      return { tree: [], leftOut: 0 };
-    }
-    return { tree: run.tree, leftOut: run.treeLeftOut };
+    if (run === undefined || !same(run.repo, repo) || run.number !== number) return [];
+    return run.tree;
   }
 
   /** The open run's project: its open and recently finished tasks and its outside issues. */

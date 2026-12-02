@@ -400,6 +400,41 @@ describe("the screener's tools", () => {
     ]);
   });
 
+  it("lists the first 50 issues of a larger tree, says how many more it has, and reads any of them", async () => {
+    const { call, screener, h } = await start();
+    await outside(h, 7);
+    const detail = (number: number, title: string): IssueDetail => ({
+      number,
+      title,
+      body: "Body",
+      state: "open",
+      stateReason: null,
+      labels: [],
+      author: "stranger",
+      url: `https://github.com/octo/app/issues/${String(number)}`,
+      commentCount: 0,
+      updatedAt: "2026-11-25T12:00:00Z",
+      comments: [],
+    });
+    ISSUES.set(7, detail(7, "Epic"));
+    ISSUES.set(152, detail(152, "Last part"));
+    const tree = Array.from({ length: 52 }, (_, index) => ({
+      repo: "octo/app",
+      number: 101 + index,
+      parent: { repo: "octo/app", number: 7 },
+      depth: 1,
+      title: `Part ${String(101 + index)}`,
+      body: "",
+      state: "OPEN" as const,
+    }));
+    screener.open("octo/app", 7, null, tree);
+
+    const { value } = await call("read_issue", { repo: "octo/app", issue_number: 7 });
+    expect(value.sub_issues).toHaveLength(50);
+    expect(String(value.sub_issues_note)).toMatch(/2 more issues/);
+    expect((await call("read_issue", { repo: "octo/app", issue_number: 152 })).error).toBe(false);
+  });
+
   it("answers calls about the issues and projects of the run's tree, and refuses others", async () => {
     const { call, screener, h } = await start();
     await outside(h, 7);
