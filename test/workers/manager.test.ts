@@ -1355,6 +1355,29 @@ describe("WorkerManager worktree cleanup", () => {
     expect(cleanups()).toHaveLength(1);
   });
 
+  it("tries a worktree again later, without a warning to the owner, when git failed on it", async () => {
+    await makeReady();
+    const id = task("Done");
+    await manager.tick();
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+      finishThread(
+        lastThread(),
+        `WORKTREE-RETRY x-task-${String(id)} git could not remove /w/x: locked\nWORKTREES-DONE`,
+      );
+      await manager.tick();
+    } finally {
+      console.warn = warn;
+    }
+
+    expect(tasks.notifications()).toEqual([]);
+    clock += 30 * 60_000;
+    await manager.tick();
+    expect(cleanups()).toHaveLength(2);
+    expect(cleanups()[1]?.message).toContain(arg(id));
+  });
+
   it("tries again later, without an error, when the worker cannot be reached or the cleanup fails", async () => {
     await makeReady();
     const id = task("Done");

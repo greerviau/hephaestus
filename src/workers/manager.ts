@@ -1108,7 +1108,10 @@ export class WorkerManager {
     }
   }
 
-  /** Records what a worktree cleanup did for each of its tasks; a task it did not report waits for the next. */
+  /**
+   * Records what a worktree cleanup did for each of its tasks. A task whose removal a git failure
+   * stopped, or that the cleanup did not report, is left for the next cleanup.
+   */
   private recordWorktrees(task: WorkerTask, text: string): boolean {
     const result = parseWorktrees(text);
     const label = this.worker(task.environmentId)?.label ?? task.environmentId;
@@ -1124,6 +1127,10 @@ export class WorkerManager {
         );
       } else if (result.removed.includes(ref)) {
         this.tasks.worktreesRemoved(taskId, null);
+      } else if (result.retry[ref] !== undefined) {
+        console.warn(
+          `Removing the worktree of task ${String(taskId)} on ${label} failed, and runs again later: ${result.retry[ref]}`,
+        );
       }
     }
     return result.done;

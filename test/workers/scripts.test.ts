@@ -758,7 +758,12 @@ describe("remove-worktrees.sh", () => {
 
     const output = remove(clone, "x-task-1", head);
 
-    expect(parseWorktrees(output)).toEqual({ done: true, removed: ["x-task-1"], kept: {} });
+    expect(parseWorktrees(output)).toEqual({
+      done: true,
+      removed: ["x-task-1"],
+      kept: {},
+      retry: {},
+    });
     expect(existsSync(join(root, "worktrees/factory-x-task-1"))).toBe(false);
     expect(existsSync(join(root, "worktrees/review-x-task-1-1"))).toBe(false);
     expect(worktrees()).not.toContain("[factory/x-task-1]");
@@ -794,6 +799,22 @@ describe("remove-worktrees.sh", () => {
     expect(existsSync(implement)).toBe(true);
     expect(branches()).toContain("factory/x-task-1");
     expect(branches()).toContain("review/x-task-1-1");
+  });
+
+  it("reports a git failure as one to retry, not as work to keep, and finishes on the rerun", () => {
+    const review = join(root, "worktrees/review-x-task-1-1");
+    git(clone, "worktree", "lock", review);
+
+    const first = parseWorktrees(remove(clone, "x-task-1", head));
+    expect(first.kept).toEqual({});
+    expect(first.removed).toEqual([]);
+    expect(first.retry["x-task-1"]).toMatch(/^git could not remove .*review-x-task-1-1/);
+    expect(existsSync(review)).toBe(true);
+
+    git(clone, "worktree", "unlock", review);
+    expect(parseWorktrees(remove(clone, "x-task-1", head)).removed).toEqual(["x-task-1"]);
+    expect(existsSync(review)).toBe(false);
+    expect(branches()).toEqual(["main"]);
   });
 
   it("finishes the removal when a worktree folder or the clone is already gone, and again on a rerun", () => {

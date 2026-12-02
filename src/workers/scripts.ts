@@ -114,21 +114,26 @@ export interface WorktreesResult {
   /** Whether the script reached its end. */
   done: boolean;
   removed: string[];
-  /** Why each task's worktrees stayed, by ref. */
+  /** The work that keeps each task's worktrees for good, by ref. */
   kept: Record<string, string>;
+  /** The git failure that stopped each task's removal, by ref, for a later run to finish. */
+  retry: Record<string, string>;
 }
 
 /** Reads what remove-worktrees.sh did for each task. */
 export function parseWorktrees(text: string): WorktreesResult {
   const removed: string[] = [];
   const kept: Record<string, string> = {};
+  const retry: Record<string, string> = {};
   for (const line of text.split("\n")) {
     const gone = /^WORKTREE-REMOVED (\S+)\s*$/.exec(line);
     if (gone?.[1] !== undefined) removed.push(gone[1]);
     const stayed = /^WORKTREE-KEPT (\S+) (.+)$/.exec(line);
     if (stayed?.[1] !== undefined && stayed[2] !== undefined) kept[stayed[1]] = stayed[2].trim();
+    const failed = /^WORKTREE-RETRY (\S+) (.+)$/.exec(line);
+    if (failed?.[1] !== undefined && failed[2] !== undefined) retry[failed[1]] = failed[2].trim();
   }
-  return { done: /^WORKTREES-DONE\s*$/m.test(text), removed, kept };
+  return { done: /^WORKTREES-DONE\s*$/m.test(text), removed, kept, retry };
 }
 
 export const TEST_REPLY = "FACTORY-READY";

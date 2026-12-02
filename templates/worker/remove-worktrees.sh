@@ -5,8 +5,16 @@
 # branches are factory/<ref>, factory/<ref>-retry-<n>, and review/<ref>-<n>.
 # A worktree with uncommitted changes, or a branch with a commit that is on
 # no remote branch and not in the PR's head, keeps everything of that task.
-# Prints one WORKTREE-REMOVED or WORKTREE-KEPT line per task, then WORKTREES-DONE.
+# Prints one line per task, then WORKTREES-DONE: WORKTREE-REMOVED, WORKTREE-KEPT
+# with the work that stays, or WORKTREE-RETRY when a git command failed, such as
+# on a lock, so a later run can finish it.
 set -uo pipefail
+
+# Prints the WORKTREE-RETRY line for a failed git command, its output on one line.
+retry() {
+  local ref=$1 what=$2 output=$3
+  echo "WORKTREE-RETRY $ref git could not $what: ${output//$'\n'/ }"
+}
 
 ours() {
   local ref=$1 branch=$2
@@ -24,8 +32,15 @@ clean_task() {
     echo "WORKTREE-REMOVED $ref"
     return
   fi
-  git -C "$clone" worktree prune
-  local paths=() branches=() path="" line branch
+  local paths=() branches=() path="" line branch output
+  if ! output=$(git -C "$clone" worktree prune 2>&1); then
+    retry "$ref" "prune worktrees" "$output"
+    return
+  fi
+  if ! output=$(git -C "$clone" worktree list --porcelain 2>&1); then
+    retry "$ref" "list worktrees" "$output"
+    return
+  fi
   while IFS= read -r line; do
     case $line in
       "worktree "*) path=${line#worktree } ;;
@@ -34,14 +49,22 @@ clean_task() {
         if ours "$ref" "$branch"; then paths+=("$path"); fi
         ;;
     esac
-  done < <(git -C "$clone" worktree list --porcelain)
+  done <<<"$output"
+  if ! output=$(git -C "$clone" for-each-ref --format='%(refname:short)' refs/heads/factory refs/heads/review 2>&1); then
+    retry "$ref" "list branches" "$output"
+    return
+  fi
   while IFS= read -r branch; do
     if ours "$ref" "$branch"; then branches+=("$branch"); fi
-  done < <(git -C "$clone" for-each-ref --format='%(refname:short)' refs/heads/factory refs/heads/review)
+  done <<<"$output"
 
   local keep=()
   for path in ${paths[@]+"${paths[@]}"}; do
-    if [ -n "$(git -C "$path" status --porcelain 2>&1)" ]; then
+    if ! output=$(git -C "$path" status --porcelain 2>&1); then
+      retry "$ref" "read the status of $path" "$output"
+      return
+    fi
+    if [ -n "$output" ]; then
       keep+=("uncommitted changes in $path")
     fi
   done
@@ -50,9 +73,11 @@ clean_task() {
     known+=("$head")
   fi
   for branch in ${branches[@]+"${branches[@]}"}; do
-    local unpushed
-    unpushed=$(git -C "$clone" rev-list --count "refs/heads/$branch" --not "${known[@]}" 2>&1)
-    if [ "$unpushed" != "0" ]; then
+    if ! output=$(git -C "$clone" rev-list --count "refs/heads/$branch" --not "${known[@]}" 2>&1); then
+      retry "$ref" "count the unpushed commits on $branch" "$output"
+      return
+    fi
+    if [ "$output" != "0" ]; then
       keep+=("unpushed commits on $branch")
     fi
   done
@@ -62,17 +87,19 @@ clean_task() {
     return
   fi
 
-  local error
   for path in ${paths[@]+"${paths[@]}"}; do
-    if ! error=$(git -C "$clone" worktree remove "$path" 2>&1); then
-      echo "WORKTREE-KEPT $ref git could not remove $path: ${error//$'\n'/ }"
+    if ! output=$(git -C "$clone" worktree remove "$path" 2>&1); then
+      retry "$ref" "remove $path" "$output"
       return
     fi
   done
-  git -C "$clone" worktree prune
+  if ! output=$(git -C "$clone" worktree prune 2>&1); then
+    retry "$ref" "prune worktrees" "$output"
+    return
+  fi
   for branch in ${branches[@]+"${branches[@]}"}; do
-    if ! error=$(git -C "$clone" branch -q -D "$branch" 2>&1); then
-      echo "WORKTREE-KEPT $ref git could not delete $branch: ${error//$'\n'/ }"
+    if ! output=$(git -C "$clone" branch -q -D "$branch" 2>&1); then
+      retry "$ref" "delete $branch" "$output"
       return
     fi
   done
