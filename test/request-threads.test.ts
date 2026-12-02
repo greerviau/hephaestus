@@ -19,6 +19,7 @@ let failPosts: number;
 let messages: Record<string, { id: string; content: string; author: { id: string } }[]>;
 let evidence: { tree: string; files: { name: string; data: Buffer }[] } | undefined;
 let refs: string[] = [];
+let postedTrees: (string | undefined)[] = [];
 let threads: RequestThreads;
 let readAll: boolean;
 
@@ -59,6 +60,7 @@ beforeEach(() => {
   messages = {};
   evidence = undefined;
   refs = [];
+  postedTrees = [];
   readAll = false;
   threads = new RequestThreads({
     db,
@@ -85,9 +87,12 @@ beforeEach(() => {
       },
     },
     github: {
-      evidence: (_repo, ref) => {
+      evidence: (_repo, ref, posted) => {
         refs.push(ref);
-        return Promise.resolve(evidence);
+        postedTrees.push(posted);
+        return Promise.resolve(
+          evidence !== undefined && evidence.tree === posted ? "unchanged" : evidence,
+        );
       },
     },
     install: "0123abcd-ffff-4fff-8fff-ffffffffffff",
@@ -209,6 +214,31 @@ describe("RequestThreads", () => {
     tasks.transition(id, "Implementing", "the reviewer asked for changes");
     tasks.transition(id, "Reviewing", "PR #5 at abd");
     await threads.progress();
+    expect(posts.filter((post) => post.text.startsWith("Evidence:"))).toHaveLength(1);
+    // The later milestone names the tree already posted, so GitHub can skip reading its files.
+    expect(postedTrees).toEqual([undefined, "t1"]);
+  });
+
+  it("names no posted tree again until an attachment of it posts", async () => {
+    const id = task();
+    await threads.progress();
+    await threads.follow("octo/app", 7, { platform: "discord", chat: THREAD });
+    evidence = { tree: "t1", files: [{ name: "screen.png", data: Buffer.from("png") }] };
+    tasks.transition(id, "Queued", "the lead queued the work");
+    tasks.transition(id, "Implementing", "work started");
+    tasks.update(id, { prNumber: 5 });
+    tasks.transition(id, "Reviewing", "PR #5 at abc");
+    // The thread cannot be reached, so neither the milestones nor the attachment post.
+    posts = [];
+    failPosts = 10;
+    await threads.progress();
+    expect(posts).toEqual([]);
+    failPosts = 0;
+
+    tasks.transition(id, "Implementing", "the reviewer asked for changes");
+    tasks.transition(id, "Reviewing", "PR #5 at abd");
+    await threads.progress();
+    expect(postedTrees).toEqual([undefined, undefined]);
     expect(posts.filter((post) => post.text.startsWith("Evidence:"))).toHaveLength(1);
   });
 });

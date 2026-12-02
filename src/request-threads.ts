@@ -354,13 +354,13 @@ export class RequestThreads {
       evidence = await this.options.github.evidence(
         task.repo,
         evidenceRefFor(task, this.options.install),
+        getMeta(this.db, key),
       );
     } catch (error) {
       console.error(`Reading the evidence for task ${String(task.id)} failed`, error);
       return;
     }
-    if (evidence === undefined || evidence.files.length === 0) return;
-    if (getMeta(this.db, key) === evidence.tree) return;
+    if (evidence === undefined || evidence === "unchanged" || evidence.files.length === 0) return;
     let folder: string | undefined;
     try {
       folder = mkdtempSync(join(tmpdir(), "hephaestus-evidence-"));
