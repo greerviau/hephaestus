@@ -16,6 +16,7 @@ import {
   usageReadMessage,
 } from "../../src/workers/scripts.js";
 import { parseUsageRead } from "../../src/factory/usage.js";
+import { parseFacts, type ToolFact } from "../../src/workers/facts.js";
 
 const SHA = "c".repeat(40);
 
@@ -130,7 +131,7 @@ describe("worker scripts", () => {
 
   it("deploy.sh installs the version and the instances, and a second run changes nothing", () => {
     const script = scriptOf(deployMessage(1, sha, remote, "p-v1"));
-    expect(run(script, "1", sha, remote, "p-v1").trim()).toBe(
+    expect(run(script, "1", sha, remote, "p-v1").trim().split("\n").at(-1)).toBe(
       `DEPLOYED version=1 head=${sha} home=${home} instances=wrote`,
     );
     expect(run(script, "1", sha, remote, "p-v1")).toContain("instances=unchanged");
@@ -153,6 +154,22 @@ describe("worker scripts", () => {
     expect(readFileSync(join(home, ".hephaestus/claude/settings.json"), "utf8")).toContain(
       join(home, ".claude/CLAUDE.md"),
     );
+  });
+
+  it("deploy.sh reports the machine's facts first, a failing tool as absent, and still deploys", () => {
+    writeFileSync(join(account, "node"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+    const output = run(scriptOf(deployMessage(1, sha, remote, "p-v1")), "1", sha, remote, "p-v1");
+    expect(output.split("\n")[0]).toMatch(/^FACTS /);
+    expect(parseDeploy(output)).toMatchObject({ version: 1, head: sha });
+    const facts = parseFacts(output, "now");
+    expect(facts?.os.name).not.toBeNull();
+    expect(facts?.arch).not.toBeNull();
+    expect(facts?.tools.node).toEqual({ present: false });
+    expect(facts?.tools.xcode).toEqual({ present: false });
+    const version = (fact: ToolFact | undefined): string | null =>
+      fact?.present === true ? fact.version : null;
+    expect(version(facts?.tools.git)).toMatch(/^\d+\.\d+/);
+    expect(version(facts?.tools.python)).toMatch(/^3\./);
   });
 
   it("deploy.sh installs files that .gitattributes marks export-ignore, and disables nested owner skills", () => {
@@ -540,6 +557,7 @@ for line in sys.stdin:
     setUp("full-token", true);
     const output = await read();
     expect(output).not.toContain("full-token");
+    expect(parseFacts(output, "now")?.tools.python).toMatchObject({ present: true });
     expect(parseUsageRead(output, "now")).toEqual({
       claude: {
         at: "now",

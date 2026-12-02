@@ -1,5 +1,6 @@
 import type { Environment, Environments } from "../t3/adapter.js";
 import { T3ToolError } from "../t3/connection.js";
+import { TOOLS, type ToolName, type WorkerFacts } from "../workers/facts.js";
 import {
   taskReason,
   type InstanceState,
@@ -15,6 +16,7 @@ import {
   empty,
   escapeHtml,
   externalLink,
+  icon,
   keyValues,
   layout,
   loading,
@@ -22,6 +24,7 @@ import {
   pageHead,
   postButton,
   statusText,
+  when,
   type Crumb,
   type MenuItem,
   type Shell,
@@ -45,6 +48,8 @@ const ACTIONS = [
   "sign-in-claude",
   "sign-in-codex",
   "check",
+  "add-label",
+  "remove-label",
 ] as const;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -233,6 +238,10 @@ export function workersRoutes(
                 else if (action === "sign-in-claude")
                   await manager.startClaudeSignIn(environmentId);
                 else if (action === "sign-in-codex") await manager.startCodexSignIn(environmentId);
+                else if (action === "add-label")
+                  manager.addLabel(environmentId, form.get("label") ?? "");
+                else if (action === "remove-label")
+                  manager.removeLabel(environmentId, form.get("label") ?? "");
                 else await manager.startTests(environmentId);
               } catch (error) {
                 sendHtml(
@@ -398,6 +407,53 @@ function instanceState(
   return `${statusText(tone, label)}${problems.map((problem) => `<span class="note t-bad">${escapeHtml(problem)}</span>`).join("")}`;
 }
 
+const NOT_REPORTED = '<span class="muted">Not reported</span>';
+
+/** The OS and architecture on one line, such as "Ubuntu 24.04 (x86_64)", or undefined when neither was reported. */
+function systemLine(facts: WorkerFacts | null): string | undefined {
+  if (facts === null) return undefined;
+  const os = [facts.os.name, facts.os.version].filter((part) => part !== null).join(" ");
+  if (os === "" && facts.arch === null) return undefined;
+  const arch = facts.arch === null ? "" : os === "" ? facts.arch : ` (${facts.arch})`;
+  return `${os === "" ? "OS not reported, " : os}${arch}`;
+}
+
+function systemFacts(facts: WorkerFacts | null, now: number): string {
+  const line = systemLine(facts);
+  if (facts === null || line === undefined) return NOT_REPORTED;
+  return `${escapeHtml(line)}<span class="kv-sub">Reported ${when(facts.at, now)}</span>`;
+}
+
+/** The tools found with their versions, then those the worker lacks and those it did not report. */
+function toolFacts(facts: WorkerFacts | null): string {
+  if (facts === null) return NOT_REPORTED;
+  const names = Object.keys(TOOLS) as ToolName[];
+  const found = names.flatMap((name) => {
+    const fact = facts.tools[name];
+    return fact?.present === true
+      ? [fact.version === null ? TOOLS[name] : `${TOOLS[name]} ${fact.version}`]
+      : [];
+  });
+  const absent = names.filter((name) => facts.tools[name]?.present === false);
+  const unknown = names.filter((name) => facts.tools[name] === undefined);
+  const note = (label: string, list: ToolName[]): string =>
+    list.length === 0
+      ? ""
+      : `<span class="kv-sub">${label}: ${escapeHtml(list.map((name) => TOOLS[name]).join(", "))}</span>`;
+  return `${found.length === 0 ? "None found" : escapeHtml(found.join(", "))}${note("Not found", absent)}${note("Not reported", unknown)}`;
+}
+
+/** The owner's labels, each with a button that removes it, and a form that adds one. */
+function labelFacts(id: string, labels: readonly string[]): string {
+  const chips = labels
+    .map(
+      (label) =>
+        `<span class="chips-item"><span class="chip">${escapeHtml(label)}</span><form class="inline" method="post" action="${escapeHtml(actionPath(id, "remove-label"))}"><input type="hidden" name="label" value="${escapeHtml(label)}"><button type="submit" class="chip-x" aria-label="Remove label ${escapeHtml(label)}">${icon("x")}</button></form></span>`,
+    )
+    .join("");
+  return `<div class="chips">${chips}<form class="inline chip-add" method="post" action="${escapeHtml(actionPath(id, "add-label"))}"><input type="text" name="label" maxlength="40" required aria-label="New label" placeholder="Such as gpu"><button type="submit">Add label</button></form></div>`;
+}
+
 interface MachineRow {
   environment: Environment;
   view: WorkerView | undefined;
@@ -486,6 +542,9 @@ function machineRow(row: MachineRow): string {
       ],
       ["Claude", instanceState(view.claude, claude, view.tasks["test-claude"])],
       ["Codex", instanceState(view.codex, codex, view.tasks["test-codex"])],
+      ["System", systemFacts(view.facts, now)],
+      ["Tools", toolFacts(view.facts)],
+      ["Labels", labelFacts(id, view.ownerLabels)],
     );
 
     const claudePath = `${actionPath(id, "sign-in-claude")}?back=${encodeURIComponent(rowPath(id))}`;
@@ -535,5 +594,11 @@ function machineRow(row: MachineRow): string {
     );
   }
   const attention = soon || (enabled && !view.ready) || (!enabled && row.open);
-  return `<details class="xrow"${row.named || attention ? " open" : ""}><summary><a class="title" href="${escapeHtml(row.named ? WORKERS_PATH : rowPath(id))}">${escapeHtml(environment.label)}</a><span>${link}</span><span>${worker}</span></summary><div class="xbody">${notes.join("")}${keyValues(pairs)}${actions === "" ? "" : `<div class="savebar">${actions}</div>`}</div></details>${dialogs}`;
+  const system = enabled ? systemLine(view.facts) : undefined;
+  const labels = enabled ? view.ownerLabels : [];
+  const sub = [
+    system === undefined ? "" : `<span class="sys">${escapeHtml(system)}</span>`,
+    ...labels.map((label) => `<span class="chip">${escapeHtml(label)}</span>`),
+  ].join("");
+  return `<details class="xrow"${row.named || attention ? " open" : ""}><summary><span class="who"><a class="title" href="${escapeHtml(row.named ? WORKERS_PATH : rowPath(id))}">${escapeHtml(environment.label)}</a>${sub === "" ? "" : `<span class="who-facts">${sub}</span>`}</span><span>${link}</span><span>${worker}</span></summary><div class="xbody">${notes.join("")}${keyValues(pairs)}${actions === "" ? "" : `<div class="savebar">${actions}</div>`}</div></details>${dialogs}`;
 }

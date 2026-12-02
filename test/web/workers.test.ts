@@ -11,6 +11,7 @@ import { ConfigStore } from "../../src/config/store.js";
 import { ThreadEvents } from "../../src/t3/events.js";
 import { FactoryThreads } from "../../src/t3/threads.js";
 import type { LaunchOptions, T3Adapter } from "../../src/t3/adapter.js";
+import type { WorkerFacts } from "../../src/workers/facts.js";
 import { WorkerManager } from "../../src/workers/manager.js";
 import { sampleConfig } from "../config/fixtures.js";
 
@@ -392,6 +393,63 @@ describe("worker setup", () => {
 
     expect(html).not.toContain('name="slug"');
     expect(html).not.toContain("config repo");
+  });
+
+  it("shows a worker's OS, architecture, and tools, and says when it has not reported them", async () => {
+    const { base, cookie } = await start(source, true);
+    await post(base, cookie, "/workers/w1/enable");
+    expect(await page(base, cookie)).toMatch(
+      /<dt>System<\/dt><dd><span class="muted">Not reported<\/span>/,
+    );
+
+    const facts: WorkerFacts = {
+      at: "2026-11-24T09:30:00.000Z",
+      os: { name: "macOS", version: "15.1" },
+      arch: "arm64",
+      tools: {
+        xcode: { present: true, version: "16.1" },
+        msvc: { present: false },
+        docker: { present: true, version: null },
+        node: { present: true, version: "22.11.0" },
+        git: { present: true, version: "2.39.5" },
+      },
+    };
+    (db as Database)
+      .prepare("UPDATE workers SET facts = ? WHERE environment_id = 'w1'")
+      .run(JSON.stringify(facts));
+    const html = await page(base, cookie);
+
+    expect(html).toContain('<span class="sys">macOS 15.1 (arm64)</span>');
+    expect(html).toMatch(
+      /<dt>System<\/dt><dd>macOS 15\.1 \(arm64\)<span class="kv-sub">Reported <time[^>]*>Nov 24 09:30 UTC<\/time><\/span>/,
+    );
+    expect(html).toContain(
+      '<dt>Tools</dt><dd>Xcode 16.1, Docker, Node.js 22.11.0, git 2.39.5<span class="kv-sub">Not found: MSVC</span><span class="kv-sub">Not reported: Python</span></dd>',
+    );
+  });
+
+  it("adds and removes the owner's labels on a worker", async () => {
+    const { base, cookie } = await start(source, true);
+    expect((await post(base, cookie, "/workers/w1/add-label", { label: "gpu" })).status).toBe(409);
+    await post(base, cookie, "/workers/w1/enable");
+
+    const added = await post(base, cookie, "/workers/w1/add-label", { label: "  gpu " });
+    await post(base, cookie, "/workers/w1/add-label", { label: "<big disk>" });
+    expect(added.status).toBe(303);
+    expect(added.headers.get("location")).toBe("/workers?open=w1");
+    expect(manager?.worker("w1")?.ownerLabels).toEqual(["gpu", "<big disk>"]);
+    let html = await page(base, cookie);
+    expect(html).toContain('<span class="chip">gpu</span>');
+    expect(html).toContain('<span class="chip">&lt;big disk&gt;</span>');
+    expect(html).toMatch(
+      /<form class="inline" method="post" action="\/workers\/w1\/remove-label"><input type="hidden" name="label" value="gpu"><button type="submit" class="chip-x" aria-label="Remove label gpu">/,
+    );
+    expect(html).toContain('action="/workers/w1/add-label"');
+
+    await post(base, cookie, "/workers/w1/remove-label", { label: "gpu" });
+    html = await page(base, cookie);
+    expect(manager?.worker("w1")?.ownerLabels).toEqual(["<big disk>"]);
+    expect(html).not.toContain('<span class="chip">gpu</span>');
   });
 
   it("refuses a machine T3 does not link, and an action it does not know", async () => {

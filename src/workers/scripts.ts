@@ -6,8 +6,13 @@ import type { ThreadItem } from "../t3/adapter.js";
 /** `templates/` in the repo; the same relative path works from `src/` and `dist/`. */
 const TEMPLATES = fileURLToPath(new URL("../../templates/", import.meta.url));
 
+/** A worker script, with the machine facts probe in place of its `# @facts.py` line. */
 function script(name: string): string {
-  return readFileSync(join(TEMPLATES, "worker", name), "utf8");
+  const facts = readFileSync(join(TEMPLATES, "worker", "facts.py"), "utf8");
+  return readFileSync(join(TEMPLATES, "worker", name), "utf8").replace(
+    /^# @facts\.py\n/m,
+    () => facts,
+  );
 }
 
 const RUN_EXACTLY =

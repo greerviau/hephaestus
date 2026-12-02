@@ -463,6 +463,10 @@ const MIGRATIONS: string[] = [
    DROP TABLE worker_tasks;
    ALTER TABLE worker_tasks_next RENAME TO worker_tasks;
    CREATE INDEX worker_tasks_by_worker ON worker_tasks (environment_id, kind, id);`,
+  // What each worker last reported about its machine, as JSON, NULL until it reports; and the
+  // owner's labels for it, as a JSON list.
+  `ALTER TABLE workers ADD COLUMN facts TEXT;
+   ALTER TABLE workers ADD COLUMN owner_labels TEXT NOT NULL DEFAULT '[]';`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */

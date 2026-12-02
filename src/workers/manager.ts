@@ -17,6 +17,7 @@ import { utcMinute } from "../time.js";
 import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
 import type { ConfigRepo } from "./config-repo.js";
+import { normalizeLabels, parseFacts, type WorkerFacts } from "./facts.js";
 import {
   TEST_REPLY,
   claudeSignInMessage,
@@ -80,6 +81,10 @@ export interface Worker {
   deployedSha: string | null;
   /** What the last check of T3's provider list found for each factory instance. */
   instances: Partial<Record<Provider, InstanceCheck>>;
+  /** What the worker last reported about its machine, or null before its first report. */
+  facts: WorkerFacts | null;
+  /** The owner's own labels for the worker, such as gpu. */
+  ownerLabels: string[];
 }
 
 export type Provider = "claude" | "codex";
@@ -162,6 +167,8 @@ interface WorkerRow {
   deployed_sha: string | null;
   instance_problem: string | null;
   checked_at: string | null;
+  facts: string | null;
+  owner_labels: string;
 }
 
 function toTask(row: TaskRow): WorkerTask {
@@ -194,7 +201,14 @@ function toWorker(row: WorkerRow): Worker {
       row.instance_problem === null
         ? {}
         : (JSON.parse(row.instance_problem) as Partial<Record<Provider, InstanceCheck>>),
+    facts: row.facts === null ? null : (JSON.parse(row.facts) as WorkerFacts),
+    ownerLabels: JSON.parse(row.owner_labels) as string[],
   };
+}
+
+/** Every machine marked as a worker, enabled or not, by name. */
+export function readWorkers(db: Database): Worker[] {
+  return (db.prepare("SELECT * FROM workers ORDER BY label").all() as WorkerRow[]).map(toWorker);
 }
 
 /** The factory instances as T3's provider list on a worker reports them. */
@@ -285,9 +299,7 @@ export class WorkerManager {
   }
 
   workers(): Worker[] {
-    return (this.db.prepare("SELECT * FROM workers ORDER BY label").all() as WorkerRow[]).map(
-      toWorker,
-    );
+    return readWorkers(this.db);
   }
 
   /** Marks an environment as a worker, or stops using it for new factory threads. */
@@ -301,6 +313,39 @@ export class WorkerManager {
            enabled = excluded.enabled, updated_at = excluded.updated_at`,
       )
       .run(environmentId, label, enabled ? 1 : 0, at, at);
+  }
+
+  /** Adds one of the owner's labels to a worker; a label it has already, in any case, is kept as it is. */
+  addLabel(environmentId: string, label: string): void {
+    const worker = this.worker(environmentId);
+    if (worker === undefined) throw new Error("Use the machine as a worker first.");
+    this.saveLabels(environmentId, normalizeLabels([...worker.ownerLabels, label]));
+  }
+
+  /** Removes one of the owner's labels from a worker, matching it in any case. */
+  removeLabel(environmentId: string, label: string): void {
+    const worker = this.worker(environmentId);
+    if (worker === undefined) return;
+    const name = label.trim().toLowerCase();
+    this.saveLabels(
+      environmentId,
+      worker.ownerLabels.filter((each) => each.toLowerCase() !== name),
+    );
+  }
+
+  private saveLabels(environmentId: string, labels: string[]): void {
+    this.db
+      .prepare("UPDATE workers SET owner_labels = ?, updated_at = ? WHERE environment_id = ?")
+      .run(JSON.stringify(labels), this.now().toISOString(), environmentId);
+  }
+
+  /** Stores the machine facts a setup thread's output reports; output without them changes nothing. */
+  private recordFacts(environmentId: string, output: string): void {
+    const facts = parseFacts(output, this.now().toISOString());
+    if (facts === undefined) return;
+    this.db
+      .prepare("UPDATE workers SET facts = ? WHERE environment_id = ?")
+      .run(JSON.stringify(facts), environmentId);
   }
 
   desired(): DesiredDeploy | undefined {
@@ -1132,6 +1177,7 @@ export class WorkerManager {
       this.fail(task, `the thread ended ${status}`);
       return;
     }
+    if (task.kind === "deploy" || task.kind === "usage") this.recordFacts(task.environmentId, text);
     switch (task.kind) {
       case "deploy": {
         const result = parseDeploy(text);

@@ -112,6 +112,8 @@ function worker(): WorkerView {
     deployedVersion: 1,
     deployedSha: "abc",
     instances: {},
+    facts: null,
+    ownerLabels: [],
     tasks: {},
     claude: "signed-in",
     codex: "signed-in",

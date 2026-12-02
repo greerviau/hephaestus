@@ -143,6 +143,8 @@ function json(result: unknown): Record<string, unknown> {
   return JSON.parse(content[0]?.text ?? "{}") as Record<string, unknown>;
 }
 
+import type { WorkerFacts } from "../../src/workers/facts.js";
+
 describe("FactoryMcp", () => {
   it("rejects a call without a factory profile token", async () => {
     const { url } = await start();
@@ -221,6 +223,63 @@ describe("FactoryMcp", () => {
     expect(names).toContain("list_tasks");
     const status = (await lead.listTools()).tools.find((tool) => tool.name === "get_status");
     expect(Object.keys((status?.inputSchema.properties ?? {}) as object)).toEqual(["task_id"]);
+    await lead.close();
+  });
+
+  it("gives the lead each worker's machine facts and labels in the status summary", async () => {
+    const { url, h } = await start();
+    const facts: WorkerFacts = {
+      at: "2026-11-25T11:00:00.000Z",
+      os: { name: "Windows 11", version: "10.0.22631" },
+      arch: "x86_64",
+      tools: {
+        xcode: { present: false },
+        msvc: { present: true, version: "17.11.5" },
+        docker: { present: true, version: null },
+        node: { present: true, version: "22.11.0" },
+        git: { present: true, version: "2.47.0" },
+      },
+    };
+    h.db.exec("DELETE FROM workers");
+    h.db
+      .prepare(
+        `INSERT INTO workers (environment_id, label, enabled, facts, owner_labels, created_at, updated_at)
+         VALUES ('env-win', 'win-box', 1, ?, '["gpu"]', 'a', 'a'),
+                ('env-new', 'new-box', 1, NULL, '[]', 'a', 'a'),
+                ('env-off', 'off-box', 0, NULL, '[]', 'a', 'a')`,
+      )
+      .run(JSON.stringify(facts));
+    const lead = await client(url, TOKENS.lead);
+
+    const status = json(await lead.callTool({ name: "get_status", arguments: {} }));
+
+    expect(status.workers).toEqual([
+      {
+        environment_id: "env-new",
+        name: "new-box",
+        os: "not reported",
+        arch: "not reported",
+        tools: "not reported",
+        labels: [],
+        reported_at: null,
+      },
+      {
+        environment_id: "env-win",
+        name: "win-box",
+        os: "Windows 11 10.0.22631",
+        arch: "x86_64",
+        tools: {
+          Xcode: "absent",
+          MSVC: "17.11.5",
+          Docker: "present, version unknown",
+          "Node.js": "22.11.0",
+          Python: "not reported",
+          git: "2.47.0",
+        },
+        labels: ["gpu"],
+        reported_at: "2026-11-25T11:00:00.000Z",
+      },
+    ]);
     await lead.close();
   });
 

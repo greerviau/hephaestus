@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Installs one config version on this worker and keeps the two factory
-# provider instances in T3's settings. Hephaestus sends this script inline in
-# a deploy thread; the config repo cannot change it.
+# Prints a line of facts about this machine, then installs one config version
+# on this worker and keeps the two factory provider instances in T3's settings.
+# Hephaestus sends this script inline in a deploy thread; the config repo
+# cannot change it.
 # Usage: deploy.sh <version> <commit sha> <config repo https url> <tag>
 set -euo pipefail
 version=$1 sha=$2 repo_url=$3 tag=$4
+# The machine's facts for the Workers page. A failed read never stops this script.
+python3 - <<'PY' || true
+# @facts.py
+PY
 # T3 gives its threads T3CODE_HOME, so a run under a scratch HOME would point
 # T3's real factory instances at a folder that is later deleted.
 if [ -z "${HOME-}" ]; then
