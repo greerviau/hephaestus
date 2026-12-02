@@ -626,9 +626,31 @@ export class TaskStore {
   /**
    * The unfinished tasks of the open issues that block a task's issue on GitHub, as intake last
    * read its blocked-by links, in the links' order. A blocker with no task, such as one in a repo
-   * that is not a factory project, is left out.
+   * that is not a factory project or a container issue, is left out, and so is one whose issue is
+   * itself blocked, through other tasks' issues, by this task's issue, since the two tasks would
+   * wait for each other forever. {@link blockingLoops} lists those.
    */
   blockers(task: Pick<Task, "id" | "repo" | "issueNumber">): Blocker[] {
+    return this.directBlockers(task).filter(
+      (blocker) => this.blockPath(blocker.taskId, task.id, new Set()) === undefined,
+    );
+  }
+
+  /**
+   * Each loop of blocked-by links through a task's issue, as the tasks on it, the task first and
+   * then the task whose issue blocks it, and so on round the loop.
+   */
+  blockingLoops(task: Pick<Task, "id" | "repo" | "issueNumber">): Task[][] {
+    const loops: Task[][] = [];
+    for (const blocker of this.directBlockers(task)) {
+      const path = this.blockPath(blocker.taskId, task.id, new Set());
+      if (path === undefined) continue;
+      loops.push([task.id, ...path.slice(0, -1)].map((id) => this.get(id)));
+    }
+    return loops;
+  }
+
+  private directBlockers(task: Pick<Task, "id" | "repo" | "issueNumber">): Blocker[] {
     if (task.issueNumber === null) return [];
     const row = this.db
       .prepare("SELECT blocked_by FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?")
@@ -648,6 +670,20 @@ export class TaskStore {
       }
     }
     return found;
+  }
+
+  /** The task ids from `from` to `to` along blocked-by links, both included, when there is a way. */
+  private blockPath(from: number, to: number, seen: Set<number>): number[] | undefined {
+    if (from === to) return [to];
+    if (seen.has(from)) return undefined;
+    seen.add(from);
+    const task = this.find(from);
+    if (task === undefined) return undefined;
+    for (const blocker of this.directBlockers(task)) {
+      const rest = this.blockPath(blocker.taskId, to, seen);
+      if (rest !== undefined) return [from, ...rest];
+    }
+    return undefined;
   }
 
   /** Whether a task other than `except` reached Done or Abandoned after the event `mark`. */

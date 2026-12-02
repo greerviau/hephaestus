@@ -726,11 +726,13 @@ describe("Blocked-by deferral", () => {
   it("defers a queued task that is blocked, before it starts", async () => {
     const h = harness();
     h.github.add({ number: 4, title: "Parser" });
-    h.github.add({ number: 5, title: "Uses the parser", blockedBy: blockers(4) });
+    const blocked = h.github.add({ number: 5, title: "Uses the parser" });
     const [parser = 0, user = 0] = await admitAll(h, 4, 5);
     h.pipeline.setPaused(true);
     await h.pipeline.queue(user, "brief");
     h.pipeline.setPaused(false);
+    blocked.blockedBy = blockers(4);
+    await h.intake.poll();
 
     await h.pipeline.tick();
 
@@ -752,6 +754,7 @@ describe("Blocked-by deferral", () => {
     await h.pipeline.tick();
     expect(h.tasks.get(user)).toMatchObject({ deferAfter: lexer });
     expect(h.tasks.get(user).deferReason).toContain(`octo/app#7 (task ${String(lexer)})`);
+    expect(h.board.at(-1)).toContain(`h5 park: Deferred until task ${String(lexer)} is finished`);
 
     await h.pipeline.abandon(lexer, "not needed");
     await h.pipeline.tick();
@@ -782,5 +785,92 @@ describe("Blocked-by deferral", () => {
     await h.pipeline.tick();
 
     expect(h.tasks.get(user)).toMatchObject({ deferReason: null, deferAfter: null });
+  });
+
+  it("refuses to queue a task whose issue is blocked by an issue with an unfinished task", async () => {
+    const h = harness();
+    h.github.add({ number: 4, title: "Parser" });
+    h.github.add({ number: 5, title: "Uses the parser", blockedBy: blockers(4) });
+    const [parser = 0, user = 0] = await admitAll(h, 4, 5);
+
+    await expect(h.pipeline.queue(user, "brief")).rejects.toThrow(
+      `octo/app#4 (task ${String(parser)})`,
+    );
+    expect(h.tasks.get(user).stage).toBe("Admitted");
+  });
+
+  it("holds a blocked queued task back when its board task cannot be parked, and starts the rest", async () => {
+    const h = harness();
+    h.github.add({ number: 4, title: "Parser" });
+    const blocked = h.github.add({ number: 5, title: "Uses the parser" });
+    h.github.add({ number: 6, title: "Unrelated" });
+    const [parser = 0, user = 0, other = 0] = await admitAll(h, 4, 5, 6);
+    h.pipeline.setPaused(true);
+    await h.pipeline.queue(user, "brief");
+    await h.pipeline.queue(other, "brief");
+    h.pipeline.setPaused(false);
+    blocked.blockedBy = blockers(4);
+    await h.intake.poll();
+    h.hermesBoard.park = () => Promise.reject(new Error("hermes kanban timed out"));
+
+    await h.pipeline.tick();
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(user)).toMatchObject({ stage: "Queued", deferReason: null });
+    expect(h.tasks.get(user).waiting).toContain(`octo/app#4 (task ${String(parser)})`);
+    expect(h.tasks.get(other).stage).toBe("Implementing");
+    expect(h.t3.launches.map((launch) => launch.message)).not.toContainEqual(
+      expect.stringContaining("Uses the parser"),
+    );
+    expect(h.tasks.events(user).filter((event) => event.kind === "error")).toEqual([]);
+  });
+
+  it("adds no error event on each pass while a blocked admitted task cannot be parked", async () => {
+    const h = harness();
+    h.github.add({ number: 4, title: "Parser" });
+    h.github.add({ number: 5, title: "Uses the parser", blockedBy: blockers(4) });
+    const [, user = 0] = await admitAll(h, 4, 5);
+    h.hermesBoard.park = () => Promise.reject(new Error("hermes kanban timed out"));
+
+    await h.pipeline.tick();
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(user).deferReason).toBeNull();
+    expect(h.tasks.events(user).filter((event) => event.kind === "error")).toEqual([]);
+  });
+
+  it("holds neither task back when two issues block each other, and tells the owner once", async () => {
+    const h = harness();
+    h.github.add({ number: 4, title: "Parser", blockedBy: blockers(5) });
+    h.github.add({ number: 5, title: "Uses the parser", blockedBy: blockers(4) });
+    const [parser = 0, user = 0] = await admitAll(h, 4, 5);
+
+    await h.pipeline.tick();
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(parser).deferReason).toBeNull();
+    expect(h.tasks.get(user).deferReason).toBeNull();
+    const told = h.tasks.notifications().filter((note) => note.text.includes("each other"));
+    expect(told).toHaveLength(1);
+    expect(told[0]?.text).toContain("octo/app#4");
+    expect(told[0]?.text).toContain("octo/app#5");
+  });
+
+  it("keeps a task the lead deferred parked when its deferral ends while its issue is blocked", async () => {
+    const h = harness();
+    h.github.add({ number: 4, title: "Parser" });
+    h.github.add({ number: 6, title: "Other" });
+    const blocked = h.github.add({ number: 5, title: "Uses the parser" });
+    const [parser = 0, other = 0, user = 0] = await admitAll(h, 4, 6, 5);
+    await h.pipeline.defer(user, "after the other work", other);
+    blocked.blockedBy = blockers(4);
+    await h.intake.poll();
+
+    await h.pipeline.abandon(other, "not needed");
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(user)).toMatchObject({ deferAfter: parser, deferBlocked: true });
+    expect(h.board.filter((line) => line.startsWith("h5 hand back"))).toEqual([]);
+    expect(h.board.at(-1)).toContain(`h5 park: Deferred until task ${String(parser)} is finished`);
   });
 });
