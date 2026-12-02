@@ -215,6 +215,7 @@ const EVENT_TITLES: Record<string, string> = {
   "issue-text": "Accepted the issue's new text",
   "limit:resumed": "Thread resumed after the usage limit",
   "limit:continued": "Thread continued after the usage limit",
+  "limit:switched": "Thread moved to another model after the usage limit",
   "merge-refused": "GitHub refused the merge",
   "foreign-merge": "Merged outside Hephaestus",
 };

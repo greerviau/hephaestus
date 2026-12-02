@@ -2,8 +2,10 @@ import { hostTimeZone } from "../factory/reports.js";
 import { keepsUtc, nextRun, parseCron } from "./schedule-time.js";
 import {
   ROLE_NAMES,
+  type BackupModelChoice,
   type CronJob,
   type FactoryConfig,
+  type JobModelChoice,
   type ModelChoice,
 } from "../config/document.js";
 import {
@@ -26,7 +28,7 @@ import {
   setting,
 } from "./html.js";
 import { isDeepStrictEqual } from "node:util";
-import { jobChoice, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
+import { jobBackup, jobChoice, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
 import type { WorkerView } from "../workers/manager.js";
 
 /** Reads a form field: what the owner typed when a refused form comes back, else the saved value. */
@@ -390,7 +392,7 @@ function providerSelect(
  * is chosen, such as just after the provider changes, or when the provider has no levels.
  */
 function effortSelect(
-  key: JobKey,
+  key: string,
   job: string,
   provider: EffortProvider | undefined,
   model: string,
@@ -411,10 +413,11 @@ function effortSelect(
  * level in `data-effort`, which the effort selector takes when the model changes.
  */
 function modelChoice(
-  key: JobKey,
+  key: string,
   job: string,
   provider: EffortProvider | undefined,
   current: string,
+  required = true,
 ): string {
   return modelSelect(
     `${key}.model`,
@@ -423,7 +426,33 @@ function modelChoice(
     ),
     current,
     ` aria-label="${job} model" data-follows-provider`,
+    required,
   );
+}
+
+/**
+ * A coding job's backup row: a provider selector that starts with None, and the model and
+ * effort of the provider chosen. With None the row's model stays empty, so it is not required.
+ */
+function backupRow(
+  config: FactoryConfig,
+  key: "claude" | "codex",
+  job: string,
+  value: Value,
+  unavailable: readonly EffortProvider[],
+): string {
+  const saved = jobBackup(config.factory, slotJob(key));
+  const label = `${job} backup`;
+  const name = `${key}.backup`;
+  const provider = asProvider(value(`${name}.provider`, saved?.provider ?? ""));
+  const modelName = provider === undefined ? "" : value(`${name}.model`, saved?.model ?? "");
+  const effort = provider === undefined ? "" : value(`${name}.effort`, saved?.effort ?? "");
+  const options = PROVIDERS.map((each) => {
+    const off = unavailable.includes(each);
+    return `<option value="${each}"${off && each !== provider ? " disabled" : ""}${each === provider ? " selected" : ""}>${PROVIDER_LABELS[each]}</option>`;
+  }).join("");
+  const providerChoice = `<select name="${name}.provider" aria-label="${label} provider" data-provider><option value=""${provider === undefined ? " selected" : ""}>None</option>${options}</select>`;
+  return `<li class="row job" data-provider-row><div class="main"><span class="title">${label}</span><span class="subline">Takes over when ${job}'s model is out of usage.</span></div><div class="aside">${providerChoice}${modelChoice(name, label, provider, modelName, false)}${effortSelect(name, label, provider, modelName, effort)}</div></li>`;
 }
 
 /**
@@ -472,7 +501,8 @@ export function codingModelsFields(
       modelName,
       value(`${key}.effort`, choiceOf(config, key, unavailable).effort ?? ""),
     );
-    return `<li class="row job" data-provider-row><div class="main"><span class="title">${job}</span>${does === "" ? "" : `<span class="subline">${does}</span>`}</div><div class="aside">${providerSelect(key, job, provider, unavailable)}${model}${effort}</div></li>`;
+    const row = `<li class="row job" data-provider-row><div class="main"><span class="title">${job}</span>${does === "" ? "" : `<span class="subline">${does}</span>`}</div><div class="aside">${providerSelect(key, job, provider, unavailable)}${model}${effort}</div></li>`;
+    return key === "setup" ? row : `${row}${backupRow(config, key, job, value, unavailable)}`;
   }).join("");
   const options = JOBS.map(({ key, job }) => {
     const saved = Object.entries(choiceOf(config, key, unavailable).options ?? {})
@@ -531,24 +561,27 @@ export function applyCodingModels(
       const choice = model(form, key, job, errors, savedChoice, chosen);
       // The config checks effort against the provider saved with the choice.
       modelProblem(job, chosen, choice, savedChoice, chosen !== savedProvider, errors);
+      const backup = backupChoice(form, key, job, jobBackup(config.factory, slotJob(key)), errors);
       // A job left on its default that the page shows on the one signed-in provider keeps its
       // default while its row is unchanged, so it moves back once the other provider signs in.
-      if (
+      const keep =
         next.factory.models[key].provider === undefined &&
         chosen === savedProvider &&
         chosen !== key &&
-        isDeepStrictEqual(choice, savedChoice)
-      ) {
-        continue;
-      }
+        isDeepStrictEqual(choice, savedChoice);
       // A row left on its slot's provider stays unwritten, so a two-provider config saved before
       // jobs could choose their provider reads back the same, and the job keeps following the
       // one provider a worker has signed in. A provider the owner picks, or the config already
       // names, is written, so the job runs on it whatever the workers sign in.
       const named = config.factory.models[key].provider === chosen;
       const changed = chosen !== savedProvider;
-      next.factory.models[key] =
-        chosen === key && !named && !changed ? choice : { ...choice, provider: chosen };
+      const own: JobModelChoice = keep
+        ? { ...next.factory.models[key] }
+        : chosen === key && !named && !changed
+          ? choice
+          : { ...choice, provider: chosen };
+      delete own.backup;
+      next.factory.models[key] = backup === undefined ? own : { ...own, backup };
       continue;
     }
     const savedInstance = next.factory.setup.instanceId;
@@ -593,6 +626,44 @@ export function applyCodingModels(
 }
 
 /**
+ * The backup a job's row sets: none when its provider is None, and the saved one when the form
+ * has no backup row, such as one posted by a script. The page has no options field for a
+ * backup, so a backup that stays on its provider keeps the options the config gave it.
+ */
+function backupChoice(
+  form: URLSearchParams,
+  key: "claude" | "codex",
+  job: string,
+  saved: BackupModelChoice | undefined,
+  errors: string[],
+): BackupModelChoice | undefined {
+  const name = `${key}.backup`;
+  const posted = form.get(`${name}.provider`);
+  if (posted === null) return saved;
+  if (posted === "") return undefined;
+  const label = `${job} backup`;
+  const provider = asProvider(posted);
+  if (provider === undefined) {
+    errors.push(
+      `${label} provider: choose None, ${PROVIDERS.map((each) => PROVIDER_LABELS[each]).join(", or ")}.`,
+    );
+    return saved;
+  }
+  const kept = saved?.provider === provider ? saved : undefined;
+  const current: ModelChoice = kept ?? { model: "" };
+  const choice = model(form, name, label, errors, current, provider);
+  modelProblem(label, provider, choice, current, kept === undefined, errors);
+  const options = form.has(`${name}.options`) ? choice.options : kept?.options;
+  const { model: chosen, effort } = choice;
+  return {
+    provider,
+    model: chosen,
+    ...(options === undefined ? {} : { options }),
+    ...(effort === undefined ? {} : { effort }),
+  };
+}
+
+/**
  * Refuses a model another provider lists, when the owner chose it or switched provider. A
  * model no provider lists passes, so one T3 adds later can still be set, and a saved choice
  * left untouched always saves back.
@@ -616,7 +687,7 @@ function modelProblem(
 
 function model(
   form: URLSearchParams,
-  key: JobKey,
+  key: string,
   job: string,
   errors: string[],
   current: ModelChoice,

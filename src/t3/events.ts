@@ -33,7 +33,7 @@ export interface FactoryThread {
   title: string;
   providerInstanceId: string;
   model: string;
-  /** The effort level the thread was launched with; null when none was set. Absent means null. */
+  /** The effort level the thread runs at; null when none was set. Absent means null. */
   effort?: string | null;
   configVersion: number;
   taskId: string | null;
@@ -184,6 +184,27 @@ export class ThreadEvents {
         "UPDATE factory_threads SET settled_at = ? WHERE environment_id = ? AND thread_id = ?",
       )
       .run(this.now().toISOString(), environmentId, threadId);
+  }
+
+  /** Records the instance, model, and effort a thread was moved to. */
+  setModel(
+    environmentId: string,
+    threadId: string,
+    selection: Pick<FactoryThread, "providerInstanceId" | "model" | "effort">,
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE factory_threads SET provider_instance_id = ?, model = ?, effort = ?, updated_at = ?
+         WHERE environment_id = ? AND thread_id = ?`,
+      )
+      .run(
+        selection.providerInstanceId,
+        selection.model,
+        selection.effort ?? null,
+        this.now().toISOString(),
+        environmentId,
+        threadId,
+      );
   }
 
   setStatus(environmentId: string, threadId: string, status: string): void {

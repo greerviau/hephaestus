@@ -1469,6 +1469,21 @@ describe("Task page", () => {
     expect(html).toContain("<strong>Stopped at Merging.</strong>");
   });
 
+  it("names a move to another model after a usage limit in the task's history", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    const task = mergingTask(h);
+    h.tasks.event(
+      task,
+      "limit:switched",
+      "t1: from claude-opus-5-5 on hephaestus-claude to gpt-6.2-sol on hephaestus-codex",
+    );
+
+    const html = main((await dashboard.get(`/work/${String(task)}`)).html);
+    expect(html).toContain("<strong>Thread moved to another model after the usage limit</strong>");
+    expect(html).toContain("from claude-opus-5-5 on hephaestus-claude to gpt-6.2-sol");
+  });
+
   it("says what an escalated task waits on, the same way in its status, callout, and history", async () => {
     dashboard = await startDashboard();
     const { h } = dashboard;

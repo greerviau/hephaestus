@@ -1104,6 +1104,98 @@ function optionsFor(html: string, label: string, provider: string): string[] {
   ].map((match) => match[1] ?? "");
 }
 
+describe("Models tab backups", () => {
+  it("shows a backup row under each coding job, with no backup chosen by default", async () => {
+    await start();
+
+    const { html } = await dashboard.get("/config/models");
+
+    for (const job of ["Implement", "Review"]) {
+      expect(rowControls(html, `${job} backup`)).toEqual([
+        `${job} backup provider`,
+        `${job} backup model`,
+        `${job} backup effort`,
+      ]);
+      expect(selected(html, `${job} backup provider`)).toBe("");
+      expect(optionValues(html, `${job} backup provider`)).toEqual(["", "claude", "codex"]);
+      // With no backup the model is left empty, so the browser must not require one.
+      expect(html).not.toMatch(new RegExp(`aria-label="${job} backup model"[^>]* required`));
+    }
+    expect(rowControls(html, "Housekeeping backup")).toEqual([]);
+  });
+
+  it("saves a backup for each job, shows it after reload, and removes one set to none", async () => {
+    await start();
+
+    const html = (await dashboard.get("/config/models")).html;
+    const response = await dashboard.post("/config/models", {
+      ...renderedForm(html),
+      "claude.backup.provider": "codex",
+      "claude.backup.model": "gpt-6.2-sol",
+      "claude.backup.effort": "high",
+      "codex.backup.provider": "claude",
+      "codex.backup.model": "claude-opus-5-5",
+    });
+
+    expect(response.status).toBe(303);
+    const document = dashboard.store.list()[0]?.document;
+    if (document === undefined) throw new Error("no saved version");
+    expect(document.factory.models).toEqual({
+      claude: {
+        model: "claude-sonnet-5-5",
+        backup: { provider: "codex", model: "gpt-6.2-sol", effort: "high" },
+      },
+      codex: { model: "gpt-6.2-sol", backup: { provider: "claude", model: "claude-opus-5-5" } },
+    });
+    const id = deployVersion(document);
+    const after = (await dashboard.get("/config/models")).html;
+    expect(selected(after, "Implement backup provider")).toBe("codex");
+    expect(selected(after, "Implement backup model")).toBe("gpt-6.2-sol");
+    expect(selected(after, "Implement backup effort")).toBe("high");
+    expect(selected(after, "Review backup provider")).toBe("claude");
+    expect(selected(after, "Review backup model")).toBe("claude-opus-5-5");
+
+    const removed = await dashboard.post("/config/models", {
+      ...renderedForm(after),
+      "claude.backup.provider": "",
+    });
+    expect(removed.status).toBe(303);
+    expect(dashboard.store.get(id + 1).document.factory.models).toEqual({
+      claude: { model: "claude-sonnet-5-5" },
+      codex: { model: "gpt-6.2-sol", backup: { provider: "claude", model: "claude-opus-5-5" } },
+    });
+  });
+
+  it("refuses a backup with no model, one of another provider, and one the same as the job's own", async () => {
+    await start();
+    const html = (await dashboard.get("/config/models")).html;
+
+    const bad = await dashboard.post("/config/models", {
+      ...renderedForm(html),
+      "claude.backup.provider": "codex",
+      "codex.backup.provider": "codex",
+      "codex.backup.model": "claude-opus-5-5",
+    });
+    const text = await bad.text();
+    expect(bad.status).toBe(400);
+    expect(text).toContain("Implement backup model: name one.");
+    expect(text).toContain(
+      "Review backup model: claude-opus-5-5 is a Claude model, not a Codex one.",
+    );
+
+    const same = await dashboard.post("/config/models", {
+      ...renderedForm(html),
+      "claude.backup.provider": "claude",
+      "claude.backup.model": "claude-sonnet-5-5",
+    });
+    expect(same.status).toBe(400);
+    expect(await same.text()).toContain(
+      "factory.models.claude.backup must name another provider or model than the job&#39;s own",
+    );
+    expect(dashboard.store.list()).toHaveLength(1);
+  });
+});
+
 describe("Models tab providers", () => {
   it("gives every row a provider dropdown with the same providers, and the same models", async () => {
     await start();
@@ -1235,6 +1327,21 @@ describe("Models tab providers", () => {
 
   it.each([
     ["one shipped", sampleConfig()],
+    [
+      "one with backups, one of them with options",
+      (() => {
+        const config = sampleConfig();
+        config.factory.models.claude = {
+          model: "claude-sonnet-5-5",
+          backup: { provider: "codex", model: "gpt-6.2-sol", options: { fast: true } },
+        };
+        config.factory.models.codex = {
+          model: "gpt-6.2-sol",
+          backup: { provider: "claude", model: "claude-opus-5-5", effort: "max" },
+        };
+        return config;
+      })(),
+    ],
     [
       "one with saved efforts and custom ids",
       (() => {

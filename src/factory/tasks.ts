@@ -73,6 +73,12 @@ export interface Task {
    */
   limitUntil: string | null;
   limitRun: string | null;
+  /**
+   * The models the task's threads stopped on a usage limit on, keyed by `limitKey`, each with
+   * when the pipeline counts it as limited until, so a thread does not move to a model that
+   * is still out of usage.
+   */
+  limitedModels: Record<string, string>;
   /** The task's place in the lead's queue, lowest first, while it is Queued. */
   queueOrder: number | null;
   /** Why the lead deferred the admitted task; null when it is not deferred. */
@@ -195,6 +201,7 @@ interface Row {
   policy: string | null;
   limit_until: string | null;
   limit_run: string | null;
+  limited_models: string | null;
   queue_order: number | null;
   defer_reason: string | null;
   defer_after: number | null;
@@ -249,6 +256,7 @@ const COLUMNS: Record<keyof Omit<Task, "id" | "createdAt" | "updatedAt" | "versi
   policy: "policy",
   limitUntil: "limit_until",
   limitRun: "limit_run",
+  limitedModels: "limited_models",
   queueOrder: "queue_order",
   deferReason: "defer_reason",
   deferAfter: "defer_after",
@@ -304,6 +312,8 @@ function toTask(row: Row): Task {
     policy: row.policy === null ? null : (JSON.parse(row.policy) as PolicySettings),
     limitUntil: row.limit_until,
     limitRun: row.limit_run,
+    limitedModels:
+      row.limited_models === null ? {} : (JSON.parse(row.limited_models) as Record<string, string>),
     queueOrder: row.queue_order,
     deferReason: row.defer_reason,
     deferAfter: row.defer_after,
@@ -538,6 +548,7 @@ export class TaskStore {
             ? 1
             : 0
           : key === "handled" ||
+              key === "limitedModels" ||
               ((key === "expectedChecks" || key === "policy") &&
                 value !== null &&
                 value !== undefined)

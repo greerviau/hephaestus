@@ -295,6 +295,65 @@ export class FakeT3 {
     }
     return Promise.resolve();
   }
+  /** Each model change T3 applied, in order. */
+  configures: {
+    threadId: string;
+    providerInstanceId: string;
+    model: string;
+    options?: { id: string; value: string | boolean }[];
+  }[] = [];
+  /** Model changes T3 refuses before one goes through. */
+  configureFailures = 0;
+  /** Model changes T3 applies and then loses the reply to, before one answers. */
+  configureLostReplies = 0;
+  /** Reads of a thread's model that fail before one goes through. */
+  selectionFailures = 0;
+  /** The instance and model T3 runs each thread on, as a read of it reports. */
+  selections = new Map<string, { providerInstanceId: string; model: string }>();
+  selection(
+    _environmentId: string,
+    threadId: string,
+  ): Promise<{ providerInstanceId: string; model: string }> {
+    if (this.selectionFailures > 0) {
+      this.selectionFailures -= 1;
+      return Promise.reject(new Error("the worker is offline"));
+    }
+    const launched = this.launches[Number(threadId.slice(1)) - 1];
+    const selection = this.selections.get(threadId) ?? {
+      providerInstanceId: launched?.providerInstanceId ?? "",
+      model: launched?.model ?? "",
+    };
+    return Promise.resolve(selection);
+  }
+  configure(
+    _environmentId: string,
+    threadId: string,
+    selection: {
+      providerInstanceId: string;
+      model: string;
+      options?: { id: string; value: string | boolean }[];
+    },
+  ): Promise<void> {
+    if (this.configureFailures > 0) {
+      this.configureFailures -= 1;
+      return Promise.reject(new Error("the worker is offline"));
+    }
+    if (this.gone.has(threadId)) {
+      return Promise.reject(
+        new T3ToolError("t3_thread_configure", "thread_not_found", "no thread"),
+      );
+    }
+    this.configures.push({ threadId, ...selection });
+    this.selections.set(threadId, {
+      providerInstanceId: selection.providerInstanceId,
+      model: selection.model,
+    });
+    if (this.configureLostReplies > 0) {
+      this.configureLostReplies -= 1;
+      return Promise.reject(new Error("the reply from T3 was lost"));
+    }
+    return Promise.resolve();
+  }
   /** What T3 reports for each thread; a thread not listed failed in run r1 and is not snoozed. */
   states = new Map<
     string,
@@ -344,6 +403,8 @@ export interface Harness {
     home: string | null;
     /** The provider each coding job runs on the worker, as its sign-ins set it. */
     jobs?: Record<FactoryJob, Provider>;
+    /** The providers the worker runs; both when a test sets none. */
+    runnable?: Provider[];
   }[];
   /** Each board change the pipeline mirrors, in order, for tasks with a Hermes task id. */
   board: string[];
@@ -393,6 +454,7 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
           implement: jobProvider(config.factory, "implement"),
           review: jobProvider(config.factory, "review"),
         },
+        runnable: ["claude", "codex"],
         ...worker,
       })),
     worker: (environmentId: string) =>
