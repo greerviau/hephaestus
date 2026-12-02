@@ -276,12 +276,16 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
         await messaging.disconnect(platform);
         redirect(response, "/chat?notice=disconnected");
       } else {
+        const state = stateOf(platform);
+        // Only a request channel or chat takes a request without a mention.
+        const free =
+          PLATFORMS[platform].request === "direct" ||
+          (state?.request !== undefined && statusTarget(state) === state.request);
         await messaging.send(
           platform,
-          // Discord's status channel takes no request without a mention.
-          PLATFORMS[platform].request === "none"
-            ? "Hephaestus is connected. Mention the bot to ask for work."
-            : "Hephaestus is connected. Ask for work here.",
+          free
+            ? "Hephaestus is connected. Ask for work here."
+            : "Hephaestus is connected. Mention the bot to ask for work.",
         );
         redirect(response, "/chat?notice=tested");
       }
@@ -428,60 +432,48 @@ ${channelFields(name, typed)}
 
 /** The channel fields that the connect and channels forms share. */
 function channelFields(name: PlatformName, typed: Typed | undefined): string {
-  if (PLATFORMS[name].request === "none") return mentionFields(name, typed);
-  const platform = PLATFORMS[name];
-  const where = noun(name);
+  if (PLATFORMS[name].request !== "direct") return mentionFields(name, typed);
   const inputmode = numeric(name);
-  const request =
-    platform.request === "required"
-      ? input("channel", "Request channel ID", {
-          value: typed?.channel,
-          inputmode,
-          hint: "Requests here need no mention. Each gets its own thread.",
-        })
-      : input("channel", "Request chat ID (optional)", {
-          value: typed?.channel,
-          inputmode,
-          required: false,
-          hint: "Empty uses your direct chat with the bot.",
-        });
   return [
-    request,
-    textarea("reads", `Other ${where}s the bot reads (optional)`, {
+    input("channel", "Request chat ID (optional)", {
+      value: typed?.channel,
+      inputmode,
+      required: false,
+      hint: "Empty uses your direct chat with the bot.",
+    }),
+    textarea("reads", "Other chats the bot reads (optional)", {
       value: typed?.reads,
       rows: 2,
       required: false,
-      hint:
-        platform.request === "required"
-          ? "Comma-separated. The bot answers there when mentioned."
-          : "Group chat IDs, comma-separated.",
+      hint: "Group chat IDs, comma-separated.",
     }),
-    checkbox("read_all", `Let the bot read every ${where} it can see`, {
+    checkbox("read_all", "Let the bot read every chat it can see", {
       checked: typed?.readAll === true,
     }),
-    input("status", `Status ${where} ID (optional)`, {
+    input("status", "Status chat ID (optional)", {
       value: typed?.status,
       inputmode,
       required: false,
-      hint: `Job results and restarts. Empty uses the request ${where}.`,
+      hint: "Job results and restarts. Empty uses the request chat.",
     }),
-    input("alerts", `Alerts ${where} ID (optional)`, {
+    input("alerts", "Alerts chat ID (optional)", {
       value: typed?.alerts,
       inputmode,
       required: false,
-      hint: `Anything that needs you. Empty uses the status ${where}.`,
+      hint: "Anything that needs you. Empty uses the status chat.",
     }),
   ].join("\n");
 }
 
 /**
- * The channel fields of a platform with no request channel, where the bot
- * answers only when mentioned: one choice of where it reads, and where
- * Hephaestus posts. The list hides while every channel is chosen.
+ * The channel fields of a platform where the bot answers when mentioned: one
+ * choice of where it reads, Slack's optional channel that needs no mention,
+ * and where Hephaestus posts. The list hides while every channel is chosen.
  */
 function mentionFields(name: PlatformName, typed: Typed | undefined): string {
   const inputmode = numeric(name);
   const all = typed?.readAll === true;
+  const free = PLATFORMS[name].request === "optional";
   const choice = (value: string, checked: boolean, title: string): string =>
     `<label class="choice"><input type="radio" name="read_all" value="${value}"${checked ? " checked" : ""}><strong>${escapeHtml(title)}</strong></label>`;
   const access = `<fieldset class="access"><legend>Channels the bot reads</legend><div class="choices two">${choice(
@@ -498,10 +490,23 @@ function mentionFields(name: PlatformName, typed: Typed | undefined): string {
 <p class="hint">The bot answers only when mentioned, in its own thread.</p></fieldset>`;
   return [
     access,
+    ...(free
+      ? [
+          input("channel", "No-mention channel ID (optional)", {
+            value: typed?.channel,
+            inputmode,
+            required: false,
+            hint: "The bot also reads this channel and answers every message there, in its own thread.",
+          }),
+        ]
+      : []),
     input("status", "Status channel ID", {
       value: typed?.status,
       inputmode,
-      hint: "Job results, restarts, and test messages.",
+      required: !free,
+      hint: free
+        ? "Job results, restarts, and test messages. Empty uses the no-mention channel."
+        : "Job results, restarts, and test messages.",
     }),
     input("alerts", "Alerts channel ID (optional)", {
       value: typed?.alerts,
@@ -545,19 +550,29 @@ function platformRow(state: PlatformState): Row {
   const at = (id: string | undefined, direct: string): string =>
     id === undefined ? direct : `${where} ${escapeHtml(id)}`;
   const direct = "your direct chat";
-  const mention = PLATFORMS[state.platform].request === "none";
-  const reads = mention
-    ? state.readAll
-      ? `reads every ${where} it can see when mentioned`
-      : state.reads.length === 0
+  const mentioned = state.readAll
+    ? `reads every ${where} it can see when mentioned`
+    : state.reads.length === 0
+      ? state.request === undefined
         ? `reads no ${where}`
-        : `reads ${where}${state.reads.length === 1 ? "" : "s"} ${state.reads.map(escapeHtml).join(", ")} when mentioned`
-    : state.readAll
-      ? `reads every ${where} it can see`
-      : `reads ${[
-          state.request === undefined ? direct : `${where} ${escapeHtml(state.request)}`,
-          ...state.reads.map(escapeHtml),
-        ].join(", ")}`;
+        : undefined
+      : `reads ${where}${state.reads.length === 1 ? "" : "s"} ${state.reads.map(escapeHtml).join(", ")} when mentioned`;
+  const reads =
+    PLATFORMS[state.platform].request === "direct"
+      ? state.readAll
+        ? `reads every ${where} it can see`
+        : `reads ${[
+            state.request === undefined ? direct : `${where} ${escapeHtml(state.request)}`,
+            ...state.reads.map(escapeHtml),
+          ].join(", ")}`
+      : [
+          mentioned,
+          state.request === undefined
+            ? undefined
+            : `answers in ${where} ${escapeHtml(state.request)} without a mention`,
+        ]
+          .filter((part) => part !== undefined)
+          .join(SEP);
   const status = statusTarget(state);
   return {
     title: state.label,

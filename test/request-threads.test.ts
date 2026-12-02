@@ -574,9 +574,21 @@ describe("RequestThreads on Slack", () => {
   const SLACK_CHANNEL = "C0123ABCDEF";
   const ROOT = "1712345678.000100";
   let slackMessages: Record<string, { ts: string; text: string; user: string }[]>;
-  let roots: { ts: string; thread_ts?: string; reply_count?: number; latest_reply?: string }[];
+  type Root = { ts: string; thread_ts?: string; reply_count?: number; latest_reply?: string };
+  let roots: Root[];
+  /** Top-level messages of channels other than SLACK_CHANNEL. */
+  let channelRoots: Record<string, Root[]>;
+  /** The channels the bot is in, for a bot that reads them all. */
+  let member: string[];
   let calls: string[];
   let slackFails: boolean;
+  let slackCredentials: {
+    token: string;
+    request: string | undefined;
+    status: string | undefined;
+    reads: string[];
+    readAll: boolean;
+  };
 
   const slackFetcher: Fetch = (url, init) => {
     calls.push(url);
@@ -587,11 +599,17 @@ describe("RequestThreads on Slack", () => {
       body = { ok: false, error: "invalid_auth" };
     else if (slackFails) body = { ok: false, error: "ratelimited" };
     else if (method === "auth.test") body = { ok: true, user_id: SLACK_BOT };
-    else if (
-      method === "conversations.history" &&
-      parsed.searchParams.get("channel") === SLACK_CHANNEL
-    ) {
-      body = { ok: true, messages: roots };
+    else if (method === "conversations.history") {
+      const channel = parsed.searchParams.get("channel") ?? "";
+      const messages = channel === SLACK_CHANNEL ? roots : channelRoots[channel];
+      body =
+        messages === undefined ? { ok: false, error: "not_in_channel" } : { ok: true, messages };
+    } else if (method === "users.conversations") {
+      body = {
+        ok: true,
+        types: parsed.searchParams.get("types"),
+        channels: member.map((id) => ({ id })),
+      };
     } else if (method === "conversations.replies") {
       const ts = parsed.searchParams.get("ts") ?? "";
       const oldest = parsed.searchParams.get("oldest");
@@ -608,22 +626,22 @@ describe("RequestThreads on Slack", () => {
   beforeEach(() => {
     slackMessages = {};
     roots = [];
+    channelRoots = {};
+    member = [];
     calls = [];
     slackFails = false;
+    slackCredentials = {
+      token: "xoxb-token",
+      request: SLACK_CHANNEL,
+      status: undefined,
+      reads: [],
+      readAll: false,
+    };
     threads = new RequestThreads({
       db,
       tasks,
       messaging: {
-        credentials: (platform) =>
-          platform === "slack"
-            ? {
-                token: "xoxb-token",
-                request: SLACK_CHANNEL,
-                status: undefined,
-                reads: [],
-                readAll: false,
-              }
-            : undefined,
+        credentials: (platform) => (platform === "slack" ? slackCredentials : undefined),
         sendTo: (platform, chat, text, attachments) => {
           posts.push({ platform, chat, text, attachments: attachments === true });
           return Promise.resolve();
@@ -701,6 +719,65 @@ describe("RequestThreads on Slack", () => {
       { number: 7, platform: "slack", chat: `${SLACK_CHANNEL}:${ROOT}` },
       { number: 8, platform: "slack", chat: `${SLACK_CHANNEL}:${ROOT}` },
     ]);
+  });
+
+  it("follows a mention's thread in each channel the bot reads, with no request channel", async () => {
+    task(7);
+    task(8);
+    await threads.progress();
+    const OTHER = "C0456GHIJKL";
+    const PRIVATE = "G0789MNOPQR";
+    slackCredentials = {
+      ...slackCredentials,
+      request: undefined,
+      status: SLACK_CHANNEL,
+      reads: [OTHER, PRIVATE],
+    };
+    // The status channel is not read, so a thread there is not followed.
+    roots = [{ ts: ROOT, thread_ts: ROOT, reply_count: 1, latest_reply: "1712345680.000300" }];
+    channelRoots[OTHER] = [
+      { ts: "1712345700.000100", thread_ts: "1712345700.000100", reply_count: 1 },
+    ];
+    channelRoots[PRIVATE] = [
+      { ts: "1712345800.000100", thread_ts: "1712345800.000100", reply_count: 1 },
+    ];
+    slackMessages[ROOT] = [
+      { ts: "1712345680.000300", text: trackingLine("octo/app", 9), user: SLACK_BOT },
+    ];
+    slackMessages["1712345700.000100"] = [
+      { ts: "1712345701.000200", text: trackingLine("octo/app", 7), user: SLACK_BOT },
+    ];
+    slackMessages["1712345800.000100"] = [
+      { ts: "1712345801.000200", text: trackingLine("octo/app", 8), user: SLACK_BOT },
+    ];
+    await threads.link();
+    expect(
+      db.prepare("SELECT number, platform, chat FROM chat_threads ORDER BY number").all(),
+    ).toEqual([
+      { number: 7, platform: "slack", chat: `${OTHER}:1712345700.000100` },
+      { number: 8, platform: "slack", chat: `${PRIVATE}:1712345800.000100` },
+    ]);
+  });
+
+  it("follows threads in every channel the bot is in when it reads them all", async () => {
+    task(7);
+    await threads.progress();
+    const OTHER = "C0456GHIJKL";
+    slackCredentials = { ...slackCredentials, request: undefined, readAll: true };
+    member = [OTHER, "C0999GONEXX"];
+    channelRoots[OTHER] = [
+      { ts: "1712345700.000100", thread_ts: "1712345700.000100", reply_count: 1 },
+    ];
+    slackMessages["1712345700.000100"] = [
+      { ts: "1712345701.000200", text: trackingLine("octo/app", 7), user: SLACK_BOT },
+    ];
+    // A channel that cannot be read does not stop the others, and fails the pass after them.
+    await expect(threads.link()).rejects.toThrow(/not_in_channel/);
+    expect(db.prepare("SELECT number, chat FROM chat_threads").all()).toEqual([
+      { number: 7, chat: `${OTHER}:1712345700.000100` },
+    ]);
+    const list = calls.find((url) => url.includes("users.conversations"));
+    expect(new URL(list ?? "").searchParams.get("types")).toBe("public_channel,private_channel");
   });
 
   it("fails the pass with Slack's error, and never says the token", async () => {

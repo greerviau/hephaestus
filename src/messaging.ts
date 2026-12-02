@@ -47,11 +47,12 @@ interface Platform {
    */
   appToken?: { key: string; shape: RegExp; text: string };
   /**
-   * Whether the platform has a request channel, where the bot answers without
-   * an @mention: Slack needs one, Telegram can use the owner's direct chat
-   * instead, and Discord has none, so every request there is a mention.
+   * The platform's request channel, where the bot answers without an @mention:
+   * on Telegram it is the owner's direct chat unless a group is named, on Slack
+   * it is optional and every other channel takes a mention, and Discord has
+   * none, so every request there is a mention.
    */
-  request: "required" | "optional" | "none";
+  request: "direct" | "optional" | "none";
   /** What the platform calls the place a bot reads. */
   noun: "channel" | "chat";
   /**
@@ -82,7 +83,7 @@ export const PLATFORMS: Record<PlatformName, Platform> = {
     userIdText: "numeric Telegram user ID",
     channelIdText: "numeric Telegram ID",
     channelIdsText: "numeric IDs",
-    request: "optional",
+    request: "direct",
     noun: "chat",
     channelSettings: () => ({}),
   },
@@ -138,10 +139,10 @@ export const PLATFORMS: Record<PlatformName, Platform> = {
     userIdText: "Slack member ID, such as U0123ABCD",
     channelIdText: "Slack channel ID, such as C0123ABCD",
     channelIdsText: "IDs such as C0123ABCD",
-    request: "required",
+    request: "optional",
     noun: "channel",
-    // In the request channel the bot answers without an @mention; Hermes replies in a thread
-    // under each message by default.
+    // Hermes answers an @mention in any channel it reads, and every message in the request
+    // channel, in a thread under each message by default.
     channelSettings: (request) => ({ SLACK_FREE_RESPONSE_CHANNELS: request }),
   },
 };
@@ -155,7 +156,7 @@ export interface PlatformState {
   users: string[];
   /**
    * The request channel, where the bot answers without an @mention; undefined
-   * is the direct chat, or no request channel on Discord.
+   * is the direct chat on Telegram, and no such channel on Discord and Slack.
    */
   request: string | undefined;
   /** Whether the bot reads every channel it can see. */
@@ -435,11 +436,6 @@ export class Messaging {
   ): Record<string, string | undefined> {
     const platform = PLATFORMS[name];
     const home = platform.request === "none" ? "" : (input.home?.trim() ?? "");
-    if (home === "" && platform.request === "required") {
-      throw new MessagingError(
-        `Give the ID of the ${platform.label} channel for requests and alerts.`,
-      );
-    }
     if (home !== "" && !platform.idShape.test(home)) {
       throw new MessagingError(`The channel must be a ${platform.channelIdText}.`);
     }
@@ -453,7 +449,8 @@ export class Messaging {
       return id;
     };
     const status = single(input.status, "status channel");
-    if (status === undefined && platform.request === "none") {
+    // Telegram falls back to the owner's direct chat; the others have nowhere else to post.
+    if (status === undefined && request === undefined && platform.request !== "direct") {
       throw new MessagingError(
         `Give the ID of the ${platform.label} channel for status posts and alerts.`,
       );
@@ -471,6 +468,17 @@ export class Messaging {
     if (reads.length > MAX_READS) {
       throw new MessagingError(
         `List at most ${String(MAX_READS)} channels, or let the bot read every channel.`,
+      );
+    }
+    // An empty Slack list reads every channel, and SLACK_IGNORED_CHANNELS=* would stop posts too.
+    if (
+      platform.request === "optional" &&
+      !readAll &&
+      request === undefined &&
+      reads.length === 0
+    ) {
+      throw new MessagingError(
+        "List a channel the bot reads, or let it read every channel it is in.",
       );
     }
     return this.channelEnv(name, { request, status, alerts, reads, readAll }, users);
@@ -492,10 +500,9 @@ export class Messaging {
     const { request, status, alerts, reads, readAll } = channels;
     // Direct chats are never filtered, so the owner's own chat stands in when the
     // list would be empty and would otherwise mean every group.
-    const gate =
-      platform.request === "none"
-        ? reads
-        : [...(request === undefined ? users.slice(0, 1) : [request]), ...reads];
+    const own =
+      request === undefined ? (platform.request === "direct" ? users.slice(0, 1) : []) : [request];
+    const gate = [...own, ...reads];
     // Hermes reads an empty list as every channel, so no channel at all is said by ignoring each one.
     const nowhere = !readAll && gate.length === 0;
     return {
