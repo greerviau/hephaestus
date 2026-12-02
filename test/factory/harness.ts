@@ -39,6 +39,8 @@ export type FakeIssue = Issue & {
 
 export class FakeGitHub {
   issues = new Map<number, FakeIssue>();
+  /** Issues of repos other than octo/app, by `repo#number`; only `addIn` puts one here. */
+  elsewhere = new Map<string, FakeIssue & { repo: string }>();
   prs = new Map<number, PullRequest>();
   commits = new Map<string, CheckSummary>();
   merged: number[] = [];
@@ -182,6 +184,22 @@ export class FakeGitHub {
     this.issues.set(issue.number, added);
     return added;
   }
+  /** Adds an open issue of another repo, which only that repo's open list gives. */
+  addIn(
+    repo: string,
+    issue: { number: number; title: string; body?: string; parent?: number | IssueRef | null },
+  ): void {
+    this.elsewhere.set(`${repo}#${String(issue.number)}`, {
+      repo,
+      number: issue.number,
+      title: issue.title,
+      body: issue.body ?? "",
+      author: "someone",
+      state: "OPEN",
+      parent: ref(issue.parent),
+      blockedBy: [],
+    });
+  }
   /** Attaches the issue under another parent, or detaches it with null. */
   move(number: number, parent: number | IssueRef | null): void {
     const issue = this.issues.get(number);
@@ -189,28 +207,40 @@ export class FakeGitHub {
     issue.parent = ref(parent);
   }
   /** The issue with the links GitHub's GraphQL read gives for it. */
-  private linked(issue: FakeIssue): OpenIssue {
+  private linked(issue: FakeIssue & { repo?: string }): OpenIssue {
+    const repo = (issue.repo ?? "octo/app").toLowerCase();
     return {
       ...issue,
       parent: issue.parent ?? null,
-      container: [...this.issues.values()].some(
-        (other) => other.parent?.repo === "octo/app" && other.parent.number === issue.number,
+      container: [...this.issues.values(), ...this.elsewhere.values()].some(
+        (other) =>
+          other.parent?.repo.toLowerCase() === repo && other.parent.number === issue.number,
       ),
       blockedBy: issue.blockedBy ?? [],
     };
   }
-  /** Like the GraphQL read: the newest open issues, at most the limit, with their links. */
-  openIssues(): Promise<OpenIssue[]> {
+  /**
+   * Like the GraphQL read: the newest open issues, at most the limit, with their links. A repo
+   * other than octo/app with issues of its own lists those; any other lists octo/app's.
+   */
+  openIssues(repo = "octo/app"): Promise<OpenIssue[]> {
+    const own = [...this.elsewhere.values()].filter(
+      (issue) => issue.repo.toLowerCase() === repo.toLowerCase(),
+    );
     return Promise.resolve(
-      [...this.issues.values()]
+      (own.length > 0 ? own : [...this.issues.values()])
         .filter((issue) => issue.state === "OPEN")
         .sort((a, b) => b.number - a.number)
         .slice(0, OPEN_ISSUES_LIMIT)
         .map((issue) => this.linked(issue)),
     );
   }
-  issue(_repo: string, number: number): Promise<Issue & Partial<IssueLinks>> {
-    const issue = this.issues.get(number);
+  issue(repo: string, number: number): Promise<Issue & Partial<IssueLinks>> {
+    const issue =
+      this.elsewhere.get(`${repo}#${String(number)}`) ??
+      (repo.toLowerCase() === "octo/app" || this.elsewhere.size === 0
+        ? this.issues.get(number)
+        : undefined);
     return issue === undefined
       ? Promise.reject(new Error("no issue"))
       : Promise.resolve(this.linked(issue));
@@ -643,4 +673,14 @@ export function checks(
   failed: string[] = [],
 ): CheckSummary {
   return { state, failed, names, finished: state === "pending" ? [] : names };
+}
+
+/** The one item a call returns, such as the one task admitting a leaf issue makes. */
+export async function only<T>(items: Promise<readonly T[]>): Promise<T> {
+  const all = await items;
+  const [item] = all;
+  if (all.length !== 1 || item === undefined) {
+    throw new Error(`expected one item, got ${String(all.length)}`);
+  }
+  return item;
 }

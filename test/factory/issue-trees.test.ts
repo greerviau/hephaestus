@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { OPEN_ISSUES_LIMIT } from "../../src/factory/github.js";
+import { Intake } from "../../src/factory/intake.js";
 import { harness, type Harness } from "./harness.js";
 
 /** Issue 1 holds 2, which holds 3: a three-level tree. */
@@ -105,5 +106,201 @@ describe("Intake reads issue links", () => {
     if (second !== undefined) second.blockedBy = [];
     await h.intake.poll();
     expect(h.intake.issue("octo/app", 5)?.blockedBy).toEqual([]);
+  });
+});
+
+/** The issue numbers that have a task, in task order. */
+function tasked(h: Harness): number[] {
+  return h.tasks.list().map((task) => task.issueNumber ?? 0);
+}
+
+/** Starts the task's implement thread, as the pipeline does. */
+function start(h: Harness, taskId: number): void {
+  h.tasks.transition(taskId, "Queued", "queued");
+  h.tasks.transition(taskId, "Implementing", "started", {
+    implementThread: `t${String(taskId)}`,
+    startedAt: "2026-11-25T12:00:00Z",
+  });
+}
+
+describe("Container issue admission", () => {
+  it("admits every leaf issue under a container issue, at any depth, and gives the container none", async () => {
+    const h = harness();
+    threeLevels(h);
+    h.github.add({ number: 4, title: "Other part", parent: 1 });
+    await h.intake.poll();
+
+    const admitted = await h.intake.approve("octo/app", 1);
+    expect(admitted.map((task) => task.issueNumber).sort()).toEqual([3, 4]);
+    expect(tasked(h).sort()).toEqual([3, 4]);
+    for (const number of [1, 2, 3, 4]) {
+      expect(h.intake.issue("octo/app", number)?.state).toBe("admitted");
+    }
+    expect(h.intake.issue("octo/app", 1)?.taskId).toBeNull();
+    expect(h.intake.issue("octo/app", 2)?.taskId).toBeNull();
+    // Each leaf issue keeps its text, as any admitted issue does.
+    expect(h.tasks.get(h.intake.issue("octo/app", 3)?.taskId ?? 0)).toMatchObject({
+      issueTitle: "Step",
+      issueBody: "One step.",
+    });
+
+    // Admitting it again finds the same tasks and makes no more.
+    await h.intake.approve("octo/app", 1);
+    await h.intake.poll();
+    expect(tasked(h).sort()).toEqual([3, 4]);
+  });
+
+  it("admits a sub-issue in another factory project, and never one in a repo that is not", async () => {
+    const h = harness((config) => {
+      config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+    });
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.addIn("octo/lib", { number: 5, title: "Library part", parent: 1 });
+    h.github.addIn("octo/other", { number: 6, title: "Outside part", parent: 1 });
+    await h.intake.poll();
+
+    await h.intake.approve("octo/app", 1);
+    expect(h.tasks.list().map((task) => `${task.repo}#${String(task.issueNumber)}`)).toEqual([
+      "octo/lib#5",
+    ]);
+    expect(h.intake.issue("octo/other", 6)).toBeUndefined();
+  });
+
+  it("rejects a whole issue tree, and writes to GitHub on the container issue only", async () => {
+    const h = harness();
+    threeLevels(h);
+    await h.intake.poll();
+
+    await h.intake.reject("octo/app", 1, { reason: "Not now.", comment: true, close: true });
+    for (const number of [1, 2, 3]) {
+      expect(h.intake.issue("octo/app", number)?.state).toBe("rejected");
+    }
+    expect(h.github.comments.map((comment) => comment.number)).toEqual([1]);
+    expect(h.github.closed).toEqual([{ number: 1, reason: "not_planned" }]);
+    expect(tasked(h)).toEqual([]);
+  });
+
+  it("admits only a sub-issue's own tree while its container issue waits", async () => {
+    const h = harness();
+    threeLevels(h);
+    h.github.add({ number: 4, title: "Other part", parent: 1 });
+    h.github.add({ number: 5, title: "Other step", parent: 2 });
+    await h.intake.poll();
+
+    await h.intake.approve("octo/app", 2);
+    expect(tasked(h).sort()).toEqual([3, 5]);
+    expect(h.intake.issue("octo/app", 1)?.state).toBe("awaiting-owner");
+    expect(h.intake.issue("octo/app", 4)?.state).toBe("awaiting-owner");
+
+    await h.intake.reject("octo/app", 1);
+    expect(h.intake.issue("octo/app", 4)?.state).toBe("rejected");
+    // An admitted subtree stays admitted.
+    expect(h.intake.issue("octo/app", 2)?.state).toBe("admitted");
+    expect(h.intake.issue("octo/app", 3)?.state).toBe("admitted");
+  });
+
+  it("admits a sub-issue attached later on the next poll, an outside issue moved under it too", async () => {
+    const h = harness();
+    threeLevels(h);
+    h.github.add({ number: 7, title: "Waiting elsewhere" });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    expect(tasked(h)).toEqual([3]);
+
+    h.github.add({ number: 8, title: "New step", parent: 2 });
+    h.github.move(7, 1);
+    await h.intake.poll();
+    expect(tasked(h).sort()).toEqual([3, 7, 8]);
+    expect(h.intake.issue("octo/app", 7)?.state).toBe("admitted");
+  });
+
+  it("turns an admitted issue that gains sub-issues before any thread starts into a container issue", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Big" });
+    await h.intake.poll();
+    const [task] = await h.intake.approve("octo/app", 1);
+
+    h.github.add({ number: 2, title: "Half", parent: 1 });
+    h.github.add({ number: 3, title: "Other half", parent: 1 });
+    await h.intake.poll();
+    expect(h.tasks.get(task?.id ?? 0)).toMatchObject({ stage: "Abandoned" });
+    expect(h.intake.issue("octo/app", 1)).toMatchObject({ state: "admitted", container: true });
+    expect(
+      h.tasks
+        .list()
+        .filter((each) => each.stage === "Admitted")
+        .map((each) => each.issueNumber)
+        .sort(),
+    ).toEqual([2, 3]);
+  });
+
+  it("keeps a started task running when its issue gains sub-issues, and tells the lead", async () => {
+    const h = harness();
+    const created: { title: string; body: string }[] = [];
+    const intake = new Intake({
+      db: h.db,
+      tasks: h.tasks,
+      github: h.github,
+      config: () => h.config,
+      board: () => ({
+        createTask: (task) => {
+          created.push(task);
+          return Promise.resolve(`h${String(created.length)}`);
+        },
+      }),
+    });
+    h.github.add({ number: 1, title: "Big" });
+    await intake.poll();
+    const [task] = await intake.approve("octo/app", 1);
+    start(h, task?.id ?? 0);
+
+    h.github.add({ number: 2, title: "Half", parent: 1 });
+    h.github.add({ number: 3, title: "Other half", parent: 1 });
+    await intake.poll();
+    expect(h.tasks.get(task?.id ?? 0).stage).toBe("Implementing");
+    expect(tasked(h).sort()).toEqual([1, 2, 3]);
+    const notes = created.slice(1).map((each) => each.body);
+    expect(notes).toHaveLength(2);
+    for (const body of notes) {
+      expect(body).toContain("#1");
+      expect(body).toContain("#2");
+      expect(body).toContain("#3");
+      expect(body).toContain(`task ${String(task?.id ?? 0)}`);
+    }
+  });
+
+  it("abandons the unstarted tasks under a container issue the owner closes, and keeps started ones", async () => {
+    const h = harness();
+    threeLevels(h);
+    h.github.add({ number: 4, title: "Other part", parent: 1 });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    const taskOf = (number: number): number => h.intake.issue("octo/app", number)?.taskId ?? 0;
+    start(h, taskOf(4));
+
+    const top = h.github.issues.get(1);
+    if (top !== undefined) top.state = "CLOSED";
+    await h.intake.poll();
+    expect(h.tasks.get(taskOf(3)).stage).toBe("Abandoned");
+    expect(h.tasks.get(taskOf(4)).stage).toBe("Implementing");
+    expect(h.intake.issue("octo/app", 1)?.closed).toBe(true);
+
+    // Nothing attached under a closed container issue is admitted.
+    h.github.add({ number: 9, title: "Late", parent: 1 });
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 9)?.state).toBe("awaiting-owner");
+  });
+
+  it("keeps the task of a sub-issue detached from an admitted container issue", async () => {
+    const h = harness();
+    threeLevels(h);
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    const taskId = h.intake.issue("octo/app", 3)?.taskId ?? 0;
+
+    h.github.move(3, null);
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 3)).toMatchObject({ state: "admitted", parent: null });
+    expect(h.tasks.get(taskId).stage).toBe("Admitted");
   });
 });

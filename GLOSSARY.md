@@ -6,11 +6,11 @@ An open GitHub issue on a factory project that Hephaestus did not file. Intake r
 
 ## Container issue
 
-An issue with one or more sub-issues on GitHub. Intake reads whether an issue has sub-issues from GitHub's sub-issue count in its open-issue read and stores it on the issue's record as `container`.
+An issue with one or more sub-issues on GitHub. Intake reads whether an issue has sub-issues from GitHub's sub-issue count in its open-issue read and stores it on the issue's record as `container`. A container issue never gets a task: admitting it admits every leaf issue under it, now and whenever one is attached later, and rejecting it rejects its whole issue tree.
 
 ## Leaf issue
 
-An issue with no sub-issues.
+An issue with no sub-issues. Only a leaf issue gets a task.
 
 ## Issue tree
 
@@ -22,7 +22,7 @@ An issue Hephaestus filed for a role, such as one the communicator files from a 
 
 ## Admission
 
-The decision that an issue becomes a task: the owner's for an outside issue, and intake's for a factory-filed issue. Admitting creates the task and its board task for the lead, and keeps the issue's title and body with the task. Rejecting changes the issue's state in Hephaestus, and on the Triage page can also post the owner's reason as a comment and close the issue on GitHub when the owner asks.
+The decision that an issue becomes a task: the owner's for an outside issue, and intake's for a factory-filed issue or for an issue under an admitted container issue. Admitting creates the task and its board task for the lead, and keeps the issue's title and body with the task. Rejecting changes the issue's state in Hephaestus, and on the Triage page can also post the owner's reason as a comment and close the issue on GitHub when the owner asks.
 
 ## Hermes role
 

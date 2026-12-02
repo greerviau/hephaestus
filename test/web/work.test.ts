@@ -9,7 +9,7 @@ import type { WorkerView } from "../../src/workers/manager.js";
 import type { FactoryConfig } from "../../src/config/document.js";
 import { UsageMonitor } from "../../src/factory/usage.js";
 import { sampleConfig } from "../config/fixtures.js";
-import { SHA, pr, type Harness } from "../factory/harness.js";
+import { SHA, only, pr, type Harness } from "../factory/harness.js";
 import {
   atOneThreadLimit,
   NOW,
@@ -2548,7 +2548,7 @@ describe("An issue changed since admission", () => {
       state: "OPEN",
     });
     await h.intake.poll();
-    const id = (await h.intake.approve("octo/app", 42)).id;
+    const id = (await only(h.intake.approve("octo/app", 42))).id;
     h.github.issues.set(42, { number: 42, title, body, author: "stranger", state: "OPEN" });
     await h.intake.poll();
     return id;
