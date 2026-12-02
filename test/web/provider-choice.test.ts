@@ -89,7 +89,7 @@ function setupRow() {
     "claude",
     {
       "data-placeholder": "Select effort",
-      "data-placeholder-none": "No effort levels",
+      "data-placeholder-none": "None",
       "data-effort-levels": "",
     },
   );
@@ -157,13 +157,13 @@ describe("the provider choice script", () => {
     expect(row.effort.options[0]?.textContent).toBe("Select effort");
   });
 
-  it("says a provider with no levels has none", () => {
+  it("shows None as the effort when no provider is chosen", () => {
     const row = setupRow();
 
     row.choose("");
 
     expect(row.shown(row.effort)).toEqual([]);
-    expect(row.effort.options[0]?.textContent).toBe("No effort levels");
+    expect(row.effort.options[0]?.textContent).toBe("None");
   });
 
   it("keeps a level the provider offers when the model changes", () => {

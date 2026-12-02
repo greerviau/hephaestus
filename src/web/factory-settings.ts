@@ -368,8 +368,7 @@ function providerOptions(
 /**
  * A job's provider selector, listing every provider in every row. A provider no worker has
  * signed in is disabled, unless the row already uses it, so the saved choice still shows and
- * saves back; a note above the rows says why. Its label stays as is, so the selector keeps the
- * width it has in every other state. Another row's choice never limits this one. A
+ * saves back; a note above the rows says why. Another row's choice never limits this one. A
  * housekeeping instance of a provider the factory does not know shows as Other.
  */
 function providerSelect(
@@ -389,7 +388,7 @@ function providerSelect(
 /**
  * A job's effort selector: the provider's levels only. A choice without effort shows its
  * model's default level chosen. The placeholder, which is disabled, shows only while no model
- * is chosen, such as just after the provider changes, or when the provider has no levels.
+ * is chosen, such as just after the provider changes. With no provider it reads None.
  */
 function effortSelect(
   key: string,
@@ -404,8 +403,8 @@ function effortSelect(
     EffortProvider,
     readonly string[]
   >;
-  const text = provider === undefined ? "No effort levels" : "Select effort";
-  return `<select class="effort" name="${key}.effort" aria-label="${job} effort" data-follows-provider data-effort-levels data-placeholder="Select effort" data-placeholder-none="No effort levels">${placeholderOption(text, current)}${providerOptions(levels, provider, current)}</select>`;
+  const text = provider === undefined ? "None" : "Select effort";
+  return `<select class="effort" name="${key}.effort" aria-label="${job} effort" data-follows-provider data-effort-levels data-placeholder="Select effort" data-placeholder-none="None">${placeholderOption(text, current)}${providerOptions(levels, provider, current)}</select>`;
 }
 
 /**

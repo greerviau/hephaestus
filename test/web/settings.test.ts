@@ -4,6 +4,7 @@ import { EFFORT, MODELS, MODEL_EFFORT } from "../../src/config/effort.js";
 import { jobChoice, jobProvider, providersInUse } from "../../src/config/jobs.js";
 import type { WorkerView } from "../../src/workers/manager.js";
 import { scheduleSummary } from "../../src/web/factory-settings.js";
+import { STYLESHEET } from "../../src/web/style.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { startDashboard, type Dashboard, type DashboardOptions } from "./dashboard.js";
 
@@ -1122,6 +1123,38 @@ describe("Models tab backups", () => {
       expect(html).not.toMatch(new RegExp(`aria-label="${job} backup model"[^>]* required`));
     }
     expect(rowControls(html, "Housekeeping backup")).toEqual([]);
+  });
+
+  it("shows None as the effort of a backup with no provider, and the levels of one chosen", async () => {
+    await start();
+
+    const { html } = await dashboard.get("/config/models");
+
+    const effort = selectOf(html, "Implement backup effort");
+    expect(effort).toMatch(/^<option value="" disabled hidden selected>None<\/option>/);
+    expect(html).toMatch(/aria-label="Implement backup effort"[^>]* data-placeholder-none="None"/);
+    expect(html).not.toContain("No effort levels");
+    expect(optionsFor(html, "Implement backup effort", "claude")).toEqual([
+      ...EFFORT.claude.levels,
+    ]);
+    expect(optionsFor(html, "Implement backup effort", "codex")).toEqual([...EFFORT.codex.levels]);
+  });
+
+  it("gives each provider row's selectors the same fixed columns, whatever they show", () => {
+    const rule = (selector: string): string => {
+      const start = STYLESHEET.indexOf(`${selector} {`);
+      return start === -1 ? "" : STYLESHEET.slice(start, STYLESHEET.indexOf("}", start));
+    };
+
+    const aside = rule(".row[data-provider-row] .aside");
+    expect(aside).toContain("display: grid");
+    expect(aside).toMatch(
+      /grid-template-columns: minmax\(0, \d+px\) minmax\(0, \d+px\) minmax\(0, \d+px\)/,
+    );
+    const select = rule(".row[data-provider-row] .aside select");
+    expect(select).toContain("width: 100%");
+    expect(select).toContain("text-overflow: ellipsis");
+    expect(STYLESHEET).not.toContain(".row.job .aside select { width: auto");
   });
 
   it("saves a backup for each job, shows it after reload, and removes one set to none", async () => {

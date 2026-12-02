@@ -154,9 +154,9 @@ ul.rows { list-style: none; margin: 0; padding: 0; }
 a.title:hover, .row a.title:hover, .row .title a:hover { color: var(--accent); }
 .row .subline, .grid-row .subline { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .row .aside { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: flex-end; }
-/* A selector sizes to its longest option, so no level or model name is cut off, and shrinks to the row on a narrow screen. */
-.row.job .aside select { width: auto; max-width: 100%; }
-.row.job .aside select.model { min-width: 200px; }
+/* Fixed columns keep the provider, model and effort selectors lined up from row to row whatever each shows. */
+.row[data-provider-row] .aside { display: grid; grid-template-columns: minmax(0, 112px) minmax(0, 216px) minmax(0, 144px); gap: 8px 16px; }
+.row[data-provider-row] .aside select { width: 100%; min-width: 0; text-overflow: ellipsis; }
 .row.job .aside input { width: 200px; }
 /* The PR's screenshots as a collage of small tiles, capped in height so a long list scrolls instead of pushing History down. */
 .row.evidence { align-items: start; }
@@ -542,6 +542,8 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .row, .row.kinded { grid-template-columns: minmax(0, 1fr); }
   .row .kind { padding: 0; }
   .row .aside { justify-content: flex-start; }
+  /* Three columns on a phone would cut model names short, so each selector takes the row's full width. */
+  .row[data-provider-row] .aside { grid-template-columns: minmax(0, 1fr); }
   .grid-head { display: none; }
   .grid-row { grid-template-columns: minmax(0, 1fr) auto !important; }
   .grid-row .c-pr { display: none; }
