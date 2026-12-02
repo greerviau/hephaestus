@@ -28,6 +28,10 @@ The repo needs Node 22.13 or later and npm 11 or later, as `package.json` requir
 
 `npm run test:container` needs Docker. It boots systemd in a privileged container. [Development](docs/development.md) describes the integration tests, which run against a real T3 or Hermes and are skipped by default.
 
+## Design rules
+
+- Start a service loop only with `LoopRunner` in `src/loops.ts`, listed in `serviceLoops` in `src/serve.ts`. Do not call `setInterval` anywhere else: the runner is what keeps a loop to one pass at a time and lets shutdown wait for running passes.
+
 ## Code and docs
 
 - Title PRs as `type(scope): summary`, such as `fix(factory): keep in-flight tasks on their branch`.
