@@ -147,12 +147,19 @@ export interface FactorySettings {
    * each one's usage on the Hermes host and holds new threads on the workers mapped to it.
    */
   accounts: Record<string, UsageAccount>;
+  /** Default usage reserves of every account and worker of one provider, which come before `limits`. */
+  providerReserves: Partial<Record<UsageProvider, UsageReserves>>;
   /**
    * Usage reserves of single workers, keyed by worker label or environment id. A worker's value
-   * comes before its shared account's, and that before `limits`.
+   * for one provider comes first, then its value for both, then its shared account's, then the
+   * provider's default in `providerReserves`, then `limits`.
    */
-  workers: Record<string, UsageReserves>;
+  workers: Record<string, WorkerReserves>;
 }
+
+export type UsageProvider = "claude" | "codex";
+
+export const USAGE_PROVIDERS = ["claude", "codex"] as const satisfies readonly UsageProvider[];
 
 /** Reserves that take the place of `limits` for one account or worker; an unset one falls through. */
 export interface UsageReserves {
@@ -160,8 +167,14 @@ export interface UsageReserves {
   reserveWeeklyPercent?: number;
 }
 
+/** A worker's reserves for both providers, and for each provider on its own. */
+export interface WorkerReserves extends UsageReserves {
+  claude?: UsageReserves;
+  codex?: UsageReserves;
+}
+
 export interface UsageAccount extends UsageReserves {
-  provider: "claude" | "codex";
+  provider: UsageProvider;
   /**
    * The folder on the Hermes host that holds the account's sign-in: a Claude config folder with
    * `.credentials.json`, or a CODEX_HOME.
@@ -188,6 +201,7 @@ export const DEFAULT_FACTORY: FactorySettings = {
     reserveWeeklyPercent: 25,
   },
   accounts: {},
+  providerReserves: {},
   workers: {},
 };
 
@@ -477,13 +491,31 @@ export function validateConfig(value: unknown): FactoryConfig {
       }
       reserves(path, account, false);
     }
+    const onlyReserves = (path: string, value: unknown): void => {
+      const entry = object(path, value);
+      if (entry === undefined) return;
+      reserves(path, entry, false);
+      for (const key of Object.keys(entry)) {
+        if (!RESERVE_NAMES.includes(key as never)) problems.push(`${path}.${key} is not a setting`);
+      }
+    };
+    for (const [name, value] of Object.entries(
+      object("factory.providerReserves", factory.providerReserves) ?? {},
+    )) {
+      const path = `factory.providerReserves.${name}`;
+      if (USAGE_PROVIDERS.includes(name as never)) onlyReserves(path, value);
+      else problems.push(`${path} is not a provider; use "claude" or "codex"`);
+    }
     for (const [name, value] of Object.entries(object("factory.workers", factory.workers) ?? {})) {
       const path = `factory.workers.${name}`;
       const worker = object(path, value);
       if (worker === undefined) continue;
       reserves(path, worker, false);
-      for (const key of Object.keys(worker)) {
-        if (!RESERVE_NAMES.includes(key as never)) problems.push(`${path}.${key} is not a setting`);
+      for (const [key, inner] of Object.entries(worker)) {
+        if (USAGE_PROVIDERS.includes(key as never)) onlyReserves(`${path}.${key}`, inner);
+        else if (!RESERVE_NAMES.includes(key as never)) {
+          problems.push(`${path}.${key} is not a setting`);
+        }
       }
     }
     if (

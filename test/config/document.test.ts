@@ -174,6 +174,43 @@ describe("factory settings", () => {
     ]);
   });
 
+  it("takes optional reserves of 0 to 100 percent for each provider, by default and on a worker", () => {
+    expect(DEFAULT_FACTORY.providerReserves).toEqual({});
+    const config = sampleConfig();
+    config.factory.providerReserves = {
+      claude: { reserveFiveHourPercent: 0, reserveWeeklyPercent: 100 },
+      codex: {},
+    };
+    config.factory.workers = {
+      w1: { reserveWeeklyPercent: 10, claude: { reserveFiveHourPercent: 0 }, codex: {} },
+    };
+    expect(problems(config)).toEqual([]);
+
+    config.factory.providerReserves = {
+      claude: { reserveFiveHourPercent: 101, reserveWeeklyPercent: 2.5 },
+      codex: { threads: 2 } as never,
+      gemini: { reserveFiveHourPercent: 10 },
+    } as never;
+    config.factory.workers = {
+      w1: { claude: { reserveFiveHourPercent: -1, reserveWeeklyPercent: "5" as never } },
+      w2: { codex: 7 as never, gemini: { reserveWeeklyPercent: 10 } } as never,
+    };
+    expect(problems(config)).toEqual([
+      "factory.providerReserves.claude.reserveFiveHourPercent must be a whole number from 0 to 100",
+      "factory.providerReserves.claude.reserveWeeklyPercent must be a whole number from 0 to 100",
+      "factory.providerReserves.codex.threads is not a setting",
+      'factory.providerReserves.gemini is not a provider; use "claude" or "codex"',
+      "factory.workers.w1.claude.reserveFiveHourPercent must be a whole number from 0 to 100",
+      "factory.workers.w1.claude.reserveWeeklyPercent must be a whole number from 0 to 100",
+      "factory.workers.w2.codex must be an object",
+      "factory.workers.w2.gemini is not a setting",
+    ]);
+
+    config.factory.providerReserves = [] as never;
+    config.factory.workers = {};
+    expect(problems(config)).toEqual(["factory.providerReserves must be an object"]);
+  });
+
   it("accepts a thread skill that exists", () => {
     const config = sampleConfig();
     config.factory.threadSkills = ["triage"];

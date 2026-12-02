@@ -310,6 +310,12 @@ export interface InstanceAccount {
   read: UsageRead | undefined;
 }
 
+/**
+ * Where a reserve comes from: a worker's value for one provider, its value for both, its shared
+ * account's, the provider's default, or `factory.limits`.
+ */
+export type ReserveSource = "worker-provider" | "worker" | "account" | "provider" | "limits";
+
 /** The window of a read that is below its reserve. */
 export interface ReserveShortfall {
   /** The window's name, such as "5-hour" or "weekly Opus". */
@@ -317,7 +323,25 @@ export interface ReserveShortfall {
   /** The percent used, rounded. */
   usedPercent: number;
   reserve: number;
+  source: ReserveSource;
   resetsAt: string | null;
+}
+
+/**
+ * Names the reserve that applied, such as "its 40% reserve" or "the 30% default Claude reserve";
+ * `owner` is "its" for one subject and "their" for several.
+ */
+export function reserveName(
+  shortfall: Pick<ReserveShortfall, "reserve" | "source">,
+  provider: Provider,
+  owner: "its" | "their",
+): string {
+  const percent = `${String(shortfall.reserve)}%`;
+  if (shortfall.source === "provider")
+    return `the ${percent} default ${PROVIDER_NAMES[provider]} reserve`;
+  if (shortfall.source === "worker-provider")
+    return `${owner} ${percent} ${PROVIDER_NAMES[provider]} reserve`;
+  return `${owner} ${percent} reserve`;
 }
 
 /** A shared account or a worker's own sign-in that holds new threads, and why. */
@@ -348,6 +372,10 @@ export interface UsageMonitorOptions {
   now?: () => Date;
 }
 
+function isSet(value: number | undefined): value is number {
+  return value !== undefined;
+}
+
 /** A read belongs to the account as configured, so a changed home or provider is never shown another's usage. */
 function readKey(name: string, account: UsageAccount): string {
   return JSON.stringify([name, account.provider, account.home]);
@@ -361,22 +389,34 @@ function workerSubject(provider: Provider, label: string): string {
   return `${PROVIDER_NAMES[provider]} on ${label}`;
 }
 
-function holdText(subject: string, shortfall: ReserveShortfall): string {
+function holdText(subject: string, provider: Provider, shortfall: ReserveShortfall): string {
   const resets =
     shortfall.resetsAt === null
       ? ""
       : `, and it resets at ${utcMinute(Date.parse(shortfall.resetsAt))}`;
-  return `${subject} has used ${String(shortfall.usedPercent)}% of its ${shortfall.window} window, which leaves less than its ${String(shortfall.reserve)}% reserve${resets}.`;
+  return `${subject} has used ${String(shortfall.usedPercent)}% of its ${shortfall.window} window, which leaves less than ${reserveName(shortfall, provider, "its")}${resets}.`;
 }
 
-type Reserves = Required<UsageReserves>;
+interface Reserve {
+  percent: number;
+  source: ReserveSource;
+}
+
+type Reserves = Record<keyof UsageReserves, Reserve>;
+
+type Level = [ReserveSource, UsageReserves | undefined];
 
 const RESERVE_NAMES = ["reserveFiveHourPercent", "reserveWeeklyPercent"] as const;
 
-/** The reserves an instance holds to: the worker's own, then its shared account's, then `limits`. */
-function resolveReserves(...levels: (UsageReserves | undefined)[]): Reserves {
-  const pick = (name: keyof UsageReserves): number =>
-    levels.map((level) => level?.[name]).find((value) => value !== undefined) ?? 0;
+/** The reserves an instance holds to: the first level, most specific first, that sets each one. */
+function resolveReserves(...levels: Level[]): Reserves {
+  const pick = (name: keyof UsageReserves): Reserve => {
+    for (const [source, level] of levels) {
+      const percent = level?.[name];
+      if (percent !== undefined) return { percent, source };
+    }
+    return { percent: 0, source: "limits" };
+  };
   return {
     reserveFiveHourPercent: pick("reserveFiveHourPercent"),
     reserveWeeklyPercent: pick("reserveWeeklyPercent"),
@@ -488,38 +528,62 @@ export class UsageMonitor {
     });
   }
 
-  /** The reserves a worker sets for itself, by environment id first, then by label; undefined for none. */
-  private workerReserves(environmentId: string, label: string): UsageReserves | undefined {
+  /**
+   * The levels a worker sets for itself on its instance of `provider`, for that provider and
+   * then for both, each by environment id first, then by label; empty for none.
+   */
+  private workerLevels(instance: InstanceAccount): Level[] {
     const workers = this.options.config()?.factory.workers ?? {};
-    const set = Object.fromEntries(
-      RESERVE_NAMES.flatMap((name) => {
-        const value = workers[environmentId]?.[name] ?? workers[label]?.[name];
-        return value === undefined ? [] : [[name, value]];
-      }),
-    );
-    return Object.keys(set).length === 0 ? undefined : set;
+    const entries = [workers[instance.environmentId], workers[instance.label]];
+    const level = (read: (name: keyof UsageReserves) => number | undefined): UsageReserves =>
+      Object.fromEntries(
+        RESERVE_NAMES.flatMap((name) => {
+          const value = read(name);
+          return value === undefined ? [] : [[name, value]];
+        }),
+      );
+    const levels: Level[] = [
+      [
+        "worker-provider",
+        level((name) => entries.map((entry) => entry?.[instance.provider]?.[name]).find(isSet)),
+      ],
+      ["worker", level((name) => entries.map((entry) => entry?.[name]).find(isSet))],
+    ];
+    return levels.filter(([, reserves]) => Object.keys(reserves ?? {}).length > 0);
   }
 
   private accountEntry(name: string): UsageAccount | undefined {
     return this.options.config()?.factory.accounts[name];
   }
 
+  /** The levels below a worker's own: the shared account's, then the provider's default, then `limits`. */
+  private sharedLevels(provider: Provider, account: string | undefined): Level[] {
+    const factory = this.options.config()?.factory;
+    return [
+      ...(account === undefined
+        ? []
+        : ([["account", this.accountEntry(account)]] satisfies Level[])),
+      ["provider", factory?.providerReserves[provider]],
+      ["limits", factory?.limits],
+    ];
+  }
+
   /** The subject and reserves a new thread on the instance is held by. */
   private holder(instance: InstanceAccount): { subject: string; reserves: Reserves } | undefined {
-    const limits = this.options.config()?.factory.limits;
-    if (limits === undefined) return undefined;
-    const own = this.workerReserves(instance.environmentId, instance.label);
+    if (this.options.config()?.factory.limits === undefined) return undefined;
+    const own = this.workerLevels(instance);
+    const reserves = resolveReserves(
+      ...own,
+      ...this.sharedLevels(instance.provider, instance.account),
+    );
     if (instance.account === undefined) {
-      return {
-        subject: workerSubject(instance.provider, instance.label),
-        reserves: resolveReserves(own, limits),
-      };
+      return { subject: workerSubject(instance.provider, instance.label), reserves };
     }
     const subject = accountSubject(instance.provider, instance.account);
     return {
       // A worker with reserves of its own is held apart from the others on its account.
-      subject: own === undefined ? subject : `${subject} on ${instance.label}`,
-      reserves: resolveReserves(own, this.accountEntry(instance.account), limits),
+      subject: own.length === 0 ? subject : `${subject} on ${instance.label}`,
+      reserves,
     };
   }
 
@@ -538,18 +602,24 @@ export class UsageMonitor {
       const shortfall = this.shortfall(reserves, read);
       return shortfall === undefined
         ? []
-        : [{ ...shortfall, subject, why: holdText(subject, shortfall), provider, worker }];
+        : [
+            {
+              ...shortfall,
+              subject,
+              why: holdText(subject, provider, shortfall),
+              provider,
+              worker,
+            },
+          ];
     };
     const holds = this.usage().flatMap(({ name, provider, read }) => {
       const mapped = instances.filter((instance) => instance.account === name);
-      const apart = mapped.filter(
-        (instance) => this.workerReserves(instance.environmentId, instance.label) !== undefined,
-      );
+      const apart = mapped.filter((instance) => this.workerLevels(instance).length > 0);
       const shared =
         mapped.length === 0 || apart.length < mapped.length
           ? hold(
               accountSubject(provider, name),
-              resolveReserves(this.accountEntry(name), limits),
+              resolveReserves(...this.sharedLevels(provider, name)),
               read,
               provider,
               undefined,
@@ -581,17 +651,18 @@ export class UsageMonitor {
   private shortfall(reserves: Reserves, read: UsageRead | undefined): ReserveShortfall | undefined {
     const now = this.now().getTime();
     for (const window of read?.windows ?? []) {
-      const reserve =
+      const { percent, source } =
         window.kind === "five-hour"
           ? reserves.reserveFiveHourPercent
           : reserves.reserveWeeklyPercent;
       // A window whose reset time has passed has reset, whatever the last read said.
       if (window.resetsAt !== null && Date.parse(window.resetsAt) <= now) continue;
-      if (100 - window.usedPercent >= reserve) continue;
+      if (100 - window.usedPercent >= percent) continue;
       return {
         window: window.name,
         usedPercent: Math.round(window.usedPercent),
-        reserve,
+        reserve: percent,
+        source,
         resetsAt: window.resetsAt,
       };
     }
@@ -614,6 +685,6 @@ export class UsageMonitor {
     const read =
       name === undefined ? instance.read : this.usage().find((entry) => entry.name === name)?.read;
     const shortfall = this.shortfall(holder.reserves, read);
-    return shortfall === undefined ? undefined : holdText(holder.subject, shortfall);
+    return shortfall === undefined ? undefined : holdText(holder.subject, provider, shortfall);
   }
 }
