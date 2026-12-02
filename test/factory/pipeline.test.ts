@@ -3611,6 +3611,43 @@ describe("the issue text the engineer gets", () => {
     ]);
   });
 
+  it("takes the text the issues above have when a leaf issue attached later is admitted", async () => {
+    const h = harness();
+    await leafUnderTree(h);
+    const epic = h.github.issues.get(1);
+    const part = h.github.issues.get(2);
+    if (epic === undefined || part === undefined) throw new Error("no tree");
+    epic.body = "The goal, revised.";
+    part.body = "Part scope, revised.";
+    h.github.add({ number: 4, title: "Another step", body: "Do more.", parent: 2 });
+    await h.intake.poll();
+    await h.intake.poll();
+
+    const task = h.tasks.list().find((each) => each.issueNumber === 4);
+    expect(task?.issueAncestors.map((above) => above.body)).toEqual([
+      "Part scope, revised.",
+      "The goal, revised.",
+    ]);
+  });
+
+  it("carries the body of a factory-filed issue above a leaf issue", async () => {
+    const h = harness();
+    const filed = await h.intake.fileIssue(
+      "communicator",
+      "octo/app",
+      "Filed epic",
+      "The filed goal.",
+    );
+    h.github.add({ number: 50, title: "Step", body: "Do it.", parent: filed.number });
+    await h.intake.poll();
+    await h.intake.poll();
+
+    const task = h.tasks.list().find((each) => each.issueNumber === 50);
+    expect(task?.issueAncestors).toEqual([
+      { repo: "octo/app", number: filed.number, title: "Filed epic", body: "The filed goal." },
+    ]);
+  });
+
   it("carries an issue above it in a repo that is not a factory project, from its sub-issue list", async () => {
     const h = harness();
     h.github.add({ number: 1, title: "Epic", body: "The goal." });

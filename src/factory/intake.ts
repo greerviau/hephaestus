@@ -474,16 +474,24 @@ export class Intake {
 
   /**
    * Keeps the text of each issue that waits for the owner current, for the Triage page, and
-   * when GitHub last changed it, which tells the screener's runs to read it again.
+   * when GitHub last changed it, which tells the screener's runs to read it again. An admitted
+   * container issue's text is kept current too, since a leaf issue admitted under it later keeps
+   * the text of the issues above it as they are then; the links are recorded first, so an issue
+   * that just gained sub-issues counts.
    */
   private recordWaitingText(repo: string, open: readonly Issue[]): void {
     const write = this.db.prepare(
       `UPDATE issues SET title = ?, body = ?, github_updated_at = coalesce(?, github_updated_at)
        WHERE repo = ? COLLATE NOCASE AND number = ? AND state = 'awaiting-owner'`,
     );
+    const writeContainer = this.db.prepare(
+      `UPDATE issues SET title = ?, body = ?
+       WHERE repo = ? COLLATE NOCASE AND number = ? AND state = 'admitted' AND container = 1`,
+    );
     this.db.transaction(() => {
       for (const issue of open) {
         write.run(issue.title, issue.body, issue.updatedAt ?? null, repo, issue.number);
+        writeContainer.run(issue.title, issue.body, repo, issue.number);
       }
     })();
   }
