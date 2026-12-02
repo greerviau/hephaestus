@@ -1,5 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { RejectedWithoutGitHubError, isOutside, type TrackedIssue } from "../factory/intake.js";
+import { projectFor } from "../config/document.js";
+import type { SubIssue } from "../factory/github.js";
+import {
+  RejectedWithoutGitHubError,
+  isOutside,
+  waitingTops,
+  type TrackedIssue,
+} from "../factory/intake.js";
 import type { Suggestion } from "../factory/screener.js";
 import type { SuggestionState } from "../factory/suggestions.js";
 import { ADMIT_WAIT_MS, ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
@@ -236,8 +243,32 @@ function title(issue: TrackedIssue): string {
   return `<span class="num">#${String(issue.number)}</span>${escapeHtml(issue.title)}`;
 }
 
+/**
+ * One row of the list: an outside issue that waits, or under it, a sub-issue that does not, which
+ * shows its state and has no box or pane.
+ */
+interface Row {
+  depth: number;
+  repo: string;
+  number: number;
+  title: string;
+  /** The waiting issue the row opens; absent for a sub-issue shown only for its state. */
+  issue?: TrackedIssue;
+  /** What the row says instead of offering Admit and Reject. */
+  status?: string;
+}
+
+/** The deepest a sub-issue's row is indented, so a deep tree still fits a phone. */
+const MAX_INDENT = 4;
+
+/** How deep Triage walks down a tree; GitHub nests sub-issues 8 levels at most. */
+const MAX_TREE_DEPTH = 10;
+
 interface View {
+  /** The waiting issues in the order the list shows them, which j and k and Skip follow. */
   list: TrackedIssue[];
+  /** The rows of the list: each waiting tree's top issue with its tree under it. */
+  rows: Row[];
   order: Order;
   current: TrackedIssue | undefined;
   /** The selection whose Reject form is open. */
@@ -306,9 +337,19 @@ function chip(state: SuggestionState): string {
 
 function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): string {
   const { list, order, current } = view;
-  const rows = list
-    .map((issue) => {
-      const key = issueKey(issue);
+  const rows = view.rows
+    .map((row) => {
+      const key = `${row.repo}#${String(row.number)}`;
+      const open = `<li class="q${row.issue !== undefined && row.issue === current ? " cur" : ""}${row.depth >= MAX_INDENT ? " deep" : ""}" data-depth="${String(row.depth)}" data-key="${escapeHtml(key)}">`;
+      const issue = row.issue;
+      if (issue === undefined) {
+        const meta = [
+          statusText(row.status === "Admitted" ? "done" : "off", row.status ?? ""),
+          `<span>${escapeHtml(row.repo)}</span>`,
+          externalLink(issueUrl(row.repo, row.number), "GitHub"),
+        ].join("");
+        return `${open}<span class="cbwrap"></span><span class="pick static"><span class="t"><span class="num">#${String(row.number)}</span>${escapeHtml(row.title)}</span><span class="m">${meta}</span></span></li>`;
+      }
       const isCurrent = issue === current;
       const admission = admissions.state(issue.repo, issue.number);
       const meta = [
@@ -317,9 +358,9 @@ function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): str
         ...(admission === "failed" ? [statusText("bad", "Admitting failed")] : []),
         `<span>${escapeHtml(waited(issue.createdAt, view.now))}</span>`,
         `<span>${escapeHtml(issue.author)}</span>`,
-        ...(view.manyProjects ? [`<span>${escapeHtml(issue.repo)}</span>`] : []),
+        ...(view.manyProjects || row.depth > 0 ? [`<span>${escapeHtml(issue.repo)}</span>`] : []),
       ].join("");
-      return `<li class="q${isCurrent ? " cur" : ""}"><span class="cbwrap"><input type="checkbox" class="cb" name="pick" value="${escapeHtml(key)}" form="triage-picks" aria-label="Select #${String(issue.number)}" data-triage-pick></span><a class="pick" data-triage-row="${escapeHtml(key)}"${isCurrent ? ' aria-current="true"' : ""} href="${escapeHtml(triageLink(order, { issue }))}"><span class="t">${title(issue)}</span><span class="m">${meta}</span></a></li>`;
+      return `${open}<span class="cbwrap"><input type="checkbox" class="cb" name="pick" value="${escapeHtml(key)}" form="triage-picks" aria-label="Select #${String(issue.number)}" data-triage-pick></span><a class="pick" data-triage-row="${escapeHtml(key)}"${isCurrent ? ' aria-current="true"' : ""} href="${escapeHtml(triageLink(order, { issue }))}"><span class="t">${title(issue)}</span><span class="m">${meta}</span></a></li>`;
     })
     .join("");
   const sortForm = `<form class="inline-field" method="get" action="/triage" data-triage-idle><label><span class="sr-only">Sort</span><select name="sort" data-submit-on-change><option value="old"${order.sort === "old" ? " selected" : ""}>Oldest first</option><option value="new"${order.sort === "new" ? " selected" : ""}>Newest first</option></select></label>${order.verdict === undefined ? "" : hidden("verdict", order.verdict)}<noscript><button type="submit">Apply</button></noscript></form>`;
@@ -336,6 +377,7 @@ function bodyHtml(issue: TrackedIssue): string {
 function rejectForm(issues: readonly TrackedIssue[], back: string, cancel: string): string {
   const one = issues.length === 1 ? issues[0] : undefined;
   const label = one === undefined ? "" : `#${String(one.number)}`;
+  const tree = one?.container === true ? " and its tree" : "";
   return `<form class="rejform" method="post" action="/triage/reject"${one === undefined ? " data-triage-clears" : ""}>${issues
     .map((issue) => hidden("issue", issueKey(issue)))
     .join(
@@ -346,7 +388,7 @@ function rejectForm(issues: readonly TrackedIssue[], back: string, cancel: strin
       ? "Post the reason as a comment on each"
       : `Post the reason as a comment on ${label}`,
     { checked: true },
-  )}${checkbox("close", one === undefined ? "Close each on GitHub" : `Close ${label} on GitHub`)}<div class="row-acts"><button type="submit" class="danger solid">${escapeHtml(one === undefined ? `Reject ${String(issues.length)} issues` : `Reject ${label}`)}</button><a class="link" href="${escapeHtml(cancel)}">Cancel</a></div></form>`;
+  )}${checkbox("close", one === undefined ? "Close each on GitHub" : `Close ${label} on GitHub`)}<div class="row-acts"><button type="submit" class="danger solid">${escapeHtml(one === undefined ? `Reject ${String(issues.length)} issues` : `Reject ${label}${tree}`)}</button><a class="link" href="${escapeHtml(cancel)}">Cancel</a></div></form>`;
 }
 
 const SIZES: Record<Suggestion["size"], string> = { S: "Small", M: "Medium", L: "Large" };
@@ -476,9 +518,13 @@ function detailHtml(view: View, admissions: ReturnType<typeof admissionsFor>): s
       following === undefined
         ? ""
         : `<a class="link" href="${escapeHtml(triageLink(order, { issue: following }))}">Skip</a>`;
-    actions = `${failed}<div class="dacts"><form class="inline" method="post" action="/triage/admit" data-triage-admit>${hidden("issue", issueKey(current))}${hidden("back", afterward)}<button type="submit" class="primary">Admit ${label}</button></form><a class="btn" data-triage-reject href="${escapeHtml(triageLink(order, { issue: current, reject: true }))}">Reject ${label}</a>${skip}<span class="grow"></span><span class="keys"><kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</span></div>`;
+    const tree = current.container ? " and its tree" : "";
+    actions = `${failed}<div class="dacts"><form class="inline" method="post" action="/triage/admit" data-triage-admit>${hidden("issue", issueKey(current))}${hidden("back", afterward)}<button type="submit" class="primary">Admit ${label}${tree}</button></form><a class="btn" data-triage-reject href="${escapeHtml(triageLink(order, { issue: current, reject: true }))}">Reject ${label}${tree}</a>${skip}<span class="grow"></span><span class="keys"><kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</span></div>`;
   }
-  return `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${back}<div class="dtop"><h2>${title(current)}</h2><div class="dmeta">${meta}</div></div>${suggestionHtml(view, current)}<div class="blk"><h3>Issue</h3>${bodyHtml(current)}</div></div>${actions}</section>`;
+  const treeNote = current.container
+    ? `<p class="hint">${escapeHtml(label)} has sub-issues, so it gets no task of its own. Admit admits each issue under it that waits, and each one without sub-issues in a factory project gets a task, now and when one is added later. Reject rejects every issue under it that waits; a comment or close goes on ${escapeHtml(label)} only.</p>`
+    : "";
+  return `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${back}<div class="dtop"><h2>${title(current)}</h2><div class="dmeta">${meta}</div></div>${suggestionHtml(view, current)}<div class="blk"><h3>Issue</h3>${bodyHtml(current)}</div>${treeNote}</div>${actions}</section>`;
 }
 
 /** Oldest first by when Hephaestus first saw the issue, then by number; or the reverse. */
@@ -594,6 +640,111 @@ export function verdictCounts(
   return `Suggested: admit ${String(counts.admit)}, reject ${String(counts.reject)}, ask for detail ${String(counts.ask)}.`;
 }
 
+function lowerKey(ref: { repo: string; number: number }): string {
+  return `${ref.repo.toLowerCase()}#${String(ref.number)}`;
+}
+
+/**
+ * The rows of one waiting issue tree: its top issue, then under each issue its sub-issues at
+ * every depth, in GitHub's order. A sub-issue that waits too opens in the pane and recurses; any
+ * other shows its state: admitted, rejected, closed, or not workable for one in a repo that is
+ * not a factory project, whose own sub-issues follow it.
+ */
+function treeRows(factory: FactoryPages): (top: TrackedIssue) => Row[] {
+  const tracked = factory.intake.issues();
+  const byKey = new Map(tracked.map((issue) => [lowerKey(issue), issue]));
+  const byParent = new Map<string, TrackedIssue[]>();
+  for (const issue of tracked) {
+    if (issue.parent === null) continue;
+    const under = byParent.get(lowerKey(issue.parent)) ?? [];
+    under.push(issue);
+    byParent.set(lowerKey(issue.parent), under);
+  }
+  const projects = factory.store.list().find((version) => version.state === "deployed")
+    ?.document.projects;
+  const children = (parent: {
+    repo: string;
+    number: number;
+  }): ({ tracked: TrackedIssue } | { sub: SubIssue })[] => {
+    const found: ({ tracked: TrackedIssue } | { sub: SubIssue })[] = [];
+    const used = new Set<string>();
+    for (const sub of factory.intake.subIssues(parent.repo, parent.number)) {
+      const issue = byKey.get(lowerKey(sub));
+      if (issue === undefined) {
+        found.push({ sub });
+      } else if (issue.parent !== null && lowerKey(issue.parent) === lowerKey(parent)) {
+        // A tracked issue moved since the list was read follows its newer parent link.
+        found.push({ tracked: issue });
+        used.add(lowerKey(issue));
+      }
+    }
+    const rest = (byParent.get(lowerKey(parent)) ?? [])
+      .filter((issue) => !used.has(lowerKey(issue)))
+      .sort((a, b) => a.number - b.number);
+    return [...found, ...rest.map((issue) => ({ tracked: issue }))];
+  };
+  return (top) => {
+    const rows: Row[] = [
+      { depth: 0, repo: top.repo, number: top.number, title: top.title, issue: top },
+    ];
+    const seen = new Set([lowerKey(top)]);
+    // Under a sub-issue Hephaestus does not track, intake's links break, so an issue there that
+    // waits heads a tree of its own and is only named here.
+    const walk = (
+      parent: { repo: string; number: number },
+      depth: number,
+      untracked = false,
+    ): void => {
+      if (depth > MAX_TREE_DEPTH) return;
+      for (const child of children(parent)) {
+        const ref = "tracked" in child ? child.tracked : child.sub;
+        if (seen.has(lowerKey(ref))) continue;
+        seen.add(lowerKey(ref));
+        const row = { depth, repo: ref.repo, number: ref.number, title: ref.title };
+        if ("tracked" in child && untracked) {
+          rows.push({ ...row, status: "Listed on its own" });
+        } else if ("tracked" in child) {
+          const issue = child.tracked;
+          if (isOutside(issue)) {
+            rows.push({ ...row, issue });
+            walk(issue, depth + 1);
+          } else {
+            const status = issue.closed
+              ? "Closed"
+              : issue.state === "admitted"
+                ? "Admitted"
+                : issue.state === "rejected"
+                  ? "Rejected"
+                  : "Waiting";
+            rows.push({ ...row, status });
+          }
+        } else if (child.sub.state === "CLOSED") {
+          rows.push({ ...row, status: "Closed" });
+        } else if (projectFor(projects, child.sub.repo) === undefined) {
+          rows.push({ ...row, status: "Not workable" });
+          if (child.sub.container) walk(child.sub, depth + 1, true);
+        } else {
+          rows.push({ ...row, status: "Not read yet" });
+        }
+      }
+    };
+    walk(top, 1);
+    return rows;
+  };
+}
+
+/** The issues named, less any under another one named, which acting on that one covers. */
+function withoutNested(
+  factory: FactoryPages,
+  chosen: readonly { repo: string; number: number }[],
+): { repo: string; number: number }[] {
+  const keys = new Set(chosen.map(lowerKey));
+  return chosen.filter(
+    ({ repo, number }) =>
+      !factory.intake.ancestors(repo, number).some((above) => keys.has(lowerKey(above))),
+  );
+}
+
 /** The Triage page, where the owner admits or rejects the issues opened outside Hephaestus. */
 export function triageRoutes(factory: FactoryPages): Route[] {
   const now = factory.now ?? Date.now;
@@ -602,13 +753,27 @@ export function triageRoutes(factory: FactoryPages): Route[] {
     const { response, url, shell } = context;
     const project = shell?.project;
     const admissions = admissionsFor(factory.intake);
-    const issues = read("issues", () =>
-      factory.intake
-        .issues(["awaiting-owner"])
-        .filter((issue) => isOutside(issue) && (project === undefined || issue.repo === project)),
+    // Every project's, since a tree can hold a waiting sub-issue of a project the picker leaves out.
+    const everyOutside = read("issues", () =>
+      factory.intake.issues(["awaiting-owner"]).filter(isOutside),
     );
+    const issues = everyOutside.ok
+      ? {
+          ok: true as const,
+          value: everyOutside.value.filter(
+            (issue) => project === undefined || issue.repo === project,
+          ),
+        }
+      : everyOutside;
     const { order } = request;
     const all = sorted(issues.ok ? issues.value : [], order.sort);
+    const outsideByKey = new Map(
+      (everyOutside.ok ? everyOutside.value : []).map((issue) => [
+        issueKey(issue).toLowerCase(),
+        issue,
+      ]),
+    );
+    const tops = waitingTops(all);
     const suggestions = factory.suggestions;
     const suggesting = suggestions?.enabled() === true;
     const states = new Map<string, SuggestionState>();
@@ -623,11 +788,20 @@ export function triageRoutes(factory: FactoryPages): Route[] {
     };
     const verdict = suggesting ? order.verdict : undefined;
     const shownOrder: Order = { sort: order.sort, verdict };
-    const list = verdict === undefined ? all : all.filter((issue) => verdictFor(issue) === verdict);
+    const shownTops =
+      verdict === undefined ? tops : tops.filter((issue) => verdictFor(issue) === verdict);
+    // One object for each issue, so the list, the open issue, and the selection agree.
+    const rows = shownTops
+      .flatMap(treeRows(factory))
+      .map((row) =>
+        row.issue === undefined
+          ? row
+          : { ...row, issue: outsideByKey.get(issueKey(row.issue).toLowerCase()) ?? row.issue },
+      );
+    const list = rows.flatMap((row) => (row.issue === undefined ? [] : [row.issue]));
     // An issue the address names opens even when the verdict filter leaves it out of the list.
-    const byKey = new Map(all.map((issue) => [issueKey(issue).toLowerCase(), issue]));
     const find = (value: string | null): TrackedIssue | undefined =>
-      value === null ? undefined : byKey.get(value.toLowerCase());
+      value === null ? undefined : outsideByKey.get(value.toLowerCase());
     const asked = find(request.issue);
     const picks = [...new Set(request.picks.map(find))].filter(
       (issue): issue is TrackedIssue => issue !== undefined,
@@ -635,6 +809,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
     const bulkReject = request.rejecting && picks.length > 0 && asked === undefined;
     const view: View = {
       list,
+      rows,
       order: shownOrder,
       current: bulkReject ? undefined : (asked ?? list[0]),
       picks: bulkReject ? picks : [],
@@ -642,10 +817,10 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       manyProjects: project === undefined && new Set(list.map((issue) => issue.repo)).size > 1,
       now: now(),
       states,
-      waiting: new Map(all.map((issue) => [issueKey(issue).toLowerCase(), issue])),
+      waiting: outsideByKey,
       ...(request.draft === undefined ? {} : { draft: request.draft }),
     };
-    const filter = suggesting && all.length > 0 ? verdictFilter(all, verdictFor, shownOrder) : "";
+    const filter = suggesting && all.length > 0 ? verdictFilter(tops, verdictFor, shownOrder) : "";
     // On a phone the list shows until an issue, or a selection to reject, is opened.
     const open = asked !== undefined || bulkReject;
     const body =
@@ -823,7 +998,9 @@ export function triageRoutes(factory: FactoryPages): Route[] {
           return;
         }
         const back = backTo(fields.get("back"), "/triage");
-        const chosen = named([...fields.getAll("issue"), ...fields.getAll("pick")]);
+        const picks = named([...fields.getAll("issue"), ...fields.getAll("pick")]);
+        // A picked issue under another picked one is admitted with that one's tree.
+        const chosen = withoutNested(factory, picks);
         if (chosen.length === 0) {
           redirect(response, withNotice(back, "triage-none"));
           return;
@@ -846,7 +1023,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
           chosen.length -
           started.length +
           started.filter(({ repo, number }) => admissions.state(repo, number) === "failed").length;
-        const several = chosen.length > 1;
+        const several = picks.length > 1;
         let key: NoticeKey;
         if (failed === chosen.length) {
           key = "admit-failed";
@@ -869,7 +1046,9 @@ export function triageRoutes(factory: FactoryPages): Route[] {
           return;
         }
         const back = backTo(fields.get("back"), "/triage");
-        const chosen = named(fields.getAll("issue"));
+        const picked = named(fields.getAll("issue"));
+        // A picked issue under another picked one is rejected with that one's tree.
+        const chosen = withoutNested(factory, picked);
         if (chosen.length === 0) {
           redirect(response, withNotice(back, "triage-none"));
           return;
@@ -899,7 +1078,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
             ? "reject-failed"
             : rejected < chosen.length
               ? "rejected-some"
-              : chosen.length > 1
+              : picked.length > 1
                 ? "rejected-several"
                 : "rejected";
         const query = new URLSearchParams();

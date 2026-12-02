@@ -416,3 +416,64 @@ describe("Container issue admission", () => {
     expect(h.tasks.get(taskId).stage).toBe("Admitted");
   });
 });
+
+describe("Sub-issue lists", () => {
+  it("keeps each open container issue's sub-issues, those in other repos included", async () => {
+    const h = harness();
+    threeLevels(h);
+    h.github.addIn("octo/other", { number: 6, title: "Outside part", parent: 1 });
+    h.github.addIn("octo/other", {
+      number: 7,
+      title: "Outside step",
+      parent: { repo: "octo/other", number: 6 },
+    });
+    await h.intake.poll();
+
+    expect(h.intake.subIssues("octo/app", 1)).toEqual([
+      {
+        repo: "octo/app",
+        number: 2,
+        title: "Part",
+        state: "OPEN",
+        stateReason: null,
+        container: true,
+      },
+      {
+        repo: "octo/other",
+        number: 6,
+        title: "Outside part",
+        state: "OPEN",
+        stateReason: null,
+        container: true,
+      },
+    ]);
+    expect(h.intake.subIssues("octo/app", 2).map((sub) => sub.number)).toEqual([3]);
+    // A sub-issue outside the factory's projects has its own list read, for the pages.
+    expect(h.intake.subIssues("octo/other", 6).map((sub) => sub.number)).toEqual([7]);
+    expect(h.intake.subIssues("octo/app", 3)).toEqual([]);
+  });
+
+  it("drops the list of an issue that no longer has sub-issues", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.addIn("octo/other", { number: 6, title: "Outside part", parent: 1 });
+    await h.intake.poll();
+    expect(h.intake.subIssues("octo/app", 1).map((sub) => sub.number)).toEqual([6]);
+
+    const outsidePart = h.github.elsewhere.get("octo/other#6");
+    if (outsidePart !== undefined) outsidePart.parent = null;
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 1)?.container).toBe(false);
+    expect(h.intake.subIssues("octo/app", 1)).toEqual([]);
+  });
+
+  it("keeps the last list when a read fails", async () => {
+    const h = harness();
+    threeLevels(h);
+    await h.intake.poll();
+    h.github.subIssueLists = () => Promise.reject(new Error("GitHub is down"));
+    h.github.add({ number: 4, title: "Late", parent: 1 });
+    await h.intake.poll();
+    expect(h.intake.subIssues("octo/app", 1).map((sub) => sub.number)).toEqual([2]);
+  });
+});

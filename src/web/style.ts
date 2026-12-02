@@ -436,6 +436,11 @@ ol.setup .subline { display: block; color: var(--muted); font-size: 13px; }
 .tri .q { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 0 8px; padding: 0 8px; border-bottom: 1px solid var(--line); }
 .tri .q .cbwrap { margin-top: 12px; }
 .tri .q.cur { background: var(--wash); }
+.tri .q[data-depth="1"] { padding-left: 28px; }
+.tri .q[data-depth="2"] { padding-left: 48px; }
+.tri .q[data-depth="3"] { padding-left: 68px; }
+.tri .q.deep { padding-left: 88px; }
+.tri .q .pick.static { cursor: default; }
 .tri .q:not(.cur):hover { background: var(--sunk); }
 .pick { display: grid; gap: 4px; padding: 12px 0; min-width: 0; color: inherit; text-decoration: none; }
 .pick:focus-visible { outline-offset: -2px; }

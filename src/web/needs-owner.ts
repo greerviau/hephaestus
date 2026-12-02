@@ -3,7 +3,7 @@ import type { TrackedIssue } from "../factory/intake.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
 import { read, workerNeedsOwner, type FactoryPages, type Read } from "./factory.js";
-import { isOutside } from "../factory/intake.js";
+import { isOutside, waitingTops } from "../factory/intake.js";
 
 type Notification = ReturnType<TaskStore["notifications"]>[number];
 
@@ -23,7 +23,7 @@ export interface OwnerItems {
   tasks: Task[];
   /** Factory-filed issues that wait because their project was removed. */
   issues: TrackedIssue[];
-  /** Outside issues, which Triage lists and Home sums up in one row. */
+  /** The top issue of each waiting issue tree, which Triage lists and Home sums up in one row. */
   outside: TrackedIssue[];
   proposals: ConfigVersion[];
   workers: WorkerView[];
@@ -67,7 +67,7 @@ export function ownerItems(sources: OwnerSources, project: string | undefined): 
   return {
     tasks: tasks.filter((item) => item.stage === "Escalated" && item.escalatedTo === "owner"),
     issues: issues.filter((issue) => !isOutside(issue)),
-    outside: issues.filter(isOutside),
+    outside: waitingTops(issues.filter(isOutside)),
     proposals: sources.proposals.ok ? sources.proposals.value : [],
     workers: sources.workers.ok ? sources.workers.value.filter(workerNeedsOwner) : [],
     notifications: (sources.notifications.ok ? sources.notifications.value : []).filter(

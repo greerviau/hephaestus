@@ -522,6 +522,20 @@ const MIGRATIONS: string[] = [
    ALTER TABLE issues ADD COLUMN container INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE issues ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]';
    CREATE INDEX issues_parent ON issues (parent_repo COLLATE NOCASE, parent_number);`,
+  // Each open container issue's sub-issue list as intake last read it, in GitHub's order, with
+  // sub-issues in repos that are not factory projects, which intake tracks nowhere else.
+  `CREATE TABLE sub_issues (
+     parent_repo TEXT NOT NULL COLLATE NOCASE,
+     parent_number INTEGER NOT NULL,
+     position INTEGER NOT NULL,
+     repo TEXT NOT NULL,
+     number INTEGER NOT NULL,
+     title TEXT NOT NULL,
+     state TEXT NOT NULL,
+     state_reason TEXT,
+     container INTEGER NOT NULL,
+     PRIMARY KEY (parent_repo, parent_number, position)
+   );`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
