@@ -220,6 +220,37 @@ describe("WorkerManager", () => {
     expect(events.thread("env-1", "t1")?.effort).toBeNull();
   });
 
+  it("stays ready while a provider's check is on its usage limit when the jobs on it have a signed-in backup", async () => {
+    const document = sampleConfig();
+    document.factory.models.codex = {
+      model: "gpt-6.2-sol",
+      backup: { provider: "claude", model: "claude-sonnet-5-5" },
+    };
+    const second = store.createVersion({
+      document,
+      author: "test",
+      message: "backup",
+      parentId: 1,
+    });
+    store.approve(second.id);
+    await manager.deployVersion(second.id);
+    finishThread("t1", deployed(second.id, SHA2));
+    await manager.tick();
+    finishThread("t2", "FACTORY-READY");
+    events.upsertItems("env-1", "t3", [
+      {
+        itemId: "limit",
+        position: 5,
+        type: "error",
+        status: "failed",
+        text: "You've hit your usage limit. Try again at 8:02 AM.",
+      },
+    ]);
+    events.setStatus("env-1", "t3", "failed");
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ claude: "signed-in", codex: "limited", ready: true });
+  });
+
   it("tells a usage limit from a lost sign-in, and checks again once the limit may have reset", async () => {
     await manager.deployVersion(1);
     finishThread("t1", deployed(1, SHA));

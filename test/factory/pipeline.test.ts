@@ -2929,6 +2929,137 @@ describe("Pipeline backup models, edge cases", () => {
     expect(h.tasks.get(id).implementer).toBe("claude");
   });
 
+  it("sends the continue under one request id when its reply was lost and the old limit passes", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.t3.sendLostReplies = 1;
+    h.limit("t1", undefined, "r1");
+    await h.pipeline.tick();
+    expect(h.t3.configures).toHaveLength(1);
+
+    // The next try comes after Claude's limit, when the plain continue takes over.
+    h.usage.holds.set("w1:codex", "Codex account openai is below its reserve.");
+    h.setClock(Date.parse("2026-11-25T12:31:00Z"));
+    await h.pipeline.tick();
+    expect(h.t3.sends).toHaveLength(1);
+    expect(h.tasks.get(id)).toMatchObject({ waiting: null, limitUntil: null });
+  });
+
+  it("keeps the job's own provider for a task that takes up a thread started on the backup", async () => {
+    const h = harness((config) => {
+      config.factory.limits.threads = 0;
+      config.factory.models.claude = {
+        model: "claude-opus-5-5",
+        backup: { provider: "codex", model: "gpt-6.2-sol" },
+      };
+    });
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    // The thread T3 started on the backup, recorded before the process stopped.
+    h.events.recordThread({
+      environmentId: "w1",
+      threadId: "t9",
+      title: "Task",
+      providerInstanceId: FACTORY_CODEX,
+      model: "gpt-6.2-sol",
+      configVersion: 3,
+      taskId: String(id),
+      kind: "implement",
+    });
+    h.config.factory.limits.threads = 4;
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ implementThread: "t9", implementer: "claude" });
+  });
+
+  it("does not continue a thread T3 snoozed past the reset it first reported", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.usage.holds.set("w1:codex", "Codex account openai is below its reserve.");
+    h.limit("t1", undefined, "r1");
+    await h.pipeline.tick();
+    // T3 reports the reset only once the first wait is up.
+    h.t3.states.set("t1", {
+      status: "failed",
+      latestRunId: "r1",
+      snoozedUntil: "2026-11-25T14:00:00.000Z",
+    });
+    h.setClock(Date.parse("2026-11-25T12:31:00Z"));
+    await h.pipeline.tick();
+    h.setClock(Date.parse("2026-11-25T12:32:00Z"));
+    await h.pipeline.tick();
+    expect(h.t3.sends).toHaveLength(0);
+    expect(h.t3.configures).toHaveLength(0);
+  });
+
+  it("reads the thread's model back when the reply to a move was lost", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.t3.configureLostReplies = 1;
+    h.limit("t1", undefined, "r1");
+    await h.pipeline.tick();
+    expect(h.events.thread("w1", "t1")).toMatchObject({
+      providerInstanceId: FACTORY_CODEX,
+      model: "gpt-6.2-sol",
+    });
+    expect(h.t3.sends).toHaveLength(1);
+  });
+
+  it("records the thread's model on the next try when neither the move nor the read answered", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.t3.configureLostReplies = 1;
+    h.t3.selectionFailures = 1;
+    h.limit("t1", undefined, "r1");
+    await h.pipeline.tick();
+    expect(h.t3.sends).toHaveLength(0);
+    // The backup's account runs low, so the next pass cannot move the thread again.
+    h.usage.holds.set("w1:codex", "Codex account openai is below its reserve.");
+    h.setClock(Date.parse("2026-11-25T12:31:00Z"));
+    await h.pipeline.tick();
+    expect(h.events.thread("w1", "t1")).toMatchObject({ providerInstanceId: FACTORY_CODEX });
+    expect(h.t3.sends).toHaveLength(1);
+  });
+
+  it("follows a run T3 starts while the thread moves, instead of continuing it", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.limit("t1", undefined, "r1");
+    const configure = h.t3.configure.bind(h.t3);
+    h.t3.configure = async (...args) => {
+      await configure(...args);
+      h.t3.states.set("t1", { status: "running", latestRunId: "r2", snoozedUntil: null });
+    };
+    await h.pipeline.tick();
+    expect(h.t3.configures).toHaveLength(1);
+    expect(h.t3.sends).toHaveLength(0);
+    expect(h.tasks.get(id)).toMatchObject({ limitUntil: null, waiting: null });
+    expect(h.events.thread("w1", "t1")?.status).toBe("running");
+  });
+
+  it("replays a lost launch on the model it was sent with, though the backup changed since", async () => {
+    const h = withBackup();
+    const id = admitted(h);
+    h.events.recordLaunch(`hephaestus-implement-${String(id)}-0`, {
+      environmentId: "w1",
+      title: "Task",
+      providerInstanceId: FACTORY_CODEX,
+      model: "gpt-6.1-sol",
+      effort: "low",
+      configVersion: 2,
+      taskId: String(id),
+      kind: "implement",
+    });
+    await h.pipeline.queue(id, "brief");
+    expect(
+      h.t3.launches.map((launch) => [launch.providerInstanceId, launch.model, launch.options]),
+    ).toEqual([[FACTORY_CODEX, "gpt-6.1-sol", [{ id: "reasoningEffort", value: "low" }]]]);
+  });
+
   it("says the thread moved when a pause holds its continue after the move", async () => {
     const h = withBackup();
     const id = admitted(h);

@@ -1,6 +1,6 @@
 import type { Database } from "better-sqlite3";
 import { projectFor, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
-import { effortOf, launchModel, providerOfInstance } from "../config/effort.js";
+import { EFFORT, effortOf, launchModel, providerOfInstance } from "../config/effort.js";
 import { jobBackup, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
 import { resolvePolicy, type PolicySettings } from "../config/policy.js";
 import type { Stage } from "../hermes/board.js";
@@ -95,7 +95,7 @@ export interface PipelineOptions {
     | "reopenIssue"
   >;
   workers: Pick<WorkerManager, "readyWorkers" | "worker">;
-  t3: Pick<T3Adapter, "cloneProject" | "projects" | "threadState" | "configure">;
+  t3: Pick<T3Adapter, "cloneProject" | "projects" | "threadState" | "configure" | "selection">;
   threads: FactoryThreads;
   events: ThreadEvents;
   /** The deployed config version, which factory threads run under. */
@@ -291,6 +291,8 @@ export class Pipeline {
   private readonly limitCheckedAt = new Map<string, number>();
   /** When T3 last refused to move each thread to another model, or the read before the move failed. */
   private readonly moveFailedAt = new Map<string, number>();
+  /** Threads T3 may have moved to another model, though its reply was lost and no read told. */
+  private readonly unconfirmedMoves = new Set<string>();
 
   constructor(private readonly options: PipelineOptions) {
     this.now = options.now ?? (() => new Date());
@@ -1368,17 +1370,30 @@ export class Pipeline {
       : own;
   }
 
-  /** A replay's options: the backup's when the launch was first sent to the backup. */
+  /**
+   * A replay's options: the instance and model the launch was first sent with. The config's
+   * options come along when they are the job's own or its backup's; otherwise only the effort
+   * the launch recorded does.
+   */
   private replayOptions(
     request: string,
     prepared: { options: LaunchOptions; backup?: Selection },
   ): LaunchOptions {
     const launch = this.options.events.launch(request);
-    return prepared.backup !== undefined &&
-      launch !== undefined &&
-      limitKey(launch) === limitKey(prepared.backup)
-      ? withSelection(prepared.options, prepared.backup)
-      : prepared.options;
+    if (launch === undefined || limitKey(launch) === limitKey(prepared.options)) {
+      return prepared.options;
+    }
+    if (prepared.backup !== undefined && limitKey(launch) === limitKey(prepared.backup)) {
+      return withSelection(prepared.options, prepared.backup);
+    }
+    const provider = providerOfInstance(launch.providerInstanceId);
+    return withSelection(prepared.options, {
+      providerInstanceId: launch.providerInstanceId,
+      model: launch.model,
+      ...(launch.effort === null || provider === undefined
+        ? {}
+        : { options: [{ id: EFFORT[provider].optionId, value: launch.effort }] }),
+    });
   }
 
   /** Whether the worker runs the provider behind a factory instance. */
@@ -1489,6 +1504,21 @@ export class Pipeline {
       launch.providerInstanceId === INSTANCE[backup.provider] &&
       launch.model === backup.model;
     return onBackup ? undefined : providerOfInstance(launch.providerInstanceId);
+  }
+
+  /**
+   * The provider a task takes as its own from its first implement thread. A replayed launch may
+   * answer with the thread an earlier attempt started on another provider, so the thread's own
+   * instance counts, unless the thread runs on the job's backup: a task started there keeps
+   * `own`, the job's provider, for its later threads.
+   */
+  private implementerOf(env: string, threadId: string, own: Provider): Provider {
+    const record = this.options.events.thread(env, threadId);
+    const backup = this.selections("implement", own)[1];
+    if (record !== undefined && backup !== undefined && limitKey(record) === limitKey(backup)) {
+      return own;
+    }
+    return providerOfInstance(record?.providerInstanceId ?? "") ?? own;
   }
 
   /**
@@ -1607,23 +1637,16 @@ export class Pipeline {
         )
         .get(started.worker.environmentId, task.repo) as { id: string } | undefined
     )?.id;
-    // A replayed launch may answer with the thread an earlier attempt started on another
-    // provider, so the thread's own instance comes first, unless that is the job's backup: a
-    // task started on the backup keeps the job's own provider for its later threads.
-    const record = this.options.events.thread(started.worker.environmentId, started.threadId);
-    const backup = implementer === null ? undefined : this.selections("implement", implementer)[1];
-    const ran =
-      record !== undefined && backup !== undefined && limitKey(record) === limitKey(backup)
-        ? implementer
-        : providerOfInstance(record?.providerInstanceId ?? "");
     const fields = {
       workerEnv: started.worker.environmentId,
       projectId: projectId ?? null,
       implementer:
         task.implementer ??
-        ran ??
-        implementer ??
-        this.jobProvider("implement", started.worker.environmentId),
+        this.implementerOf(
+          started.worker.environmentId,
+          started.threadId,
+          implementer ?? this.jobProvider("implement", started.worker.environmentId),
+        ),
       implementThread: started.threadId,
       waiting: null,
       startedAt: task.startedAt ?? this.now().toISOString(),
@@ -1853,6 +1876,50 @@ export class Pipeline {
     return !moved || Date.parse(task.limitUntil ?? "") > this.now().getTime() ? target : undefined;
   }
 
+  /**
+   * Counts the thread's model as limited until T3's snooze ends plus the grace, when T3 reports
+   * a later reset for it than the task has, so the thread does not move back to it early.
+   */
+  private noteSnooze(taskId: number, env: string, threadId: string, state: ThreadState): Task {
+    const task = this.tasks.get(taskId);
+    const record = this.options.events.thread(env, threadId);
+    const snooze = state.snoozedUntil === null ? Number.NaN : Date.parse(state.snoozedUntil);
+    if (record === undefined || !Number.isFinite(snooze)) return task;
+    const key = limitKey(record);
+    const known = task.limitedModels[key];
+    const until = snooze + LIMIT_GRACE_MS;
+    if (known === undefined || Date.parse(known) >= until) return task;
+    return this.tasks.update(taskId, {
+      limitedModels: { ...task.limitedModels, [key]: new Date(until).toISOString() },
+    });
+  }
+
+  /**
+   * Reads the model of a thread whose move T3 may have made with its reply lost, and records
+   * it. False when T3 could not be read, so nothing should be sent to the thread yet.
+   */
+  private async syncModel(env: string, threadId: string): Promise<boolean> {
+    const key = `${env}\n${threadId}`;
+    if (!this.unconfirmedMoves.has(key)) return true;
+    let selection: Selection;
+    try {
+      selection = await this.options.t3.selection(env, threadId);
+    } catch (error) {
+      console.error(`Reading the model of thread ${threadId} failed`, error);
+      return false;
+    }
+    this.unconfirmedMoves.delete(key);
+    const record = this.options.events.thread(env, threadId);
+    if (record !== undefined && limitKey(record) !== limitKey(selection)) {
+      this.options.events.setModel(env, threadId, {
+        providerInstanceId: selection.providerInstanceId,
+        model: selection.model,
+        effort: effortOf(selection.options),
+      });
+    }
+    return true;
+  }
+
   /** Why a message to the task's own thread cannot go now, or undefined when it can. */
   private continueBlocked(task: Task, env: string, threadId: string): string | undefined {
     const worker = this.pickWorker(task);
@@ -1884,6 +1951,10 @@ export class Pipeline {
     return this.serialLaunch(async () => {
       let state: ThreadState;
       try {
+        if (!(await this.syncModel(env, threadId))) {
+          this.moveFailedAt.set(key, now);
+          return false;
+        }
         state = await this.options.t3.threadState(env, threadId);
       } catch (error) {
         if (error instanceof T3ToolError && error.code === "thread_not_found") {
@@ -1896,12 +1967,12 @@ export class Pipeline {
       }
       // Everything below runs without awaiting until the move, so a pause or a cap that lands
       // during the read above is seen.
-      const current = this.tasks.get(task.id);
-      if (current.limitUntil !== due) return true;
-      if (!stoppedOnLimit(state, current.limitRun)) {
+      if (this.tasks.get(task.id).limitUntil !== due) return true;
+      if (!stoppedOnLimit(state, this.tasks.get(task.id).limitRun)) {
         this.followResumed(task.id, env, threadId);
         return true;
       }
+      const current = this.noteSnooze(task.id, env, threadId, state);
       const target = this.moveTarget(current, env, threadId);
       const record = this.options.events.thread(env, threadId);
       if (
@@ -1924,8 +1995,15 @@ export class Pipeline {
             return true;
           }
           console.error(`Moving thread ${threadId} to ${target.model} failed`, error);
-          this.moveFailedAt.set(key, now);
-          return false;
+          // Only a lost reply may hide a move T3 made; a refusal changed nothing.
+          if (!(error instanceof T3ToolError)) this.unconfirmedMoves.add(key);
+          const moved =
+            (await this.syncModel(env, threadId)) &&
+            limitKey(this.options.events.thread(env, threadId) ?? record) === limitKey(target);
+          if (!moved) {
+            this.moveFailedAt.set(key, now);
+            return false;
+          }
         }
         this.options.events.setModel(env, threadId, {
           providerInstanceId: target.providerInstanceId,
@@ -1937,6 +2015,17 @@ export class Pipeline {
           "limit:switched",
           `${threadId}: from ${record.model} on ${record.providerInstanceId} to ${target.model} on ${target.providerInstanceId}`,
         );
+        // T3 may have run the thread while it moved, such as when the old limit reset.
+        let moved: ThreadState | undefined;
+        try {
+          moved = await this.options.t3.threadState(env, threadId);
+        } catch (error) {
+          console.error(`Reading thread ${threadId} after moving it failed`, error);
+        }
+        if (moved !== undefined && !stoppedOnLimit(moved, current.limitRun)) {
+          this.followResumed(task.id, env, threadId);
+          return true;
+        }
         // A pause or a cap that landed during the move holds the continue for a later pass.
         const after = this.tasks.get(task.id);
         const held = this.continueBlocked(after, env, threadId);
@@ -1946,7 +2035,8 @@ export class Pipeline {
         }
       }
       const digest = createHash("sha256")
-        .update(`${threadId}\n${String(current.limitRun)}\n${due}\n${limitKey(target)}`)
+        // The same id as the plain continue's, so T3 applies one of them when a reply is lost.
+        .update(`${threadId}\n${String(current.limitRun)}\n${due}`)
         .digest("hex")
         .slice(0, 16);
       const block =
@@ -2007,11 +2097,19 @@ export class Pipeline {
     }
     const snooze = state.snoozedUntil === null ? Number.NaN : Date.parse(state.snoozedUntil);
     if (Number.isFinite(snooze) && snooze + LIMIT_GRACE_MS > now) {
+      this.noteSnooze(task.id, env, threadId, state);
       this.tasks.update(task.id, { limitUntil: new Date(snooze + LIMIT_GRACE_MS).toISOString() });
       return;
     }
     await this.serialLaunch(async () => {
       if (this.tasks.get(task.id).limitUntil !== due) return;
+      // A move whose reply was lost may have put the thread on another model.
+      if (!(await this.syncModel(env, threadId))) {
+        this.tasks.update(task.id, {
+          limitUntil: new Date(now + LIMIT_READ_RETRY_MS).toISOString(),
+        });
+        return;
+      }
       // T3 may have resumed or snoozed the thread while the send waited in the queue.
       let latest: ThreadState;
       try {
@@ -2034,6 +2132,7 @@ export class Pipeline {
       const latestSnooze =
         latest.snoozedUntil === null ? Number.NaN : Date.parse(latest.snoozedUntil);
       if (Number.isFinite(latestSnooze) && latestSnooze + LIMIT_GRACE_MS > now) {
+        this.noteSnooze(task.id, env, threadId, latest);
         this.tasks.update(task.id, {
           limitUntil: new Date(latestSnooze + LIMIT_GRACE_MS).toISOString(),
         });
@@ -3237,11 +3336,11 @@ export class Pipeline {
       projectId: projectId ?? null,
       implementer:
         task.implementer ??
-        providerOfInstance(
-          this.options.events.thread(thread.environmentId, thread.threadId)?.providerInstanceId ??
-            "",
-        ) ??
-        this.jobProvider("implement", thread.environmentId),
+        this.implementerOf(
+          thread.environmentId,
+          thread.threadId,
+          this.jobProvider("implement", thread.environmentId),
+        ),
       implementThread: thread.threadId,
       waiting: null,
       queueOrder: null,

@@ -194,6 +194,29 @@ export class T3Adapter {
     });
   }
 
+  /** The provider instance and model a thread runs on now, as T3 reports them. */
+  async selection(
+    environmentId: string,
+    threadId: string,
+  ): Promise<Pick<LaunchOptions, "providerInstanceId" | "model" | "options">> {
+    const result = (await this.connection.call("t3_thread_configure", {
+      environmentId,
+      threadId,
+    })) as {
+      modelSelection: {
+        instanceId: string;
+        model: string;
+        options?: { id: string; value: string | boolean }[];
+      };
+    };
+    const { instanceId, model, options } = result.modelSelection;
+    return {
+      providerInstanceId: instanceId,
+      model,
+      ...(options === undefined ? {} : { options }),
+    };
+  }
+
   /** Activity items after `afterPosition`, oldest first, each with its whole text. */
   async read(environmentId: string, threadId: string, afterPosition: number): Promise<ThreadPage> {
     const result = (await this.connection.call("t3_thread_read", {
