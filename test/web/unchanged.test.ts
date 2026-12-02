@@ -71,12 +71,17 @@ function boot(fields: Field[], options: { title?: string; marked?: boolean } = {
   }
   if (options.title !== undefined) button.setAttribute("title", options.title);
   const windowListeners: Record<string, ((event: unknown) => void)[]> = {};
+  const documentListeners: Record<string, (() => void)[]> = {};
+  const page = { buttons: [button] };
   const context = {
     document: {
       querySelectorAll: (selector: string) =>
-        selector === "button[data-unchanged]" && button.hasAttribute("data-unchanged")
-          ? [button]
+        selector === "button[data-unchanged]"
+          ? page.buttons.filter((each) => each.hasAttribute("data-unchanged"))
           : [],
+      addEventListener: (type: string, listener: () => void) => {
+        (documentListeners[type] ??= []).push(listener);
+      },
     },
     window: {
       addEventListener: (type: string, listener: (event: unknown) => void) => {
@@ -88,7 +93,12 @@ function boot(fields: Field[], options: { title?: string; marked?: boolean } = {
   const pageshow = (persisted: boolean): void => {
     for (const listener of windowListeners.pageshow ?? []) listener({ persisted });
   };
-  return { form, button, pageshow };
+  /** Puts new buttons in the page, as the live refresh does, and tells the page it swapped. */
+  const swap = (buttons: FakeButton[]): void => {
+    page.buttons = buttons;
+    for (const listener of documentListeners["hephaestus:live-swap"] ?? []) listener();
+  };
+  return { form, button, pageshow, swap };
 }
 
 describe("the script that turns a save button off until something changes", () => {
@@ -199,5 +209,23 @@ describe("the script that turns a save button off until something changes", () =
     branch.value = "try-fix";
     form.fire("input");
     expect(button.disabled).toBe(false);
+  });
+
+  it("watches the buttons a live refresh swaps in, and only once each", () => {
+    const { button, swap } = boot([text("limits.threads", "4")]);
+    const threads = text("limits.threads", "6");
+    const swapped = new FakeButton();
+    swapped.form = new FakeForm([threads]);
+    swapped.setAttribute("data-unchanged", WHY);
+
+    swap([swapped]);
+    expect(swapped.disabled).toBe(true);
+    swap([swapped]);
+
+    threads.value = "8";
+    swapped.form.fire("input");
+    expect(swapped.disabled).toBe(false);
+    expect(swapped.form.listeners.input).toHaveLength(1);
+    expect(button.form?.listeners.input).toHaveLength(1);
   });
 });

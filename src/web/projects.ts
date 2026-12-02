@@ -32,7 +32,6 @@ import {
   menu,
   pageHead,
   rowList,
-  saveBar,
   section,
   selectControl,
   setting,
@@ -41,7 +40,8 @@ import {
   type Shell,
 } from "./html.js";
 import { readBody, redirect, sendHtml, type Route, type RouteContext } from "./http.js";
-import { publishVersion } from "./versions.js";
+import { configSaveBar, shownVersion } from "./config-page.js";
+import { publishVersion, saveHold } from "./versions.js";
 
 const MAX_FORM_BYTES = 64 * 1024;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -159,7 +159,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
   ];
 
   function current(): ConfigVersion | undefined {
-    return factory.store.current();
+    return shownVersion(factory);
   }
 
   async function listPage(
@@ -284,9 +284,12 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
 <input type="hidden" name="mode" value="edit">
 <input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}">
 <input type="hidden" name="repo" value="${escapeHtml(repo)}">
-${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
-        `<button type="submit" class="primary">Save policy</button>${deployChoice(problem?.deploy)}<span class="hint">${escapeHtml(savingHint(parentId))}</span>`,
-      )}</form>`,
+${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
+        label: "Save policy",
+        hold: saveHold(factory.deploys),
+        deploy: deployChoice(problem?.deploy),
+        hint: savingHint(parentId),
+      })}</form>`,
     })}${section({
       title: "Skills",
       body: skillControls(
@@ -295,6 +298,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
         parentId,
         problem?.skills ?? project.skills ?? [],
         problem?.deploy,
+        saveHold(factory.deploys),
       ),
     })}${section({
       title: "T3 title",
@@ -303,6 +307,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
         parentId,
         problem?.t3Title ?? project.t3Title ?? "",
         problem?.deploy,
+        saveHold(factory.deploys),
       ),
     })}${section({
       title: "Remove project",
@@ -551,9 +556,11 @@ ${policyControls(problem?.policy ?? project.policy, true)}${saveBar(
 
   /**
    * A note when the projects shown are not the ones the factory works on: no version is deployed
-   * yet, or a version newer than the one edits build on is waiting.
+   * yet, or a version newer than the one edits build on is waiting. A deploy under way says nothing
+   * here, since the page already shows the version it deploys and the sidebar shows how it ends.
    */
   function pending(): string {
+    if (saveHold(factory.deploys) !== undefined) return "";
     const latest = read("versions", () => factory.store.list()[0]);
     const base = read("config", () => current());
     if (!latest.ok || !base.ok || latest.value === undefined) return "";
@@ -682,6 +689,7 @@ function skillControls(
   parentId: number | undefined,
   loaded: readonly string[],
   deploy: boolean | undefined,
+  hold: string | undefined,
 ): string {
   const every = config?.factory.threadSkills ?? [];
   const names = Object.keys(config?.skills ?? {})
@@ -699,8 +707,13 @@ function skillControls(
   if (names.length === 0) {
     return `<div class="sec-body">${intro}<p class="hint">No other skills yet. Add one on <a href="/config/agents">Agents</a>.</p></div>`;
   }
-  return `<form class="sec-body" method="post" action="/projects/skills"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${intro}<fieldset><legend class="sr-only">Skills</legend>${choices}</fieldset>${saveBar(
-    `<button type="submit" class="primary">Save skills</button>${deployChoice(deploy)}<span class="hint">${escapeHtml(savingHint(parentId))}</span>`,
+  return `<form class="sec-body" method="post" action="/projects/skills"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${intro}<fieldset><legend class="sr-only">Skills</legend>${choices}</fieldset>${configSaveBar(
+    {
+      label: "Save skills",
+      hold,
+      deploy: deployChoice(deploy),
+      hint: savingHint(parentId),
+    },
   )}</form>`;
 }
 
@@ -710,6 +723,7 @@ function titleControls(
   parentId: number | undefined,
   title: string,
   deploy: boolean | undefined,
+  hold: string | undefined,
 ): string {
   const fallback = t3ProjectTitle(repo, undefined);
   return `<form class="sec-body" method="post" action="/projects/title"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${input(
@@ -723,9 +737,12 @@ function titleControls(
       required: false,
       hint: `The name a worker's T3 lists the factory's clone under. Leave it blank for ${fallback}. A worker that already has the clone keeps the title it was registered under.`,
     },
-  )}${saveBar(
-    `<button type="submit" class="primary">Save title</button>${deployChoice(deploy)}<span class="hint">${escapeHtml(savingHint(parentId))}</span>`,
-  )}</form>`;
+  )}${configSaveBar({
+    label: "Save title",
+    hold,
+    deploy: deployChoice(deploy),
+    hint: savingHint(parentId),
+  })}</form>`;
 }
 
 /** The settings that let a PR merge without the owner, in a few words. */

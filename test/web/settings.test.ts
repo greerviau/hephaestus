@@ -487,7 +487,7 @@ describe("Factory tab", () => {
     );
   });
 
-  it("deploys the saved version and says so on the tab", async () => {
+  it("deploys the saved version and says on the tab that it is deployed", async () => {
     await start({}, true);
 
     const response = await dashboard.post("/config/factory", {
@@ -499,7 +499,7 @@ describe("Factory tab", () => {
     expect(response.headers.get("location")).toBe("/config?saved=2");
     expect(deployed).toEqual([2]);
     const { html } = await dashboard.get("/config?saved=2");
-    expect(html).toContain("Version 2 is saved and deploying.");
+    expect(html).toContain("Version 2 is saved and deployed.");
     expect(html).toContain('name="limits.threads" min="0" step="1" value="6"');
   });
 

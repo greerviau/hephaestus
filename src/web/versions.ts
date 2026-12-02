@@ -11,10 +11,22 @@ export type Published =
   | { state: "deploying"; id: number };
 
 /**
+ * Why a save from a settings page has to wait: a deploy runs or waits, and the
+ * page shows the version it deploys. Undefined when saving can go ahead.
+ */
+export function saveHold(deploys: BackgroundDeploys | undefined): string | undefined {
+  const newest = deploys?.newest();
+  return newest === undefined
+    ? undefined
+    : `Version ${String(newest)} is deploying. Saving opens again once the deploy ends.`;
+}
+
+/**
  * Creates a version from `document` built on `parentId`, then approves it and
  * starts its deploy in the background unless the owner keeps it as a draft.
  * It answers without waiting for the deploy; the sidebar shows how it ends. A
- * document the config rejects throws ConfigValidationError before anything is saved.
+ * document the config rejects throws ConfigValidationError, and a save while
+ * a deploy runs or waits throws with the save hold, before anything is saved.
  */
 export function publishVersion(options: {
   store: ConfigStore;
@@ -24,6 +36,8 @@ export function publishVersion(options: {
   parentId: number | undefined;
   deployNow: boolean;
 }): Published {
+  const hold = saveHold(options.deploys);
+  if (hold !== undefined) throw new Error(hold);
   const version = options.store.createVersion({
     document: options.document,
     author: "owner",
