@@ -234,6 +234,21 @@ describe("ResourceAlerts", () => {
     expect(await pass()).toEqual([]);
     host = hostWith({ memory: 10 });
     expect(await pass()).toEqual([]);
+
+    host = hostWith({ memory: 95 });
+    expect(await pass()).toEqual([]);
+    thresholds.host.memoryPercent = 90;
+    expect(await pass()).toEqual([
+      "Hephaestus: Memory on the host is at 95% used, at or above the 90% threshold.\nhttp://dashboard.test/",
+    ]);
+  });
+
+  it("passes over a machine that is no longer marked as a worker", async () => {
+    addWorker("env-1", "Old box", {});
+    setWorkerDisk("env-1", 97);
+    db.prepare("UPDATE workers SET enabled = 0 WHERE environment_id = 'env-1'").run();
+
+    expect(await pass()).toEqual([]);
   });
 
   it("sends nothing while alerts are off on the Chat page", async () => {

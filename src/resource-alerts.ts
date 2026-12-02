@@ -109,7 +109,9 @@ export class ResourceAlerts {
     const now = (this.options.now?.() ?? new Date()).getTime();
     const workers = (
       this.options.db
-        .prepare("SELECT environment_id AS id, label, facts FROM workers ORDER BY label")
+        .prepare(
+          "SELECT environment_id AS id, label, facts FROM workers WHERE enabled = 1 ORDER BY label",
+        )
         .all() as { id: string; label: string; facts: string | null }[]
     ).map(({ id, label, facts }): MachineUse => {
       const readings = resourceReadings(
