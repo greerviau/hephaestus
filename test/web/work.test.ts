@@ -300,6 +300,39 @@ describe("Work", () => {
     expect(html).not.toContain("factory.accounts");
   });
 
+  describe("the space above Provider usage", () => {
+    const usage = {
+      usage: () => [
+        {
+          name: "work",
+          provider: "claude" as const,
+          read: { at: "2026-11-25T11:50:00Z", windows: [] },
+        },
+      ],
+      instances: () => [],
+      holds: () => [],
+    };
+    /** The block just before the Provider usage section: a section with its bottom margin. */
+    const listBlock =
+      /<div class="sec">(?:(?!<div class="sec">).)*<\/div><section class="sec"><div class="sec-head"><h2>Provider usage/s;
+
+    it("follows a list of tasks", async () => {
+      dashboard = await startDashboard({ usage });
+      runningTask(dashboard.h);
+      escalatedTask(dashboard.h);
+      const { html } = await dashboard.get("/work");
+      expect(html).toMatch(listBlock);
+      expect(html).toContain('<div class="grid-head"');
+    });
+
+    it("follows the empty list", async () => {
+      dashboard = await startDashboard({ usage });
+      const { html } = await dashboard.get("/work");
+      expect(html).toContain("No tasks yet.");
+      expect(html).toMatch(listBlock);
+    });
+  });
+
   describe("usage holds on several workers", () => {
     const AT = "2026-11-25T11:50:00Z";
     const RESET = "2026-11-25T15:00:00Z";
