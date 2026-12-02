@@ -20,6 +20,7 @@ function totals(data: Analytics): string {
   const { totals: sums, cycleHours } = data;
   return `<ul class="totals">${[
     total(String(sums.prs), "PRs"),
+    total(String(sums.reviews), "Reviews", "Times a PR entered review"),
     total(String(sums.merges), "Merged"),
     total(String(sums.reverts), "Reverted"),
     total(String(sums.abandoned), "Abandoned"),
@@ -62,7 +63,7 @@ function charts(data: Analytics): string {
   const table = tableFold(
     "Show as a table",
     "Daily numbers",
-    ["Day", "Merged", "Reverted", "Abandoned", "PRs", "Escalations", "Cycle"],
+    ["Day", "Merged", "Reverted", "Abandoned", "PRs", "Reviews", "Escalations", "Cycle"],
     data.days
       .map((day, index) => [
         labels[index] ?? day.day,
@@ -70,6 +71,7 @@ function charts(data: Analytics): string {
         String(day.reverts),
         String(day.abandoned),
         String(day.prs),
+        String(day.reviews),
         String(day.escalations),
         day.cycleHours === null ? "No reading" : hours(day.cycleHours),
       ])
@@ -96,7 +98,7 @@ function charts(data: Analytics): string {
             color: "var(--series-1)",
             integer: true,
             name: "PRs",
-            aria: `PRs that reached the merge gate per day, ${String(data.totals.prs)} in all.`,
+            aria: `PRs that first reached the merge gate per day, ${String(data.totals.prs)} in all.`,
           }),
         ),
         mini(
@@ -153,8 +155,13 @@ export function analyticsRoutes(factory: FactoryPages): Route[] {
         else {
           const { totals: sums, cycleHours } = data.value;
           const nothing =
-            sums.prs + sums.merges + sums.reverts + sums.escalations + sums.abandoned === 0 &&
-            cycleHours.count === 0;
+            sums.prs +
+              sums.reviews +
+              sums.merges +
+              sums.reverts +
+              sums.escalations +
+              sums.abandoned ===
+              0 && cycleHours.count === 0;
           body = nothing
             ? empty("Nothing to chart yet.")
             : `${totals(data.value)}${charts(data.value)}${CHART_TIP_SCRIPT_TAG}`;
