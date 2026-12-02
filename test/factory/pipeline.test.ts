@@ -4003,3 +4003,67 @@ describe("Pipeline reads while checks run", () => {
     expect(count(h, "pr:5")).toBe(reads + 1);
   });
 });
+
+describe("Pipeline board mirror when the owner ends or approves a task", () => {
+  /** An admitted task with a task on the Hermes board. */
+  function onBoard(h: Harness): number {
+    const id = admitted(h);
+    h.tasks.update(id, { hermesTaskId: "h1" });
+    return id;
+  }
+
+  it("archives the board task of an abandoned admitted task", async () => {
+    const h = harness();
+    const id = onBoard(h);
+    await h.pipeline.abandon(id, "The owner abandoned it: not needed");
+    expect(h.tasks.get(id).stage).toBe("Abandoned");
+    expect(h.board).toEqual(["h1 Abandoned"]);
+  });
+
+  it("archives the board task of an unstarted task whose issue closed", async () => {
+    const h = harness();
+    const id = onBoard(h);
+    await h.pipeline.abandonUnstarted(id, "its issue was closed");
+    expect(h.tasks.get(id).stage).toBe("Abandoned");
+    expect(h.board).toEqual(["h1 Abandoned"]);
+  });
+
+  it("leaves the board alone when abandonUnstarted keeps a started task", async () => {
+    const h = harness();
+    const id = onBoard(h);
+    await h.pipeline.queue(id, "brief");
+    h.board.length = 0;
+    await h.pipeline.abandonUnstarted(id, "its issue was closed");
+    expect(h.tasks.get(id).stage).not.toBe("Abandoned");
+    expect(h.board).toEqual([]);
+  });
+
+  it("abandons a task without a board task, or when the board cannot be reached", async () => {
+    const h = harness();
+    const plain = admitted(h);
+    await h.pipeline.abandon(plain, "not needed");
+    expect(h.tasks.get(plain).stage).toBe("Abandoned");
+
+    const id = h.tasks.create({ repo: "octo/app", issueNumber: 6, title: "Other" }).id;
+    h.tasks.update(id, { hermesTaskId: "h2" });
+    h.hermesBoard.setStage = () => Promise.reject(new Error("Hermes is down"));
+    await h.pipeline.abandon(id, "not needed");
+    expect(h.tasks.get(id).stage).toBe("Abandoned");
+    expect(h.board).toEqual([]);
+  });
+
+  it("mirrors the stage the owner's merge approval moves the task to", async () => {
+    const h = harness();
+    const id = onBoard(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { files: [".github/workflows/ci.yml"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", ownerAction: "merge" });
+    h.board.length = 0;
+
+    await h.pipeline.approveMerge(id, SHA);
+    expect(h.tasks.get(id).stage).toBe("Merging");
+    expect(h.board).toEqual(["h1 Merging"]);
+  });
+});
