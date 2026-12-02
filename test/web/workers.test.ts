@@ -428,6 +428,72 @@ describe("worker setup", () => {
     );
   });
 
+  it("shows a worker's CPU, memory, and disk with when each was reported", async () => {
+    const { base, cookie } = await start(source, true);
+    await post(base, cookie, "/workers/w1/enable");
+    const at = new Date(NOW - 10 * 60 * 1000).toISOString();
+    const facts: WorkerFacts = {
+      at,
+      os: { name: "Ubuntu", version: "24.04" },
+      arch: "x86_64",
+      tools: {},
+      resources: {
+        cpu: { load: { oneMinute: 0.5, fiveMinutes: 0.75, fifteenMinutes: 1 }, cores: 8 },
+        memory: { totalBytes: 16 * 1024 ** 3, availableBytes: 4 * 1024 ** 3 },
+        disk: null,
+      },
+    };
+    (db as Database)
+      .prepare("UPDATE workers SET facts = ? WHERE environment_id = 'w1'")
+      .run(JSON.stringify(facts));
+    const html = await page(base, cookie);
+
+    expect(html).toContain('<span class="sys">Load 0.50, memory 75%, disk unavailable</span>');
+    expect(html).toMatch(
+      /<dt>CPU<\/dt><dd>Load 0\.50 \(1 min\), 0\.75 \(5 min\), 1\.00 \(15 min\) on 8 cores<span class="kv-sub">Reported <time[^>]*>/,
+    );
+    expect(html).toMatch(
+      /<dt>Memory<\/dt><dd>75% used, 4\.0 GiB available of 16\.0 GiB<span class="kv-sub">Reported <time/,
+    );
+    expect(html).toMatch(
+      /<dt>Disk<\/dt><dd><span class="t-bad">Unavailable<\/span><span class="kv-sub">The worker could not read it in its report at <time/,
+    );
+  });
+
+  it("shows no CPU, memory, or disk value for a worker that has not reported, is offline, or stopped reporting", async () => {
+    const { base, cookie } = await start(source, true);
+    await post(base, cookie, "/workers/w1/enable");
+    await post(base, cookie, "/workers/w2/enable");
+    expect(await page(base, cookie)).toMatch(
+      /<dt>Disk<\/dt><dd><span class="t-bad">Unavailable<\/span><span class="kv-sub">Not reported yet<\/span>/,
+    );
+
+    const facts = (at: string): string =>
+      JSON.stringify({
+        at,
+        os: { name: null, version: null },
+        arch: null,
+        tools: {},
+        resources: {
+          cpu: { load: { oneMinute: 3, fiveMinutes: 3, fifteenMinutes: 3 }, cores: 2 },
+          memory: { totalBytes: 8 * 1024 ** 3, availableBytes: 1024 ** 3 },
+          disk: { totalBytes: 100 * 1024 ** 3, freeBytes: 5 * 1024 ** 3 },
+        },
+      });
+    const update = (db as Database).prepare(
+      "UPDATE workers SET facts = ? WHERE environment_id = ?",
+    );
+    update.run(facts(new Date(NOW - 3 * 60 * 60 * 1000).toISOString()), "w1");
+    update.run(facts(new Date(NOW - 5 * 60 * 1000).toISOString()), "w2");
+    const html = await page(base, cookie);
+
+    expect(html).not.toContain("95% used");
+    expect(html).not.toContain("87.5%");
+    expect(html).toMatch(/<span class="kv-sub">No report since <time/);
+    expect(html).toContain('<span class="kv-sub">The worker is offline</span>');
+    expect(html.match(/Load unavailable, memory unavailable, disk unavailable/g)).toHaveLength(2);
+  });
+
   it("adds and removes the owner's labels on a worker", async () => {
     const { base, cookie } = await start(source, true);
     expect((await post(base, cookie, "/workers/w1/add-label", { label: "gpu" })).status).toBe(409);

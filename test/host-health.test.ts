@@ -23,6 +23,22 @@ describe("hostHealth", () => {
       `INSERT INTO workers (environment_id, label, enabled, deployed_version, instance_problem, created_at, updated_at)
        VALUES ('e1', 'Worker one', 1, 3, 'not signed in', 'x', 'x')`,
     ).run();
+    db.prepare(
+      `INSERT INTO workers (environment_id, label, enabled, deployed_version, facts, created_at, updated_at)
+       VALUES ('e2', 'Worker two', 1, 3, ?, 'x', 'x')`,
+    ).run(
+      JSON.stringify({
+        at: "2026-11-25T11:45:00.000Z",
+        os: { name: "Ubuntu", version: "24.04" },
+        arch: "x86_64",
+        tools: {},
+        resources: {
+          cpu: { load: { oneMinute: 2, fiveMinutes: 1.5, fifteenMinutes: 1 }, cores: 4 },
+          memory: { totalBytes: 8 * GIB, availableBytes: 2 * GIB },
+          disk: null,
+        },
+      }),
+    );
     const call = db.prepare(
       "INSERT INTO mcp_calls (role, tool, arguments, ok, result, at) VALUES ('lead', ?, '{}', ?, ?, ?)",
     );
@@ -52,9 +68,20 @@ describe("hostHealth", () => {
       service: "active",
       hermesGateway: null,
     });
-    expect(health.workers).toEqual([
+    expect(health.workers).toMatchObject([
       { label: "Worker one", enabled: true, deployedVersion: 3, problem: "not signed in" },
+      { label: "Worker two", enabled: true, deployedVersion: 3, problem: null },
     ]);
+    expect(health.workers[0]?.resources.disk).toEqual({
+      available: false,
+      reason: "never",
+      lastReportAt: null,
+    });
+    expect(health.workers[1]?.resources.memory).toEqual({
+      available: true,
+      at: "2026-11-25T11:45:00.000Z",
+      value: { usedPercent: 75, totalBytes: 8 * GIB, availableBytes: 2 * GIB },
+    });
     expect(health.recentErrors.map((error) => [error.source, error.message])).toEqual([
       ["thread launch", "T3 was unreachable"],
       ["tool call start_work", "task is not admitted"],
@@ -68,6 +95,12 @@ describe("hostHealth", () => {
     expect(text).toContain("Hephaestus service: active");
     expect(text).toContain("Hermes gateway service: unknown (systemd could not be asked)");
     expect(text).toContain("Worker one: enabled, config version 3, problem: not signed in");
+    expect(text).toContain(
+      "Resources: CPU unavailable (not reported yet); memory unavailable (not reported yet); disk unavailable (not reported yet).",
+    );
+    expect(text).toContain(
+      "Resources: CPU load 2.00 (1 min), 1.50 (5 min), 1.00 (15 min) on 4 cores (reported 2026-11-25T11:45:00.000Z); memory 75% used, 2.0 GiB available of 8.0 GiB (reported 2026-11-25T11:45:00.000Z); disk unavailable (the worker could not read it in its report at 2026-11-25T11:45:00.000Z).",
+    );
     expect(text).not.toMatch(/\|/);
   });
 

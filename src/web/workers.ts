@@ -1,6 +1,17 @@
 import type { Environment, Environments } from "../t3/adapter.js";
 import { T3ToolError } from "../t3/connection.js";
-import { TOOLS, type ToolName, type WorkerFacts } from "../workers/facts.js";
+import {
+  TOOLS,
+  cpuText,
+  diskText,
+  memoryText,
+  resourceReadings,
+  unavailableText,
+  type Reading,
+  type ResourceReadings,
+  type ToolName,
+  type WorkerFacts,
+} from "../workers/facts.js";
 import {
   taskReason,
   type InstanceState,
@@ -443,6 +454,25 @@ function toolFacts(facts: WorkerFacts | null): string {
   return `${found.length === 0 ? "None found" : escapeHtml(found.join(", "))}${note("Not found", absent)}${note("Not reported", unknown)}`;
 }
 
+/** One reading with when it was reported, or Unavailable with the reason; never a stale value. */
+function resourceFact<T>(reading: Reading<T>, text: (value: T) => string, now: number): string {
+  if (reading.available) {
+    return `${escapeHtml(capitalize(text(reading.value)))}<span class="kv-sub">Reported ${when(reading.at, now)}</span>`;
+  }
+  const reason = unavailableText(reading.reason, reading.lastReportAt, (iso) => when(iso, now));
+  return `<span class="t-bad">Unavailable</span><span class="kv-sub">${capitalize(reason)}</span>`;
+}
+
+/** The readings on the summary line, short enough to scan down the page. */
+function resourceLine(readings: ResourceReadings): string {
+  const { cpu, memory, disk } = readings;
+  return [
+    `load ${cpu.available ? cpu.value.load.oneMinute.toFixed(2) : "unavailable"}`,
+    `memory ${memory.available ? `${String(memory.value.usedPercent)}%` : "unavailable"}`,
+    `disk ${disk.available ? `${String(disk.value.usedPercent)}%` : "unavailable"}`,
+  ].join(", ");
+}
+
 /** The owner's labels, each with a button that removes it, and a form that adds one. */
 function labelFacts(id: string, labels: readonly string[]): string {
   const chips = labels
@@ -475,6 +505,7 @@ function machineRow(row: MachineRow): string {
   const soon = expiringSoon(environment, now);
   const expiry = expiresIn(environment, now);
   const enabled = view?.enabled === true;
+  const readings = resourceReadings(view?.facts ?? null, now, { offline: !environment.reachable });
   const link = !environment.reachable
     ? statusText("bad", capitalize(environment.status))
     : soon
@@ -542,6 +573,9 @@ function machineRow(row: MachineRow): string {
       ],
       ["Claude", instanceState(view.claude, claude, view.tasks["test-claude"])],
       ["Codex", instanceState(view.codex, codex, view.tasks["test-codex"])],
+      ["CPU", resourceFact(readings.cpu, cpuText, now)],
+      ["Memory", resourceFact(readings.memory, memoryText, now)],
+      ["Disk", resourceFact(readings.disk, diskText, now)],
       ["System", systemFacts(view.facts, now)],
       ["Tools", toolFacts(view.facts)],
       ["Labels", labelFacts(id, view.ownerLabels)],
@@ -598,6 +632,7 @@ function machineRow(row: MachineRow): string {
   const labels = enabled ? view.ownerLabels : [];
   const sub = [
     system === undefined ? "" : `<span class="sys">${escapeHtml(system)}</span>`,
+    enabled ? `<span class="sys">${escapeHtml(capitalize(resourceLine(readings)))}</span>` : "",
     ...labels.map((label) => `<span class="chip">${escapeHtml(label)}</span>`),
   ].join("");
   return `<details class="xrow"${row.named || attention ? " open" : ""}><summary><span class="who"><a class="title" href="${escapeHtml(row.named ? WORKERS_PATH : rowPath(id))}">${escapeHtml(environment.label)}</a>${sub === "" ? "" : `<span class="who-facts">${sub}</span>`}</span><span>${link}</span><span>${worker}</span></summary><div class="xbody">${notes.join("")}${keyValues(pairs)}${actions === "" ? "" : `<div class="savebar">${actions}</div>`}</div></details>${dialogs}`;

@@ -1111,7 +1111,7 @@ export class FactoryMcp {
     );
     register(
       "get_host_health",
-      "Read-only host health: CPU, memory, disk, uptime, the state of Hephaestus's services and workers, and recent errors.",
+      "Read-only host health: CPU, memory, disk, uptime, the state of Hephaestus's services and workers, each worker's last reported CPU load, memory, and disk use, and recent errors.",
       ({ window }) => {
         const health =
           this.options.health?.(window) ??

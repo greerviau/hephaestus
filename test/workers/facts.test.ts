@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { normalizeLabels, parseFacts } from "../../src/workers/facts.js";
+import {
+  RESOURCES_STALE_MS,
+  normalizeLabels,
+  parseFacts,
+  resourceReadings,
+  resourcesText,
+  type WorkerFacts,
+} from "../../src/workers/facts.js";
 
 const AT = "2026-11-25T12:00:00.000Z";
 
@@ -40,6 +47,7 @@ describe("parseFacts", () => {
         python: { present: true, version: "3.12.3" },
         git: { present: true, version: "2.43.0" },
       },
+      resources: { cpu: null, memory: null, disk: null },
     });
   });
 
@@ -159,5 +167,111 @@ describe("normalizeLabels", () => {
       "big disk",
       "x".repeat(40),
     ]);
+  });
+});
+
+const RESOURCES = {
+  load: [0.5, 0.75, 1.25],
+  cpus: 8,
+  memory: { total: 16 * 1024 ** 3, available: 4 * 1024 ** 3 },
+  disk: { total: 200 * 1024 ** 3, free: 30 * 1024 ** 3 },
+};
+
+describe("parseFacts resources", () => {
+  it("reads the CPU load, memory, and disk a worker reports", () => {
+    const facts = parseFacts(report({ system: "Linux", tools: {}, resources: RESOURCES }), AT);
+    expect(facts?.resources).toEqual({
+      cpu: { load: { oneMinute: 0.5, fiveMinutes: 0.75, fifteenMinutes: 1.25 }, cores: 8 },
+      memory: { totalBytes: 16 * 1024 ** 3, availableBytes: 4 * 1024 ** 3 },
+      disk: { totalBytes: 200 * 1024 ** 3, freeBytes: 30 * 1024 ** 3 },
+    });
+  });
+
+  it("leaves out a reading the worker could not take or sent malformed", () => {
+    const facts = parseFacts(
+      report({
+        system: "Windows",
+        tools: {},
+        resources: { cpus: 4, memory: { total: 0, available: 0 }, disk: { total: 10, free: 20 } },
+      }),
+      AT,
+    );
+    expect(facts?.resources).toEqual({ cpu: null, memory: null, disk: null });
+  });
+
+  it("reads a report with no resources, as an older probe sends, as none reported", () => {
+    const facts = parseFacts(report({ system: "Linux", tools: {} }), AT);
+    expect(facts?.resources).toEqual({ cpu: null, memory: null, disk: null });
+  });
+});
+
+describe("resourceReadings", () => {
+  const now = Date.parse(AT) + 10 * 60 * 1000;
+  const facts = parseFacts(
+    report({ system: "Linux", tools: {}, resources: RESOURCES }),
+    AT,
+  ) as WorkerFacts;
+
+  it("gives each value with its used percent and when it was reported", () => {
+    const readings = resourceReadings(facts, now);
+    expect(readings.cpu).toEqual({
+      available: true,
+      at: AT,
+      value: { load: { oneMinute: 0.5, fiveMinutes: 0.75, fifteenMinutes: 1.25 }, cores: 8 },
+    });
+    expect(readings.memory).toEqual({
+      available: true,
+      at: AT,
+      value: { usedPercent: 75, totalBytes: 16 * 1024 ** 3, availableBytes: 4 * 1024 ** 3 },
+    });
+    expect(readings.disk).toEqual({
+      available: true,
+      at: AT,
+      value: { usedPercent: 85, totalBytes: 200 * 1024 ** 3, freeBytes: 30 * 1024 ** 3 },
+    });
+    expect(resourcesText(readings)).toBe(
+      `CPU load 0.50 (1 min), 0.75 (5 min), 1.25 (15 min) on 8 cores (reported ${AT}); memory 75% used, 4.0 GiB available of 16.0 GiB (reported ${AT}); disk 85% used, 30.0 GiB free of 200.0 GiB (reported ${AT})`,
+    );
+  });
+
+  it("shows no value for an offline worker", () => {
+    const readings = resourceReadings(facts, now, { offline: true });
+    for (const reading of Object.values(readings)) {
+      expect(reading).toEqual({ available: false, reason: "offline", lastReportAt: AT });
+    }
+    expect(resourcesText(readings)).toBe(
+      "CPU unavailable (the worker is offline); memory unavailable (the worker is offline); disk unavailable (the worker is offline)",
+    );
+  });
+
+  it("shows no value once the last report is too old", () => {
+    const readings = resourceReadings(facts, Date.parse(AT) + RESOURCES_STALE_MS + 1);
+    expect(readings.disk).toEqual({ available: false, reason: "stale", lastReportAt: AT });
+    expect(resourcesText(readings)).toContain(`disk unavailable (no report since ${AT})`);
+  });
+
+  it("shows a reading the worker could not take as unavailable, not zero", () => {
+    const partial: WorkerFacts = {
+      ...facts,
+      resources: { cpu: null, memory: facts.resources?.memory ?? null, disk: null },
+    };
+    const readings = resourceReadings(partial, now);
+    expect(readings.memory.available).toBe(true);
+    expect(readings.disk).toEqual({ available: false, reason: "failed", lastReportAt: AT });
+    expect(resourcesText(readings)).toContain(
+      `disk unavailable (the worker could not read it in its report at ${AT})`,
+    );
+  });
+
+  it("shows not reported for a worker with no facts, or facts stored without resources", () => {
+    const older: WorkerFacts = { at: facts.at, os: facts.os, arch: facts.arch, tools: {} };
+    for (const each of [null, older]) {
+      const readings = resourceReadings(each, now);
+      expect(readings.cpu).toEqual({
+        available: false,
+        reason: "never",
+        lastReportAt: null,
+      });
+    }
   });
 });

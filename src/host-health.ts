@@ -4,6 +4,12 @@ import { cpus, freemem, loadavg, totalmem, uptime } from "node:os";
 import type { Database } from "better-sqlite3";
 import { GATEWAY_SERVICE_NAME, SERVICE_NAME } from "./paths.js";
 import { parseWindow } from "./factory/stats.js";
+import {
+  resourceReadings,
+  resourcesText,
+  type ResourceReadings,
+  type WorkerFacts,
+} from "./workers/facts.js";
 
 /** The machine's numbers, read from the system. Tests supply their own. */
 export interface HostProbe {
@@ -64,6 +70,8 @@ export interface HostHealth {
     enabled: boolean;
     deployedVersion: number | null;
     problem: string | null;
+    /** What the worker last reported of its CPU, memory, and disk, or why it is unavailable. */
+    resources: ResourceReadings;
   }[];
   /** Failures Hephaestus recorded in the window, newest first. */
   recentErrors: { source: string; at: string; message: string }[];
@@ -86,7 +94,8 @@ export function hostHealth(
   options: { path: string; window?: string | undefined; now?: Date; probe?: HostProbe },
 ): HostHealth {
   const probe = options.probe ?? systemProbe;
-  const window = parseWindow(options.window ?? "24h", options.now ?? new Date());
+  const now = options.now ?? new Date();
+  const window = parseWindow(options.window ?? "24h", now);
   const [one = 0, five = 0, fifteen = 0] = probe.loadAverage();
   const total = probe.totalMemory();
   const free = probe.freeMemory();
@@ -123,15 +132,23 @@ export function hostHealth(
   const workers = (
     db
       .prepare(
-        "SELECT label, enabled, deployed_version AS deployedVersion, instance_problem AS problem FROM workers ORDER BY label",
+        "SELECT label, enabled, deployed_version AS deployedVersion, instance_problem AS problem, facts FROM workers ORDER BY label",
       )
       .all() as {
       label: string;
       enabled: number;
       deployedVersion: number | null;
       problem: string | null;
+      facts: string | null;
     }[]
-  ).map((row) => ({ ...row, enabled: row.enabled === 1 }));
+  ).map(({ facts, ...row }) => ({
+    ...row,
+    enabled: row.enabled === 1,
+    resources: resourceReadings(
+      facts === null ? null : (JSON.parse(facts) as WorkerFacts),
+      now.getTime(),
+    ),
+  }));
 
   return {
     cpu: {
@@ -214,6 +231,7 @@ export function formatHostHealth(health: HostHealth): string {
         worker.problem === null ? "no problem reported" : `problem: ${worker.problem}`,
       ];
       lines.push(`  - ${worker.label}: ${parts.join(", ")}.`);
+      lines.push(`    - Resources: ${resourcesText(worker.resources)}.`);
     }
   }
   if (health.recentErrors.length === 0) {
