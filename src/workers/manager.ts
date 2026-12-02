@@ -6,6 +6,7 @@ import { jobProvider, modelFor, namedProviders, type FactoryJob } from "../confi
 import type { ConfigStore } from "../config/store.js";
 import { getMeta, setMeta } from "../meta.js";
 import type { T3Adapter } from "../t3/adapter.js";
+import { parseUsageRead, type WorkerUsage } from "../factory/usage.js";
 import { utcMinute } from "../time.js";
 import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
@@ -19,6 +20,7 @@ import {
   finalMessage,
   limitText,
   usageLimit,
+  usageReadMessage,
   parseDeploy,
   parseDeviceCode,
   testTurnMessage,
@@ -36,7 +38,13 @@ function testModel(config: FactoryConfig, provider: Provider): ModelChoice {
 }
 
 export type TaskKind =
-  "deploy" | "claude-sign-in" | "codex-sign-in" | "test-claude" | "test-codex" | "cleanup";
+  | "deploy"
+  | "claude-sign-in"
+  | "codex-sign-in"
+  | "test-claude"
+  | "test-codex"
+  | "usage"
+  | "cleanup";
 export type TaskStatus = "running" | "succeeded" | "failed";
 
 export interface WorkerTask {
@@ -212,6 +220,7 @@ const KIND_TITLES: Record<TaskKind, string> = {
   "codex-sign-in": "Hephaestus: sign in Codex",
   "test-claude": "Hephaestus: check Claude",
   "test-codex": "Hephaestus: check Codex",
+  usage: "Hephaestus: read usage",
   cleanup: "Hephaestus: remove factory setup",
 };
 
@@ -223,6 +232,7 @@ const TIMEOUTS: Record<TaskKind, number> = {
   "codex-sign-in": 30 * MINUTE,
   "test-claude": 15 * MINUTE,
   "test-codex": 15 * MINUTE,
+  usage: 15 * MINUTE,
   cleanup: 15 * MINUTE,
 };
 /** A launch whose reply never came is replayed, with the same request id, after this. */
@@ -236,6 +246,8 @@ const LAUNCH_ATTEMPTS = 3;
 const DEPLOY_RETRY_MS = 30 * MINUTE;
 /** Each worker is deployed again this often, so owner skills added since are disabled for Factory Codex. */
 const REDEPLOY_MS = 6 * 60 * MINUTE;
+/** Each worker's own sign-ins have their usage read this often, by a thread on the worker. */
+export const WORKER_USAGE_MS = 30 * MINUTE;
 /** T3's provider list on each worker is checked this often. */
 const INSTANCE_CHECK_MS = 10 * MINUTE;
 const DESIRED_KEY = "desired_deploy";
@@ -715,6 +727,50 @@ export class WorkerManager {
     await this.startOnce(environmentId, "test-codex", testTurnMessage());
   }
 
+  /**
+   * Starts a thread that reads the usage of the worker's own Claude and Codex sign-ins, when the
+   * last read is older than WORKER_USAGE_MS or came before a deploy or sign-in that finished
+   * since. A worker not deployed, or with a deploy, sign-in, or read under way, waits.
+   */
+  async startUsageRead(environmentId: string): Promise<void> {
+    const worker = this.worker(environmentId);
+    if (worker?.enabled !== true || worker.deployedVersion === null) return;
+    const busy = (["deploy", "claude-sign-in", "codex-sign-in", "usage"] as const).some(
+      (kind) => this.latestTask(environmentId, kind)?.status === "running",
+    );
+    if (busy || this.deployThreadRunning(environmentId)) return;
+    const last = this.latestTask(environmentId, "usage");
+    const since = (["deploy", "claude-sign-in", "codex-sign-in"] as const).map((kind) =>
+      this.latestTask(environmentId, kind, "succeeded"),
+    );
+    if (
+      last !== undefined &&
+      this.now().getTime() - Date.parse(last.createdAt) < WORKER_USAGE_MS &&
+      certifies(last, since)
+    ) {
+      return;
+    }
+    const model = launchModel(testModel(this.config(), "claude"), "claude").model;
+    await this.start(environmentId, "usage", usageReadMessage(model), {});
+  }
+
+  /** The latest finished usage read of the worker's own sign-ins, or undefined before its first. */
+  usageRead(environmentId: string): WorkerUsage | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM worker_tasks WHERE environment_id = ? AND kind = 'usage' AND status != 'running' ORDER BY id DESC LIMIT 1",
+      )
+      .get(environmentId) as TaskRow | undefined;
+    if (row === undefined) return undefined;
+    const task = toTask(row);
+    if (task.status === "succeeded") return task.detail.reads as WorkerUsage;
+    const read = {
+      at: task.updatedAt,
+      error: `the usage read on the worker failed: ${taskReason(task)}`,
+    };
+    return { claude: read, codex: read };
+  }
+
   /** Starts a cleanup thread on a worker; uninstall waits for it and calls {@link finish}. */
   startCleanup(environmentId: string): Promise<WorkerTask> {
     return this.start(environmentId, "cleanup", cleanupMessage(), {});
@@ -1124,6 +1180,9 @@ export class WorkerManager {
             task,
             text.trim() === "" ? "no reply" : `replied: ${text.trim().slice(0, 200)}`,
           );
+        return;
+      case "usage":
+        succeed({ reads: parseUsageRead(text, this.now().toISOString()) });
         return;
       case "cleanup": {
         const result = /CLEANED (instances=\S+ hephaestus=removed)/.exec(text)?.[1];

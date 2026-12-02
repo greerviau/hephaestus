@@ -62,6 +62,18 @@ if CODEX_HOME=$HOME/.hephaestus/codex codex login status 2>&1 | grep -q 'Logged 
 Reply with the second call's output in one fenced block, nothing else.`;
 }
 
+/**
+ * The first message of a usage read thread. The Claude model is the one a factory Claude thread
+ * runs, for the one-token request that reports usage when the sign-in cannot read it directly.
+ */
+export function usageReadMessage(claudeModel: string): string {
+  const model = claudeModel.replace(/\[.*\]$/, "").replace(/'/g, "'\\''");
+  return `Hephaestus usage read thread. Save the script below exactly as \`read-usage.sh\` in the current directory, then run \`bash read-usage.sh '${model}'\` once. ${RUN_EXACTLY} Reply with the script's full output in one fenced block, and nothing else.
+
+\`\`\`bash
+${script("read-usage.sh")}\`\`\``;
+}
+
 export function cleanupMessage(): string {
   return `Hephaestus cleanup thread. The owner is uninstalling Hephaestus. Save the script below exactly as \`cleanup.sh\` in the current directory and run \`bash cleanup.sh\` once. It removes only what Hephaestus added to this machine. ${RUN_EXACTLY} Reply with its full output in one fenced block, and nothing else.
 

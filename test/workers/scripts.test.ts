@@ -1,4 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { promisify } from "node:util";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +13,9 @@ import {
   limitText,
   parseDeploy,
   parseDeviceCode,
+  usageReadMessage,
 } from "../../src/workers/scripts.js";
+import { parseUsageRead } from "../../src/factory/usage.js";
 
 const SHA = "c".repeat(40);
 
@@ -418,4 +423,179 @@ describe("limitText", () => {
       expect(limitText(text)).toBeUndefined();
     },
   );
+});
+
+describe("read-usage.sh", () => {
+  let home: string;
+  let bin: string;
+  let server: Server;
+  let base: string;
+  /** The requests the fake Claude API got, as method and path. */
+  let requests: string[];
+
+  const FIVE_HOUR = { utilization: 12, resets_at: "2026-11-25T15:00:00Z" };
+
+  beforeEach(async () => {
+    home = mkdtempSync(join(tmpdir(), "hephaestus-usage-"));
+    bin = join(home, "bin");
+    mkdirSync(bin);
+    // A Codex app server that answers the read only with the factory's CODEX_HOME.
+    writeFileSync(
+      join(bin, "codex"),
+      `#!/usr/bin/env python3
+import json, os, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("id") == 1:
+        print(json.dumps({"id": 1, "result": {}}), flush=True)
+    elif message.get("id") == 2:
+        if os.environ.get("CODEX_HOME") != os.path.join(os.environ["HOME"], ".hephaestus", "codex"):
+            print(json.dumps({"id": 2, "error": {"message": "wrong CODEX_HOME"}}), flush=True)
+        else:
+            print(json.dumps({"id": 2, "result": {"rateLimits": {"primary": {"usedPercent": 30, "windowDurationMins": 300, "resetsAt": 1795618800}}}}), flush=True)
+`,
+      { mode: 0o755 },
+    );
+    requests = [];
+    server = createServer((request, response) => {
+      requests.push(`${request.method ?? ""} ${request.url ?? ""}`);
+      const token = request.headers.authorization;
+      if (request.url === "/api/oauth/usage") {
+        if (token === "Bearer full-token") {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({ five_hour: FIVE_HOUR }));
+        } else {
+          response.writeHead(token === "Bearer setup-token" ? 403 : 401);
+          response.end("{}");
+        }
+        return;
+      }
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "anthropic-ratelimit-unified-5h-utilization": "0.25",
+        "anthropic-ratelimit-unified-5h-reset": "1795618800",
+        "anthropic-ratelimit-unified-7d-utilization": "0.5",
+      });
+      response.end("{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+    });
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  function setUp(token: string | undefined, codexSignedIn: boolean): void {
+    mkdirSync(join(home, ".t3/userdata"), { recursive: true });
+    const root = join(home, ".hephaestus");
+    mkdirSync(join(root, "codex"), { recursive: true });
+    if (codexSignedIn) writeFileSync(join(root, "codex/auth.json"), "{}");
+    writeFileSync(
+      join(home, ".t3/userdata/settings.json"),
+      JSON.stringify({
+        providerInstances: {
+          "hephaestus-claude": {
+            config: { homePath: join(root, "claude") },
+            environment:
+              token === undefined
+                ? []
+                : [{ name: "CLAUDE_CODE_OAUTH_TOKEN", value: token, sensitive: true }],
+          },
+          "hephaestus-codex": { config: { homePath: join(root, "codex") } },
+        },
+      }),
+    );
+  }
+
+  async function read(): Promise<string> {
+    const script =
+      /```bash\n([\s\S]*?)```/.exec(usageReadMessage("claude-opus-5-5[1m]"))?.[1] ?? "";
+    const path = join(home, "read-usage.sh");
+    writeFileSync(path, script);
+    const { stdout } = await promisify(execFile)("bash", [path, "claude-opus-5-5"], {
+      cwd: home,
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: home, ANTHROPIC_BASE_URL: base },
+    });
+    return stdout;
+  }
+
+  it("reads Claude's usage endpoint and the Codex app server with the worker's own sign-ins", async () => {
+    // The model's context suffix is T3's, not the API's.
+    expect(usageReadMessage("claude-opus-5-5[1m]")).toContain(
+      "bash read-usage.sh 'claude-opus-5-5'",
+    );
+    setUp("full-token", true);
+    const output = await read();
+    expect(output).not.toContain("full-token");
+    expect(parseUsageRead(output, "now")).toEqual({
+      claude: {
+        at: "now",
+        windows: [
+          {
+            kind: "five-hour",
+            name: "5-hour",
+            usedPercent: 12,
+            resetsAt: "2026-11-25T15:00:00.000Z",
+          },
+        ],
+      },
+      codex: {
+        at: "now",
+        windows: [
+          {
+            kind: "five-hour",
+            name: "5-hour",
+            usedPercent: 30,
+            resetsAt: "2026-11-25T15:00:00.000Z",
+          },
+        ],
+      },
+    });
+    expect(requests).toEqual(["GET /api/oauth/usage"]);
+  });
+
+  it("reads Claude's windows from a one-token request when the setup token cannot read the usage endpoint", async () => {
+    setUp("setup-token", true);
+    const output = await read();
+    expect(parseUsageRead(output, "now").claude).toEqual({
+      at: "now",
+      windows: [
+        {
+          kind: "five-hour",
+          name: "5-hour",
+          usedPercent: 25,
+          resetsAt: "2026-11-25T15:00:00.000Z",
+        },
+        { kind: "weekly", name: "weekly", usedPercent: 50, resetsAt: null },
+      ],
+    });
+    expect(requests).toEqual(["GET /api/oauth/usage", "POST /v1/messages"]);
+  });
+
+  it("names why each provider cannot be read: not signed in, refused, or not set up", async () => {
+    setUp(undefined, false);
+    expect(parseUsageRead(await read(), "now")).toEqual({
+      claude: { at: "now", error: "Claude is not signed in on this worker" },
+      codex: { at: "now", error: "Codex is not signed in on this worker" },
+    });
+
+    setUp("expired-token", true);
+    expect(parseUsageRead(await read(), "now").claude).toEqual({
+      at: "now",
+      error: "Claude answered 401",
+    });
+
+    rmSync(join(home, ".t3/userdata/settings.json"));
+    expect(parseUsageRead(await read(), "now")).toEqual({
+      claude: { at: "now", error: "Claude is not set up on this worker; deploy first" },
+      codex: { at: "now", error: "Codex is not set up on this worker; deploy first" },
+    });
+  });
 });
