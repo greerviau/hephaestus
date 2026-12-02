@@ -271,6 +271,7 @@ export class FakeGitHub {
             repo: issue.repo,
             number: issue.number,
             title: issue.title,
+            body: issue.body,
             state: issue.state,
             stateReason: issue.state === "CLOSED" ? (issue.stateReason ?? "COMPLETED") : null,
             container: this.linked(issue).container,

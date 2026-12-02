@@ -547,3 +547,148 @@ describe("Suggestions", () => {
     expect(hermes.calls).toHaveLength(1);
   });
 });
+
+describe("Suggestions for issue trees", () => {
+  /** Issue 1 holds 2, which holds 3, and octo/other#6, which is in no factory project. */
+  async function tree(h: Harness, suggestions: Suggestions): Promise<void> {
+    h.github.add({ number: 1, title: "Epic", body: "The goal." });
+    h.github.add({ number: 2, title: "Part", body: "Part body", parent: 1 });
+    h.github.add({ number: 3, title: "Step", body: "Step body", parent: 2 });
+    h.github.addIn("octo/other", {
+      number: 6,
+      title: "Outside part",
+      body: "Outside body",
+      parent: 1,
+    });
+    await poll(h, suggestions);
+  }
+
+  const TREE_RUN = "-p screener chat -q Check issue octo/app#1 and its sub-issues.";
+
+  it("runs the screener once for a waiting tree, on its top issue, with every issue's title and body", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    await tree(h, suggestions);
+    await poll(h, suggestions);
+
+    expect(runsFor(hermes)).toEqual([TREE_RUN]);
+    const run = screener.latestRun("octo/app", 1);
+    expect(
+      run?.tree.map((member) => [
+        `${member.repo}#${String(member.number)}`,
+        `${member.parent.repo}#${String(member.parent.number)}`,
+        member.depth,
+        member.title,
+        member.body,
+      ]),
+    ).toEqual([
+      ["octo/app#2", "octo/app#1", 1, "Part", "Part body"],
+      ["octo/app#3", "octo/app#2", 2, "Step", "Step body"],
+      ["octo/other#6", "octo/app#1", 1, "Outside part", "Outside body"],
+    ]);
+    expect(suggestions.state("octo/app", 1).kind).toBe("ready");
+    expect(screener.latestRun("octo/app", 2)).toBeUndefined();
+    expect(screener.latestRun("octo/app", 3)).toBeUndefined();
+  });
+
+  it("runs again for the tree when a sub-issue's text changes on GitHub or a sub-issue is added", async () => {
+    const { h, hermes, suggestions } = setUp();
+    await tree(h, suggestions);
+    expect(hermes.calls).toHaveLength(1);
+
+    const step = h.github.issues.get(3);
+    if (step === undefined) throw new Error("no issue 3");
+    step.body = "Step body, with detail";
+    step.updatedAt = "2026-11-26T10:00:00Z";
+    await poll(h, suggestions);
+    expect(runsFor(hermes)).toEqual([TREE_RUN, TREE_RUN]);
+
+    const outsidePart = h.github.elsewhere.get("octo/other#6");
+    if (outsidePart === undefined) throw new Error("no octo/other#6");
+    outsidePart.body = "Outside body, changed";
+    await poll(h, suggestions);
+    expect(hermes.calls).toHaveLength(3);
+
+    h.github.add({ number: 4, title: "Another part", parent: 1 });
+    await poll(h, suggestions);
+    expect(runsFor(hermes)).toEqual([TREE_RUN, TREE_RUN, TREE_RUN, TREE_RUN]);
+
+    // Nothing changed, so nothing runs.
+    await poll(h, suggestions);
+    expect(hermes.calls).toHaveLength(4);
+  });
+
+  it("leaves out an issue that heads a tree of its own under a sub-issue Hephaestus does not track", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.addIn("octo/other", { number: 6, title: "Outside part", parent: 1 });
+    h.github.add({ number: 7, title: "Leaf", parent: { repo: "octo/other", number: 6 } });
+    await poll(h, suggestions);
+    await poll(h, suggestions);
+
+    expect(runsFor(hermes).sort()).toEqual([
+      TREE_RUN,
+      "-p screener chat -q Check issue octo/app#7.",
+    ]);
+    expect(screener.latestRun("octo/app", 1)?.tree.map((member) => member.number)).toEqual([6]);
+  });
+
+  it("stops the tree at a sub-issue the owner rejected, so an issue added under it does not run the tree again", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    h.github.add({ number: 9, title: "Step", parent: 2 });
+    await poll(h, suggestions);
+    await h.intake.reject("octo/app", 2, { comment: false, close: false });
+    await poll(h, suggestions);
+    const runs = hermes.calls.length;
+    expect(
+      screener
+        .latestRun("octo/app", 1)
+        ?.tree.map((member) => `${String(member.number)} ${member.status}`),
+    ).toEqual(["2 rejected"]);
+
+    h.github.add({ number: 3, title: "Late step", parent: 2 });
+    await poll(h, suggestions);
+
+    expect(runsFor(hermes).slice(runs)).toEqual(["-p screener chat -q Check issue octo/app#3."]);
+  });
+
+  it("suggests again for the whole tree when asked about a sub-issue in it", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    await tree(h, suggestions);
+
+    await suggestions.suggestAgain("octo/app", 3);
+
+    expect(runsFor(hermes)).toEqual([TREE_RUN, TREE_RUN]);
+    expect(screener.latestRun("octo/app", 3)).toBeUndefined();
+  });
+
+  it("gives a run the whole of a large tree, and runs again when an issue past the 50th changes", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    h.github.add({ number: 1, title: "Epic" });
+    for (let number = 2; number <= 53; number++) {
+      h.github.add({ number, title: `Part ${String(number)}`, parent: 1 });
+    }
+    await poll(h, suggestions);
+    expect(screener.latestRun("octo/app", 1)?.tree).toHaveLength(52);
+
+    const last = h.github.issues.get(53);
+    if (last === undefined) throw new Error("no issue 53");
+    last.body = "Now with detail.";
+    last.updatedAt = "2026-11-26T10:00:00Z";
+    await poll(h, suggestions);
+    expect(hermes.calls).toHaveLength(2);
+  });
+
+  it("keeps the run of an issue without sub-issues as it was", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await poll(h, suggestions);
+
+    expect(runsFor(hermes)).toEqual(["-p screener chat -q Check issue octo/app#7."]);
+    expect(screener.latestRun("octo/app", 7)?.tree).toEqual([]);
+    expect(screener.suggestion("octo/app", 7)?.sourceHash).toBe(
+      issueTextHash(await h.github.readIssue("octo/app", 7)),
+    );
+  });
+});

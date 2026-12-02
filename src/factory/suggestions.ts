@@ -3,7 +3,7 @@ import type { Database } from "better-sqlite3";
 import type { FactoryConfig } from "../config/document.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
 import type { GitHub } from "./github.js";
-import type { Intake } from "./intake.js";
+import { MAX_TREE_DEPTH, isOutside, type Intake, type IssueTreeMember } from "./intake.js";
 import { SCREENER_CALL_LIMIT, type Screener, type Suggestion } from "./screener.js";
 
 /** How long one screener run may take before Hephaestus stops it. */
@@ -43,6 +43,7 @@ interface IssueRow {
   github_updated_at: string | null;
   checked_updated_at: string | null;
   text_hash: string | null;
+  tree_hash: string | null;
   suggest_queued_at: string | null;
   suggest_manual: number;
   question_url: string | null;
@@ -52,6 +53,14 @@ interface IssueRow {
 
 /** An outside issue that waits for the owner, as SQL; Triage lists the same issues. */
 const OUTSIDE = "provenance = 'external' AND state = 'awaiting-owner' AND closed = 0";
+
+/**
+ * An outside issue that heads a waiting issue tree, as SQL: its parent is not an outside issue
+ * that waits too. Each tree is suggested for once, on this issue, as Triage lists it.
+ */
+const TOP = `${OUTSIDE} AND NOT EXISTS (SELECT 1 FROM issues p
+  WHERE p.repo = issues.parent_repo COLLATE NOCASE AND p.number = issues.parent_number
+    AND p.provenance = 'external' AND p.state = 'awaiting-owner' AND p.closed = 0)`;
 
 /**
  * Identifies an issue's title, body, and comments, the text a suggestion is made from. GitHub
@@ -72,12 +81,35 @@ export function issueTextHash(issue: {
   return createHash("sha256").update(JSON.stringify(text)).digest("hex");
 }
 
+/** Identifies the text of the issues under a tree's top issue and where each sits; null for none. */
+export function treeTextHash(tree: readonly IssueTreeMember[]): string | null {
+  if (tree.length === 0) return null;
+  const text = tree.map((member) => [
+    `${member.repo.toLowerCase()}#${String(member.number)}`,
+    `${member.parent.repo.toLowerCase()}#${String(member.parent.number)}`,
+    member.state,
+    member.title,
+    member.body,
+  ]);
+  return createHash("sha256").update(JSON.stringify(text)).digest("hex");
+}
+
+/** The text a tree's suggestion is made from: the top issue's, with its tree's when it has one. */
+function suggestionHash(issueHash: string, treeHash: string | null): string {
+  if (treeHash === null) return issueHash;
+  return createHash("sha256")
+    .update(JSON.stringify([issueHash, treeHash]))
+    .digest("hex");
+}
+
 /**
- * Keeps each outside issue's suggestion current. After each intake poll, `sweep` reads the issues
- * GitHub changed since they were last read, with their comments, and queues a screener run when
- * the text differs from what was read before and from what the stored suggestion was made from,
- * so a label or assignee change starts nothing. Runs go one at a time across the factory, oldest
- * issue first, each a fresh `hermes -p screener chat -q` session. A run takes its issue off the
+ * Keeps the suggestion of each waiting issue tree current, on its top issue; an outside issue
+ * with no sub-issues is a tree of one. After each intake poll, `sweep` reads each top issue that
+ * GitHub changed since it was last read, with its comments, or whose tree's text as intake keeps
+ * it changed, and queues a screener run when the text differs from what was read before and from
+ * what the stored suggestion was made from, so a label or assignee change starts nothing. Runs go
+ * one at a time across the factory, oldest issue first, each a fresh `hermes -p screener chat -q`
+ * session given the tree. A run takes its issue off the
  * queue as it starts, and one that fails is not tried again until the issue's text changes or the
  * owner asks.
  */
@@ -102,13 +134,16 @@ export class Suggestions {
   /** Reads the outside issues GitHub changed since they were last read, then runs what is queued. */
   async sweep(): Promise<void> {
     if (!this.enabled()) return;
-    const changed = this.options.db
-      .prepare(
-        `SELECT * FROM issues WHERE ${OUTSIDE}
-           AND (checked_updated_at IS NULL OR checked_updated_at <> coalesce(github_updated_at, ''))
-         ORDER BY created_at, number`,
-      )
-      .all() as IssueRow[];
+    const changed = (
+      this.options.db
+        .prepare(`SELECT * FROM issues WHERE ${TOP} ORDER BY created_at, number`)
+        .all() as IssueRow[]
+    ).filter(
+      (row) =>
+        row.checked_updated_at === null ||
+        row.checked_updated_at !== (row.github_updated_at ?? "") ||
+        row.tree_hash !== treeTextHash(this.treeOf(row)),
+    );
     for (const row of changed) {
       // Suggestions turned off, or the project removed, during the sweep stop further reads.
       if (!this.enabled()) return;
@@ -122,9 +157,14 @@ export class Suggestions {
     await this.drain();
   }
 
-  /** Queues a run for an issue whatever its text, as Suggest again does, and runs what is queued. */
+  /**
+   * Queues a run for an issue's tree whatever its text, as Suggest again does, and runs what is
+   * queued. An issue under another that waits is suggested for with its tree's top issue.
+   */
   async suggestAgain(repo: string, number: number): Promise<void> {
     if (!this.enabled() || !this.inProject(repo)) return;
+    ({ repo, number } = this.topOf(repo, number));
+    if (!this.inProject(repo)) return;
     this.options.db
       .prepare(
         `UPDATE issues SET suggest_queued_at = coalesce(suggest_queued_at, ?), suggest_manual = 1
@@ -193,20 +233,40 @@ export class Suggestions {
     return this.draining;
   }
 
+  /** The top issue of the waiting tree an outside issue is in: the issue itself when it heads one. */
+  private topOf(repo: string, number: number): { repo: string; number: number } {
+    let top = { repo, number };
+    for (let depth = 0; depth < MAX_TREE_DEPTH; depth++) {
+      const parent = this.options.intake.issue(top.repo, top.number)?.parent;
+      if (parent === null || parent === undefined) break;
+      const above = this.options.intake.issue(parent.repo, parent.number);
+      if (above === undefined || !isOutside(above)) break;
+      top = { repo: above.repo, number: above.number };
+    }
+    return top;
+  }
+
+  /**
+   * The issues under a top issue, which its run is given and its suggestion is made from. An
+   * issue that heads a tree of its own is left out, since it gets its own run.
+   */
+  private treeOf(row: IssueRow): IssueTreeMember[] {
+    return this.options.intake
+      .tree(row.repo, row.number)
+      .filter((member) => member.status !== "own-tree");
+  }
+
   private inProject(repo: string): boolean {
     return Object.keys(this.options.config()?.projects ?? {}).some(
       (key) => key.toLowerCase() === repo.toLowerCase(),
     );
   }
 
-  /** Reads the issue's text and records its hash; returns the hash. */
-  private async hashOf(row: IssueRow): Promise<string> {
-    return issueTextHash(await this.options.github.readIssue(row.repo, row.number));
-  }
-
   private async read(row: IssueRow): Promise<void> {
     const detail = await this.options.github.readIssue(row.repo, row.number);
-    const hash = issueTextHash(detail);
+    // The tree is taken after the read, as intake has it when the result is recorded.
+    const treeHash = treeTextHash(this.treeOf(row));
+    const hash = suggestionHash(issueTextHash(detail), treeHash);
     const made = this.options.screener.suggestion(row.repo, row.number)?.sourceHash ?? null;
     // While the owner's question waits for an answer, the question itself starts no run. More
     // comments than the issue had with it are the answer; without that count, a comment after it.
@@ -224,7 +284,7 @@ export class Suggestions {
     // A read that GitHub changed the issue during is stale; a newer one records the newer text.
     this.options.db
       .prepare(
-        `UPDATE issues SET text_hash = ?, checked_updated_at = ?,
+        `UPDATE issues SET text_hash = ?, tree_hash = ?, checked_updated_at = ?,
            suggest_queued_at = CASE
              WHEN ? THEN coalesce(suggest_queued_at, ?)
              WHEN ? AND suggest_manual = 0 THEN NULL
@@ -236,6 +296,7 @@ export class Suggestions {
       )
       .run(
         hash,
+        treeHash,
         row.github_updated_at ?? "",
         changed ? 1 : 0,
         this.now().toISOString(),
@@ -251,11 +312,11 @@ export class Suggestions {
       );
   }
 
-  /** The oldest queued issue that still waits in a project of the config. */
+  /** The oldest queued top issue that still waits in a project of the config. */
   private next(): IssueRow | undefined {
     const queued = this.options.db
       .prepare(
-        `SELECT * FROM issues WHERE suggest_queued_at IS NOT NULL AND ${OUTSIDE}
+        `SELECT * FROM issues WHERE suggest_queued_at IS NOT NULL AND ${TOP}
          ORDER BY created_at, number`,
       )
       .all() as IssueRow[];
@@ -295,25 +356,28 @@ export class Suggestions {
   private async run(row: IssueRow, hermes: HermesRun): Promise<void> {
     const { screener } = this.options;
     // The run is made from the text as it is now, which a request before any sweep has not read.
-    let hash: string;
+    let issueHash: string;
     try {
-      hash = await this.hashOf(row);
+      issueHash = issueTextHash(await this.options.github.readIssue(row.repo, row.number));
     } catch (error) {
       console.error(`Reading ${row.repo}#${String(row.number)} for its suggestion failed`, error);
       const id = screener.open(row.repo, row.number, row.text_hash);
       screener.close(id, "failed", "Hephaestus could not read the issue from GitHub.");
       return;
     }
+    const tree = this.treeOf(row);
+    const treeHash = treeTextHash(tree);
+    const hash = suggestionHash(issueHash, treeHash);
     this.options.db
-      .prepare("UPDATE issues SET text_hash = ? WHERE repo = ? AND number = ?")
-      .run(hash, row.repo, row.number);
-    const id = screener.open(row.repo, row.number, hash);
+      .prepare("UPDATE issues SET text_hash = ?, tree_hash = ? WHERE repo = ? AND number = ?")
+      .run(hash, treeHash, row.repo, row.number);
+    const id = screener.open(row.repo, row.number, hash, tree);
+    const about = `${row.repo}#${String(row.number)}${tree.length === 0 ? "" : " and its sub-issues"}`;
     let failure: string | undefined;
     try {
-      await hermes(
-        ["-p", "screener", "chat", "-q", `Check issue ${row.repo}#${String(row.number)}.`],
-        { timeoutMs: SUGGESTION_TIMEOUT_MS },
-      );
+      await hermes(["-p", "screener", "chat", "-q", `Check issue ${about}.`], {
+        timeoutMs: SUGGESTION_TIMEOUT_MS,
+      });
     } catch (error) {
       failure =
         error instanceof HermesTimeoutError

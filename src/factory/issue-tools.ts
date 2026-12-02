@@ -2,7 +2,7 @@ import { untrustedNotice, untrustedWrapper } from "./screener.js";
 import { z } from "zod";
 import { projectKey, type ProjectConfig } from "../config/document.js";
 import type { GitHub, IssueDetail, IssueSummary } from "./github.js";
-import { NotAFactoryProjectError } from "./intake.js";
+import { NotAFactoryProjectError, type IssueTreeMember } from "./intake.js";
 
 /** The tools for finding and managing the issues of factory projects from a chat. */
 export const ISSUE_TOOLS = [
@@ -21,6 +21,12 @@ const DEFAULT_LISTED_ISSUES = 30;
 
 /** An issue's body or a comment's text longer than this is cut, so one long issue cannot fill the chat agent's context. */
 export const MAX_ISSUE_TEXT = 8_000;
+
+/** A sub-issue's body longer than this is cut in its tree, so a large tree fits one read. */
+const MAX_SUB_ISSUE_TEXT = 2_000;
+
+/** The most sub-issues one read of a tree's top issue lists, so a large tree fits one read. */
+export const MAX_LISTED_SUB_ISSUES = 50;
 
 const repo = z.string().describe("owner/repo of a factory project");
 const issueNumber = z.number().int().positive();
@@ -79,9 +85,9 @@ export type IssueApi = Pick<
   "listIssues" | "readIssue" | "editIssue" | "setIssueState" | "labelIssue"
 >;
 
-function cut(text: string): string {
-  if (text.length <= MAX_ISSUE_TEXT) return text;
-  return `${text.slice(0, MAX_ISSUE_TEXT)}\n[cut: ${String(text.length - MAX_ISSUE_TEXT)} more characters]`;
+function cut(text: string, limit = MAX_ISSUE_TEXT): string {
+  if (text.length <= limit) return text;
+  return `${text.slice(0, limit)}\n[cut: ${String(text.length - limit)} more characters]`;
 }
 
 function present(issue: IssueSummary): Record<string, unknown> {
@@ -174,8 +180,15 @@ export class ProjectIssues {
     return presentDetail(await target.api.readIssue(target.repo, number));
   }
 
-  /** Like {@link read}, with the title, body, and comments wrapped and marked as untrusted text. */
-  async readUntrusted(repo: string, number: number): Promise<Record<string, unknown>> {
+  /**
+   * Like {@link read}, with the title, body, and comments wrapped and marked as untrusted text.
+   * The issues under it in `tree` follow, each with its place in the tree and its text wrapped.
+   */
+  async readUntrusted(
+    repo: string,
+    number: number,
+    tree: readonly IssueTreeMember[] = [],
+  ): Promise<Record<string, unknown>> {
     const target = this.target(repo);
     const issue = await target.api.readIssue(target.repo, number);
     // GitHub answers a transferred issue's old number with the issue in its new repo.
@@ -198,6 +211,21 @@ export class ProjectIssues {
         url: comment.url,
         body: wrap(cut(comment.body)),
       })),
+      ...(tree.length === 0
+        ? {}
+        : {
+            sub_issues: tree.slice(0, MAX_LISTED_SUB_ISSUES).map((member) => ({
+              repo: member.repo,
+              issue: member.number,
+              parent: `${member.parent.repo}#${String(member.parent.number)}`,
+              depth: member.depth,
+              state: member.state.toLowerCase(),
+              status: member.status,
+              title: wrap(member.title),
+              body: wrap(cut(member.body, MAX_SUB_ISSUE_TEXT)),
+            })),
+            sub_issues_note: `These are the issues under this one in its issue tree, depth first: parent names the issue each sits under, depth counts the levels below this one, and status says where each stands with the factory: waiting with this issue for the owner, filed by the factory and waiting, admitted, rejected, closed, not-workable for a repo that is not a factory project, not-read for one intake has not read yet, or own-tree for one the owner decides on separately. A body longer than ${String(MAX_SUB_ISSUE_TEXT)} characters is cut; read_issue gives a sub-issue of a factory project in full.${tree.length > MAX_LISTED_SUB_ISSUES ? ` The tree has ${String(tree.length - MAX_LISTED_SUB_ISSUES)} more issues past these ${String(MAX_LISTED_SUB_ISSUES)}; read_issue gives each one in a factory project.` : ""}`,
+          }),
     };
   }
 
@@ -276,6 +304,7 @@ export function registerIssueTools(
   register: IssueRegister,
   issues: ProjectIssues,
   untrusted = false,
+  treeOf?: (repo: string, number: number) => IssueTreeMember[],
 ): void {
   register(
     "list_issues",
@@ -286,7 +315,9 @@ export function registerIssueTools(
     "read_issue",
     `Read one issue of a factory project: its title, body, state, labels, and up to 100 comments, oldest first. It reads only. ${ISSUES_ONLY}`,
     ({ repo, issue_number }) =>
-      untrusted ? issues.readUntrusted(repo, issue_number) : issues.read(repo, issue_number),
+      untrusted
+        ? issues.readUntrusted(repo, issue_number, treeOf?.(repo, issue_number))
+        : issues.read(repo, issue_number),
   );
   register(
     "edit_issue",

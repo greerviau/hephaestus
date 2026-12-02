@@ -23,7 +23,7 @@ import {
 const LOOKUPS_PER_POLL = 10;
 
 /** Deeper than GitHub nests sub-issues, which is 8 levels, so a walk down a tree always ends. */
-const MAX_TREE_DEPTH = 10;
+export const MAX_TREE_DEPTH = 10;
 
 /** How long a filing whose outcome is unknown is looked for among the open issues. */
 const PENDING_FILING_MS = 7 * 24 * 60 * 60 * 1000;
@@ -99,6 +99,36 @@ export interface TrackedIssue {
   /** The issues that block this one, as the open list last gave them. */
   blockedBy: OpenIssue["blockedBy"];
   createdAt: string;
+}
+
+/** An issue directly under another: tracked by intake, on its sub-issue list, or both. */
+export type IssueChild = { tracked: TrackedIssue; sub?: SubIssue } | { sub: SubIssue };
+
+/**
+ * Where an issue in a waiting tree stands for Hephaestus: an outside issue that waits with it; a
+ * factory-filed issue that waits for admission; admitted, rejected, or closed; open in a repo that
+ * is not a factory project; open in a factory project that intake has not read; or tracked under a
+ * sub-issue Hephaestus does not track, which breaks intake's links, so it heads a tree of its own.
+ */
+export type TreeStatus =
+  | "waiting"
+  | "filed"
+  | "admitted"
+  | "rejected"
+  | "closed"
+  | "not-workable"
+  | "not-read"
+  | "own-tree";
+
+/** An issue in an issue tree below its top issue, with where it sits and its text. */
+export interface IssueTreeMember extends IssueRef {
+  parent: IssueRef;
+  /** How many levels below the top issue it is: 1 for a direct sub-issue. */
+  depth: number;
+  title: string;
+  body: string;
+  state: "OPEN" | "CLOSED";
+  status: TreeStatus;
 }
 
 /** An outside issue that waits for the owner: what Triage lists and the screener reads. */
@@ -785,8 +815,8 @@ export class Intake {
       "DELETE FROM sub_issues WHERE parent_repo = ? COLLATE NOCASE AND parent_number = ?",
     );
     const insert = this.db.prepare(
-      `INSERT INTO sub_issues (parent_repo, parent_number, position, repo, number, title, state,
-         state_reason, container) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO sub_issues (parent_repo, parent_number, position, repo, number, title, body,
+         state, state_reason, container) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (let level = 0; level <= MAX_TREE_DEPTH && parents.length > 0; level++) {
       for (const parent of parents) read.add(refKey(parent));
@@ -812,6 +842,7 @@ export class Intake {
               repo,
               sub.number,
               sub.title,
+              sub.body,
               sub.state,
               sub.stateReason,
               sub.container ? 1 : 0,
@@ -849,13 +880,14 @@ export class Intake {
   subIssues(repo: string, number: number): SubIssue[] {
     const rows = this.db
       .prepare(
-        `SELECT repo, number, title, state, state_reason, container FROM sub_issues
+        `SELECT repo, number, title, body, state, state_reason, container FROM sub_issues
          WHERE parent_repo = ? COLLATE NOCASE AND parent_number = ? ORDER BY position`,
       )
       .all(repo, number) as {
       repo: string;
       number: number;
       title: string;
+      body: string;
       state: "OPEN" | "CLOSED";
       state_reason: string | null;
       container: number;
@@ -864,10 +896,101 @@ export class Intake {
       repo: row.repo,
       number: row.number,
       title: row.title,
+      body: row.body,
       state: row.state,
       stateReason: row.state_reason,
       container: row.container === 1,
     }));
+  }
+
+  /**
+   * The issues directly under an issue: those on its sub-issue list as intake last read it, in
+   * GitHub's order, then tracked issues whose parent link names it that the list does not. A
+   * listed issue intake tracks with a newer parent link elsewhere is left to that parent.
+   */
+  children(repo: string, number: number): IssueChild[] {
+    const parent = { repo, number };
+    const found: IssueChild[] = [];
+    const used = new Set<string>();
+    for (const sub of this.subIssues(repo, number)) {
+      const tracked = this.issue(sub.repo, sub.number);
+      if (tracked === undefined) {
+        found.push({ sub });
+      } else if (tracked.parent !== null && refKey(tracked.parent) === refKey(parent)) {
+        found.push({ tracked, sub });
+        used.add(refKey(tracked));
+      }
+    }
+    const rest = (
+      this.db
+        .prepare(
+          `SELECT * FROM issues WHERE parent_repo = ? COLLATE NOCASE AND parent_number = ?
+           ORDER BY number`,
+        )
+        .all(repo, number) as Row[]
+    )
+      .map(toIssue)
+      .filter((issue) => !used.has(refKey(issue)));
+    return [...found, ...rest.map((tracked) => ({ tracked }))];
+  }
+
+  /**
+   * The issue tree under a waiting issue, depth first in the order {@link children} gives, as
+   * Triage shows it and the screener reads it. The walk goes on below an outside issue that waits
+   * and below a sub-issue in a repo that is not a factory project, and stops at any other issue.
+   * Each issue has the title and body intake last read: from its sub-issue list when one holds
+   * it, which stays current for issues intake does not track. The issue itself is left out.
+   */
+  tree(repo: string, number: number): IssueTreeMember[] {
+    const projects = this.options.config()?.projects;
+    const members: IssueTreeMember[] = [];
+    const seen = new Set([refKey({ repo, number })]);
+    const walk = (parent: IssueRef, depth: number, untracked: boolean): void => {
+      if (depth > MAX_TREE_DEPTH) return;
+      for (const child of this.children(parent.repo, parent.number)) {
+        const ref = "tracked" in child ? child.tracked : child.sub;
+        if (seen.has(refKey(ref))) continue;
+        seen.add(refKey(ref));
+        const tracked = "tracked" in child ? child.tracked : undefined;
+        let status: TreeStatus;
+        if (tracked !== undefined) {
+          status = untracked
+            ? "own-tree"
+            : isOutside(tracked)
+              ? "waiting"
+              : tracked.closed
+                ? "closed"
+                : tracked.state === "awaiting-owner"
+                  ? "filed"
+                  : tracked.state;
+        } else {
+          const { sub } = child as { sub: SubIssue };
+          status =
+            sub.state === "CLOSED"
+              ? "closed"
+              : projectFor(projects, sub.repo) === undefined
+                ? "not-workable"
+                : "not-read";
+        }
+        const open = child.sub !== undefined ? child.sub.state === "OPEN" : !tracked?.closed;
+        members.push({
+          repo: ref.repo,
+          number: ref.number,
+          parent: { repo: parent.repo, number: parent.number },
+          depth,
+          title: child.sub?.title ?? ref.title,
+          body: child.sub?.body ?? tracked?.body ?? "",
+          state: open ? "OPEN" : "CLOSED",
+          status,
+        });
+        if (status === "waiting") walk(ref, depth + 1, false);
+        else if (status === "not-workable" && child.sub?.container === true) {
+          walk(ref, depth + 1, true);
+        }
+      }
+    };
+    walk({ repo, number }, 1, false);
+    return members;
   }
 
   /** The issues above an issue, closest parent first, as the parent links intake keeps say. */

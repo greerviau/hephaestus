@@ -756,6 +756,7 @@ describe("GitHub.subIssueLists", () => {
                     {
                       number: 2,
                       title: "Part",
+                      body: null,
                       state: "CLOSED",
                       stateReason: "NOT_PLANNED",
                       repository: { nameWithOwner: "octo/lib" },
@@ -779,6 +780,7 @@ describe("GitHub.subIssueLists", () => {
     const query = calls[0]?.find((arg) => arg.startsWith("query=")) ?? "";
     expect(query).toContain('repository(owner: "octo", name: "app")');
     expect(query).toContain("issue(number: 9)");
+    expect(query).toContain("title body state");
     // A repo that is not owner/name never reaches the query.
     expect(query).not.toContain("octo/x");
     expect(lists.get("octo/app#1")).toEqual([
@@ -786,6 +788,7 @@ describe("GitHub.subIssueLists", () => {
         repo: "octo/lib",
         number: 2,
         title: "Part",
+        body: "",
         state: "CLOSED",
         stateReason: "NOT_PLANNED",
         container: true,

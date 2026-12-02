@@ -145,6 +145,7 @@ export interface OpenIssue extends Issue, IssueLinks {}
 /** One sub-issue of an issue, as the sub-issue list gives it. */
 export interface SubIssue extends IssueRef {
   title: string;
+  body: string;
   state: "OPEN" | "CLOSED";
   /** Why it was closed, such as COMPLETED or NOT_PLANNED; null while open. */
   stateReason: string | null;
@@ -649,7 +650,7 @@ export class GitHub {
       // Owner and name passed the check above, so they are safe inside the query's strings.
       const parts = chunk.map((issue, index) => {
         const [owner, name] = ownerAndName(issue.repo);
-        return `i${String(index)}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { issue(number: ${String(issue.number)}) { subIssues(first: ${String(SUB_ISSUES_PER_ISSUE)}) { nodes { number title state stateReason repository { nameWithOwner } subIssuesSummary { total } } } } }`;
+        return `i${String(index)}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { issue(number: ${String(issue.number)}) { subIssues(first: ${String(SUB_ISSUES_PER_ISSUE)}) { nodes { number title body state stateReason repository { nameWithOwner } subIssuesSummary { total } } } } }`;
       });
       const data = await this.graphql<
         Record<string, unknown> & { rateLimit?: { cost: number } | null }
@@ -664,6 +665,7 @@ export class GitHub {
                 subIssues: {
                   nodes: (GraphQLIssueRef & {
                     title: string;
+                    body: string | null;
                     state: "OPEN" | "CLOSED";
                     stateReason: string | null;
                     subIssuesSummary: { total: number } | null;
@@ -680,6 +682,7 @@ export class GitHub {
           nodes.map((node) => ({
             ...toRef(node),
             title: node.title,
+            body: node.body ?? "",
             state: node.state,
             stateReason: node.stateReason,
             container: (node.subIssuesSummary?.total ?? 0) > 0,
