@@ -419,6 +419,51 @@ function queueSections(items: Task[], places: Map<number, number>, now: number):
 }
 
 /**
+ * Each admitted, open container issue that heads its tree among those in the picked project, with how many of its leaf issues at
+ * every depth are closed and a row for each leaf issue: linked to its task when it has one, and
+ * to GitHub otherwise, as for one in a repo that is not a factory project.
+ */
+function issueTrees(factory: FactoryPages, inProject: (item: { repo: string }) => boolean): string {
+  const admitted = factory.intake
+    .issues(["admitted"])
+    .filter((issue) => issue.container && !issue.closed);
+  const key = (ref: { repo: string; number: number }): string =>
+    `${ref.repo.toLowerCase()}#${String(ref.number)}`;
+  // Only those the picker shows, so a part in the picked project under another project's
+  // container issue heads its own tree.
+  const shown = admitted.filter(inProject);
+  const open = new Set(shown.map(key));
+  const tops = shown.filter((issue) => issue.parent === null || !open.has(key(issue.parent)));
+  if (tops.length === 0) return "";
+  const body = tops
+    .map((top) => {
+      const leaves = factory.intake.leaves(top.repo, top.number);
+      const done = leaves.filter((leaf) => leaf.closed).length;
+      const label = `#${String(top.number)} ${top.title}`;
+      const head = rowList([
+        {
+          title: label,
+          titleHtml: externalLink(issueUrl(top.repo, top.number), label),
+          sub: `${escapeHtml(top.repo)}${DOT}${String(done)} of ${String(leaves.length)} done`,
+        },
+      ]);
+      const rows = leaves.map((leaf): Row => {
+        const name = `${leaf.repo}#${String(leaf.number)} ${leaf.title}`;
+        return {
+          title: name,
+          ...(leaf.taskId === null
+            ? { titleHtml: externalLink(issueUrl(leaf.repo, leaf.number), name) }
+            : { href: `/work/${String(leaf.taskId)}` }),
+          aside: leaf.closed ? statusText("done", "Done") : statusText("run", "Open"),
+        };
+      });
+      return `${head}${rows.length === 0 ? "" : fold(`Leaf issues of #${String(top.number)}`, rowList(rows))}`;
+    })
+    .join("");
+  return `<div class="trees">${section({ title: "Issue trees", count: tops.length, body })}</div>`;
+}
+
+/**
  * The task ID briefs and deferral notes call "task N", for a task titled by
  * its issue number. A task with no issue already shows it in its title.
  */
@@ -1351,6 +1396,8 @@ export function workRoutes(factory: FactoryPages): Route[] {
           const usage =
             shared === undefined ? undefined : read("provider usage", () => usagePanel(shared));
           failed ||= usage?.ok === false;
+          const trees = read("issue trees", () => issueTrees(factory, inProject));
+          failed ||= !trees.ok;
           body = `<div class="bar"><p class="muted">${capacity.join(DOT)}</p></div>${why}${usage?.ok === true ? usage.value.holds : ""}<div class="sec">${taskRows(
             active,
             lines,
@@ -1358,7 +1405,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
             all.length === 0
               ? "No tasks yet. Request work to file the first one."
               : "No task is in progress.",
-          )}</div>${usage?.ok === true ? usage.value.section : ""}`;
+          )}</div>${trees.ok ? trees.value : ""}${usage?.ok === true ? usage.value.section : ""}`;
         } else {
           body = taskRows(
             tab === "finished" ? finished : all,

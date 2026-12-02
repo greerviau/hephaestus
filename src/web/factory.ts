@@ -71,6 +71,7 @@ export interface FactoryPages {
     | "fileIssue"
     | "commentOnIssue"
     | "tree"
+    | "leaves"
     | "ancestors"
   >;
   /** Each outside issue's suggestion for Triage and Home; absent where the factory has none. */

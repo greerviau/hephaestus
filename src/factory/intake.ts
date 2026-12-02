@@ -137,6 +137,13 @@ export interface IssueTreeMember extends IssueRef {
   status: TreeStatus;
 }
 
+/** A leaf issue in an issue tree, for the Work page's progress of its container issue. */
+export interface TreeLeaf extends IssueRef {
+  title: string;
+  closed: boolean;
+  taskId: number | null;
+}
+
 /** An outside issue that waits for the owner: what Triage lists and the screener reads. */
 export function isOutside(issue: TrackedIssue): boolean {
   return issue.provenance === "external" && issue.state === "awaiting-owner" && !issue.closed;
@@ -810,8 +817,8 @@ export class Intake {
 
   /**
    * Reads the sub-issue list of each open container issue that waits for the owner or is
-   * admitted, and then of each sub-issue in a repo that is not a factory project that has
-   * sub-issues of its own, level by level, and keeps them for the pages. A list that could not be
+   * admitted, and then of each sub-issue on those lists that has sub-issues of its own, open or
+   * closed, level by level, and keeps them for the pages. A list that could not be
    * read keeps what the last read found. Returns the keys of the issues whose list it read.
    */
   private async readSubIssueLists(): Promise<Set<string>> {
@@ -863,11 +870,8 @@ export class Intake {
               sub.stateReason,
               sub.container ? 1 : 0,
             );
-            if (
-              sub.container &&
-              projectFor(projects, repo) === undefined &&
-              !read.has(refKey(sub))
-            ) {
+            // Closed ones too, so a tree keeps the leaf issues of a part that is finished.
+            if (sub.container && !read.has(refKey({ repo, number: sub.number }))) {
               next.push({ repo, number: sub.number });
             }
           });
@@ -1129,6 +1133,39 @@ export class Intake {
             ? null
             : { repo: row.parent_repo, number: row.parent_number };
     }
+    return found;
+  }
+
+  /**
+   * The leaf issues under an issue at every depth, in the order {@link children} gives: those
+   * with no issue under them as intake knows the tree, with whether each is closed and the task
+   * of each one intake tracks.
+   */
+  leaves(repo: string, number: number): TreeLeaf[] {
+    const found: TreeLeaf[] = [];
+    const seen = new Set([refKey({ repo, number })]);
+    const walk = (parent: IssueRef, depth: number): void => {
+      if (depth > MAX_TREE_DEPTH) return;
+      for (const child of this.children(parent.repo, parent.number)) {
+        const tracked = "tracked" in child ? child.tracked : undefined;
+        const ref = tracked ?? child.sub;
+        if (ref === undefined || seen.has(refKey(ref))) continue;
+        seen.add(refKey(ref));
+        if (this.children(ref.repo, ref.number).length > 0) {
+          walk(ref, depth + 1);
+          continue;
+        }
+        found.push({
+          repo: ref.repo,
+          number: ref.number,
+          title: child.sub?.title ?? ref.title,
+          closed:
+            child.sub !== undefined ? child.sub.state === "CLOSED" : (tracked?.closed ?? false),
+          taskId: tracked?.taskId ?? null,
+        });
+      }
+    };
+    walk({ repo, number }, 1);
     return found;
   }
 

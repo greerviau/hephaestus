@@ -2698,3 +2698,129 @@ describe("Holding a task's merge for the owner", () => {
     expect(dashboard.h.tasks.get(id).holdMerge).toBe(false);
   });
 });
+
+describe("Work with issue trees", () => {
+  /** The Issue trees section of the In progress tab; empty when it has none. */
+  function trees(html: string): string {
+    const start = html.indexOf('<div class="trees">');
+    return start === -1 ? "" : html.slice(start, html.indexOf("</section></div>", start));
+  }
+
+  /**
+   * Issue 1 holds 2, which holds 3 and 4, and octo/other#6, which is in no factory project; 5 is
+   * also under 1. Admitting 1 gives 3, 4, and 5 tasks.
+   */
+  async function admittedTree(h: Harness): Promise<void> {
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    h.github.add({ number: 3, title: "Step", parent: 2 });
+    h.github.add({ number: 4, title: "Other step", parent: 2 });
+    h.github.add({ number: 5, title: "Direct part", parent: 1 });
+    h.github.addIn("octo/other", { number: 6, title: "Outside part", parent: 2 });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    await h.intake.poll();
+  }
+
+  it("shows an admitted container issue with how many of its leaf issues are done, at every depth", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await admittedTree(h);
+    const step = h.github.issues.get(3);
+    if (step === undefined) throw new Error("no issue 3");
+    step.state = "CLOSED";
+    step.stateReason = "COMPLETED";
+    await h.intake.poll();
+
+    const section = trees((await dashboard.get("/work")).html);
+
+    expect(section).toContain("#1 Epic");
+    expect(section).toContain("1 of 4 done");
+    expect(section).not.toContain('#2 Part</a></span><span class="subline">');
+  });
+
+  it("links each leaf issue with a task to its task, and lists one in another repo without a link", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await admittedTree(h);
+    const taskOf = (number: number): number =>
+      h.tasks.list().find((task) => task.issueNumber === number)?.id ?? 0;
+
+    const section = trees((await dashboard.get("/work")).html);
+
+    for (const number of [3, 4, 5]) {
+      expect(section).toContain(`href="/work/${String(taskOf(number))}"`);
+    }
+    expect(section).toContain("octo/other#6 Outside part");
+    expect(section).not.toMatch(/<a [^>]*href="\/work\/[^"]*"[^>]*>[^<]*Outside part/);
+  });
+
+  it("keeps counting the leaf issues of a nested container issue after it closes", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await admittedTree(h);
+    const close = (issue: { state: string; stateReason?: string | null } | undefined): void => {
+      if (issue === undefined) throw new Error("no issue");
+      issue.state = "CLOSED";
+      issue.stateReason = "COMPLETED";
+    };
+    close(h.github.issues.get(3));
+    close(h.github.issues.get(4));
+    close(h.github.elsewhere.get("octo/other#6"));
+    await h.intake.poll();
+    expect(h.github.issues.get(2)?.state).toBe("CLOSED");
+
+    await h.intake.poll();
+    const section = trees((await dashboard.get("/work")).html);
+
+    expect(section).toContain("3 of 4 done");
+    expect(section).toContain("octo/other#6 Outside part");
+  });
+
+  it("shows a container issue in the picked project that sits under another project's", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    const document = sampleConfig();
+    document.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
+    const version = dashboard.store.createVersion({
+      document,
+      author: "t",
+      message: "second",
+      parentId: dashboard.store.list()[0]?.id ?? 1,
+    });
+    dashboard.store.approve(version.id);
+    dashboard.store.markDeployed(version.id);
+    h.config.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.addIn("octo/site", { number: 20, title: "Site part", parent: 1 });
+    h.github.addIn("octo/site", {
+      number: 21,
+      title: "Site step",
+      parent: { repo: "octo/site", number: 20 },
+    });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    await h.intake.poll();
+
+    const section = trees(await getAs(dashboard, "/work", "octo/site"));
+
+    expect(section).not.toContain("#1 Epic");
+    expect(section).toContain("#20 Site part");
+    expect(section).toContain("0 of 1 done");
+  });
+
+  it("leaves a closed container issue off the list", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await admittedTree(h);
+    const epic = h.github.issues.get(1);
+    if (epic === undefined) throw new Error("no issue 1");
+    epic.state = "CLOSED";
+    await h.intake.poll();
+
+    const section = trees((await dashboard.get("/work")).html);
+    expect(section).not.toContain("#1 Epic");
+    // Its open sub-issue that has sub-issues of its own now heads what is left of the tree.
+    expect(section).toContain("#2 Part");
+  });
+});
