@@ -21,8 +21,6 @@ const HOST: HostReadings = {
   memory: { totalBytes: 16 * GIB, freeBytes: 4 * GIB, usedBytes: 12 * GIB, usedPercent: 75 },
   disk: { totalBytes: 100 * GIB, freeBytes: 40 * GIB, usedPercent: 60 },
   uptimeSeconds: 90_000,
-  service: "active",
-  hermesGateway: "active",
 };
 
 function setup(settings: MetricsSettings = DEFAULT_METRICS, host: HostReadings = HOST) {

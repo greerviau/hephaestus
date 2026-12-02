@@ -1,5 +1,12 @@
 import { homedir } from "node:os";
-import { duration, gib, readHost, type HostReadings } from "../host-health.js";
+import {
+  duration,
+  gib,
+  readHost,
+  readServices,
+  type HostReadings,
+  type ServiceStates,
+} from "../host-health.js";
 import { HOST_SOURCE } from "../metrics.js";
 import type { FactoryPages } from "./factory.js";
 import { historySection, hostCadence, pagePeriod } from "./history.js";
@@ -32,7 +39,7 @@ function serviceState(state: string | null): string {
   return statusText(tone, `${state.charAt(0).toUpperCase()}${state.slice(1)}`);
 }
 
-export function hostBody(host: HostReadings): string {
+export function hostBody(host: HostReadings, services: ServiceStates): string {
   const block = (title: string, pairs: [string, string][]): string =>
     section({ title, body: `<div class="sec-body">${keyValues(pairs)}</div>` });
   return [
@@ -67,8 +74,8 @@ export function hostBody(host: HostReadings): string {
     ]),
     block("Uptime", [["Host up", readOr(host.uptimeSeconds, duration)]]),
     block("Services", [
-      ["Hephaestus", serviceState(host.service)],
-      ["Hermes gateway", serviceState(host.hermesGateway)],
+      ["Hephaestus", serviceState(services.service)],
+      ["Hermes gateway", serviceState(services.hermesGateway)],
     ]),
   ].join("");
 }
@@ -77,14 +84,18 @@ export function hostBody(host: HostReadings): string {
  * The Host page: the CPU, memory, disk, uptime, and services of the machine that runs Hephaestus,
  * and charts of its CPU, memory, and disk over a period.
  */
-export function hostRoutes(factory: Pick<FactoryPages, "host" | "metrics" | "now">): Route[] {
+export function hostRoutes(
+  factory: Pick<FactoryPages, "host" | "services" | "metrics" | "now">,
+): Route[] {
   const read = factory.host ?? (() => readHost({ path: homedir() }));
+  const services = factory.services ?? (() => readServices());
   const now = factory.now ?? Date.now;
   return [
     {
       method: "GET",
       path: new RegExp(`^${HOST_PATH}$`),
-      handle: ({ response, shell, url }) => {
+      handle: async ({ response, shell, url }) => {
+        const states = await services();
         const history = historySection({
           history: factory.metrics,
           source: HOST_SOURCE,
@@ -97,7 +108,7 @@ export function hostRoutes(factory: Pick<FactoryPages, "host" | "metrics" | "now
         sendHtml(
           response,
           200,
-          layout("Host", `${pageHead({ title: "Host" })}${hostBody(read())}${history}`, {
+          layout("Host", `${pageHead({ title: "Host" })}${hostBody(read(), states)}${history}`, {
             section: HOST_PATH,
             shell,
             refreshSeconds: RELOAD_SECONDS,

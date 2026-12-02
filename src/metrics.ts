@@ -1,7 +1,7 @@
 import { type Database, transaction } from "./store.js";
 import type { MetricsSettings } from "./config/metrics.js";
 import type { HostReadings } from "./host-health.js";
-import { resourceReadings, type WorkerFacts } from "./workers/facts.js";
+import { machinesUse, type MachineUse } from "./machine-use.js";
 
 /** One sample of a machine's resource use. A null reading is one that could not be taken. */
 export interface MetricSample {
@@ -108,43 +108,22 @@ export class MetricsSampler {
     ) {
       return;
     }
-    const host = this.host();
-    const sample: MetricSample = {
-      at: now.toISOString(),
-      cpuLoad: host.load?.oneMinute ?? null,
-      memoryPercent: host.memory?.usedPercent ?? null,
-      diskPercent: host.disk?.usedPercent ?? null,
-    };
-    this.last = sample.at;
-    transaction(this.db, () => {
-      recordSample(this.db, HOST_SOURCE, sample);
-      for (const [environmentId, worker] of this.workers(now)) {
-        recordSample(this.db, workerSource(environmentId), worker);
-      }
+    const { host, workers } = machinesUse(this.db, this.host(), now);
+    const sample = (at: string, use: MachineUse): MetricSample => ({
+      at,
+      cpuLoad: use.load?.oneMinute ?? null,
+      memoryPercent: use.memoryPercent,
+      diskPercent: use.diskPercent,
     });
-  }
-
-  /** Each worker's last fresh report as a sample stamped with the report's time. */
-  private workers(now: Date): [string, MetricSample][] {
-    const rows = this.db
-      .prepare("SELECT environment_id AS environmentId, facts FROM workers WHERE facts IS NOT NULL")
-      .all() as { environmentId: string; facts: string }[];
-    return rows.flatMap(({ environmentId, facts }) => {
-      const readings = resourceReadings(JSON.parse(facts) as WorkerFacts, now.getTime());
-      const { cpu, memory, disk } = readings;
-      const at = [cpu, memory, disk].find((reading) => reading.available)?.at;
-      if (at === undefined) return [];
-      return [
-        [
-          environmentId,
-          {
-            at,
-            cpuLoad: cpu.available ? cpu.value.load.oneMinute : null,
-            memoryPercent: memory.available ? memory.value.usedPercent : null,
-            diskPercent: disk.available ? disk.value.usedPercent : null,
-          },
-        ],
-      ];
+    this.last = now.toISOString();
+    transaction(this.db, () => {
+      recordSample(this.db, HOST_SOURCE, sample(now.toISOString(), host));
+      // A worker's sample is stamped with its last fresh report's time.
+      for (const worker of workers) {
+        if (worker.at !== null) {
+          recordSample(this.db, workerSource(worker.environmentId), sample(worker.at, worker));
+        }
+      }
     });
   }
 }

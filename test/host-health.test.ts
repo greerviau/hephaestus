@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   formatHostHealth,
   hostHealth,
   readHost,
-  systemProbe,
+  readServices,
   type HostProbe,
 } from "../src/host-health.js";
 import { openStore } from "../src/store.js";
@@ -19,8 +22,9 @@ const probe: HostProbe = {
   disk: () => ({ total: 100 * GIB, free: 40 * GIB }),
   uptimeSeconds: () => 90_000,
   processUptimeSeconds: () => 3_700,
-  serviceState: (unit) => (unit === "hephaestus.service" ? "active" : undefined),
 };
+
+const SERVICES = { service: "active", hermesGateway: null };
 
 describe("hostHealth", () => {
   it("reports CPU, memory, disk, uptime, services, workers, and recent errors", () => {
@@ -61,7 +65,13 @@ describe("hostHealth", () => {
        VALUES ('r1', 'e1', 't', 'i', 'm', 1, 'failed', 'T3 was unreachable', 'x', '2026-11-25T11:00:00Z')`,
     ).run();
 
-    const health = hostHealth(db, { path: "/", window: "24h", now: NOW, probe });
+    const health = hostHealth(db, {
+      path: "/",
+      window: "24h",
+      now: NOW,
+      probe,
+      services: SERVICES,
+    });
     expect(health.cpu).toEqual({
       cores: 8,
       load: { oneMinute: 0.5, fiveMinutes: 1, fifteenMinutes: 1.5 },
@@ -132,6 +142,7 @@ describe("hostHealth", () => {
       path: "/",
       now: NOW,
       probe,
+      services: SERVICES,
       links: new Map([
         ["e1", false],
         ["e2", true],
@@ -163,6 +174,7 @@ describe("hostHealth", () => {
       path: "/",
       now: NOW,
       probe: { ...probe, disk: () => undefined },
+      services: SERVICES,
     });
     expect(health.disk).toBeNull();
     const text = formatHostHealth(health);
@@ -173,25 +185,63 @@ describe("hostHealth", () => {
 
   it("reads real numbers from the system", () => {
     const db = openStore(":memory:");
-    const health = hostHealth(db, {
-      path: "/",
-      now: NOW,
-      probe: { ...systemProbe, serviceState: () => undefined },
-    });
+    const health = hostHealth(db, { path: "/", now: NOW, services: SERVICES });
     expect(health.cpu.cores).toBeGreaterThan(0);
     expect(health.memory.totalBytes).toBeGreaterThan(0);
     expect(health.uptimeSeconds).toBeGreaterThan(0);
   });
 });
 
-describe("readHost", () => {
-  it("reads real numbers from the system", () => {
-    const host = readHost({ path: "/", probe: { ...systemProbe, serviceState: () => undefined } });
+/** A systemctl on PATH that notes each call and answers as the real one would, after a wait. */
+describe("host probes", () => {
+  let bin: string;
+  let path: string | undefined;
+
+  beforeEach(() => {
+    bin = mkdtempSync(join(tmpdir(), "hephaestus-systemctl-"));
+    writeFileSync(
+      join(bin, "systemctl"),
+      `#!/bin/sh\ntouch "${bin}/called"\nsleep 0.3\nif [ "$3" = hephaestus.service ]; then echo active; exit 0; fi\necho inactive\nexit 3\n`,
+      { mode: 0o755 },
+    );
+    path = process.env.PATH;
+    process.env.PATH = `${bin}:${path ?? ""}`;
+  });
+
+  afterEach(() => {
+    process.env.PATH = path;
+    rmSync(bin, { recursive: true, force: true });
+  });
+
+  it("reads the host's numbers from the system without asking systemd", () => {
+    const host = readHost({ path: "/" });
     expect(host.cores).toBeGreaterThan(0);
     expect(host.load).not.toBeNull();
     expect(host.memory?.totalBytes).toBeGreaterThan(0);
     expect(host.disk?.totalBytes).toBeGreaterThan(0);
     expect(host.uptimeSeconds).toBeGreaterThan(0);
-    expect(host.service).toBeNull();
+    expect(existsSync(join(bin, "called"))).toBe(false);
+  });
+
+  it("asks systemd for the service states without blocking the event loop", async () => {
+    let ticked = false;
+    setTimeout(() => {
+      ticked = true;
+    }, 50);
+    const states = readServices();
+    expect(ticked).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(ticked).toBe(true);
+    expect(await states).toEqual({ service: "active", hermesGateway: "inactive" });
+  });
+
+  it("gives null for a service whose probe fails", async () => {
+    expect(
+      await readServices((unit) =>
+        unit === "hephaestus.service"
+          ? Promise.reject(new Error("no systemd"))
+          : Promise.resolve("failed"),
+      ),
+    ).toEqual({ service: null, hermesGateway: "failed" });
   });
 });

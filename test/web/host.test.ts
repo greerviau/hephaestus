@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { readHost, type HostProbe } from "../../src/host-health.js";
+import {
+  readHost,
+  readServices,
+  type HostProbe,
+  type ServiceProbe,
+} from "../../src/host-health.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 
 const GIB = 1024 ** 3;
@@ -12,8 +17,10 @@ const probe: HostProbe = {
   disk: () => ({ total: 100 * GIB, free: 40 * GIB }),
   uptimeSeconds: () => 90_000,
   processUptimeSeconds: () => 3_700,
-  serviceState: (unit) => (unit === "hephaestus.service" ? "active" : "failed"),
 };
+
+const systemd: ServiceProbe = (unit) =>
+  Promise.resolve(unit === "hephaestus.service" ? "active" : "failed");
 
 const failing = (): never => {
   throw new Error("cannot read");
@@ -26,8 +33,11 @@ afterEach(async () => {
   dashboard = undefined;
 });
 
-async function hostPage(source: HostProbe): Promise<string> {
-  dashboard = await startDashboard({ host: () => readHost({ path: "/", probe: source }) });
+async function hostPage(source: HostProbe, services: ServiceProbe = systemd): Promise<string> {
+  dashboard = await startDashboard({
+    host: () => readHost({ path: "/", probe: source }),
+    services: () => readServices(services),
+  });
   const { status, html } = await dashboard.get("/host");
   expect(status).toBe(200);
   return main(html);
@@ -131,10 +141,10 @@ describe("Host page", () => {
 
   it("says a service's state is unknown when systemd cannot be asked", async () => {
     for (const broken of [
-      { ...probe, serviceState: () => undefined },
-      { ...probe, serviceState: failing },
+      () => Promise.resolve(undefined),
+      () => Promise.reject(new Error("no")),
     ]) {
-      const html = await hostPage(broken);
+      const html = await hostPage(probe, broken);
       expect(value(html, "Services", "Hephaestus")).toBe("Unknown: systemd could not be asked");
       expect(value(html, "Services", "Hermes gateway")).toBe("Unknown: systemd could not be asked");
       await dashboard?.close();
@@ -143,7 +153,7 @@ describe("Host page", () => {
   });
 
   it("escapes a state systemd reports", async () => {
-    const html = await hostPage({ ...probe, serviceState: () => "<odd>" });
+    const html = await hostPage(probe, () => Promise.resolve("<odd>"));
     expect(html).toContain("&lt;odd&gt;");
     expect(html).not.toContain("<odd>");
   });

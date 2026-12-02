@@ -246,8 +246,9 @@ export interface ResourceReadings {
   disk: Reading<DiskReading>;
 }
 
-function usedPercent(free: number, total: number): number {
-  return Math.round(((total - free) / total) * 1000) / 10;
+/** The share of `total` not `free`, in percent to one decimal; 0 for a total of nothing. */
+export function usedPercent(free: number, total: number): number {
+  return total <= 0 ? 0 : Math.round(((total - free) / total) * 1000) / 10;
 }
 
 /**
