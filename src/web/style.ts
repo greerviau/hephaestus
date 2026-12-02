@@ -250,6 +250,7 @@ label.choice .hint { grid-column: 2; }
 .form.wide { max-width: none; }
 input.w-220, textarea.w-220 { width: 220px; }
 .schedule { display: grid; gap: 8px; justify-items: start; }
+.reserves { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .schedule details.fold { margin-top: 0; }
 .schedule .fold-body { display: grid; gap: 4px; max-width: 280px; }
 .row.job .aside input.w-144 { width: 144px; }

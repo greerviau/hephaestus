@@ -257,6 +257,82 @@ describe("UsageMonitor with workers' own sign-ins", () => {
   });
 });
 
+describe("UsageMonitor reserves per account and per worker", () => {
+  const AT = "2026-11-25T11:50:00.000Z";
+  // 55% used leaves 45% of the 5-hour window, and 70% weekly leaves 30%.
+  const reads = { "claude:/accounts/work": [window("five-hour", 55), window("weekly", 70)] };
+  const own = {
+    "env-2": { claude: { at: AT, windows: [window("five-hour", 55), window("weekly", 70)] } },
+  };
+
+  it("holds on the global reserves when no account or worker sets its own", async () => {
+    const { usage } = monitor(reads, () => undefined, own);
+    await usage.poll();
+    expect(usage.holdBecause("env-1", "claude")).toBeUndefined();
+    expect(usage.holdBecause("env-2", "claude")).toBeUndefined();
+  });
+
+  it("uses an account's own reserve over the global one, for each window on its own", async () => {
+    const { usage } = monitor(
+      reads,
+      (config) => {
+        config.factory.accounts.work = {
+          provider: "claude",
+          home: "/accounts/work",
+          workers: ["w1"],
+          reserveFiveHourPercent: 50,
+        };
+      },
+      own,
+    );
+    await usage.poll();
+    expect(usage.holdBecause("env-1", "claude")).toBe(
+      "Claude account work has used 55% of its 5-hour window, which leaves less than its 50% reserve, and it resets at 2026-11-25 15:00 UTC.",
+    );
+    expect(usage.holds().map((hold) => hold.subject)).toEqual(["Claude account work"]);
+    // The worker on its own sign-in keeps the global reserve.
+    expect(usage.holdBecause("env-2", "claude")).toBeUndefined();
+  });
+
+  it("uses a worker's own reserve over its account's and the global one", async () => {
+    const { usage, config } = monitor(
+      reads,
+      (config) => {
+        config.factory.accounts.work = {
+          provider: "claude",
+          home: "/accounts/work",
+          workers: ["w1"],
+          reserveFiveHourPercent: 50,
+          reserveWeeklyPercent: 0,
+        };
+        config.factory.workers = {
+          w1: { reserveFiveHourPercent: 0, reserveWeeklyPercent: 35 },
+          "env-2": { reserveWeeklyPercent: 31 },
+        };
+      },
+      own,
+    );
+    await usage.poll();
+    // 0 is a reserve of its own, so the account's 50% does not apply on w1.
+    expect(usage.holdBecause("env-1", "claude")).toBe(
+      "Claude account work on w1 has used 70% of its weekly window, which leaves less than its 35% reserve, and it resets at 2026-11-25 15:00 UTC.",
+    );
+    expect(usage.holdBecause("env-2", "claude")).toBe(
+      "Claude on w2 has used 70% of its weekly window, which leaves less than its 31% reserve, and it resets at 2026-11-25 15:00 UTC.",
+    );
+    expect(usage.holds().map((hold) => hold.subject)).toEqual([
+      "Claude account work on w1",
+      "Claude on w2",
+    ]);
+
+    // A worker that sets only one reserve takes the other from its account.
+    config.factory.workers = { "env-1": { reserveWeeklyPercent: 30 } };
+    expect(usage.holdBecause("env-1", "claude")).toBe(
+      "Claude account work on w1 has used 55% of its 5-hour window, which leaves less than its 50% reserve, and it resets at 2026-11-25 15:00 UTC.",
+    );
+  });
+});
+
 describe("parseUsageRead", () => {
   const AT = "2026-11-25T12:00:00.000Z";
 
