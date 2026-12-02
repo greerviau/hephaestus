@@ -49,6 +49,7 @@ import {
   versionSaveBar,
 } from "./config-page.js";
 import type { FactoryPages } from "./factory.js";
+import { saveHold } from "./versions.js";
 import {
   callout,
   dialog,
@@ -330,6 +331,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         hint: "One sentence agents read to decide whether to load it.",
       })}${versionChoice("new-skill", current)}`,
       action: "/config/skills",
+      hold: saveHold(factory.deploys),
       fields: { parentId: String(current.id) },
       submit: "Create skill",
     });
@@ -511,6 +513,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         action: `${here}/rename`,
         fields: parent,
         submit: "Rename skill",
+        hold: saveHold(factory.deploys),
       }),
       dialog({
         id: "delete-skill",
@@ -524,6 +527,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         fields: parent,
         submit: "Delete skill",
         danger: true,
+        hold: saveHold(factory.deploys),
       }),
     ].join("");
     sendHtml(

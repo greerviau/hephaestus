@@ -200,6 +200,46 @@ describe("a settings page while its save deploys", () => {
     }
   });
 
+  it("holds every dialog that saves a version, and lets them go once the deploy ends", async () => {
+    const { dashboard, succeed } = await held();
+    await dashboard.post("/config/factory", {
+      ...FACTORY_FIELDS,
+      "limits.threads": "6",
+      deploy: "on",
+    });
+    const dialogs = [
+      ["/projects", "add-project", "primary", "Add project"],
+      ["/projects", "remove-0", "danger solid", "Remove and deploy"],
+      ["/projects/octo/app", "remove-project", "danger solid", "Remove and deploy"],
+      ["/config/agents", "new-skill", "primary", "Create skill"],
+      ["/config/skills/triage", "rename-skill", "primary", "Rename skill"],
+      ["/config/skills/triage", "delete-skill", "danger solid", "Delete skill"],
+    ] as const;
+    const footOf = (html: string, id: string): string =>
+      new RegExp(`<div class="dlg" id="${id}".*?<div class="dlg-foot">(.*?)</div></form>`).exec(
+        html,
+      )?.[1] ?? "";
+
+    for (const [path, id, kind, label] of dialogs) {
+      const foot = footOf((await dashboard.get(path)).html, id);
+      expect(foot, id).toContain(`<span class="hint" role="status">${HOLD}</span>`);
+      expect(foot, id).toContain(
+        `<button type="submit" class="${kind}" disabled title="${HOLD}">${label}</button>`,
+      );
+    }
+    // Add file only opens the editor on a new path, so it saves nothing and stays on.
+    expect(footOf((await dashboard.get("/config/skills/triage")).html, "add-file")).not.toContain(
+      "disabled",
+    );
+
+    await succeed();
+    for (const [path, id, kind, label] of dialogs) {
+      expect(footOf((await dashboard.get(path)).html, id), id).toContain(
+        `<button type="submit" class="${kind}">${label}</button>`,
+      );
+    }
+  });
+
   it("refuses a project save posted while a deploy runs", async () => {
     const { dashboard, succeed } = await held();
     await dashboard.post("/config/factory", {

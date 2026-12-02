@@ -185,7 +185,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
         : undefined;
       const changed = Object.keys(project.policy.overrides).length;
       const removeId = `remove-${String(index)}`;
-      dialogs.push(removeDialog(removeId, repo, parentId, mine));
+      dialogs.push(removeDialog(removeId, repo, parentId, mine, saveHold(factory.deploys)));
       return {
         title: repo,
         href: projectPath(repo),
@@ -222,6 +222,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       action: "/projects/save",
       fields: { mode: "add", parentId: String(parentId ?? "") },
       submit: "Add project",
+      hold: saveHold(factory.deploys),
     });
     const body = `${notice === undefined ? "" : callout(notice.kind, notice.title, escapeHtml(notice.text))}${notSaved(problem?.errors ?? [])}${pending()}${
       rows.length === 0
@@ -312,7 +313,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
     })}${section({
       title: "Remove project",
       body: `<div class="row"><div class="main"><span class="subline">Stops new work on the repo. The repo itself is not changed.</span></div><div class="aside">${dialogButton(removeId, "Remove project", { variant: "danger" })}</div></div>`,
-    })}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined)}`;
+    })}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, saveHold(factory.deploys))}`;
     const crumbs: Crumb[] = [["Projects", "/projects"], [repo]];
     sendHtml(
       response,
@@ -664,6 +665,7 @@ function removeDialog(
   repo: string,
   parentId: number | undefined,
   active: readonly Task[] | undefined,
+  hold: string | undefined,
 ): string {
   const working = active?.length ?? 0;
   const inFlight = active?.filter(mergeInFlight).length ?? 0;
@@ -676,6 +678,7 @@ function removeDialog(
     fields: { repo, parentId: String(parentId ?? ""), deploy: "on" },
     submit: "Remove and deploy",
     danger: true,
+    hold,
   });
 }
 
