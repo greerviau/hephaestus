@@ -29,7 +29,7 @@ export const ROLES: Record<
   },
   improver: {
     title: "Improver",
-    job: "the nightly review",
+    job: "self-improvement",
     does: "Reads the day's factory threads and proposes config changes.",
     startedBy: "the nightly job",
   },

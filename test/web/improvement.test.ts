@@ -49,7 +49,7 @@ async function withProposal(
   return { dashboard: started, id: version.id };
 }
 
-describe("Proposals", () => {
+describe("Self-improvement", () => {
   it("lists the starter skills an update brings as a proposal from Hephaestus", async () => {
     const started = await startDashboard({ deploy });
     dashboard = started;
@@ -75,7 +75,7 @@ describe("Proposals", () => {
     const { status, html } = await dashboard.get("/proposals");
 
     expect(status).toBe(200);
-    expect(html).toContain('<h1 id="page-title">Proposals</h1>');
+    expect(html).toContain('<h1 id="page-title">Self-improvement</h1>');
     expect(html).toContain('<h2>Waiting for you<span class="n">1</span></h2>');
     expect(html).toContain(`<a class="row" href="/proposals/${String(id)}">`);
     expect(html).toContain(`v${String(id)} Shorter lead briefs`);
@@ -96,7 +96,7 @@ describe("Proposals", () => {
 
     expect(status).toBe(200);
     expect(html).toContain(`<h1 id="page-title">v${String(id)} Shorter lead briefs</h1>`);
-    expect(html).toContain('<a href="/proposals">Proposals</a>');
+    expect(html).toContain('<a href="/proposals">Self-improvement</a>');
     expect(html).toContain("Waiting for you");
     expect(html).toContain("built on v1");
     expect(html).toContain('<h2>Changes<span class="n">1</span></h2>');
@@ -365,7 +365,7 @@ describe("Proposals", () => {
       const { status, html } = await dashboard.get(`/proposals/${String(id)}`);
       expect(status).toBe(404);
       expect(html).toContain('<h1 id="page-title">No such proposal</h1>');
-      expect(html).toContain('<a href="/proposals">Proposals</a>');
+      expect(html).toContain('<a href="/proposals">Self-improvement</a>');
     }
   });
 

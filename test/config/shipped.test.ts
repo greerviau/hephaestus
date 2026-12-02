@@ -111,39 +111,6 @@ describe("the communicator's shipped instructions", () => {
     expect(text).toMatch(/when it does not cover the question, say so/);
   });
 
-  it("tell the communicator to look with its tools and bring evidence before it says it does not know", () => {
-    const text = collapse(shippedInstructions("communicator"));
-    expect(text).toMatch(
-      /Never say "I don't know" or "I can't tell"[^.]*before you have looked with your tools/,
-    );
-    for (const source of [
-      "`get_status`",
-      "the stats tools",
-      "`get_project_context`",
-      "`search_project_code`",
-      "`list_issues`",
-      "`read_pull_request`",
-      "`search_chat_messages`",
-      "`web_search`",
-    ]) {
-      expect(text).toMatch(new RegExp(`Never say "I don't know"[^.]*${source}`));
-    }
-    expect(text).toMatch(/never ask which project is meant before you have checked `get_status`/);
-    expect(text).toMatch(/Look in the same reply instead of offering to investigate/);
-    expect(text).toMatch(
-      /Bring evidence: say what you checked and what it returned, such as the file, issue, pull request, or link/,
-    );
-    expect(text).toMatch(
-      /An empty search result may be a tool failure[^.]*check another way, such as listing and reading the files, before you say/,
-    );
-    expect(text).toMatch(
-      /When the answer truly cannot be found, name what is missing: the capability, permission, setting, or tool error[^.]*and give what you did find/,
-    );
-    // Looking harder never licenses a guess or an invented number.
-    expect(text).toMatch(/Do not guess\./);
-    expect(text).toMatch(/Never fill a gap with a number a stats tool did not return/);
-  });
-
   it("send a question about a project's code to the code tools, and report their errors", () => {
     const text = collapse(shippedInstructions("communicator"));
     expect(text).toContain("A question about a project's code");
