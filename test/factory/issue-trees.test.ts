@@ -114,6 +114,38 @@ function tasked(h: Harness): number[] {
   return h.tasks.list().map((task) => task.issueNumber ?? 0);
 }
 
+/** Records a launch for the task that T3 has not answered yet. */
+function pendingLaunch(h: Harness, taskId: number): () => void {
+  h.db
+    .prepare(
+      `INSERT INTO factory_launches (client_request_id, environment_id, title, provider_instance_id,
+         model, config_version, task_id, status, kind, created_at, updated_at)
+       VALUES (?, 'w1', 't', 'p', 'm', 1, ?, 'pending', 'implement', 'x', 'x')`,
+    )
+    .run(`r${String(taskId)}`, String(taskId));
+  return () => {
+    h.db.prepare("DELETE FROM factory_launches WHERE task_id = ?").run(String(taskId));
+  };
+}
+
+/** An intake whose board records the board tasks it creates. */
+function withBoard(h: Harness): { intake: Intake; created: { title: string; body: string }[] } {
+  const created: { title: string; body: string }[] = [];
+  const intake = new Intake({
+    db: h.db,
+    tasks: h.tasks,
+    github: h.github,
+    config: () => h.config,
+    board: () => ({
+      createTask: (task) => {
+        created.push(task);
+        return Promise.resolve(`h${String(created.length)}`);
+      },
+    }),
+  });
+  return { intake, created };
+}
+
 /** Starts the task's implement thread, as the pipeline does. */
 function start(h: Harness, taskId: number): void {
   h.tasks.transition(taskId, "Queued", "queued");
@@ -236,19 +268,7 @@ describe("Container issue admission", () => {
 
   it("keeps a started task running when its issue gains sub-issues, and tells the lead", async () => {
     const h = harness();
-    const created: { title: string; body: string }[] = [];
-    const intake = new Intake({
-      db: h.db,
-      tasks: h.tasks,
-      github: h.github,
-      config: () => h.config,
-      board: () => ({
-        createTask: (task) => {
-          created.push(task);
-          return Promise.resolve(`h${String(created.length)}`);
-        },
-      }),
-    });
+    const { intake, created } = withBoard(h);
     h.github.add({ number: 1, title: "Big" });
     await intake.poll();
     const [task] = await intake.approve("octo/app", 1);
@@ -289,6 +309,98 @@ describe("Container issue admission", () => {
     h.github.add({ number: 9, title: "Late", parent: 1 });
     await h.intake.poll();
     expect(h.intake.issue("octo/app", 9)?.state).toBe("awaiting-owner");
+  });
+
+  it("admits no sub-issue while its parent's own task may still be launching", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Big" });
+    await h.intake.poll();
+    const [task] = await h.intake.approve("octo/app", 1);
+    const launched = pendingLaunch(h, task?.id ?? 0);
+
+    h.github.add({ number: 2, title: "Half", parent: 1 });
+    await h.intake.poll();
+    expect(h.tasks.get(task?.id ?? 0).stage).toBe("Admitted");
+    expect(h.intake.issue("octo/app", 2)?.state).toBe("awaiting-owner");
+
+    // The launch never answered; once it is gone, the task gives way to its sub-issues.
+    launched();
+    await h.intake.poll();
+    expect(h.tasks.get(task?.id ?? 0).stage).toBe("Abandoned");
+    expect(h.intake.issue("octo/app", 2)?.state).toBe("admitted");
+  });
+
+  it("keeps an unstarted task whose issue gains only sub-issues nothing admits", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Big" });
+    h.github.add({ number: 2, title: "Done already", state: "CLOSED" });
+    await h.intake.poll();
+    const [task] = await h.intake.approve("octo/app", 1);
+
+    h.github.addIn("octo/other", { number: 6, title: "Elsewhere", parent: 1 });
+    h.github.move(2, 1);
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 1)?.container).toBe(true);
+    expect(h.tasks.get(task?.id ?? 0).stage).toBe("Admitted");
+  });
+
+  it("tells the lead about leaf issues under a new container sub-issue of a started task", async () => {
+    const h = harness((config) => {
+      config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+    });
+    const { intake, created } = withBoard(h);
+    h.github.add({ number: 1, title: "Big" });
+    await intake.poll();
+    const [task] = await intake.approve("octo/app", 1);
+    start(h, task?.id ?? 0);
+
+    h.github.add({ number: 2, title: "Half", parent: 1 });
+    h.github.add({ number: 3, title: "Step", parent: 2 });
+    h.github.addIn("octo/lib", { number: 7, title: "Library step", parent: 1 });
+    await intake.poll();
+    const bodies = created.slice(1).map((each) => each.body);
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      expect(body).toContain("octo/app#1");
+      expect(body).toContain(`task ${String(task?.id ?? 0)}`);
+      expect(body).toContain("octo/app#2");
+      expect(body).toContain("octo/lib#7");
+    }
+  });
+
+  it("keeps the tasks of new sub-issues when the started task's own work closes their parent", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Big" });
+    await h.intake.poll();
+    const [task] = await h.intake.approve("octo/app", 1);
+    start(h, task?.id ?? 0);
+    h.github.add({ number: 2, title: "Half", parent: 1 });
+    await h.intake.poll();
+    const half = h.intake.issue("octo/app", 2)?.taskId ?? 0;
+
+    // The started task's PR says Closes #1.
+    const top = h.github.issues.get(1);
+    if (top !== undefined) top.state = "CLOSED";
+    await h.intake.poll();
+    expect(h.tasks.get(half).stage).toBe("Admitted");
+  });
+
+  it("abandons a task under a closed container issue once its launch is no longer pending", async () => {
+    const h = harness();
+    threeLevels(h);
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    const leaf = h.intake.issue("octo/app", 3)?.taskId ?? 0;
+    const launched = pendingLaunch(h, leaf);
+
+    const top = h.github.issues.get(1);
+    if (top !== undefined) top.state = "CLOSED";
+    await h.intake.poll();
+    expect(h.tasks.get(leaf).stage).toBe("Admitted");
+
+    launched();
+    await h.intake.poll();
+    expect(h.tasks.get(leaf).stage).toBe("Abandoned");
   });
 
   it("keeps the task of a sub-issue detached from an admitted container issue", async () => {

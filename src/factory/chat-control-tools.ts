@@ -229,16 +229,24 @@ export function registerControlTools(register: ControlRegister, deps: ControlDep
   );
   register(
     "admit_issue",
-    "Admit an issue that waits for the owner, by its number, only when the owner asks for it: it gets a task and the factory works on it. An issue with sub-issues gets no task itself: every issue under it is admitted, and each one without sub-issues gets a task. get_status counts each project's held issues. A closed or rejected issue cannot be admitted; relay the error as given. The first call only describes the action; confirm it with the person, then call again with the confirmation.",
+    "Admit an issue that waits for the owner, by its number, only when the owner asks for it: it gets a task and the factory works on it. An issue with sub-issues gets no task itself: each issue under it that waits for the owner in a factory project is admitted, and each one without sub-issues gets a task. get_status counts each project's held issues. A closed or rejected issue cannot be admitted; relay the error as given. The first call only describes the action; confirm it with the person, then call again with the confirmation.",
     (args) =>
       confirmed(
         "admit_issue",
         args,
-        `Admit ${issueLabel(intake, args.repo, args.issue_number)}: it gets a task and the factory works on it.`,
+        intake.issue(args.repo, args.issue_number)?.container === true
+          ? `Admit ${issueLabel(intake, args.repo, args.issue_number)}: it has sub-issues, so it gets no task of its own. Each issue under it that waits for you in a factory project is admitted, and each one without sub-issues gets a task, now and when one is added later.`
+          : `Admit ${issueLabel(intake, args.repo, args.issue_number)}: it gets a task and the factory works on it.`,
         async () => {
           const tasks = await intake.approve(args.repo, args.issue_number);
           const [task] = tasks;
-          if (tasks.length === 1 && task?.issueNumber === args.issue_number) return summary(task);
+          if (
+            tasks.length === 1 &&
+            task?.issueNumber === args.issue_number &&
+            task.repo.toLowerCase() === args.repo.toLowerCase()
+          ) {
+            return summary(task);
+          }
           // A container issue gets no task of its own; each leaf issue under it gets one.
           return {
             repo: args.repo,

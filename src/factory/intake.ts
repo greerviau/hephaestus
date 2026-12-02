@@ -57,6 +57,10 @@ interface Candidate {
   container: number;
 }
 
+function same(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
 /** An admitted issue's task that no thread has started, which closing the issue abandons. */
 function unstarted(row: Pick<Candidate, "taskId" | "startedAt" | "stage">): boolean {
   return (
@@ -576,10 +580,9 @@ export class Intake {
           if (state === "CLOSED" && candidate.closed === 0) mark.run(1, repo, candidate.number);
         } else if (candidate.container === 1) {
           if (state === "OPEN" && candidate.closed === 1) mark.run(0, repo, candidate.number);
-          if (state === "CLOSED") {
-            if (candidate.closed === 0) mark.run(1, repo, candidate.number);
-            await this.abandonUnder(repo, candidate.number);
-          }
+          // A container issue whose own task started may have been closed by that task's PR, so
+          // the tasks under it keep going; settleTrees abandons under any other.
+          if (state === "CLOSED" && candidate.closed === 0) mark.run(1, repo, candidate.number);
         }
         if (candidate.state === "admitted" && state === "CLOSED" && candidate.taskId !== null) {
           await this.abandonUnstarted(candidate.taskId);
@@ -645,17 +648,21 @@ export class Intake {
   }
 
   /**
-   * Settles the issue trees after a poll. An admitted issue that gained sub-issues before any
-   * thread started has its task abandoned, since each sub-issue gets its own. Then every issue
-   * waiting for the owner under an open admitted container issue is admitted: a leaf issue gets a
-   * task and a container issue is admitted with none, so the leaf issues under it follow.
+   * Settles the issue trees after a poll. An admitted issue that gained an open sub-issue intake
+   * tracks, before any thread started, has its task abandoned, since each sub-issue gets its own.
+   * Each closed admitted container issue whose own task never started has the unstarted tasks under
+   * it abandoned, again on each poll, so one whose launch was pending is abandoned once it is not.
+   * Then every issue waiting for the owner under an open admitted container issue is admitted.
    */
   private async settleTrees(): Promise<void> {
     const grown = this.db
       .prepare(
         `SELECT i.repo, i.number, i.task_id AS taskId FROM issues i JOIN tasks c ON c.id = i.task_id
          WHERE i.state = 'admitted' AND i.container = 1 AND c.started_at IS NULL
-           AND c.stage NOT IN ('Done', 'Abandoned')`,
+           AND c.stage NOT IN ('Done', 'Abandoned')
+           AND EXISTS (SELECT 1 FROM issues s
+             WHERE s.parent_repo = i.repo COLLATE NOCASE AND s.parent_number = i.number
+               AND s.closed = 0 AND s.state IN ('awaiting-owner', 'admitted'))`,
       )
       .all() as { repo: string; number: number; taskId: number }[];
     for (const row of grown) {
@@ -668,49 +675,65 @@ export class Intake {
         console.error(`Abandoning the task of ${row.repo}#${String(row.number)} failed`, error);
       }
     }
+    const closed = this.db
+      .prepare(
+        `SELECT i.repo, i.number FROM issues i LEFT JOIN tasks c ON c.id = i.task_id
+         WHERE i.state = 'admitted' AND i.container = 1 AND i.closed = 1 AND c.started_at IS NULL`,
+      )
+      .all() as { repo: string; number: number }[];
+    for (const row of closed) await this.abandonUnder(row.repo, row.number);
     await this.admitUnderContainers();
   }
 
   /**
    * Admits each issue that waits for the owner under an open admitted container issue, until no
    * more are found, and returns the tasks it created. A sub-issue whose repo is not a factory
-   * project is never admitted.
+   * project is never admitted, nor one under a closed container issue at any depth, nor one
+   * whose parent's own task may still start, which is abandoned first.
    */
   private async admitUnderContainers(): Promise<Task[]> {
     const created: Task[] = [];
+    // Each issue admitted in this call, so a note can name every new sub-issue of an issue.
+    const admitted: TrackedIssue[] = [];
     for (let level = 0; level <= MAX_TREE_DEPTH; level++) {
       const rows = this.db
         .prepare(
-          `SELECT c.*, p.repo AS p_repo, p.number AS p_number, p.task_id AS p_task
-           FROM issues c JOIN issues p
+          `SELECT c.* FROM issues c JOIN issues p
              ON c.parent_repo = p.repo COLLATE NOCASE AND c.parent_number = p.number
+           LEFT JOIN tasks t ON t.id = p.task_id
            WHERE c.state = 'awaiting-owner' AND c.closed = 0
              AND p.state = 'admitted' AND p.container = 1 AND p.closed = 0
+             AND NOT (t.id IS NOT NULL AND t.started_at IS NULL AND t.stage NOT IN ('Done', 'Abandoned'))
            ORDER BY c.created_at, c.number`,
         )
-        .all() as (Row & { p_repo: string; p_number: number; p_task: number | null })[];
-      const admitting = rows.filter(
-        (row) => projectFor(this.options.config()?.projects, row.repo) !== undefined,
-      );
+        .all() as Row[];
+      const admitting = rows
+        .map(toIssue)
+        .filter(
+          (issue) =>
+            projectFor(this.options.config()?.projects, issue.repo) !== undefined &&
+            !this.ancestors(issue.repo, issue.number).some(
+              (above) => above.container && above.closed,
+            ),
+        );
       if (admitting.length === 0) break;
-      for (const row of admitting) {
-        const issue = toIssue(row);
+      admitted.push(...admitting);
+      for (const issue of admitting) {
         try {
           if (issue.container) {
             this.setState(issue.repo, issue.number, "admitted");
             continue;
           }
-          const note = this.startedParentNote(row.p_repo, row.p_number, row.p_task, admitting);
           created.push(
             await this.admit(
               issue,
               issue.body === null ? undefined : { title: issue.title, body: issue.body },
-              note,
+              this.startedAncestorNote(issue, admitted),
             ),
           );
         } catch (error) {
           console.error(`Admitting ${issue.repo}#${String(issue.number)} failed`, error);
-          // Left waiting, so the next poll tries again; this one goes on with the rest.
+          // Left waiting, so the next poll tries again.
           return created;
         }
       }
@@ -718,36 +741,44 @@ export class Intake {
     return created;
   }
 
+  /** The issues above an issue, closest parent first, as the parent links intake keeps say. */
+  ancestors(repo: string, number: number): TrackedIssue[] {
+    const found: TrackedIssue[] = [];
+    let current = this.issue(repo, number);
+    while (current?.parent !== null && current?.parent !== undefined) {
+      if (found.length >= MAX_TREE_DEPTH) break;
+      const parent = this.issue(current.parent.repo, current.parent.number);
+      if (parent === undefined) break;
+      found.push(parent);
+      current = parent;
+    }
+    return found;
+  }
+
   /**
-   * For a sub-issue admitted under an issue whose own task already has a thread, a note for the
-   * new task's board task: that task keeps running, so the lead decides how the two fit.
+   * For a sub-issue admitted under an issue whose own task already has a thread, at any depth, a
+   * note for the new task's board task that names that issue, its task, and the sub-issues
+   * admitted under it with this one: that task keeps running, so the lead decides how they fit.
    */
-  private startedParentNote(
-    repo: string,
-    number: number,
-    taskId: number | null,
-    admitting: readonly {
-      repo: string;
-      number: number;
-      parent_repo: string | null;
-      parent_number: number | null;
-    }[],
+  private startedAncestorNote(
+    issue: TrackedIssue,
+    admitted: readonly TrackedIssue[],
   ): string | undefined {
-    if (taskId === null) return undefined;
-    const task = this.options.tasks.find(taskId);
-    if (task === undefined || task.startedAt === null) return undefined;
-    if (task.stage === "Done" || task.stage === "Abandoned") return undefined;
-    const label = (ref: { repo: string; number: number }): string =>
-      ref.repo.toLowerCase() === repo.toLowerCase()
-        ? `#${String(ref.number)}`
-        : `${ref.repo}#${String(ref.number)}`;
-    const siblings = admitting
-      .filter(
-        (row) =>
-          row.parent_repo?.toLowerCase() === repo.toLowerCase() && row.parent_number === number,
-      )
-      .map(label);
-    return `Issue #${String(number)} gained new sub-issues after task ${String(taskId)} started work on it: ${siblings.join(", ")}. Task ${String(taskId)} keeps running, and each new sub-issue gets its own task. Decide how this one fits with it.`;
+    for (const above of this.ancestors(issue.repo, issue.number)) {
+      if (above.taskId === null) continue;
+      const task = this.options.tasks.find(above.taskId);
+      if (task === undefined || task.startedAt === null) continue;
+      if (task.stage === "Done" || task.stage === "Abandoned") continue;
+      const label = (ref: { repo: string; number: number }): string =>
+        `${ref.repo}#${String(ref.number)}`;
+      const under = admitted.filter((each) =>
+        this.ancestors(each.repo, each.number).some(
+          (other) => same(other.repo, above.repo) && other.number === above.number,
+        ),
+      );
+      return `Issue ${label(above)} gained new sub-issues after task ${String(task.id)} started work on it: ${under.map(label).join(", ")}. Task ${String(task.id)} keeps running, and each new sub-issue without sub-issues of its own gets its own task. Decide how this one fits with it.`;
+    }
+    return undefined;
   }
 
   /** The issue as GitHub has it, or undefined when it could not be read; either way it goes to the back of the line. */
@@ -792,6 +823,18 @@ export class Intake {
       }
       const current = await this.options.github.issue(repo, number);
       if (current.state !== "OPEN") throw new Error(`${repo}#${String(number)} is closed.`);
+      // The fresh read says whether it has sub-issues now, which the last poll may not have seen.
+      if (current.parent !== undefined && current.container !== undefined) {
+        this.recordLinks(issue.repo, [
+          {
+            number,
+            parent: current.parent,
+            container: current.container,
+            blockedBy: current.blockedBy ?? [],
+          },
+        ]);
+        issue.container = current.container;
+      }
       if (issue.container) {
         this.setState(issue.repo, issue.number, "admitted");
         await this.admitUnderContainers();
