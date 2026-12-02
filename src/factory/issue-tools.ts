@@ -197,11 +197,28 @@ export class ProjectIssues {
 
   async read(repo: string, number: number): Promise<Record<string, unknown>> {
     const target = this.target(repo);
-    const [issue, links] = await Promise.all([
-      target.api.readIssue(target.repo, number),
-      target.api.issueLinks(target.repo, number),
-    ]);
-    return { ...presentDetail(issue), ...presentLinks(links, (text) => text) };
+    const issue = await target.api.readIssue(target.repo, number);
+    return {
+      ...presentDetail(issue),
+      ...(await this.links(target, number, (text) => text)),
+    };
+  }
+
+  /**
+   * The issue's parent and sub-issues, read after the issue so its refusals come first. A failed
+   * read leaves them out with a note, since the issue itself was read.
+   */
+  private async links(
+    target: { api: IssueApi; repo: string },
+    number: number,
+    title: (text: string) => string,
+  ): Promise<Record<string, unknown>> {
+    try {
+      return presentLinks(await target.api.issueLinks(target.repo, number), title);
+    } catch (error) {
+      console.error(`Reading the links of ${target.repo}#${String(number)} failed`, error);
+      return { links_note: "The issue's parent and sub-issues could not be read." };
+    }
   }
 
   /**
@@ -214,10 +231,7 @@ export class ProjectIssues {
     tree: readonly IssueTreeMember[] = [],
   ): Promise<Record<string, unknown>> {
     const target = this.target(repo);
-    const [issue, links] = await Promise.all([
-      target.api.readIssue(target.repo, number),
-      target.api.issueLinks(target.repo, number),
-    ]);
+    const issue = await target.api.readIssue(target.repo, number);
     // GitHub answers a transferred issue's old number with the issue in its new repo.
     const given = /github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)/.exec(issue.url);
     const answered = given === null ? issue.url : `${given[1] ?? ""}#${given[2] ?? ""}`;
@@ -238,7 +252,7 @@ export class ProjectIssues {
         url: comment.url,
         body: wrap(cut(comment.body)),
       })),
-      ...presentLinks(links, wrap),
+      ...(await this.links(target, number, wrap)),
       ...(tree.length === 0
         ? {}
         : {

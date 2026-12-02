@@ -899,7 +899,11 @@ describe("Filing sub-issues", () => {
     );
 
     expect(h.github.subIssueLinks).toEqual([{ parent: 1, child: part.number }]);
-    expect(part).toMatchObject({ state: "admitted", parent: { repo: "octo/app", number: 1 } });
+    expect(part).toMatchObject({
+      state: "admitted",
+      parent: { repo: "octo/app", number: 1 },
+      linked: true,
+    });
     const partTask = h.tasks.get(part.taskId ?? 0);
     expect(partTask.issueAncestors).toMatchObject([{ number: 1, title: "Big change" }]);
 
@@ -908,6 +912,57 @@ describe("Filing sub-issues", () => {
     expect(h.tasks.get(task).stage).toBe("Abandoned");
     expect(h.tasks.get(part.taskId ?? 0).stage).toBe("Admitted");
     expect(h.tasks.notifications().filter((note) => note.kind === "escalation")).toEqual([]);
+  });
+
+  it("abandons the original's queued task as soon as a part is linked, before any poll", async () => {
+    const h = harness();
+    const task = await original(h);
+    h.pipeline.setPaused(true);
+    await h.pipeline.queue(task, "brief");
+
+    await h.intake.fileIssue("lead", "octo/app", "First part", "Do A.", [], [], false, 1);
+
+    expect(h.tasks.get(task).stage).toBe("Abandoned");
+  });
+
+  it("stops trying a link a week after the filing", async () => {
+    const h = harness();
+    await original(h);
+    h.github.linkFailures = 100;
+    const part = await h.intake.fileIssue(
+      "lead",
+      "octo/app",
+      "First part",
+      "Do A.",
+      [],
+      [],
+      false,
+      1,
+    );
+    expect(part.linked).toBe(false);
+
+    h.setClock(Date.parse("2026-11-26T12:00:00Z"));
+    await h.intake.poll();
+    expect(h.github.linkFailures).toBe(98);
+
+    h.setClock(Date.parse("2026-12-03T12:00:00Z"));
+    await h.intake.poll();
+    await h.intake.poll();
+    expect(h.github.linkFailures).toBe(98);
+  });
+
+  it("does not try a link in a repo that is no longer a factory project", async () => {
+    const h = harness((config) => {
+      config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+    });
+    await original(h);
+    h.github.linkFailures = 100;
+    await h.intake.fileIssue("lead", "octo/app", "First part", "Do A.", [], [], false, 1);
+    delete h.config.projects["octo/app"];
+
+    await h.intake.poll();
+
+    expect(h.github.linkFailures).toBe(99);
   });
 
   it("refuses a parent that does not exist or is a pull request before anything is filed", async () => {

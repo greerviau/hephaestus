@@ -328,7 +328,7 @@ export class Intake {
     /** Holds the PR of the issue's task for the owner's merge approval. */
     holdMerge = false,
     parent?: number,
-  ): Promise<TrackedIssue> {
+  ): Promise<TrackedIssue & { linked?: boolean }> {
     return this.serial(async () => {
       // The config's spelling, so the same repo under another casing shares its record.
       repo = projectKey(this.options.config()?.projects, repo) ?? repo;
@@ -392,11 +392,11 @@ export class Intake {
         this.dropPending(repo, title);
       })();
       // Before admission, so the task gets the parent's text.
-      await this.linkParent(repo, number);
+      const linked = (await this.linkParent(repo, number)) !== undefined;
       await this.admitFiled(repo, number, { title, body });
       const issue = this.issue(repo, number);
       if (issue === undefined) throw new Error(`Issue ${repo}#${String(number)} was not recorded.`);
-      return issue;
+      return parent === undefined ? issue : { ...issue, linked };
     });
   }
 
@@ -531,22 +531,24 @@ export class Intake {
    * Puts a filed issue under the parent its filing named, and records the link and the parent as
    * a container issue at once, as the next poll would read them. An issue that already has a
    * parent is left as it is, since GitHub gives an issue one parent. A failure is logged and
-   * tried again on the next poll. Returns whether it linked the issue.
+   * tried again on the next poll. The parent's own task, when no thread has started it, is
+   * abandoned at once, since each sub-issue gets its own task and the parent's could otherwise
+   * launch before the next poll. Returns the parent's number when it linked the issue.
    */
-  private async linkParent(repo: string, number: number): Promise<boolean> {
+  private async linkParent(repo: string, number: number): Promise<number | undefined> {
     const row = this.db
       .prepare(
         `SELECT link_parent AS link, parent_number AS current FROM issues
          WHERE repo = ? COLLATE NOCASE AND number = ?`,
       )
       .get(repo, number) as { link: number | null; current: number | null } | undefined;
-    if (row?.link === null || row?.link === undefined) return false;
+    if (row?.link === null || row?.link === undefined) return undefined;
     const done = this.db.prepare(
       "UPDATE issues SET link_parent = NULL WHERE repo = ? COLLATE NOCASE AND number = ?",
     );
     if (row.current !== null) {
       done.run(repo, number);
-      return false;
+      return undefined;
     }
     try {
       await this.options.github.addSubIssue(repo, row.link, number);
@@ -555,7 +557,7 @@ export class Intake {
         `Putting ${repo}#${String(number)} under #${String(row.link)} failed; the next poll tries again`,
         error,
       );
-      return false;
+      return undefined;
     }
     const parent = row.link;
     this.db.transaction(() => {
@@ -569,15 +571,49 @@ export class Intake {
         .prepare("UPDATE issues SET container = 1 WHERE repo = ? COLLATE NOCASE AND number = ?")
         .run(repo, parent);
     })();
-    return true;
+    const above = this.issue(repo, parent);
+    if (above?.state === "admitted" && above.taskId !== null) {
+      try {
+        await this.abandonUnstarted(
+          above.taskId,
+          "the issue gained sub-issues before work started, and each sub-issue gets its own task",
+        );
+      } catch (error) {
+        // settleTrees tries again on the next poll.
+        console.error(`Abandoning the task of ${repo}#${String(parent)} failed`, error);
+      }
+    }
+    return parent;
   }
 
-  /** Tries again each link to a parent that failed when its issue was filed. */
+  /**
+   * Tries again each link to a parent that failed when its issue was filed, in a repo that is
+   * still a factory project. A link still not made a week after the filing is given up, like a
+   * pending filing, since GitHub keeps refusing it.
+   */
   private async linkParents(): Promise<void> {
     const rows = this.db
-      .prepare("SELECT repo, number FROM issues WHERE link_parent IS NOT NULL ORDER BY read_order")
-      .all() as IssueRef[];
-    for (const row of rows) await this.linkParent(row.repo, row.number);
+      .prepare(
+        `SELECT repo, number, created_at AS createdAt FROM issues WHERE link_parent IS NOT NULL
+         ORDER BY read_order`,
+      )
+      .all() as (IssueRef & { createdAt: string })[];
+    const projects = this.options.config()?.projects;
+    for (const row of rows) {
+      if (projectFor(projects, row.repo) === undefined) continue;
+      if (this.now().getTime() - Date.parse(row.createdAt) > PENDING_FILING_MS) {
+        console.error(
+          `Gave up putting ${row.repo}#${String(row.number)} under its parent a week after filing`,
+        );
+        this.db
+          .prepare(
+            "UPDATE issues SET link_parent = NULL WHERE repo = ? COLLATE NOCASE AND number = ?",
+          )
+          .run(row.repo, row.number);
+        continue;
+      }
+      await this.linkParent(row.repo, row.number);
+    }
   }
 
   private pendingTitle(repo: string, title: string): boolean {
@@ -603,7 +639,7 @@ export class Intake {
     repo: string,
     open: readonly OpenIssue[],
     title?: string,
-    /** Gets each issue put under its parent here. */
+    /** Gets each issue put under its parent here, and that parent. */
     linked = new Set<number>(),
   ): Promise<number | undefined> {
     const rows = this.db
@@ -656,7 +692,11 @@ export class Intake {
         // The links as GitHub has them, so a link made before the reply was lost is not made again.
         this.recordLinks(repo, [match]);
       })();
-      if (await this.linkParent(repo, match.number)) linked.add(match.number);
+      const parent = await this.linkParent(repo, match.number);
+      if (parent !== undefined) {
+        linked.add(match.number);
+        linked.add(parent);
+      }
       await this.admitFiled(repo, match.number, { title: row.title, body: row.body });
       if (row.title === title) found = match.number;
     }

@@ -865,10 +865,16 @@ export class GitHub {
         `Issue ${repo}#${String(parentId === undefined ? parent : child)} does not exist.`,
       );
     }
-    await this.graphql(
+    const linked = await this.graphql<{ addSubIssue: { issue: { number: number } | null } | null }>(
       "mutation($issue: ID!, $sub: ID!) { addSubIssue(input: {issueId: $issue, subIssueId: $sub}) { issue { number } } }",
       { issue: parentId, sub: childId },
     );
+    // GitHub answers a refused link with errors beside a null payload, which still counts as data.
+    if (linked.addSubIssue?.issue == null) {
+      throw new Error(
+        `GitHub did not put ${repo}#${String(child)} under #${String(parent)}; the service log has its answer.`,
+      );
+    }
   }
 
   /**

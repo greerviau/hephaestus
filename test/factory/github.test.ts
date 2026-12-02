@@ -1229,6 +1229,31 @@ describe("GitHub sub-issue links", () => {
     expect(variable(calls[1], "sub")).toBe("I_child");
   });
 
+  it("fails when GitHub answers the link with errors and no payload", async () => {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push(args);
+      if (calls.length === 1) {
+        return Promise.resolve(
+          JSON.stringify({ data: { repository: { parent: { id: "P" }, child: { id: "C" } } } }),
+        );
+      }
+      return Promise.reject(
+        Object.assign(new Error("gh: exit 1"), {
+          cause: {
+            stdout: JSON.stringify({
+              data: { addSubIssue: null },
+              errors: [{ message: "Parent cannot have more than 100 sub-issues" }],
+            }),
+          },
+        }),
+      );
+    };
+    await expect(new GitHub("gh", exec).addSubIssue("octo/app", 1, 7)).rejects.toThrow(
+      "GitHub did not put octo/app#7 under #1",
+    );
+  });
+
   it("reads an issue's parent and sub-issues with their states", async () => {
     const { exec } = graphqlExec({
       repository: {

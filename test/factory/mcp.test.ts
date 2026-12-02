@@ -418,7 +418,7 @@ describe("FactoryMcp", () => {
           arguments: { repo: "octo/app", title, body: "One PR.", parent: 1 },
         }),
       );
-      expect(result.state).toBe("admitted");
+      expect(result).toMatchObject({ state: "admitted", parent: 1, linked: true });
       parts.push(result.issue as number);
     }
     await c.close();
@@ -426,7 +426,7 @@ describe("FactoryMcp", () => {
     await h.intake.poll();
 
     expect(h.github.subIssueLinks).toEqual(parts.map((child) => ({ parent: 1, child })));
-    expect(h.tasks.get(original?.id ?? 0).stage).toBe("Abandoned");
+    expect(h.tasks.get(original?.id ?? 0)).toMatchObject({ stage: "Abandoned", escalatedTo: null });
     expect(h.intake.issue("octo/app", 1)?.container).toBe(true);
     expect(h.tasks.notifications().filter((note) => note.kind === "escalation")).toEqual([]);
   });

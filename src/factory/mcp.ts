@@ -961,6 +961,17 @@ export class FactoryMcp {
           url: `https://github.com/${issue.repo}/issues/${String(issue.number)}`,
           state: issue.state,
           task_id: issue.taskId,
+          ...(issue.linked === undefined
+            ? {}
+            : {
+                parent,
+                linked: issue.linked,
+                ...(issue.linked
+                  ? {}
+                  : {
+                      link_note: `The issue was filed, but GitHub did not put it under #${String(parent)} yet. Hephaestus tries again on each poll for a week; until then the parent's task is not abandoned.`,
+                    }),
+              }),
           // Hephaestus finds the request's thread by this line and posts the work's progress there.
           tracking: trackingLine(issue.repo, issue.number),
           hold_merge: held,

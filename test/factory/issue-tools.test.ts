@@ -41,6 +41,8 @@ class FakeRest {
   inputs: unknown[] = [];
   /** Every argument list, so a test can check what reached the command line. */
   calls: string[][] = [];
+  /** Makes the GraphQL read of an issue's links fail. */
+  linksFail = false;
 
   add(item: Partial<Item> & { number: number }): Item {
     const full: Item = {
@@ -100,7 +102,10 @@ class FakeRest {
         state: item.state.toUpperCase(),
         repository: { nameWithOwner: "octo/app" },
       });
-      const item = this.items.get(number);
+      if (this.linksFail) return Promise.reject(new Error("gh: API rate limit exceeded"));
+      // Like GitHub, issue(number:) answers null for a pull request's number.
+      const found = this.items.get(number);
+      const item = found?.pull === true ? undefined : found;
       const parent = item?.parent === undefined ? undefined : this.items.get(item.parent);
       const subs = [...this.items.values()].filter((sub) => sub.parent === number);
       return Promise.resolve(
@@ -417,6 +422,29 @@ describe("read_issue links", () => {
       { repo: "octo/app", issue: 8, title: "Step", state: "closed" },
       { repo: "octo/app", issue: 9, title: "Other step", state: "open" },
     ]);
+  });
+
+  it("refuses a pull request's number as a pull request, even though its links cannot be read", async () => {
+    const { gh, call } = await start();
+    gh.add({ number: 8, title: "A PR", pull: true });
+
+    const { error, value } = await call("read_issue", { repo: "octo/app", issue_number: 8 });
+
+    expect(error).toBe(true);
+    expect(String(value.error)).toContain("is a pull request");
+  });
+
+  it("returns the issue and says so when its links cannot be read", async () => {
+    const { gh, call } = await start();
+    gh.add({ number: 7, title: "Part" });
+    gh.linksFail = true;
+
+    const { error, value } = await call("read_issue", { repo: "octo/app", issue_number: 7 });
+
+    expect(error).toBe(false);
+    expect(value.title).toBe("Part");
+    expect(value.parent).toBeUndefined();
+    expect(String(value.links_note)).toContain("could not be read");
   });
 });
 
