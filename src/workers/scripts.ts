@@ -86,6 +86,51 @@ export function cleanupMessage(): string {
 ${script("cleanup.sh")}\`\`\``;
 }
 
+/** A finished task's worktrees to remove from one project clone on a worker. */
+export interface WorktreeCleanup {
+  clone: string;
+  /** The task's name in its branches, such as abcd1234-task-7. */
+  ref: string;
+  /** The head commit the task's PR last had, which counts as pushed even once GitHub drops the branch. */
+  head: string | null;
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+export function worktreesMessage(cleanups: readonly WorktreeCleanup[]): string {
+  const args = cleanups
+    .flatMap(({ clone, ref, head }) => [clone, ref, head ?? "-"])
+    .map(shellQuote)
+    .join(" ");
+  return `Hephaestus worktree cleanup thread. Save the script below exactly as \`remove-worktrees.sh\` in the current directory, then run \`bash remove-worktrees.sh ${args}\` once. ${RUN_EXACTLY} Reply with the script's full output in one fenced block, and nothing else.
+
+\`\`\`bash
+${script("remove-worktrees.sh")}\`\`\``;
+}
+
+export interface WorktreesResult {
+  /** Whether the script reached its end. */
+  done: boolean;
+  removed: string[];
+  /** Why each task's worktrees stayed, by ref. */
+  kept: Record<string, string>;
+}
+
+/** Reads what remove-worktrees.sh did for each task. */
+export function parseWorktrees(text: string): WorktreesResult {
+  const removed: string[] = [];
+  const kept: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    const gone = /^WORKTREE-REMOVED (\S+)\s*$/.exec(line);
+    if (gone?.[1] !== undefined) removed.push(gone[1]);
+    const stayed = /^WORKTREE-KEPT (\S+) (.+)$/.exec(line);
+    if (stayed?.[1] !== undefined && stayed[2] !== undefined) kept[stayed[1]] = stayed[2].trim();
+  }
+  return { done: /^WORKTREES-DONE\s*$/m.test(text), removed, kept };
+}
+
 export const TEST_REPLY = "FACTORY-READY";
 
 export function testTurnMessage(): string {

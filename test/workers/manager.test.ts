@@ -15,6 +15,8 @@ import {
 } from "../../src/workers/manager.js";
 import { codingModelsFields, unavailableProviders } from "../../src/web/factory-settings.js";
 import { sampleConfig } from "../config/fixtures.js";
+import { TaskStore } from "../../src/factory/tasks.js";
+import type { Stage } from "../../src/hermes/board.js";
 
 const SHA = "a".repeat(40);
 const SHA2 = "b".repeat(40);
@@ -1254,6 +1256,133 @@ describe("WorkerManager usage reads", () => {
       error: "the usage read on the worker failed: the thread ended failed",
     };
     expect(manager.usageRead("env-1")).toEqual({ claude: failed, codex: failed });
+  });
+});
+
+describe("WorkerManager worktree cleanup", () => {
+  const TITLE = "Hephaestus: remove finished worktrees";
+  const HEAD = "d".repeat(40);
+  let tasks: TaskStore;
+
+  beforeEach(() => {
+    tasks = new TaskStore(db, () => new Date(clock));
+  });
+
+  /** A task that ran on env-1 in `stage`, with one implement thread, settled or not. */
+  function task(stage: Stage, settled = true): number {
+    const { id } = tasks.create({ repo: "octo/app", issueNumber: null, title: "a finished task" });
+    db.prepare("UPDATE tasks SET stage = ? WHERE id = ?").run(stage, id);
+    tasks.update(id, {
+      workerEnv: "env-1",
+      branch: `factory/x-task-${String(id)}`,
+      headSha: HEAD,
+    });
+    const threadId = `impl-${String(id)}`;
+    events.recordThread({
+      environmentId: "env-1",
+      threadId,
+      title: `Task ${String(id)}`,
+      providerInstanceId: FACTORY_CLAUDE,
+      model: "m",
+      configVersion: 1,
+      taskId: String(id),
+      kind: "implement",
+    });
+    events.setStatus("env-1", threadId, "completed");
+    if (settled) events.markSettled("env-1", threadId);
+    return id;
+  }
+
+  const cleanups = (): LaunchOptions[] => t3.launches.filter((launch) => launch.title === TITLE);
+  const arg = (id: number): string =>
+    `'/home/w/.hephaestus/projects/octo__app' 'x-task-${String(id)}' '${HEAD}'`;
+  const lastThread = (): string => `t${String(t3.launches.length)}`;
+
+  it("removes the worktrees of done and abandoned tasks whose threads are settled, and only theirs", async () => {
+    await makeReady();
+    const done = task("Done");
+    const abandoned = task("Abandoned");
+    const escalated = task("Escalated");
+    const parked = task("Parked");
+    const unsettled = task("Done", false);
+
+    await manager.tick();
+
+    expect(cleanups()).toHaveLength(1);
+    const message = cleanups()[0]?.message ?? "";
+    expect(message).toContain(`bash remove-worktrees.sh ${arg(done)} ${arg(abandoned)}\``);
+    for (const id of [escalated, parked, unsettled]) {
+      expect(message).not.toContain(`x-task-${String(id)}'`);
+    }
+    expect(events.thread("env-1", lastThread())?.kind).toBe("setup");
+
+    finishThread(
+      lastThread(),
+      `WORKTREE-REMOVED x-task-${String(done)}\nWORKTREE-REMOVED x-task-${String(abandoned)}\nWORKTREES-DONE`,
+    );
+    await manager.tick();
+    expect(viewOf("env-1").tasks.worktrees?.status).toBe("succeeded");
+
+    // Removed worktrees are not removed again; the escalated task keeps its worktree for a restart.
+    clock += 24 * 60 * 60_000;
+    await manager.tick();
+    expect(cleanups()).toHaveLength(1);
+  });
+
+  it("keeps a worktree with work not pushed, warns the owner, and does not try it again", async () => {
+    await makeReady();
+    const id = task("Done");
+    await manager.tick();
+    const warnings: unknown[][] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => warnings.push(args);
+    try {
+      finishThread(
+        lastThread(),
+        `WORKTREE-KEPT x-task-${String(id)} uncommitted changes in /w/x\nWORKTREES-DONE`,
+      );
+      await manager.tick();
+    } finally {
+      console.warn = warn;
+    }
+
+    expect(tasks.notifications().map((note) => note.text)).toEqual([
+      `Kept the worktree of task ${String(id)} on mark-01: uncommitted changes in /w/x. Remove it by hand once nothing in it is needed.`,
+    ]);
+    expect(warnings.flat().join(" ")).toContain("uncommitted changes in /w/x");
+    clock += 24 * 60 * 60_000;
+    await manager.tick();
+    expect(cleanups()).toHaveLength(1);
+  });
+
+  it("tries again later, without an error, when the worker cannot be reached or the cleanup fails", async () => {
+    await makeReady();
+    const id = task("Done");
+    t3.hang = true;
+    await expect(manager.tick()).resolves.toBeUndefined();
+    t3.hang = false;
+    // The lost launch is replayed, and once T3 gives up on it the cleanup waits for its next turn.
+    for (let i = 0; i < 3; i += 1) {
+      clock += 3 * 60_000;
+      t3.hang = true;
+      await manager.tick();
+      t3.hang = false;
+    }
+    expect(viewOf("env-1").tasks.worktrees?.status).toBe("failed");
+    expect(cleanups()).toHaveLength(0);
+
+    clock += 30 * 60_000;
+    await manager.tick();
+    expect(cleanups()).toHaveLength(1);
+    finishThread(lastThread(), "", "failed");
+    await manager.tick();
+    await manager.tick();
+    expect(cleanups()).toHaveLength(1);
+
+    clock += 30 * 60_000;
+    await manager.tick();
+    expect(cleanups()).toHaveLength(2);
+    expect(cleanups()[1]?.message).toContain(arg(id));
   });
 });
 

@@ -441,6 +441,40 @@ export class TaskStore {
     return ids;
   }
 
+  /**
+   * Done or abandoned tasks on the worker whose worktrees are still there, oldest first, once
+   * none of their threads runs or waits to be settled, so no thread loses its worktree.
+   */
+  finishedWorktrees(
+    environmentId: string,
+    limit: number,
+  ): { id: number; repo: string; branch: string; headSha: string | null }[] {
+    return this.db
+      .prepare(
+        `SELECT id, repo, branch, head_sha AS headSha FROM tasks t
+         WHERE stage IN ('Done', 'Abandoned') AND worker_env = ? AND branch IS NOT NULL
+         AND worktrees_removed_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM factory_threads f
+           WHERE f.task_id = CAST(t.id AS TEXT) AND f.settled_at IS NULL)
+         AND NOT EXISTS (SELECT 1 FROM factory_launches l
+           WHERE l.task_id = CAST(t.id AS TEXT) AND l.status = 'pending')
+         ORDER BY id LIMIT ?`,
+      )
+      .all(environmentId, limit) as {
+      id: number;
+      repo: string;
+      branch: string;
+      headSha: string | null;
+    }[];
+  }
+
+  /** Records that the task's worktrees are gone, or why they were kept, so neither is tried again. */
+  worktreesRemoved(id: number, kept: string | null): void {
+    this.db
+      .prepare("UPDATE tasks SET worktrees_removed_at = ?, worktrees_kept = ? WHERE id = ?")
+      .run(this.now().toISOString(), kept, id);
+  }
+
   /** Tasks, newest first, optionally only those in the given stages. */
   list(stages?: readonly Stage[]): Task[] {
     const rows =
