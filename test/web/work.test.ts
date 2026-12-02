@@ -462,6 +462,25 @@ describe("Work", () => {
       expect(cards((await dashboard.get("/work")).html)).toEqual([]);
     });
 
+    it("groups workers whose holds read the same, wherever each reserve comes from", async () => {
+      const usage = await holdsOn(
+        new Map([
+          ["w1", { usedPercent: 70, resetsAt: RESET }],
+          ["w2", { usedPercent: 70, resetsAt: RESET }],
+        ]),
+        new Map(),
+        (config) => {
+          config.factory.limits.reserveFiveHourPercent = 40;
+          config.factory.workers = { w1: { reserveFiveHourPercent: 40 } };
+        },
+      );
+      dashboard = await startDashboard({ usage });
+
+      expect(cards((await dashboard.get("/work")).html)).toEqual([
+        "New threads wait on Codex on worker one and worker two",
+      ]);
+    });
+
     it("names the provider reserve that holds each set of workers", async () => {
       // 70% used leaves 30%: below the 35% Codex default, and below worker three's 50% Codex reserve.
       // Claude keeps the 40% in limits, which 55% used does not reach.

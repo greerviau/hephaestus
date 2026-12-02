@@ -145,8 +145,9 @@ function holdCallout({ subject, why }: UsageHold): string {
 
 /** One box for each set of workers whose own sign-ins of a provider are below the same window's reserve. */
 function workerHoldCallouts(holds: UsageHold[]): string[] {
+  // Keyed by what the box says of the reserve, so reserves from levels it names alike group together.
   const key = (hold: UsageHold) =>
-    `${hold.provider}:${hold.window}:${String(hold.reserve)}:${hold.source}`;
+    `${hold.provider}:${hold.window}:${reserveName(hold, hold.provider, "their")}`;
   // Every hold of a key shares its provider, window, and reserve, so the first one stands for all.
   const byKey = new Map<string, UsageHold>();
   for (const hold of holds) if (!byKey.has(key(hold))) byKey.set(key(hold), hold);
