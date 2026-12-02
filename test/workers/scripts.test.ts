@@ -498,7 +498,12 @@ for line in sys.stdin:
           response.writeHead(200, { "content-type": "application/json" });
           response.end(JSON.stringify(usageBody));
         } else {
-          response.writeHead(token === "Bearer setup-token" ? 403 : 401);
+          const status: Record<string, number> = {
+            "Bearer setup-token": 403,
+            "Bearer limited-token": 429,
+            "Bearer failing-token": 500,
+          };
+          response.writeHead(token === undefined ? 401 : (status[token] ?? 401));
           response.end("{}");
         }
         return;
@@ -519,7 +524,20 @@ for line in sys.stdin:
     rmSync(home, { recursive: true, force: true });
   });
 
-  function setUp(token: string | undefined, codexSignedIn: boolean): void {
+  /** T3's file for a provider instance's sensitive variable, as T3 names it in its secret store. */
+  function secretPath(instance: string, variable: string): string {
+    const encode = (text: string): string => Buffer.from(text, "utf8").toString("base64url");
+    return join(
+      home,
+      ".t3/userdata/secrets",
+      `provider-env-${encode(instance)}-${encode(variable)}.bin`,
+    );
+  }
+
+  function setUp(
+    token: string | Record<string, unknown> | undefined,
+    codexSignedIn: boolean,
+  ): void {
     mkdirSync(join(home, ".t3/userdata"), { recursive: true });
     const root = join(home, ".hephaestus");
     mkdirSync(join(root, "codex"), { recursive: true });
@@ -533,7 +551,9 @@ for line in sys.stdin:
             environment:
               token === undefined
                 ? []
-                : [{ name: "CLAUDE_CODE_OAUTH_TOKEN", value: token, sensitive: true }],
+                : typeof token === "string"
+                  ? [{ name: "CLAUDE_CODE_OAUTH_TOKEN", value: token, sensitive: true }]
+                  : [{ name: "CLAUDE_CODE_OAUTH_TOKEN", sensitive: true, ...token }],
           },
           "hephaestus-codex": { config: { homePath: join(root, "codex") } },
         },
@@ -608,6 +628,48 @@ for line in sys.stdin:
     expect(requests).toEqual(["GET /api/oauth/usage", "POST /v1/messages"]);
   });
 
+  it("reads Claude's usage with the token T3 moved into its secret store", async () => {
+    // T3 keeps a sensitive variable out of settings.json once it saves its settings itself.
+    setUp({ value: "", valueRedacted: true }, true);
+    mkdirSync(join(home, ".t3/userdata/secrets"), { recursive: true });
+    writeFileSync(secretPath("hephaestus-claude", "CLAUDE_CODE_OAUTH_TOKEN"), "full-token", {
+      mode: 0o600,
+    });
+    const output = await read();
+    expect(output).not.toContain("full-token");
+    expect(parseUsageRead(output, "now").claude).toEqual({
+      at: "now",
+      windows: [
+        {
+          kind: "five-hour",
+          name: "5-hour",
+          usedPercent: 12,
+          resetsAt: "2026-11-25T15:00:00.000Z",
+        },
+      ],
+    });
+    expect(requests).toEqual(["GET /api/oauth/usage"]);
+  });
+
+  it("reads Claude's windows from a one-token request when the usage endpoint is rate limited or fails", async () => {
+    for (const token of ["limited-token", "failing-token"]) {
+      requests = [];
+      setUp(token, true);
+      expect(
+        parseUsageRead(await read(), "now").claude.windows?.map((window) => window.name),
+      ).toEqual(["5-hour", "weekly"]);
+      expect(requests).toEqual(["GET /api/oauth/usage", "POST /v1/messages"]);
+    }
+
+    messageHeaders = {};
+    setUp("limited-token", true);
+    expect(parseUsageRead(await read(), "now").claude).toEqual({
+      at: "now",
+      error:
+        "Claude answered 429 to the usage request, and 200 with no usage in its headers to the one-token request",
+    });
+  });
+
   it("keeps a usage reply longer than a reason whole, for both providers", async () => {
     const weekly = (percent: number, model: string): Record<string, unknown> => ({
       kind: "weekly_scoped",
@@ -668,18 +730,46 @@ for line in sys.stdin:
     ).toEqual(["5-hour 25", "weekly 50", "weekly Opus 80", "weekly Sonnet 10"]);
   });
 
-  it("names why each provider cannot be read: not signed in, refused, or not set up", async () => {
+  it("names what each provider's read is missing: a token, its stored value, a valid token, or the setup", async () => {
     setUp(undefined, false);
     expect(parseUsageRead(await read(), "now")).toEqual({
-      claude: { at: "now", error: "Claude is not signed in on this worker" },
+      claude: {
+        at: "now",
+        error:
+          "T3's settings on this worker give the Factory Claude instance no CLAUDE_CODE_OAUTH_TOKEN; sign in Claude on the Workers page to store one",
+      },
       codex: { at: "now", error: "Codex is not signed in on this worker" },
     });
 
+    setUp({ value: "", valueRedacted: true }, true);
+    expect(parseUsageRead(await read(), "now").claude).toEqual({
+      at: "now",
+      error:
+        "T3's secret store on this worker has no value for the Factory Claude instance's CLAUDE_CODE_OAUTH_TOKEN",
+    });
+
+    setUp({ value: "", secret: { provider: "vault", reference: "claude" } }, true);
+    expect(parseUsageRead(await read(), "now").claude).toEqual({
+      at: "now",
+      error:
+        "the Factory Claude instance takes its CLAUDE_CODE_OAUTH_TOKEN from a secret provider, which this read cannot use",
+    });
+
+    setUp("", true);
+    expect(parseUsageRead(await read(), "now").claude).toEqual({
+      at: "now",
+      error:
+        "the Factory Claude instance's CLAUDE_CODE_OAUTH_TOKEN is empty in T3's settings on this worker",
+    });
+
+    requests = [];
     setUp("expired-token", true);
     expect(parseUsageRead(await read(), "now").claude).toEqual({
       at: "now",
-      error: "Claude answered 401",
+      error: "Claude answered 401: it does not accept the Factory Claude instance's token",
     });
+    expect(requests).toEqual(["GET /api/oauth/usage"]);
+    expect(requests.join()).not.toContain("expired-token");
 
     rmSync(join(home, ".t3/userdata/settings.json"));
     expect(parseUsageRead(await read(), "now")).toEqual({

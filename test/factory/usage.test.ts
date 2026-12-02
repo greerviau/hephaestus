@@ -219,6 +219,27 @@ describe("UsageMonitor with workers' own sign-ins", () => {
     expect(usage.holds().map((hold) => hold.subject)).toEqual(["Claude on w2", "Codex on w2"]);
   });
 
+  it("lets new threads start on a worker whose own usage is unknown, whatever its reserve", async () => {
+    const { usage } = monitor(
+      {},
+      (config) => {
+        config.factory.limits.reserveFiveHourPercent = 100;
+        config.factory.limits.reserveWeeklyPercent = 100;
+        config.factory.workers = { w2: { reserveFiveHourPercent: 100 } };
+      },
+      {
+        "env-2": {
+          claude: { at: AT, error: "Claude answered 429 to the usage request" },
+          codex: { at: AT, error: "Codex is not signed in on this worker" },
+        },
+      },
+    );
+    await usage.poll();
+    expect(usage.holdBecause("env-2", "claude")).toBeUndefined();
+    expect(usage.holdBecause("env-2", "codex")).toBeUndefined();
+    expect(usage.holds()).toEqual([]);
+  });
+
   it("lets a shared account that names the worker take the place of its own sign-in", async () => {
     const { usage, started } = monitor(
       { "claude:/accounts/work": [window("five-hour", 10)] },

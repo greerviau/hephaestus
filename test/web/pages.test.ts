@@ -201,6 +201,7 @@ function pagePaths(tasks: Tasks): string[] {
     "/projects/octo/app",
     "/projects/octo/none",
     "/workers",
+    "/host",
     "/chat",
     "/chat/connect/discord",
     "/chat/connect/telegram",
@@ -379,6 +380,7 @@ describe("Reloading", () => {
       ["/activity?show=calls&role=lead", "10;url=/activity?show=calls&amp;role=lead"],
       ["/workers", "10;url=/workers"],
       ["/workers?open=w1", "10;url=/workers?open=w1"],
+      ["/host", "10;url=/host"],
       [
         "/config/models/planning?provider=openai-codex",
         "5;url=/config/models/planning?provider=openai-codex",
