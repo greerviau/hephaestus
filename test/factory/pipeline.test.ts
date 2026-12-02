@@ -8,6 +8,7 @@ import type { LaunchOptions } from "../../src/t3/adapter.js";
 import { T3ToolError } from "../../src/t3/connection.js";
 import type { T3Adapter, ThreadPage } from "../../src/t3/adapter.js";
 import { ThreadFollower } from "../../src/t3/follower.js";
+import { followUntil } from "../t3/follow.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX } from "../../src/workers/manager.js";
 import { PRESETS } from "../../src/config/policy.js";
 import { changedIssueText, issueTextDigest, totalRounds } from "../../src/factory/tasks.js";
@@ -3848,14 +3849,14 @@ describe("Pipeline with a resumed implement thread", () => {
       read: () => Promise.resolve(page),
     } as unknown as T3Adapter;
     const follower = new ThreadFollower(t3, h.events, { waitMs: 10 });
-    await follower.followAll();
+    await followUntil(follower, () => h.events.following().length === 0);
     expect(h.events.thread("w1", "t1")).toMatchObject({ status: "completed", latestRunId: "r2" });
     h.t3.states.set("t1", { status: "completed", latestRunId: "r2", snoozedUntil: null });
 
     // The pass finds T3 past the limit and follows the run it has, which the follower then ends.
     h.setClock(Date.parse("2026-11-25T13:02:00Z"));
     await h.pipeline.tick();
-    await follower.followAll();
+    await followUntil(follower, () => h.events.following().length === 0);
     expect(h.events.thread("w1", "t1")?.status).toBe("completed");
     await h.pipeline.tick();
     expect(h.tasks.get(id)).toMatchObject({ stage: "Reviewing", headSha: SHA });

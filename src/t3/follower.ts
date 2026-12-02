@@ -65,12 +65,6 @@ export class ThreadFollower {
     this.now = now;
   }
 
-  /** One wait and read for every thread that has not ended and is not backing off. */
-  async followAll(): Promise<void> {
-    const due = this.events.following().filter((thread) => this.retryIn(thread) <= 0);
-    await Promise.all(due.map((thread) => this.attempt(thread)));
-  }
-
   /** Follows threads until `signal` aborts, starting a loop per thread as threads appear. */
   async run(signal: AbortSignal, scanMs = 5_000): Promise<void> {
     const active = new Map<string, Promise<void>>();
@@ -135,7 +129,7 @@ export class ThreadFollower {
     let last = await this.readAll(environmentId, threadId);
     // A run can end between pages, leaving an item from an earlier page stored
     // as running. One more pass from the oldest open item settles it.
-    if (ENDED_STATUSES.has(last.status) && this.hasOpenItems(environmentId, threadId)) {
+    if (ENDED_STATUSES.has(last.status) && this.events.hasOpenItems(environmentId, threadId)) {
       last = await this.readAll(environmentId, threadId);
     }
     // T3 reports a thread sent a message as ended on its earlier run until the new run starts,
@@ -165,10 +159,5 @@ export class ThreadFollower {
       }
       after = page.nextPosition;
     }
-  }
-
-  private hasOpenItems(environmentId: string, threadId: string): boolean {
-    const items = this.events.items(environmentId, threadId);
-    return this.events.resumePosition(environmentId, threadId) < (items.at(-1)?.position ?? -1);
   }
 }
