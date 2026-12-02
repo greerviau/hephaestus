@@ -15,6 +15,7 @@ import {
   type IssueSummary,
   type MergeState,
   type PullRequest,
+  type SubIssue,
 } from "../../src/factory/github.js";
 import { ATTACHMENT_BRANCH, type Attachment } from "../../src/factory/attachments.js";
 import { Intake } from "../../src/factory/intake.js";
@@ -34,6 +35,8 @@ export const MERGE = "9".repeat(40);
 /** An issue of octo/app as the fake keeps it, with the links GitHub keeps for it. */
 export type FakeIssue = Issue & {
   parent?: IssueRef | null;
+  /** Why it was closed, such as COMPLETED or NOT_PLANNED. */
+  stateReason?: string | null;
   blockedBy?: OpenIssue["blockedBy"];
 };
 
@@ -244,6 +247,37 @@ export class FakeGitHub {
     return issue === undefined
       ? Promise.reject(new Error("no issue"))
       : Promise.resolve(this.linked(issue));
+  }
+  /** How many sub-issue list reads were made. */
+  subIssueReads = 0;
+  /** Like the GraphQL read: each issue's sub-issues, from every repo this fake holds. */
+  subIssueLists(issues: readonly IssueRef[]): Promise<Map<string, SubIssue[]>> {
+    this.subIssueReads += 1;
+    const all = [
+      ...[...this.issues.values()].map((issue) => ({ ...issue, repo: "octo/app" })),
+      ...this.elsewhere.values(),
+    ];
+    const lists = new Map<string, SubIssue[]>();
+    for (const parent of issues) {
+      lists.set(
+        `${parent.repo.toLowerCase()}#${String(parent.number)}`,
+        all
+          .filter(
+            (issue) =>
+              issue.parent?.repo.toLowerCase() === parent.repo.toLowerCase() &&
+              issue.parent.number === parent.number,
+          )
+          .map((issue) => ({
+            repo: issue.repo,
+            number: issue.number,
+            title: issue.title,
+            state: issue.state,
+            stateReason: issue.state === "CLOSED" ? (issue.stateReason ?? "COMPLETED") : null,
+            container: this.linked(issue).container,
+          })),
+      );
+    }
+    return Promise.resolve(lists);
   }
   /** Reopens that fail before one goes through. */
   reopenFailures = 0;

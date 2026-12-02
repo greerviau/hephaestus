@@ -142,6 +142,24 @@ export interface IssueLinks {
 /** An open issue as intake lists it, with its links to other issues. */
 export interface OpenIssue extends Issue, IssueLinks {}
 
+/** One sub-issue of an issue, as the sub-issue list gives it. */
+export interface SubIssue extends IssueRef {
+  title: string;
+  state: "OPEN" | "CLOSED";
+  /** Why it was closed, such as COMPLETED or NOT_PLANNED; null while open. */
+  stateReason: string | null;
+  /** Whether it has sub-issues of its own, by GitHub's summary count. */
+  container: boolean;
+}
+
+/** How many issues' sub-issue lists one GraphQL call reads. */
+const SUB_ISSUE_LISTS_PER_CALL = 20;
+
+/** The most sub-issues GitHub lets one issue hold, which one read gets in full. */
+const SUB_ISSUES_PER_ISSUE = 100;
+
+const NAME_PART = /^[A-Za-z0-9_.-]+$/;
+
 /** The most blockers one read gives for each open issue. */
 export const BLOCKERS_READ = 10;
 
@@ -613,6 +631,63 @@ export class GitHub {
       cursor = next;
     }
     return issues.slice(0, OPEN_ISSUES_LIMIT);
+  }
+
+  /**
+   * The sub-issues of each issue, in GitHub's order, by `repo#number` in lower case, read
+   * {@link SUB_ISSUE_LISTS_PER_CALL} issues to a GraphQL call. An issue GitHub does not find, or
+   * whose repo is not `owner/name`, is left out. The log gets each call's rate-limit cost.
+   */
+  async subIssueLists(issues: readonly IssueRef[]): Promise<Map<string, SubIssue[]>> {
+    const lists = new Map<string, SubIssue[]>();
+    const valid = issues.filter((issue) => {
+      const [owner, name] = ownerAndName(issue.repo);
+      return NAME_PART.test(owner) && NAME_PART.test(name) && Number.isInteger(issue.number);
+    });
+    for (let start = 0; start < valid.length; start += SUB_ISSUE_LISTS_PER_CALL) {
+      const chunk = valid.slice(start, start + SUB_ISSUE_LISTS_PER_CALL);
+      // Owner and name passed the check above, so they are safe inside the query's strings.
+      const parts = chunk.map((issue, index) => {
+        const [owner, name] = ownerAndName(issue.repo);
+        return `i${String(index)}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { issue(number: ${String(issue.number)}) { subIssues(first: ${String(SUB_ISSUES_PER_ISSUE)}) { nodes { number title state stateReason repository { nameWithOwner } subIssuesSummary { total } } } } }`;
+      });
+      const data = await this.graphql<
+        Record<string, unknown> & { rateLimit?: { cost: number } | null }
+      >(`query { rateLimit { cost } ${parts.join(" ")} }`, {}, INTAKE_READ_TIMEOUT_MS);
+      console.log(
+        `Read the sub-issues of ${String(chunk.length)} issues: GraphQL cost ${String(data.rateLimit?.cost ?? "unknown")}`,
+      );
+      chunk.forEach((issue, index) => {
+        const found = data[`i${String(index)}`] as
+          | {
+              issue: {
+                subIssues: {
+                  nodes: (GraphQLIssueRef & {
+                    title: string;
+                    state: "OPEN" | "CLOSED";
+                    stateReason: string | null;
+                    subIssuesSummary: { total: number } | null;
+                  })[];
+                };
+              } | null;
+            }
+          | null
+          | undefined;
+        const nodes = found?.issue?.subIssues.nodes;
+        if (nodes === undefined) return;
+        lists.set(
+          `${issue.repo.toLowerCase()}#${String(issue.number)}`,
+          nodes.map((node) => ({
+            ...toRef(node),
+            title: node.title,
+            state: node.state,
+            stateReason: node.stateReason,
+            container: (node.subIssuesSummary?.total ?? 0) > 0,
+          })),
+        );
+      });
+    }
+    return lists;
   }
 
   /**

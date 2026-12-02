@@ -16,6 +16,7 @@ import {
   type IssueLinks,
   type IssueRef,
   type OpenIssue,
+  type SubIssue,
 } from "./github.js";
 
 /** Issues missing from the open lists that one poll reads on their own, split among the projects; each gets at least one. */
@@ -55,6 +56,10 @@ interface Candidate {
   /** 1 when the issue's task is unfinished and keeps its issue's text, which GitHub's text is compared with. */
   keeps: number;
   container: number;
+}
+
+function refKey(ref: { repo: string; number: number }): string {
+  return `${ref.repo.toLowerCase()}#${String(ref.number)}`;
 }
 
 function same(a: string, b: string): boolean {
@@ -101,6 +106,17 @@ export function isOutside(issue: TrackedIssue): boolean {
   return issue.provenance === "external" && issue.state === "awaiting-owner" && !issue.closed;
 }
 
+/**
+ * The outside issues that head a waiting issue tree: those whose parent is not itself among
+ * them. Triage lists each tree once, under its top issue.
+ */
+export function waitingTops(outside: readonly TrackedIssue[]): TrackedIssue[] {
+  const key = (ref: { repo: string; number: number }): string =>
+    `${ref.repo.toLowerCase()}#${String(ref.number)}`;
+  const waiting = new Set(outside.map(key));
+  return outside.filter((issue) => issue.parent === null || !waiting.has(key(issue.parent)));
+}
+
 /** What admission does on the Hermes board; absent when the factory Hermes root is not set up. */
 export interface Board {
   createTask(task: { title: string; body: string; idempotencyKey: string }): Promise<string>;
@@ -111,7 +127,13 @@ export interface IntakeOptions {
   tasks: TaskStore;
   github: Pick<
     GitHub,
-    "createIssue" | "commentOnIssue" | "openIssues" | "issue" | "storeAttachments" | "setIssueState"
+    | "createIssue"
+    | "commentOnIssue"
+    | "openIssues"
+    | "issue"
+    | "storeAttachments"
+    | "setIssueState"
+    | "subIssueLists"
   >;
   /** The config in force: the deployed version. */
   config: () => FactoryConfig | undefined;
@@ -358,6 +380,7 @@ export class Intake {
       );
       await this.admitLegacyHeld(seenOpen);
       await this.settleTrees();
+      await this.readSubIssueLists();
     });
   }
 
@@ -739,6 +762,100 @@ export class Intake {
       }
     }
     return created;
+  }
+
+  /**
+   * Reads the sub-issue list of each open container issue that waits for the owner or is
+   * admitted, and then of each sub-issue in a repo that is not a factory project that has
+   * sub-issues of its own, level by level, and keeps them for the pages. A list that could not be
+   * read keeps what the last read found.
+   */
+  private async readSubIssueLists(): Promise<void> {
+    const projects = this.options.config()?.projects;
+    let parents: IssueRef[] = (
+      this.db
+        .prepare(
+          `SELECT repo, number FROM issues WHERE container = 1 AND closed = 0
+           AND state IN ('awaiting-owner', 'admitted') ORDER BY read_order`,
+        )
+        .all() as IssueRef[]
+    ).filter((issue) => projectFor(projects, issue.repo) !== undefined);
+    const read = new Set<string>();
+    const replace = this.db.prepare(
+      "DELETE FROM sub_issues WHERE parent_repo = ? COLLATE NOCASE AND parent_number = ?",
+    );
+    const insert = this.db.prepare(
+      `INSERT INTO sub_issues (parent_repo, parent_number, position, repo, number, title, state,
+         state_reason, container) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (let level = 0; level <= MAX_TREE_DEPTH && parents.length > 0; level++) {
+      for (const parent of parents) read.add(refKey(parent));
+      let lists: Map<string, SubIssue[]>;
+      try {
+        lists = await this.options.github.subIssueLists(parents);
+      } catch (error) {
+        console.error("Reading the sub-issue lists failed", error);
+        return;
+      }
+      const next: IssueRef[] = [];
+      this.db.transaction(() => {
+        for (const parent of parents) {
+          const list = lists.get(refKey(parent));
+          if (list === undefined) continue;
+          replace.run(parent.repo, parent.number);
+          list.forEach((sub, position) => {
+            const repo = projectKey(projects, sub.repo) ?? sub.repo;
+            insert.run(
+              parent.repo,
+              parent.number,
+              position,
+              repo,
+              sub.number,
+              sub.title,
+              sub.state,
+              sub.stateReason,
+              sub.container ? 1 : 0,
+            );
+            if (
+              sub.container &&
+              projectFor(projects, repo) === undefined &&
+              !read.has(refKey(sub))
+            ) {
+              next.push({ repo, number: sub.number });
+            }
+          });
+        }
+      })();
+      parents = next;
+    }
+  }
+
+  /**
+   * The sub-issues of an issue as intake last read its list, in GitHub's order, those in repos
+   * that are not factory projects included; empty until a poll reads the list.
+   */
+  subIssues(repo: string, number: number): SubIssue[] {
+    const rows = this.db
+      .prepare(
+        `SELECT repo, number, title, state, state_reason, container FROM sub_issues
+         WHERE parent_repo = ? COLLATE NOCASE AND parent_number = ? ORDER BY position`,
+      )
+      .all(repo, number) as {
+      repo: string;
+      number: number;
+      title: string;
+      state: "OPEN" | "CLOSED";
+      state_reason: string | null;
+      container: number;
+    }[];
+    return rows.map((row) => ({
+      repo: row.repo,
+      number: row.number,
+      title: row.title,
+      state: row.state,
+      stateReason: row.state_reason,
+      container: row.container === 1,
+    }));
   }
 
   /** The issues above an issue, closest parent first, as the parent links intake keeps say. */

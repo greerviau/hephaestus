@@ -740,6 +740,61 @@ describe("GitHub.openIssues", () => {
   });
 });
 
+describe("GitHub.subIssueLists", () => {
+  it("reads the sub-issues of several issues in one GraphQL call, with their states", async () => {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push(args);
+      return Promise.resolve(
+        JSON.stringify({
+          data: {
+            rateLimit: { cost: 1 },
+            i0: {
+              issue: {
+                subIssues: {
+                  nodes: [
+                    {
+                      number: 2,
+                      title: "Part",
+                      state: "CLOSED",
+                      stateReason: "NOT_PLANNED",
+                      repository: { nameWithOwner: "octo/lib" },
+                      subIssuesSummary: { total: 1 },
+                    },
+                  ],
+                },
+              },
+            },
+            i1: { issue: null },
+          },
+        }),
+      );
+    };
+    const lists = await new GitHub("gh", exec).subIssueLists([
+      { repo: "octo/app", number: 1 },
+      { repo: "octo/app", number: 9 },
+      { repo: 'octo/x") { y } #', number: 3 },
+    ]);
+    expect(calls).toHaveLength(1);
+    const query = calls[0]?.find((arg) => arg.startsWith("query=")) ?? "";
+    expect(query).toContain('repository(owner: "octo", name: "app")');
+    expect(query).toContain("issue(number: 9)");
+    // A repo that is not owner/name never reaches the query.
+    expect(query).not.toContain("octo/x");
+    expect(lists.get("octo/app#1")).toEqual([
+      {
+        repo: "octo/lib",
+        number: 2,
+        title: "Part",
+        state: "CLOSED",
+        stateReason: "NOT_PLANNED",
+        container: true,
+      },
+    ]);
+    expect(lists.has("octo/app#9")).toBe(false);
+  });
+});
+
 describe("GitHub.issue", () => {
   it("reads one issue with its links through GraphQL", async () => {
     const calls: string[][] = [];

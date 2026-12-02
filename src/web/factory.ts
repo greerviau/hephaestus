@@ -62,7 +62,17 @@ export interface FactoryPages {
   /** Whether an update holds the update lock now. Cheap enough to ask on every page. */
   updating?: () => boolean;
   tasks: TaskStore;
-  intake: Pick<Intake, "issue" | "issues" | "approve" | "reject" | "fileIssue" | "commentOnIssue">;
+  intake: Pick<
+    Intake,
+    | "issue"
+    | "issues"
+    | "approve"
+    | "reject"
+    | "fileIssue"
+    | "commentOnIssue"
+    | "subIssues"
+    | "ancestors"
+  >;
   /** Each outside issue's suggestion for Triage and Home; absent where the factory has none. */
   suggestions?: Pick<Suggestions, "enabled" | "state" | "suggestAgain" | "recordQuestion">;
   pipeline: Pick<

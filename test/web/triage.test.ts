@@ -119,7 +119,9 @@ describe("Triage", () => {
     const { html } = await dashboard.get(`/triage?issue=${key(43)}`);
 
     expect(detail(html)).toContain("The second body");
-    expect(html).toMatch(/<li class="q cur"><span class="cbwrap"><input[^>]*value="octo\/app#43"/);
+    expect(html).toMatch(
+      /<li class="q cur"[^>]*><span class="cbwrap"><input[^>]*value="octo\/app#43"/,
+    );
     expect(html).toContain(`aria-current="true" href="/triage?issue=${key(43)}"`);
     // On a phone the open issue replaces the list, and Back returns to it.
     expect(html).toContain('<div class="tri open"');
@@ -176,6 +178,150 @@ describe("Triage", () => {
     );
     // Home's own count leaves them out: they have a count of their own.
     expect(html).not.toContain("need you</span>");
+  });
+});
+
+describe("Triage with issue trees", () => {
+  /** Issue 1 holds 2, which holds 3, and octo/other#6, which is in no factory project. */
+  async function tree(h: Harness): Promise<void> {
+    h.setClock(NOW - 5 * HOUR);
+    h.github.add({ number: 1, title: "Epic", body: "The goal." });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    h.github.add({ number: 3, title: "Step", parent: 2 });
+    h.github.addIn("octo/other", { number: 6, title: "Outside part", parent: 1 });
+    h.github.add({ number: 9, title: "Standalone" });
+    await h.intake.poll();
+    h.setClock(NOW);
+  }
+
+  /** Each row of the list as its depth and issue key, in order. */
+  function rows(html: string): string[] {
+    return [...html.matchAll(/<li class="q[^"]*" data-depth="(\d+)" data-key="([^"]+)"/g)].map(
+      (match) => `${match[1] ?? ""} ${match[2] ?? ""}`,
+    );
+  }
+
+  it("shows a waiting tree as one entry, each sub-issue nested under its parent", async () => {
+    dashboard = await startDashboard();
+    await tree(dashboard.h);
+
+    const { html } = await dashboard.get("/triage");
+    expect(rows(html)).toEqual([
+      "0 octo/app#1",
+      "1 octo/app#2",
+      "2 octo/app#3",
+      "1 octo/other#6",
+      "0 octo/app#9",
+    ]);
+    // The open container issue says what its buttons do to the tree.
+    expect(detail(html)).toContain("Admit #1 and its tree");
+    expect(detail(html)).toContain("Reject #1 and its tree");
+  });
+
+  it("marks a sub-issue in a repo that is not a factory project as not workable, with no Admit", async () => {
+    dashboard = await startDashboard();
+    await tree(dashboard.h);
+
+    const { html } = await dashboard.get("/triage");
+    const row =
+      /<li class="q[^"]*" data-depth="1" data-key="octo\/other#6"[\s\S]*?<\/li>/.exec(html)?.[0] ??
+      "";
+    expect(row).toContain("Not workable");
+    expect(row).toContain("Outside part");
+    expect(row).not.toContain('name="pick"');
+    expect(row).not.toContain("data-triage-row");
+    const opened = await dashboard.get(`/triage?issue=${key(6, "octo/other")}`);
+    expect(detail(opened.html)).not.toContain("Admit #6");
+  });
+
+  it("admits the whole tree from its top issue, and the tree leaves the list", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await tree(h);
+
+    const response = await postForm(dashboard, "/triage/admit", [
+      ["issue", "octo/app#1"],
+      ["back", "/triage"],
+    ]);
+    await dashboard.admissionsSettled();
+    expect(response.status).toBe(303);
+    expect(h.tasks.list().map((task) => task.issueNumber)).toEqual([3]);
+    const { html } = await dashboard.get("/triage");
+    expect(rows(html)).toEqual(["0 octo/app#9"]);
+  });
+
+  it("acts on a nested sub-issue's own tree only", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await tree(h);
+    h.github.add({ number: 4, title: "Other part", parent: 1 });
+    await h.intake.poll();
+
+    await postForm(dashboard, "/triage/admit", [
+      ["issue", "octo/app#2"],
+      ["back", "/triage"],
+    ]);
+    await dashboard.admissionsSettled();
+    expect(h.intake.issue("octo/app", 3)?.state).toBe("admitted");
+    expect(h.intake.issue("octo/app", 1)?.state).toBe("awaiting-owner");
+    expect(h.intake.issue("octo/app", 4)?.state).toBe("awaiting-owner");
+
+    await postForm(dashboard, "/triage/reject", [
+      ["issue", "octo/app#4"],
+      ["back", "/triage"],
+    ]);
+    expect(h.intake.issue("octo/app", 4)?.state).toBe("rejected");
+    expect(h.intake.issue("octo/app", 1)?.state).toBe("awaiting-owner");
+    const { html } = await dashboard.get("/triage");
+    expect(rows(html)[0]).toBe("0 octo/app#1");
+    expect(html).toContain("Admitted");
+  });
+
+  it("treats a selected top issue as its whole tree in the bulk actions", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await tree(h);
+
+    // Picking the top and a sub-issue under it rejects the tree once, with nothing refused.
+    const response = await postForm(dashboard, "/triage/reject", [
+      ["issue", "octo/app#1"],
+      ["issue", "octo/app#3"],
+      ["reason", "Not now."],
+      ["comment", "1"],
+    ]);
+    expect(response.headers.get("location")).toBe("/triage?notice=rejected-several");
+    for (const number of [1, 2, 3]) {
+      expect(h.intake.issue("octo/app", number)?.state).toBe("rejected");
+    }
+    expect(h.github.comments.map((comment) => comment.number)).toEqual([1]);
+
+    h.github.add({ number: 11, title: "Epic two" });
+    h.github.add({ number: 12, title: "Part two", parent: 11 });
+    await h.intake.poll();
+    await postForm(dashboard, "/triage/admit", [
+      ["pick", "octo/app#11"],
+      ["pick", "octo/app#9"],
+      ["back", "/triage"],
+    ]);
+    await dashboard.admissionsSettled();
+    expect(
+      h.tasks
+        .list()
+        .map((task) => task.issueNumber)
+        .sort(),
+    ).toEqual([12, 9]);
+  });
+
+  it("counts each tree once", async () => {
+    dashboard = await startDashboard();
+    await tree(dashboard.h);
+
+    const { html } = await dashboard.get("/work");
+    expect(html).toContain(
+      '<a href="/triage"><span class="lbl">Triage</span><span class="count">2<span class="sr-only"> wait</span></span></a>',
+    );
+    const home = await dashboard.get("/");
+    expect(home.html).toContain('<a class="title" href="/triage">2 issues wait for triage</a>');
   });
 });
 
