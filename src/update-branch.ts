@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import type { Database } from "./store.js";
 import { getMeta, setMeta } from "./meta.js";
 import type { GitExec } from "./version-check.js";
 

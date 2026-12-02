@@ -10,11 +10,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Database } from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rolePrompt } from "../../src/config/shipped.js";
 import { FactoryProfiles, shippedInstructionsChanged } from "../../src/hermes/profiles.js";
-import { openStore } from "../../src/store.js";
+import { type Database, openStore } from "../../src/store.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { FakeHermes } from "./fake-hermes.js";
 

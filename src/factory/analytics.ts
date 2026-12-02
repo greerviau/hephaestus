@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import type { Database } from "../store.js";
 
 export interface DailyCounts {
   /** UTC day, `YYYY-MM-DD`. */

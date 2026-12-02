@@ -1,9 +1,8 @@
-import type { Database } from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Fetch } from "../src/discord.js";
 import { TaskStore, MERGE_CONFLICT_DETAIL, UNPARKED_DETAIL } from "../src/factory/tasks.js";
 import { RequestThreads, milestone, trackingLine } from "../src/request-threads.js";
-import { openStore } from "../src/store.js";
+import { type Database, openStore } from "../src/store.js";
 
 const BOT = "111111111111111111";
 const GUILD = "222222222222222222";

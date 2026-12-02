@@ -1,4 +1,42 @@
-import BetterSqlite3, { type Database } from "better-sqlite3";
+import { createRequire } from "node:module";
+import type { SQLInputValue } from "node:sqlite";
+
+type BindValues =
+  SQLInputValue[] | [named: Record<string, SQLInputValue>, ...anonymous: SQLInputValue[]];
+
+/**
+ * A prepared statement. Rows come back untyped for each caller to name, and counts are numbers
+ * because the store never turns on node:sqlite's BigInt reads.
+ */
+export interface Statement {
+  run(...parameters: BindValues): { changes: number; lastInsertRowid: number };
+  get(...parameters: BindValues): unknown;
+  all(...parameters: BindValues): unknown[];
+  iterate(...parameters: BindValues): IterableIterator<unknown>;
+}
+
+/** Hephaestus's SQLite state database, a node:sqlite connection. */
+export interface Database {
+  prepare(sql: string): Statement;
+  exec(sql: string): void;
+  close(): void;
+}
+
+// Node prints an ExperimentalWarning when node:sqlite first loads, which would land in every
+// command's output and the service journal, so that one warning is dropped while it loads.
+const sqlite = (() => {
+  const emitWarning = process.emitWarning.bind(process);
+  process.emitWarning = (warning: string | Error, ...rest: unknown[]) => {
+    const text = typeof warning === "string" ? warning : warning.message;
+    if (text.startsWith("SQLite is an experimental feature")) return;
+    (emitWarning as (...args: unknown[]) => void)(warning, ...rest);
+  };
+  try {
+    return createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+  } finally {
+    process.emitWarning = emitWarning;
+  }
+})();
 
 const MIGRATIONS: string[] = [
   `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -552,17 +590,59 @@ const MIGRATIONS: string[] = [
    ALTER TABLE issues ADD COLUMN link_parent INTEGER;`,
 ];
 
+const depths = new WeakMap<Database, number>();
+
+/**
+ * Runs `fn` in one transaction and returns its result: the writes commit together when it
+ * returns and roll back together when it throws. A nested call runs in a savepoint, so its own
+ * failure rolls back only its writes. `immediate` takes the write lock when the outer
+ * transaction begins.
+ */
+export function transaction<T>(
+  db: Database,
+  fn: () => T,
+  options: { immediate?: boolean } = {},
+): T {
+  const depth = depths.get(db) ?? 0;
+  const savepoint = `hephaestus_${String(depth)}`;
+  const begin = options.immediate === true ? "BEGIN IMMEDIATE" : "BEGIN";
+  db.exec(depth === 0 ? begin : `SAVEPOINT ${savepoint}`);
+  depths.set(db, depth + 1);
+  try {
+    const result = fn();
+    db.exec(depth === 0 ? "COMMIT" : `RELEASE ${savepoint}`);
+    return result;
+  } catch (error) {
+    try {
+      db.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`);
+    } catch {
+      // SQLite has already rolled the transaction back for some errors, such as a full disk.
+    }
+    throw error;
+  } finally {
+    depths.set(db, depth);
+  }
+}
+
+/** The schema version the migrations have reached, from SQLite's `user_version`. */
+export function userVersion(db: Database): number {
+  const row = db.prepare("PRAGMA user_version").get() as { user_version: number };
+  return row.user_version;
+}
+
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
 export function openStore(path: string): Database {
-  const db = new BetterSqlite3(path);
-  db.pragma("journal_mode = WAL");
-  const applied = db.pragma("user_version", { simple: true }) as number;
+  const db = new sqlite.DatabaseSync(path) as unknown as Database;
+  // Writers from other processes, such as a CLI command beside the service, wait for the lock.
+  db.exec("PRAGMA busy_timeout = 5000");
+  db.exec("PRAGMA journal_mode = WAL");
+  const applied = userVersion(db);
   for (const [index, sql] of MIGRATIONS.entries()) {
     if (index < applied) continue;
-    db.transaction(() => {
+    transaction(db, () => {
       db.exec(sql);
-      db.pragma(`user_version = ${String(index + 1)}`);
-    })();
+      db.exec(`PRAGMA user_version = ${String(index + 1)}`);
+    });
   }
   return db;
 }
