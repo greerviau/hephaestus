@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConfigStore, ConfigVersion } from "./store.js";
+import type { Loop } from "../loops.js";
 
 const BACKUP_FILE = /^config-\d{4}-\d{2}-\d{2}\.json$/;
 export const DEFAULT_BACKUPS_KEPT = 14;
@@ -102,29 +103,16 @@ export function nextBackupAt(now: Date): Date {
   return next;
 }
 
-/**
- * Backs up the config store into `dir` at every 03:00 local time until the
- * returned function is called. A failed backup is logged and retried the next night.
- */
-export function scheduleBackups(store: ConfigStore, dir: string): () => void {
-  let timer: NodeJS.Timeout | undefined;
-  const arm = (): void => {
-    const now = new Date();
-    timer = setTimeout(
-      () => {
-        try {
-          backupVersions(store, dir, new Date());
-        } catch (error) {
-          console.error("Nightly config backup failed", error);
-        }
-        arm();
-      },
-      nextBackupAt(now).getTime() - now.getTime(),
-    );
-    timer.unref();
-  };
-  arm();
-  return () => {
-    clearTimeout(timer);
+/** Backs up the config store into `dir` at every 03:00 local time. A failed backup is tried the next night. */
+export function backupLoop(store: ConfigStore, dir: string): Loop {
+  return {
+    failure: "Nightly config backup failed",
+    every: () => {
+      const now = new Date();
+      return nextBackupAt(now).getTime() - now.getTime();
+    },
+    pass: () => {
+      backupVersions(store, dir, new Date());
+    },
   };
 }

@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   backupVersions,
   nextBackupAt,
+  backupLoop,
   restoreVersions,
-  scheduleBackups,
 } from "../../src/config/backup.js";
+import { LoopRunner } from "../../src/loops.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { openStore } from "../../src/store.js";
 import { sampleConfig } from "./fixtures.js";
@@ -123,12 +124,13 @@ describe("nextBackupAt", () => {
   });
 });
 
-describe("scheduleBackups", () => {
-  it("writes a backup at each 03:00 until stopped", () => {
+describe("backupLoop", () => {
+  it("writes a backup at each 03:00 until stopped", async () => {
     vi.useFakeTimers({ now: new Date(2026, 10, 25, 2, 59) });
     try {
       const store = populated();
-      const stop = scheduleBackups(store, dir);
+      const loops = new LoopRunner();
+      loops.start(backupLoop(store, dir));
 
       vi.advanceTimersByTime(60 * 1000);
       expect(readdirSync(dir)).toHaveLength(1);
@@ -136,7 +138,7 @@ describe("scheduleBackups", () => {
       vi.advanceTimersByTime(24 * 60 * 60 * 1000);
       expect(readdirSync(dir)).toHaveLength(2);
 
-      stop();
+      await loops.stop();
       vi.advanceTimersByTime(48 * 60 * 60 * 1000);
       expect(readdirSync(dir)).toHaveLength(2);
     } finally {
