@@ -13,7 +13,9 @@ import {
   limitText,
   parseDeploy,
   parseDeviceCode,
+  parseWorktrees,
   usageReadMessage,
+  worktreesMessage,
 } from "../../src/workers/scripts.js";
 import { parseUsageRead } from "../../src/factory/usage.js";
 import { parseFacts, type ToolFact } from "../../src/workers/facts.js";
@@ -774,5 +776,194 @@ for line in sys.stdin:
       claude: { at: "now", error: "Claude is not set up on this worker; deploy first" },
       codex: { at: "now", error: "Codex is not set up on this worker; deploy first" },
     });
+  });
+});
+
+describe("remove-worktrees.sh", () => {
+  let root: string;
+  let clone: string;
+  let head: string;
+  const script = (): string =>
+    scriptOf(worktreesMessage([{ clone: "/unused", ref: "x-task-1", head: null }]));
+
+  function git(dir: string, ...args: string[]): string {
+    return execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: root },
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  }
+
+  function remove(...args: string[]): string {
+    const path = join(root, "remove-worktrees.sh");
+    writeFileSync(path, script());
+    return execFileSync("bash", [path, ...args], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: root },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
+
+  /** A worktree on a new branch from `base`, as T3 makes one for a thread. */
+  function worktree(branch: string, base = "origin/main"): string {
+    const path = join(root, "worktrees", branch.replace("/", "-"));
+    git(clone, "worktree", "add", "-q", "-b", branch, path, base);
+    return path;
+  }
+
+  function commitAndPush(path: string, branch: string): string {
+    writeFileSync(join(path, `${branch.replace("/", "-")}.txt`), "work\n");
+    git(path, "add", "-A");
+    git(path, "commit", "-qm", "work");
+    git(path, "push", "-q", "origin", branch);
+    return git(path, "rev-parse", "HEAD");
+  }
+
+  const worktrees = (): string => git(clone, "worktree", "list");
+  const branches = (): string[] =>
+    git(clone, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n");
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "hephaestus-worktrees-"));
+    const origin = join(root, "origin.git");
+    const seed = join(root, "seed");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+    mkdirSync(seed);
+    git(seed, "init", "-q", "-b", "main");
+    writeFileSync(join(seed, "README"), "app\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-qm", "init");
+    git(seed, "push", "-q", origin, "main");
+    clone = join(root, ".hephaestus/projects/octo__app");
+    execFileSync("git", ["clone", "-q", origin, clone]);
+    const implement = worktree("factory/x-task-1");
+    head = commitAndPush(implement, "factory/x-task-1");
+    worktree("review/x-task-1-1", "origin/factory/x-task-1");
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("removes every worktree and local branch of the task, and nothing of another task", () => {
+    const other = worktree("factory/x-task-10");
+    worktree("review/x-task-10-1", "origin/main");
+
+    const output = remove(clone, "x-task-1", head);
+
+    expect(parseWorktrees(output)).toEqual({
+      done: true,
+      removed: ["x-task-1"],
+      kept: {},
+      retry: {},
+    });
+    expect(existsSync(join(root, "worktrees/factory-x-task-1"))).toBe(false);
+    expect(existsSync(join(root, "worktrees/review-x-task-1-1"))).toBe(false);
+    expect(worktrees()).not.toContain("[factory/x-task-1]");
+    expect(worktrees()).not.toContain("[review/x-task-1-1]");
+    expect(worktrees()).toContain(other);
+    expect(branches().sort()).toEqual(["factory/x-task-10", "main", "review/x-task-10-1"]);
+    // The branch on the remote stays.
+    expect(git(clone, "ls-remote", "origin", "factory/x-task-1")).toContain(head);
+  });
+
+  it("removes a review worktree that the review detached from its branch, and not another task's", () => {
+    const review = join(root, "worktrees/review-x-task-1-1");
+    git(review, "checkout", "-q", "--detach", head);
+    git(review, "checkout", "-q", "--detach", "origin/main");
+    const other = worktree("review/x-task-10-1");
+    git(other, "checkout", "-q", "--detach", "origin/main");
+
+    expect(parseWorktrees(remove(clone, "x-task-1", head)).removed).toEqual(["x-task-1"]);
+    expect(existsSync(review)).toBe(false);
+    expect(worktrees()).not.toContain(review);
+    expect(existsSync(other)).toBe(true);
+    expect(worktrees()).toContain(other);
+  });
+
+  it("removes a worktree that has a submodule checked out", () => {
+    const sub = join(root, "sub");
+    mkdirSync(sub);
+    git(sub, "init", "-q", "-b", "main");
+    writeFileSync(join(sub, "lib.txt"), "lib\n");
+    git(sub, "add", "-A");
+    git(sub, "commit", "-qm", "lib");
+    const implement = join(root, "worktrees/factory-x-task-1");
+    git(implement, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "lib");
+    git(implement, "commit", "-qm", "add lib");
+    git(implement, "push", "-q", "origin", "factory/x-task-1");
+    expect(git(implement, "status", "--porcelain")).toBe("");
+
+    expect(parseWorktrees(remove(clone, "x-task-1", head)).removed).toEqual(["x-task-1"]);
+    expect(existsSync(implement)).toBe(false);
+  });
+
+  it("removes a review worktree left on a commit the implement branch force-pushed over", () => {
+    const implement = join(root, "worktrees/factory-x-task-1");
+    git(implement, "commit", "-q", "--amend", "-m", "work, rebased");
+    git(implement, "push", "-q", "--force-with-lease", "origin", "factory/x-task-1");
+    const rebased = git(implement, "rev-parse", "HEAD");
+
+    const output = remove(clone, "x-task-1", rebased);
+
+    expect(output).not.toContain("WORKTREE-KEPT");
+    expect(parseWorktrees(output).removed).toEqual(["x-task-1"]);
+    expect(existsSync(join(root, "worktrees/review-x-task-1-1"))).toBe(false);
+    expect(branches()).toEqual(["main"]);
+  });
+
+  it("counts commits in the PR's head as pushed after GitHub deleted the merged branch", () => {
+    git(clone, "update-ref", "-d", "refs/remotes/origin/factory/x-task-1");
+
+    expect(parseWorktrees(remove(clone, "x-task-1", "-")).kept["x-task-1"]).toMatch(
+      /unpushed commits on factory\/x-task-1/,
+    );
+    expect(parseWorktrees(remove(clone, "x-task-1", head)).removed).toEqual(["x-task-1"]);
+  });
+
+  it("keeps the task's worktrees and branches, and says why, when work in them is not pushed", () => {
+    const implement = join(root, "worktrees/factory-x-task-1");
+    writeFileSync(join(implement, "draft.txt"), "not committed\n");
+
+    expect(parseWorktrees(remove(clone, "x-task-1", head)).kept["x-task-1"]).toBe(
+      `uncommitted changes in ${implement}`,
+    );
+
+    git(implement, "add", "-A");
+    git(implement, "commit", "-qm", "local only");
+    expect(parseWorktrees(remove(clone, "x-task-1", head)).kept["x-task-1"]).toBe(
+      "unpushed commits on factory/x-task-1",
+    );
+    expect(existsSync(implement)).toBe(true);
+    expect(branches()).toContain("factory/x-task-1");
+    expect(branches()).toContain("review/x-task-1-1");
+  });
+
+  it("reports a git failure as one to retry, not as work to keep, and finishes on the rerun", () => {
+    const review = join(root, "worktrees/review-x-task-1-1");
+    git(clone, "worktree", "lock", review);
+
+    const first = parseWorktrees(remove(clone, "x-task-1", head));
+    expect(first.kept).toEqual({});
+    expect(first.removed).toEqual([]);
+    expect(first.retry["x-task-1"]).toMatch(/^git could not remove .*review-x-task-1-1/);
+    expect(existsSync(review)).toBe(true);
+
+    git(clone, "worktree", "unlock", review);
+    expect(parseWorktrees(remove(clone, "x-task-1", head)).removed).toEqual(["x-task-1"]);
+    expect(existsSync(review)).toBe(false);
+    expect(branches()).toEqual(["main"]);
+  });
+
+  it("finishes the removal when a worktree folder or the clone is already gone, and again on a rerun", () => {
+    rmSync(join(root, "worktrees/factory-x-task-1"), { recursive: true });
+
+    expect(parseWorktrees(remove(clone, "x-task-1", head)).removed).toEqual(["x-task-1"]);
+    expect(worktrees()).not.toContain("x-task-1");
+    expect(branches()).toEqual(["main"]);
+    expect(parseWorktrees(remove(clone, "x-task-1", head)).removed).toEqual(["x-task-1"]);
+    expect(parseWorktrees(remove(join(root, "missing"), "x-task-1", head)).removed).toEqual([
+      "x-task-1",
+    ]);
   });
 });

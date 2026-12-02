@@ -472,6 +472,37 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE tasks ADD COLUMN hold_merge INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE pending_issues ADD COLUMN hold_merge INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE issues ADD COLUMN hold_merge INTEGER NOT NULL DEFAULT 0;`,
+  // When a finished task's worktrees were removed from its worker, or the reason they were kept,
+  // and when and how often git failed on their removal; worker tasks gain the worktree cleanup.
+  `ALTER TABLE tasks ADD COLUMN worktrees_removed_at TEXT;
+   ALTER TABLE tasks ADD COLUMN worktrees_kept TEXT;
+   ALTER TABLE tasks ADD COLUMN worktrees_failed_at TEXT;
+   ALTER TABLE tasks ADD COLUMN worktrees_failures INTEGER NOT NULL DEFAULT 0;
+   CREATE TABLE worker_tasks_next (
+     id INTEGER PRIMARY KEY,
+     environment_id TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN
+       ('deploy', 'claude-sign-in', 'codex-sign-in', 'test-claude', 'test-codex', 'usage', 'cleanup',
+        'worktrees')),
+     client_request_id TEXT NOT NULL UNIQUE,
+     message TEXT NOT NULL DEFAULT '',
+     thread_id TEXT,
+     version INTEGER,
+     sha TEXT,
+     status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed')),
+     detail TEXT NOT NULL DEFAULT '{}',
+     created_seq INTEGER NOT NULL DEFAULT 0,
+     done_seq INTEGER,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   );
+   INSERT INTO worker_tasks_next (id, environment_id, kind, client_request_id, message, thread_id,
+     version, sha, status, detail, created_seq, done_seq, created_at, updated_at)
+   SELECT id, environment_id, kind, client_request_id, message, thread_id, version, sha, status,
+     detail, created_seq, done_seq, created_at, updated_at FROM worker_tasks;
+   DROP TABLE worker_tasks;
+   ALTER TABLE worker_tasks_next RENAME TO worker_tasks;
+   CREATE INDEX worker_tasks_by_worker ON worker_tasks (environment_id, kind, id);`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */

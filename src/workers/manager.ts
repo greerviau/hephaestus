@@ -12,6 +12,7 @@ import {
 import type { ConfigStore } from "../config/store.js";
 import { getMeta, setMeta } from "../meta.js";
 import type { T3Adapter } from "../t3/adapter.js";
+import { TaskStore } from "../factory/tasks.js";
 import { parseUsageRead, type WorkerUsage } from "../factory/usage.js";
 import { utcMinute } from "../time.js";
 import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
@@ -30,7 +31,10 @@ import {
   usageReadMessage,
   parseDeploy,
   parseDeviceCode,
+  parseWorktrees,
   testTurnMessage,
+  worktreesMessage,
+  type WorktreeCleanup,
 } from "./scripts.js";
 
 export const FACTORY_CLAUDE = "hephaestus-claude";
@@ -51,7 +55,8 @@ export type TaskKind =
   | "test-claude"
   | "test-codex"
   | "usage"
-  | "cleanup";
+  | "cleanup"
+  | "worktrees";
 export type TaskStatus = "running" | "succeeded" | "failed";
 
 export interface WorkerTask {
@@ -242,6 +247,7 @@ const KIND_TITLES: Record<TaskKind, string> = {
   "test-codex": "Hephaestus: check Codex",
   usage: "Hephaestus: read usage",
   cleanup: "Hephaestus: remove factory setup",
+  worktrees: "Hephaestus: remove finished worktrees",
 };
 
 const MINUTE = 60_000;
@@ -254,6 +260,7 @@ const TIMEOUTS: Record<TaskKind, number> = {
   "test-codex": 15 * MINUTE,
   usage: 15 * MINUTE,
   cleanup: 15 * MINUTE,
+  worktrees: 15 * MINUTE,
 };
 /** A launch whose reply never came is replayed, with the same request id, after this. */
 const LAUNCH_GRACE_MS = 2 * MINUTE;
@@ -271,6 +278,14 @@ export const WORKER_USAGE_MS = 30 * MINUTE;
 /** T3's provider list on each worker is checked this often. */
 const INSTANCE_CHECK_MS = 10 * MINUTE;
 const DESIRED_KEY = "desired_deploy";
+/**
+ * A worktree cleanup starts on a worker at most this often, so finished tasks share one thread,
+ * and one that failed, such as on a worker that was offline, runs again after it.
+ */
+const WORKTREES_MS = 30 * MINUTE;
+const WORKTREES_PER_THREAD = 20;
+/** Git failing this often on a task's worktrees is taken as lasting, so they are kept for the owner. */
+const WORKTREE_ATTEMPTS = 5;
 
 /**
  * Sets up workers and keeps them on the deployed config version. Every step
@@ -281,10 +296,12 @@ const DESIRED_KEY = "desired_deploy";
  */
 export class WorkerManager {
   private readonly now: () => Date;
+  private readonly tasks: TaskStore;
   private deploying: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: WorkerManagerOptions) {
     this.now = options.now ?? (() => new Date());
+    this.tasks = new TaskStore(options.db, this.now);
   }
 
   private get db(): Database {
@@ -1053,6 +1070,80 @@ export class WorkerManager {
     await this.reconcile();
     await this.checkInstances();
     await this.recheckLimited();
+    await this.removeWorktrees();
+  }
+
+  /**
+   * Starts a thread on each worker that removes the worktrees and local branches of its done and
+   * abandoned tasks whose threads are all settled. Escalated and parked tasks keep theirs.
+   */
+  private async removeWorktrees(): Promise<void> {
+    for (const worker of this.workers()) {
+      const { environmentId, home } = worker;
+      if (!worker.enabled || home === null) continue;
+      const last = this.latestTask(environmentId, "worktrees");
+      if (last !== undefined && this.now().getTime() - Date.parse(last.createdAt) < WORKTREES_MS) {
+        continue;
+      }
+      const cleanups: (WorktreeCleanup & { taskId: number })[] = [];
+      for (const task of this.tasks.finishedWorktrees(environmentId, WORKTREES_PER_THREAD)) {
+        const ref = /^factory\/([A-Za-z0-9._-]+?)(?:-retry-\d+)?$/.exec(task.branch)?.[1];
+        if (ref === undefined) {
+          this.tasks.worktreesRemoved(task.id, `its branch ${task.branch} is not a factory branch`);
+          continue;
+        }
+        cleanups.push({
+          taskId: task.id,
+          clone: `${home}/.hephaestus/projects/${task.repo.replace("/", "__")}`,
+          ref,
+          head: task.headSha,
+        });
+      }
+      if (cleanups.length === 0) continue;
+      await this.start(
+        environmentId,
+        "worktrees",
+        worktreesMessage(cleanups),
+        {},
+        { tasks: cleanups.map(({ taskId, ref }) => ({ taskId, ref })) },
+      );
+    }
+  }
+
+  /**
+   * Records what a worktree cleanup did for each of its tasks. A task whose removal a git failure
+   * stopped goes behind the tasks not tried yet, and one the cleanup did not report stays as it was;
+   * both are left for a later cleanup, until git has failed WORKTREE_ATTEMPTS times.
+   */
+  private recordWorktrees(task: WorkerTask, text: string): boolean {
+    const result = parseWorktrees(text);
+    const label = this.worker(task.environmentId)?.label ?? task.environmentId;
+    const entries = (task.detail.tasks ?? []) as { taskId: number; ref: string }[];
+    for (const { taskId, ref } of entries) {
+      let kept = result.kept[ref];
+      const failure = result.retry[ref];
+      if (kept === undefined && failure !== undefined) {
+        const failures = this.tasks.worktreesFailed(taskId);
+        if (failures >= WORKTREE_ATTEMPTS) {
+          kept = `git failed ${String(failures)} times, last with: ${failure}`;
+        } else {
+          console.warn(
+            `Removing the worktree of task ${String(taskId)} on ${label} failed, and runs again later: ${failure}`,
+          );
+        }
+      }
+      if (kept !== undefined) {
+        this.tasks.worktreesRemoved(taskId, kept);
+        console.warn(`Kept the worktree of task ${String(taskId)} on ${label}: ${kept}`);
+        this.tasks.notify(
+          `Kept the worktree of task ${String(taskId)} on ${label}: ${kept}. Remove it by hand once nothing in it is needed.`,
+          taskId,
+        );
+      } else if (result.removed.includes(ref)) {
+        this.tasks.worktreesRemoved(taskId, null);
+      }
+    }
+    return result.done;
   }
 
   /**
@@ -1251,6 +1342,10 @@ export class WorkerManager {
         return;
       case "usage":
         succeed({ reads: parseUsageRead(text, this.now().toISOString()) });
+        return;
+      case "worktrees":
+        if (this.recordWorktrees(current, text)) succeed();
+        else this.fail(task, "the worktree cleanup did not report its end");
         return;
       case "cleanup": {
         const result = /CLEANED (instances=\S+ hephaestus=removed)/.exec(text)?.[1];
