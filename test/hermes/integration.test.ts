@@ -236,6 +236,14 @@ describe.runIf(enabled)("Hermes integration", () => {
         mcp: ["hephaestus"],
       });
 
+      const kanban = (...args: string[]): Promise<string> =>
+        run(["kanban", "--board", "factory", ...args]);
+      const comments = async (task: string): Promise<string[]> => {
+        const shown = JSON.parse(await kanban("show", "--json", "--", task)) as {
+          comments: { author: string; body: string }[];
+        };
+        return shown.comments.map(({ author, body }) => `${author}: ${body}`);
+      };
       const board = new FactoryBoard({ root: factoryRoot, run });
       await board.ensure();
       await board.ensure();
@@ -256,6 +264,9 @@ describe.runIf(enabled)("Hermes integration", () => {
       expect(await board.status(id)).toBe("ready");
       await board.setStage(id, "Reviewing", "thread-2");
       expect(await board.status(id)).toBe("scheduled");
+      await board.setStage(id, "Merging");
+      expect(await board.status(id)).toBe("scheduled");
+      expect(await comments(id)).toContain("hephaestus: stage=Merging");
       await board.setStage(id, "Done");
       expect(await board.status(id)).toBe("done");
 
@@ -265,8 +276,6 @@ describe.runIf(enabled)("Hermes integration", () => {
         body: "Body",
         idempotencyKey: "integration-3",
       });
-      const kanban = (...args: string[]): Promise<string> =>
-        run(["kanban", "--board", "factory", ...args]);
       await kanban("block", "--", looped, "first");
       await kanban("unblock", "--", looped);
       await kanban("block", "--", looped, "second");
@@ -275,6 +284,8 @@ describe.runIf(enabled)("Hermes integration", () => {
       expect(await board.status(looped)).toBe("ready");
       await kanban("block", "--", looped, "third");
       expect(await board.status(looped)).toBe("triage");
+      const held = await board.outsideBlocks([looped, id, "t_missing"]);
+      expect([...held.keys()]).toEqual([looped]);
       await board.setStage(looped, "Done");
       expect(await board.status(looped)).toBe("done");
 

@@ -71,6 +71,16 @@ interface KanbanEvent {
   reason: string | undefined;
 }
 
+function kanbanEvents(events: unknown): KanbanEvent[] {
+  return (Array.isArray(events) ? (events as unknown[]) : []).map((event) => {
+    const record = event as { kind?: unknown; payload?: { reason?: unknown } | null };
+    return {
+      kind: typeof record.kind === "string" ? record.kind : "",
+      reason: typeof record.payload?.reason === "string" ? record.payload.reason : undefined,
+    };
+  });
+}
+
 /** Why a task is parked where the lead's queue never reaches it, as `show` gave it. */
 function heldBy(shown: { status: unknown; events: KanbanEvent[] }): string | undefined {
   if (shown.status !== "blocked" && shown.status !== "triage") return undefined;
@@ -143,39 +153,46 @@ export class FactoryBoard {
   }
 
   /**
-   * Why the task is parked where the lead's queue never reaches it: `blocked` or in `triage`,
-   * which Hephaestus never parks its own tasks as, so the lead's own block tool or Hermes did.
-   * Nothing when it is not parked. Hermes reads a task's status and its events apart, so an
-   * unblock can land between them; a newest lifecycle event that parks nothing counts as not
-   * parked. `show` changes nothing, unlike `list`, which first promotes tasks.
+   * Why each of these tasks is parked where the lead's queue never reaches it, read in one
+   * process: `blocked` or in `triage`, which Hephaestus never parks its own tasks as, so the
+   * lead's own block tool or Hermes did. A task that is not parked, or not on the board, has no
+   * entry. Hermes reads a task's status and its events apart, so an unblock can land between
+   * them; a newest lifecycle event that parks nothing counts as not parked. The plugin's `show`
+   * changes nothing, unlike `kanban list`, which first promotes tasks.
    */
-  async outsideBlock(id: string): Promise<string | undefined> {
-    return heldBy(await this.show(id));
-  }
-
-  private async show(id: string): Promise<{ status: unknown; events: KanbanEvent[] }> {
-    const shown = parseJson(await this.kanban("show", "--json", "--", id)) as { events?: unknown };
-    const events = Array.isArray(shown.events) ? (shown.events as unknown[]) : [];
-    return {
-      status: taskOf(shown).status,
-      events: events.map((event) => {
-        const record = event as { kind?: unknown; payload?: { reason?: unknown } | null };
-        return {
-          kind: typeof record.kind === "string" ? record.kind : "",
-          reason: typeof record.payload?.reason === "string" ? record.payload.reason : undefined,
-        };
-      }),
-    };
+  async outsideBlocks(ids: string[]): Promise<Map<string, string>> {
+    const held = new Map<string, string>();
+    if (ids.length === 0) return held;
+    const result = await this.plugin(`Reading tasks ${ids.join(", ")}`, "show", "--", ...ids);
+    const tasks = (result.tasks ?? {}) as Record<string, unknown>;
+    for (const id of ids) {
+      const shown = tasks[id] as { status?: unknown; events?: unknown } | null | undefined;
+      if (shown === null || shown === undefined) continue;
+      const reason = heldBy({ status: shown.status, events: kanbanEvents(shown.events) });
+      if (reason !== undefined) held.set(id, reason);
+    }
+    return held;
   }
 
   /**
    * Moves a task to the kanban state for `stage`, checks that it got there,
-   * and only then records the stage in a comment.
+   * and only then records the stage in a comment. A task already in that state
+   * is neither moved nor read again.
    */
   async setStage(id: string, stage: Stage, threadId?: string): Promise<void> {
     const target = kanbanStateFor(stage);
     const note = threadId === undefined ? `stage=${stage}` : `stage=${stage} thread=${threadId}`;
-    const current = await this.status(id);
+    // Most stages map to the state the task is already in; then one process notes the stage.
+    const noted = await this.plugin(
+      `Recording stage ${stage} on task ${id}`,
+      "set-stage",
+      `--state=${target}`,
+      "--",
+      id,
+      note,
+    );
+    if (noted.recorded === true) return;
+    const current = typeof noted.status === "string" ? noted.status : "unknown";
     if (target === "scheduled") {
       await this.schedule(id, current, `stage=${stage}`);
     } else if (target === "done") {
@@ -257,24 +274,25 @@ export class FactoryBoard {
    * moves the task the way a drag on Hermes's dashboard does.
    */
   private async moveTask(id: string, to: "ready" | "scheduled" | "blocked"): Promise<void> {
-    const output = await this.hermes.run([
-      "hephaestus",
-      "move-task",
-      `--board=${this.slug}`,
-      `--to=${to}`,
-      "--",
-      id,
-    ]);
-    const result = lastJsonLine(output) as
-      { ok?: unknown; refused?: unknown; outdated?: unknown } | undefined;
-    if (result?.ok === true) return;
+    await this.plugin(`Moving task ${id} to ${to}`, "move-task", `--to=${to}`, "--", id);
+  }
+
+  /** Runs an action of the Hephaestus plugin on this board and returns its result. */
+  private async plugin(
+    what: string,
+    action: string,
+    ...args: string[]
+  ): Promise<Record<string, unknown>> {
+    const output = await this.hermes.run(["hephaestus", action, `--board=${this.slug}`, ...args]);
+    const result = lastJsonLine(output) as Record<string, unknown> | undefined;
+    if (result?.ok === true) return result;
     const reason =
       typeof result?.refused === "string"
         ? result.refused
         : typeof result?.outdated === "string"
           ? `Hermes code the plugin calls is missing (${result.outdated})`
           : output.trim().slice(-200);
-    throw new Error(`Moving task ${id} to ${to} failed: ${reason}`);
+    throw new Error(`${what} failed: ${reason}`);
   }
 
   async comment(id: string, text: string): Promise<void> {

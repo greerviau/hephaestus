@@ -780,13 +780,13 @@ describe("Pipeline", () => {
     expect(h.tasks.get(third)).toMatchObject({ stage: "Implementing", waiting: null });
 
     // Sent back, the task is unblocked and stays with the lead. Each read runs the Hermes CLI,
-    // so the board is read at most once a minute.
+    // so the board is read at most once a minute, and both tasks were read in one process.
     await h.pipeline.sendToLead(escalated, "task 5 merged; go on");
     await h.pipeline.tick();
-    expect(h.hermes.reads).toBe(2);
+    expect(h.hermes.reads).toBe(1);
     h.setClock(Date.parse("2026-11-25T12:31:00Z"));
     await h.pipeline.tick();
-    expect(h.hermes.reads).toBe(3);
+    expect(h.hermes.reads).toBe(2);
     expect(h.tasks.get(escalated)).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
   });
 

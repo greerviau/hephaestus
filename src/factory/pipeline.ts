@@ -80,8 +80,8 @@ export interface PipelineBoard {
   setStage(id: string, stage: Stage, threadId?: string): Promise<void>;
   /** Gives an escalated or deferred task back to the lead. */
   handBack(id: string, note: string): Promise<void>;
-  /** Why the task is parked where the lead's queue never reaches it; nothing when it is not. */
-  outsideBlock(id: string): Promise<string | undefined>;
+  /** Why each of these tasks is parked where the lead's queue never reaches it, read at once. */
+  outsideBlocks(ids: string[]): Promise<Map<string, string>>;
   /** Takes a deferred task off the lead's ready list until it is handed back. */
   park(id: string, note: string): Promise<void>;
 }
@@ -1023,24 +1023,6 @@ export class Pipeline {
     }
   }
 
-  /**
-   * Sends the task to the owner when the lead parked its task with Hermes's own block tool,
-   * instead of starting or escalating it, or Hermes parked it. Nothing else would move such a
-   * task, so it would wait on the lead for good. A board that cannot be read holds nothing.
-   */
-  private async escalateIfParked(task: Task): Promise<void> {
-    const board = this.options.board?.();
-    if (board === undefined || task.hermesTaskId === null) return;
-    let reason: string | undefined;
-    try {
-      reason = await board.outsideBlock(task.hermesTaskId);
-    } catch (error) {
-      console.error(`Reading task ${String(task.id)} on the Hermes board failed`, error);
-      return;
-    }
-    if (reason !== undefined) await this.hold(task, reason);
-  }
-
   /** Sends a task the lead or Hermes parked on the board to the owner. */
   private async hold(task: Task, reason: string): Promise<void> {
     // The lead's own words stay in the task's history, which never reaches chat; chat never
@@ -1050,21 +1032,35 @@ export class Pipeline {
   }
 
   /**
-   * Reads the board, at most once a minute, for tasks waiting on the lead that are parked. Each
-   * task is read with `show`, which changes nothing; `list` would first promote tasks.
+   * Sends each task waiting on the lead to the owner when the lead parked it with Hermes's own
+   * block tool, instead of starting or escalating it, or Hermes parked it. Nothing else would
+   * move such a task, so it would wait on the lead for good. The board is read at most once a
+   * minute, every task in one `hermes` process, and a board that cannot be read holds nothing.
    */
   private async escalateParkedCards(): Promise<void> {
     const board = this.options.board?.();
     if (board === undefined) return;
     const now = this.now().getTime();
     if (now - this.parkedReadAt < PARKED_READ_MS) return;
-    const held = this.tasks.list(["Admitted", "Escalated"]).filter(withLead);
+    const held = this.tasks
+      .list(["Admitted", "Escalated"])
+      .filter((task) => withLead(task) && task.hermesTaskId !== null);
     if (held.length === 0) return;
     this.parkedReadAt = now;
-    for (const { id } of held) {
+    let reasons: Map<string, string>;
+    try {
+      reasons = await board.outsideBlocks(held.map((task) => task.hermesTaskId ?? ""));
+    } catch (error) {
+      console.error("Reading the lead's tasks on the Hermes board failed", error);
+      return;
+    }
+    for (const { id, hermesTaskId, version } of held) {
+      const reason = reasons.get(hermesTaskId ?? "");
+      if (reason === undefined) continue;
       await this.withTask(id, async () => {
         const task = this.tasks.get(id);
-        if (withLead(task)) await this.escalateIfParked(task);
+        // A task that changed since the read, such as one sent back to the lead, may be unparked.
+        if (task.version === version) await this.hold(task, reason);
       });
     }
   }

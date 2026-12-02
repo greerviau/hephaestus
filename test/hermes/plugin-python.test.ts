@@ -126,6 +126,16 @@ def write_txn(conn, *, allow_nested=False):
 `,
   "hermes_cli/kanban_db.py": `
 import json
+from types import SimpleNamespace
+def get_task(conn, task_id):
+    row = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return None if row is None else SimpleNamespace(id=task_id, status=row[0])
+def list_events(conn, task_id):
+    rows = conn.execute("SELECT kind, payload FROM task_events WHERE task_id = ? ORDER BY id", (task_id,))
+    return [SimpleNamespace(kind=kind, payload=json.loads(payload)) for kind, payload in rows]
+def add_comment(conn, task_id, author, body):
+    conn.execute("INSERT INTO task_comments (task_id, author, body) VALUES (?, ?, ?)", (task_id, author, body))
+    _append_event(conn, task_id, "commented", {"author": author, "len": len(body)})
 def _parents_satisfied(conn, task_id):
     return bool(conn.execute("SELECT parents_done FROM tasks WHERE id = ?", (task_id,)).fetchone()[0])
 def _append_event(conn, task_id, kind, payload=None, *, run_id=None):
@@ -227,6 +237,7 @@ function kanban(tasks: Record<string, string>, waiting: string[] = []): void {
   const statements = [
     "CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT, parents_done INTEGER)",
     "CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, kind TEXT, payload TEXT)",
+    "CREATE TABLE task_comments (id INTEGER PRIMARY KEY, task_id TEXT, author TEXT, body TEXT)",
     "CREATE TABLE opened (board TEXT)",
     ...Object.entries(tasks).map(
       ([id, status]) =>
@@ -244,6 +255,7 @@ function kanban(tasks: Record<string, string>, waiting: string[] = []): void {
 function kanbanRows(): {
   tasks: Record<string, string>;
   events: [string, string, unknown][];
+  comments: [string, string, string][];
   opened: string[];
 } {
   const output = execFileSync(
@@ -256,6 +268,7 @@ function kanbanRows(): {
         "print(json.dumps({",
         "  'tasks': dict(conn.execute('SELECT id, status FROM tasks ORDER BY id').fetchall()),",
         "  'events': [[t, k, json.loads(p)] for t, k, p in conn.execute('SELECT task_id, kind, payload FROM task_events ORDER BY id')],",
+        "  'comments': conn.execute('SELECT task_id, author, body FROM task_comments ORDER BY id').fetchall(),",
         "  'opened': [b for (b,) in conn.execute('SELECT board FROM opened')],",
         "}))",
       ].join("\n"),
@@ -448,6 +461,7 @@ describe.skipIf(PYTHON === undefined)("the Hephaestus Hermes plugin", () => {
         ["t_1", "status", { status: "ready", requested_status: "ready", by: "hephaestus" }],
         ["t_2", "status", { status: "scheduled", requested_status: "scheduled", by: "hephaestus" }],
       ],
+      comments: [],
       opened: ["factory", "factory"],
     });
   });
@@ -488,5 +502,51 @@ describe.skipIf(PYTHON === undefined)("the Hephaestus Hermes plugin", () => {
     expect(run(["move-task", "--board=factory", "--to=ready", "--", "t_9"])).toEqual([
       { refused: "Task t_9 is not on board factory." },
     ]);
+  });
+  it("reads many tasks in one process, with their events, and a missing task as null", () => {
+    seed();
+    kanban({ t_1: "blocked", t_2: "ready" });
+    run(["set-stage", "--board=factory", "--state=ready", "--", "t_2", "stage=Admitted"]);
+
+    expect(run(["show", "--board=factory", "--", "t_1", "t_2", "t_9"])).toEqual([
+      {
+        ok: true,
+        tasks: {
+          t_1: { status: "blocked", events: [] },
+          t_2: {
+            status: "ready",
+            events: [{ kind: "commented", payload: { author: "hephaestus", len: 14 } }],
+          },
+          t_9: null,
+        },
+      },
+    ]);
+    expect(kanbanRows().opened.at(-1)).toBe("factory");
+  });
+
+  it("notes a stage on a task already in its kanban state, and says the status of one that is not", () => {
+    seed();
+    kanban({ t_1: "scheduled", t_2: "ready" });
+
+    expect(
+      run([
+        "set-stage",
+        "--board=factory",
+        "--state=scheduled",
+        "--",
+        "t_1",
+        "stage=Reviewing thread=x",
+      ]),
+    ).toEqual([{ ok: true, status: "scheduled", recorded: true }]);
+    expect(
+      run(["set-stage", "--board=factory", "--state=scheduled", "--", "t_2", "stage=Queued"]),
+    ).toEqual([{ ok: true, status: "ready", recorded: false }]);
+    expect(
+      run(["set-stage", "--board=factory", "--state=scheduled", "--", "t_9", "stage=Queued"]),
+    ).toEqual([{ refused: "Task t_9 is not on board factory." }]);
+    expect(kanbanRows()).toMatchObject({
+      tasks: { t_1: "scheduled", t_2: "ready" },
+      comments: [["t_1", "hephaestus", "stage=Reviewing thread=x"]],
+    });
   });
 });

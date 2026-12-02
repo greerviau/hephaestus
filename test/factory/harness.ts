@@ -579,9 +579,9 @@ export interface Harness {
 export interface FakeBoardState {
   /** Why each task something other than Hephaestus parked is parked, by task id. */
   parked: Map<string, string>;
-  /** How often the pipeline read a task to tell whether it is parked. */
+  /** How often the pipeline read the board to tell which tasks are parked; one read covers many tasks. */
   reads: number;
-  /** Makes reading a task fail, as a Hermes CLI that times out would. */
+  /** Makes reading the board fail, as a Hermes CLI that times out would. */
   readFails: boolean;
   /** Makes hand-backs fail, as for a task Hermes cannot move. */
   handBackFails: boolean;
@@ -633,11 +633,17 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
       board.push(`${id} hand back: ${note}`);
       return Promise.resolve();
     },
-    outsideBlock: (id) => {
+    outsideBlocks: (ids) => {
       hermes.reads += 1;
-      return hermes.readFails
-        ? Promise.reject(new Error("hermes kanban show timed out"))
-        : Promise.resolve(hermes.parked.get(id));
+      if (hermes.readFails) return Promise.reject(new Error("hermes hephaestus show timed out"));
+      return Promise.resolve(
+        new Map(
+          ids.flatMap((id) => {
+            const reason = hermes.parked.get(id);
+            return reason === undefined ? [] : [[id, reason] as const];
+          }),
+        ),
+      );
     },
     park: (id, note) => {
       board.push(`${id} park: ${note}`);
