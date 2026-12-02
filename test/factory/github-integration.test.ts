@@ -37,6 +37,7 @@ describe.runIf(enabled)("GitHub integration", () => {
       const target = repo ?? "";
       const stamp = new Date().toISOString();
       const created: number[] = [];
+      let failure: unknown;
       try {
         for (const level of ["top", "middle", "leaf", "blocker"]) {
           created.push(
@@ -81,19 +82,27 @@ describe.runIf(enabled)("GitHub integration", () => {
         expect(found(leaf)?.blockedBy).toMatchObject([{ number: blocker, state: "OPEN" }]);
         expect(same(found(leaf)?.blockedBy[0])).toBe(target.toLowerCase());
         expect(found(blocker)?.blockedBy).toEqual([]);
-      } finally {
-        for (const number of created.reverse()) {
-          try {
-            await graphql(
-              "mutation($id: ID!) { deleteIssue(input: {issueId: $id}) { clientMutationId } }",
-              {
-                id: await nodeId(number),
-              },
-            );
-          } catch (error) {
-            console.error(`Deleting ${target}#${String(number)} failed`, error);
-          }
+      } catch (error) {
+        failure = error;
+      }
+      // Every issue is tried, and the test fails if any is left behind on GitHub.
+      const left: number[] = [];
+      for (const number of [...created].reverse()) {
+        try {
+          await graphql(
+            "mutation($id: ID!) { deleteIssue(input: {issueId: $id}) { clientMutationId } }",
+            { id: await nodeId(number) },
+          );
+        } catch (error) {
+          console.error(`Deleting ${target}#${String(number)} failed`, error);
+          left.push(number);
         }
+      }
+      if (failure !== undefined) {
+        throw failure instanceof Error ? failure : new Error(String(failure));
+      }
+      if (left.length > 0) {
+        throw new Error(`Delete these test issues by hand: ${left.map(String).join(", ")}`);
       }
     },
   );

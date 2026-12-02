@@ -14,7 +14,7 @@ An issue with no sub-issues.
 
 ## Issue tree
 
-A container issue plus every issue under it, at any depth. Hephaestus does not store trees: it derives one from the parent link each issue's record keeps (`parent_repo`, `parent_number`). A sub-issue can be in another repo of the same owner.
+A container issue plus every issue under it, at any depth. A sub-issue can be in another repo of the same owner. Hephaestus does not store trees: it derives one from the parent link each issue's record keeps (`parent_repo`, `parent_number`). A record's links are as intake last read them, from the open list or a read of the issue on its own, so an issue intake has not read since it changed, or never read open, may hold an older link or none.
 
 ## Factory-filed issue
 

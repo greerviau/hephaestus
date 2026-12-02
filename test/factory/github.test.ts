@@ -624,7 +624,14 @@ describe("GitHub.openIssues", () => {
     }
     expect(calls[0]?.some((arg) => arg.startsWith("cursor="))).toBe(false);
     expect(calls[1]).toContain("cursor=next");
-    expect(calls[0]?.find((arg) => arg.startsWith("query="))).toMatch(/first: 100/);
+    const query = calls[0]?.find((arg) => arg.startsWith("query=")) ?? "";
+    expect(query).toMatch(/first: 100/);
+    // The fake answers whatever is asked, so the query must ask for each link the answer holds.
+    expect(query).toContain("parent { number repository { nameWithOwner } }");
+    expect(query).toContain("subIssuesSummary { total }");
+    expect(query).toContain(
+      "blockedBy(first: 10) { nodes { number state repository { nameWithOwner } } }",
+    );
     expect(issues).toEqual([
       {
         number: 3,
@@ -646,6 +653,30 @@ describe("GitHub.openIssues", () => {
       }),
       expect.objectContaining({ number: 1, parent: null, container: true }),
     ]);
+  });
+
+  it("skips the null entries GitHub's schema allows in a list", async () => {
+    const node = openNode(3, {
+      blockedBy: {
+        nodes: [null, { number: 9, state: "OPEN", repository: { nameWithOwner: "octo/app" } }],
+      },
+    });
+    const exec: CommandRun = () =>
+      Promise.resolve(openPage([null, node] as unknown as Record<string, unknown>[], false));
+    const issues = await new GitHub("gh", exec).openIssues("octo/app");
+    expect(issues.map((issue) => issue.number)).toEqual([3]);
+    expect(issues[0]?.blockedBy).toEqual([{ repo: "octo/app", number: 9, state: "OPEN" }]);
+  });
+
+  it("refuses a list whose next page repeats the cursor, and shares one time limit", async () => {
+    const timeouts: (number | undefined)[] = [];
+    const exec: CommandRun = (_file, _args, _cwd, timeoutMs) => {
+      timeouts.push(timeoutMs);
+      return Promise.resolve(openPage([openNode(timeouts.length)], true, "same"));
+    };
+    await expect(new GitHub("gh", exec).openIssues("octo/app")).rejects.toThrow(/past page 2/);
+    expect(timeouts).toHaveLength(2);
+    for (const timeout of timeouts) expect(timeout).toBeLessThanOrEqual(INTAKE_READ_TIMEOUT_MS);
   });
 
   it("stops at the open-issue limit", async () => {

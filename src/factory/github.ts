@@ -183,7 +183,7 @@ interface GraphQLIssue {
   author: { login: string } | null;
   parent: GraphQLIssueRef | null;
   subIssuesSummary: { total: number } | null;
-  blockedBy: { nodes: (GraphQLIssueRef & { state: "OPEN" | "CLOSED" })[] } | null;
+  blockedBy: { nodes: ((GraphQLIssueRef & { state: "OPEN" | "CLOSED" }) | null)[] } | null;
 }
 
 interface OpenIssuesPage {
@@ -191,7 +191,7 @@ interface OpenIssuesPage {
   repository: {
     issues: {
       pageInfo: { hasNextPage: boolean; endCursor: string | null };
-      nodes: GraphQLIssue[];
+      nodes: (GraphQLIssue | null)[];
     };
   } | null;
 }
@@ -206,10 +206,10 @@ function fromGraphQL(node: GraphQLIssue): Issue & IssueLinks {
     updatedAt: node.updatedAt,
     parent: node.parent === null ? null : toRef(node.parent),
     container: (node.subIssuesSummary?.total ?? 0) > 0,
-    blockedBy: (node.blockedBy?.nodes ?? []).map((blocker) => ({
-      ...toRef(blocker),
-      state: blocker.state,
-    })),
+    // GitHub's schema lets a list hold null, such as for an issue the account cannot see.
+    blockedBy: (node.blockedBy?.nodes ?? []).flatMap((blocker) =>
+      blocker === null ? [] : [{ ...toRef(blocker), state: blocker.state }],
+    ),
   };
 }
 
@@ -582,12 +582,16 @@ export class GitHub {
   async openIssues(repo: string): Promise<OpenIssue[]> {
     const [owner, name] = ownerAndName(repo);
     const issues: OpenIssue[] = [];
+    // The pages share one time limit, so a read of several pages is bounded like a read of one.
+    const deadline = Date.now() + INTAKE_READ_TIMEOUT_MS;
     let cursor: string | null = null;
     for (let page = 1; issues.length < OPEN_ISSUES_LIMIT; page++) {
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error(`Reading the open issues of ${repo} took too long.`);
       const data: OpenIssuesPage = await this.graphql<OpenIssuesPage>(
         OPEN_ISSUES_QUERY,
         { owner, name, ...(cursor === null ? {} : { cursor }) },
-        INTAKE_READ_TIMEOUT_MS,
+        left,
       );
       const connection = data.repository?.issues;
       if (connection === undefined) throw new Error(`GitHub returned no issues for ${repo}.`);
@@ -595,9 +599,18 @@ export class GitHub {
       console.log(
         `Read the open issues of ${repo}, page ${String(page)}: GraphQL cost ${cost === undefined ? "unknown" : String(cost)}`,
       );
-      for (const node of connection.nodes) issues.push({ ...fromGraphQL(node), state: "OPEN" });
-      if (!connection.pageInfo.hasNextPage || connection.pageInfo.endCursor === null) break;
-      cursor = connection.pageInfo.endCursor;
+      for (const node of connection.nodes) {
+        if (node !== null) issues.push({ ...fromGraphQL(node), state: "OPEN" });
+      }
+      if (!connection.pageInfo.hasNextPage) break;
+      const next = connection.pageInfo.endCursor;
+      // A list that cannot go on is not taken as complete, which would read as issues closed.
+      if (next === null || next === cursor) {
+        throw new Error(
+          `GitHub gave no way to read past page ${String(page)} of ${repo}'s issues.`,
+        );
+      }
+      cursor = next;
     }
     return issues.slice(0, OPEN_ISSUES_LIMIT);
   }

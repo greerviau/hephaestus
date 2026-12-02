@@ -30,6 +30,10 @@ describe("Intake reads issue links", () => {
     const h = harness();
     threeLevels(h);
     await h.intake.poll();
+    expect(h.intake.issue("octo/app", 2)).toMatchObject({ container: true });
+    expect(h.intake.issue("octo/app", 3)).toMatchObject({
+      parent: { repo: "octo/app", number: 2 },
+    });
 
     h.github.move(3, null);
     await h.intake.poll();
