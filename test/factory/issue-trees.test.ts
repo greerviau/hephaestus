@@ -688,3 +688,99 @@ describe("Closing container issues", () => {
     expect(h.github.closed).toEqual([]);
   });
 });
+
+describe("Blocked-by deferral", () => {
+  const blockers = (...numbers: number[]): { repo: string; number: number; state: "OPEN" }[] =>
+    numbers.map((number) => ({ repo: "octo/app", number, state: "OPEN" }));
+
+  /** Admits issues as their own tasks, and returns the task ids in the same order. */
+  async function admitAll(h: Harness, ...numbers: number[]): Promise<number[]> {
+    await h.intake.poll();
+    const ids: number[] = [];
+    for (const number of numbers) {
+      ids.push((await only(h.intake.approve("octo/app", number))).id);
+      h.tasks.update(ids.at(-1) ?? 0, { hermesTaskId: `h${String(number)}` });
+    }
+    return ids;
+  }
+
+  it("defers a task blocked by an issue with an unfinished task, and gives it back when that task finishes", async () => {
+    const h = harness();
+    h.github.add({ number: 4, title: "Parser" });
+    h.github.add({ number: 5, title: "Uses the parser", blockedBy: blockers(4) });
+    const [parser = 0, user = 0] = await admitAll(h, 4, 5);
+
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(user)).toMatchObject({ stage: "Admitted", deferAfter: parser });
+    expect(h.tasks.get(user).deferReason).toContain(`octo/app#4 (task ${String(parser)})`);
+    expect(h.board.at(-1)).toContain(`h5 park: Deferred until task ${String(parser)} is finished`);
+
+    await h.pipeline.abandon(parser, "not needed");
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(user)).toMatchObject({ deferReason: null, deferAfter: null });
+    expect(h.board.at(-1)).toContain("h5 hand back:");
+  });
+
+  it("defers a queued task that is blocked, before it starts", async () => {
+    const h = harness();
+    h.github.add({ number: 4, title: "Parser" });
+    h.github.add({ number: 5, title: "Uses the parser", blockedBy: blockers(4) });
+    const [parser = 0, user = 0] = await admitAll(h, 4, 5);
+    h.pipeline.setPaused(true);
+    await h.pipeline.queue(user, "brief");
+    h.pipeline.setPaused(false);
+
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(user)).toMatchObject({ stage: "Admitted", deferAfter: parser });
+    expect(h.t3.launches.map((launch) => launch.message)).not.toContainEqual(
+      expect.stringContaining("Uses the parser"),
+    );
+  });
+
+  it("keeps a task deferred until every blocking task is finished", async () => {
+    const h = harness();
+    h.github.add({ number: 4, title: "Parser" });
+    h.github.add({ number: 7, title: "Lexer" });
+    h.github.add({ number: 5, title: "Uses both", blockedBy: blockers(4, 7) });
+    const [parser = 0, lexer = 0, user = 0] = await admitAll(h, 4, 7, 5);
+    await h.pipeline.tick();
+
+    await h.pipeline.abandon(parser, "not needed");
+    await h.pipeline.tick();
+    expect(h.tasks.get(user)).toMatchObject({ deferAfter: lexer });
+    expect(h.tasks.get(user).deferReason).toContain(`octo/app#7 (task ${String(lexer)})`);
+
+    await h.pipeline.abandon(lexer, "not needed");
+    await h.pipeline.tick();
+    expect(h.tasks.get(user)).toMatchObject({ deferReason: null, deferAfter: null });
+  });
+
+  it("does not defer a task whose blocker has no task", async () => {
+    const h = harness();
+    h.github.add({ number: 4, title: "Parser" });
+    h.github.add({ number: 5, title: "Uses the parser", blockedBy: blockers(4) });
+    const [user = 0] = await admitAll(h, 5);
+
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(user).deferReason).toBeNull();
+  });
+
+  it("stops holding a task back once the blocked-by link is removed on GitHub", async () => {
+    const h = harness();
+    h.github.add({ number: 4, title: "Parser" });
+    const blocked = h.github.add({ number: 5, title: "Uses the parser", blockedBy: blockers(4) });
+    const [, user = 0] = await admitAll(h, 4, 5);
+    await h.pipeline.tick();
+    expect(h.tasks.get(user).deferReason).not.toBeNull();
+
+    blocked.blockedBy = [];
+    await h.intake.poll();
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(user)).toMatchObject({ deferReason: null, deferAfter: null });
+  });
+});

@@ -92,6 +92,11 @@ export interface Task {
   deferAfter: number | null;
   /** The last task event when the task was deferred, so only later finishes end the deferral. */
   deferMark: number | null;
+  /**
+   * Whether Hephaestus deferred the task itself because issues with unfinished tasks block its
+   * issue on GitHub; such a deferral ends only when none does.
+   */
+  deferBlocked: boolean;
   /** When the task last went to the lead to be queued or deferred; null means since it was admitted. */
   triageSince: string | null;
   /** Whether the owner was told the task waits too long for the lead, since triageSince. */
@@ -217,6 +222,7 @@ interface Row {
   owner_question: number;
   hold_merge: number;
   defer_mark: number | null;
+  defer_blocked: number;
   issue_title: string | null;
   issue_body: string | null;
   issue_ancestors: string;
@@ -278,6 +284,7 @@ const COLUMNS: Record<
   ownerQuestion: "owner_question",
   holdMerge: "hold_merge",
   deferMark: "defer_mark",
+  deferBlocked: "defer_blocked",
   triageSince: "triage_since",
   triageAlerted: "triage_alerted",
   parkPending: "park_pending",
@@ -336,6 +343,7 @@ function toTask(row: Row): Task {
     ownerQuestion: row.owner_question === 1,
     holdMerge: row.hold_merge === 1,
     deferMark: row.defer_mark,
+    deferBlocked: row.defer_blocked === 1,
     triageSince: row.triage_since,
     triageAlerted: row.triage_alerted === 1,
     parkPending: row.park_pending === 1,
@@ -353,6 +361,13 @@ function toTask(row: Row): Task {
 /** Every review round the task had, across restarts and reverts. */
 export function totalRounds(task: Pick<Task, "rounds" | "earlierRounds">): number {
   return task.rounds + task.earlierRounds;
+}
+
+/** An open issue that blocks a task's issue on GitHub, and its unfinished task. */
+export interface Blocker {
+  taskId: number;
+  repo: string;
+  number: number;
 }
 
 /** An issue's title and body. */
@@ -589,6 +604,7 @@ export class TaskStore {
         deferReason: null,
         deferAfter: null,
         deferMark: null,
+        deferBlocked: false,
       };
       if (task.stage === "Queued") {
         this.update(id, queue);
@@ -605,6 +621,33 @@ export class TaskStore {
       n: number | null;
     };
     return row.n ?? 0;
+  }
+
+  /**
+   * The unfinished tasks of the open issues that block a task's issue on GitHub, as intake last
+   * read its blocked-by links, in the links' order. A blocker with no task, such as one in a repo
+   * that is not a factory project, is left out.
+   */
+  blockers(task: Pick<Task, "id" | "repo" | "issueNumber">): Blocker[] {
+    if (task.issueNumber === null) return [];
+    const row = this.db
+      .prepare("SELECT blocked_by FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?")
+      .get(task.repo, task.issueNumber) as { blocked_by: string } | undefined;
+    if (row === undefined) return [];
+    const links = JSON.parse(row.blocked_by) as { repo: string; number: number; state: string }[];
+    const unfinished = this.db.prepare(
+      `SELECT id FROM tasks WHERE repo = ? COLLATE NOCASE AND issue_number = ? AND id <> ?
+         AND stage NOT IN ('Done', 'Abandoned') ORDER BY id LIMIT 1`,
+    );
+    const found: Blocker[] = [];
+    for (const link of links) {
+      if (link.state !== "OPEN") continue;
+      const blocker = unfinished.get(link.repo, link.number, task.id) as { id: number } | undefined;
+      if (blocker !== undefined) {
+        found.push({ taskId: blocker.id, repo: link.repo, number: link.number });
+      }
+    }
+    return found;
   }
 
   /** Whether a task other than `except` reached Done or Abandoned after the event `mark`. */
@@ -633,6 +676,7 @@ export class TaskStore {
         key === "reverting" ||
         key === "triageAlerted" ||
         key === "parkPending" ||
+        key === "deferBlocked" ||
         key === "ownerQuestion" ||
         key === "holdMerge"
           ? value === true
