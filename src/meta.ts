@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import type { Database } from "./store.js";
 
 /** Small named values in the state database's `meta` table. */
 export function getMeta(db: Database, key: string): string | undefined {

@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative, sep } from "node:path";
-import type { Database } from "better-sqlite3";
+import type { Database } from "../store.js";
 import { ROLE_NAMES, type CronJob, type FactoryConfig, type RoleName } from "../config/document.js";
 import { rolePrompt, shippedDigest } from "../config/shipped.js";
 import { getMeta, setMeta } from "../meta.js";

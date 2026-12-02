@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import type { Database } from "../store.js";
 import { parseWindow, type StatsWindow } from "./stats.js";
 
 export const CHART_METRICS = ["merges_per_day", "tasks_by_stage", "review_rounds"] as const;

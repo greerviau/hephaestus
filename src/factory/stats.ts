@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import type { Database } from "../store.js";
 
 /** The longest window a stats call may ask for. */
 const MAX_WINDOW_DAYS = 365;

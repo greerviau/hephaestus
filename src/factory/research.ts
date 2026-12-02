@@ -4,7 +4,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import { Readable } from "node:stream";
-import type { Database } from "better-sqlite3";
+import type { Database } from "../store.js";
 import { RESEARCH_PATHS, allowlistEntryFor, type ResearchSettings } from "../config/research.js";
 import { formatConversation, parseConversation } from "./reports.js";
 

@@ -1,11 +1,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Database } from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { TaskStore } from "../src/factory/tasks.js";
 import { Messaging, MessagingError, RestartError, proposalAlerts } from "../src/messaging.js";
-import { openStore } from "../src/store.js";
+import { type Database, openStore } from "../src/store.js";
 import { workerAlerts, type WorkerAlertView } from "../src/workers/alerts.js";
 
 const DISCORD_TOKEN = `${"M".repeat(24)}.${"G".repeat(6)}.${"x".repeat(27)}`;

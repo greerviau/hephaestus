@@ -1,10 +1,9 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Database } from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { hashPassword, writePasswordHash } from "../../src/auth.js";
 import { createDashboardServer } from "../../src/server.js";
-import { openStore } from "../../src/store.js";
+import { type Database, openStore } from "../../src/store.js";
 import type { Environments } from "../../src/t3/adapter.js";
 import { workersRoutes } from "../../src/web/workers.js";
 import { ConfigStore } from "../../src/config/store.js";

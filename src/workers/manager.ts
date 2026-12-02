@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Database } from "better-sqlite3";
+import { type Database, transaction } from "../store.js";
 import { DEFAULT_FACTORY, type FactoryConfig, type ModelChoice } from "../config/document.js";
 import { PROVIDERS, PROVIDER_LABELS, launchModel, providerOfInstance } from "../config/effort.js";
 import {
@@ -621,14 +621,14 @@ export class WorkerManager {
       await repo.ensureRemote();
       const sha = await repo.publish(id, version.document);
       // The version's state and the rollout target change together, so a crash cannot split them.
-      this.db.transaction(() => {
+      transaction(this.db, () => {
         if (this.options.store.get(id).state === "approved") this.options.store.markDeployed(id);
         const current = this.desired();
         if (current === undefined || id >= current.version) {
           const target: DesiredDeploy = { version: id, sha, tag: repo.tagFor(id), url: repo.url };
           setMeta(this.db, DESIRED_KEY, JSON.stringify(target));
         }
-      })();
+      });
       const hermesError = await this.syncHermes();
       await this.reconcileNow(true);
       return hermesError === undefined ? { sha } : { sha, hermesError };
@@ -879,26 +879,24 @@ export class WorkerManager {
   ): Promise<WorkerTask> {
     const at = this.now().toISOString();
     // The task and its request id go in before T3 is called, so a lost reply can be replayed.
-    const id = Number(
-      this.db
-        .prepare(
-          `INSERT INTO worker_tasks (environment_id, kind, client_request_id, message, version, sha,
+    const id = this.db
+      .prepare(
+        `INSERT INTO worker_tasks (environment_id, kind, client_request_id, message, version, sha,
              status, detail, created_seq, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
-        )
-        .run(
-          environmentId,
-          kind,
-          `hephaestus-${kind}-${randomUUID()}`,
-          message,
-          extra.version ?? null,
-          extra.sha ?? null,
-          JSON.stringify(detail),
-          this.nextSeq(),
-          at,
-          at,
-        ).lastInsertRowid,
-    );
+      )
+      .run(
+        environmentId,
+        kind,
+        `hephaestus-${kind}-${randomUUID()}`,
+        message,
+        extra.version ?? null,
+        extra.sha ?? null,
+        JSON.stringify(detail),
+        this.nextSeq(),
+        at,
+        at,
+      ).lastInsertRowid;
     await this.launch(id);
     const task = this.task(id);
     if (task === undefined) throw new Error(`Worker task ${String(id)} vanished.`);
@@ -1050,11 +1048,11 @@ export class WorkerManager {
 
   /** The next position in the sequence that orders tasks and checks. */
   private nextSeq(): number {
-    return this.db.transaction(() => {
+    return transaction(this.db, () => {
       const next = Number(getMeta(this.db, "worker_seq") ?? "0") + 1;
       setMeta(this.db, "worker_seq", String(next));
       return next;
-    })();
+    });
   }
 
   private fail(task: WorkerTask, reason: string): void {

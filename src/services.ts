@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Database } from "better-sqlite3";
+import type { Database } from "./store.js";
 import { type Config, installPrefix } from "./config.js";
 import { ROLE_NAMES } from "./config/document.js";
 import { SecretsFile } from "./config/secrets.js";

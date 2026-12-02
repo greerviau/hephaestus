@@ -1,7 +1,6 @@
 import type { AddressInfo } from "node:net";
 import { request } from "node:http";
 import type { Server } from "node:http";
-import type { Database } from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hashPassword, writePasswordHash } from "../src/auth.js";
 import {
@@ -9,7 +8,7 @@ import {
   LOGIN_FAILURE_WINDOW_MS,
   createDashboardServer,
 } from "../src/server.js";
-import { openStore } from "../src/store.js";
+import { type Database, openStore } from "../src/store.js";
 import { layout } from "../src/web/html.js";
 import { sendHtml } from "../src/web/http.js";
 

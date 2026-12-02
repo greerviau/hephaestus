@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Database } from "better-sqlite3";
+import { type Database, transaction } from "../store.js";
 import { getMeta, setMeta } from "../meta.js";
 import type { InstructionSetName } from "./agents.js";
 import type { FactoryConfig } from "./document.js";
@@ -110,7 +110,7 @@ export function offerStarterSkills(options: {
 }): ConfigVersion | undefined {
   const { db, store } = options;
   // One transaction, so a crash cannot file a draft without recording it.
-  return db.transaction((): ConfigVersion | undefined => {
+  return transaction(db, (): ConfigVersion | undefined => {
     const deployed = store.current();
     if (deployed?.state !== "deployed") return undefined;
     const offers = readOffers(db);
@@ -169,5 +169,5 @@ export function offerStarterSkills(options: {
     }
     setMeta(db, OFFERED_KEY, JSON.stringify(offers));
     return draft;
-  })();
+  });
 }

@@ -1,6 +1,6 @@
 # Architecture
 
-Hephaestus is one Node.js process, `hephaestus.service`, that runs as a systemd user service on the Hephaestus host. It owns all factory state in one SQLite database and drives everything else through other programs' interfaces: T3 Code runs the coding threads on workers, a separate Hermes Agent root runs the factory's planning and chat agents, and `gh` reads and changes GitHub. Hephaestus never runs code on a worker directly, and no agent changes factory state except through Hephaestus's MCP server.
+Hephaestus is one Node.js process, `hephaestus.service`, that runs as a systemd user service on the Hephaestus host. It owns all factory state in one SQLite database, which it opens with Node's built-in `node:sqlite`, and drives everything else through other programs' interfaces: T3 Code runs the coding threads on workers, a separate Hermes Agent root runs the factory's planning and chat agents, and `gh` reads and changes GitHub. Hephaestus never runs code on a worker directly, and no agent changes factory state except through Hephaestus's MCP server.
 
 The other docs describe each feature in full. This page shows how the parts fit together.
 

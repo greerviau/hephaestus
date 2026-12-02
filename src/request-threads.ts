@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Database } from "better-sqlite3";
+import type { Database } from "./store.js";
 import { DiscordApi, type Fetch } from "./discord.js";
 import { SlackApi, tsOrder } from "./slack.js";
 import {

@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import { type Database, transaction } from "../store.js";
 import { projectFor, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
 import { EFFORT, effortOf, launchModel, providerOfInstance } from "../config/effort.js";
 import { jobBackup, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
@@ -819,10 +819,10 @@ export class Pipeline {
       ) {
         continue;
       }
-      this.options.db.transaction(() => {
+      transaction(this.options.db, () => {
         this.tasks.event(task.id, "blocked-loop", text);
         this.tasks.notify(text, task.id);
-      })();
+      });
     }
   }
 
@@ -896,7 +896,7 @@ export class Pipeline {
 
   /** The owner's approval on the dashboard of the merge the task waits for, at the head shown there. */
   approveMerge(taskId: number, headSha: string, action?: "merge" | "revert-merge"): Promise<Task> {
-    return this.withTask(taskId, () => {
+    return this.withTask(taskId, async () => {
       const task = this.tasks.get(taskId);
       if (
         task.stage !== "Escalated" ||
@@ -910,14 +910,14 @@ export class Pipeline {
         );
       }
       const to = task.ownerAction === "merge" ? "Merging" : "Reverting";
-      return Promise.resolve(
-        this.tasks.transition(taskId, to, "the owner approved the merge", {
-          ownerApprovedSha: headSha,
-          ownerAction: null,
-          escalatedTo: null,
-          reason: null,
-        }),
-      );
+      const next = this.tasks.transition(taskId, to, "the owner approved the merge", {
+        ownerApprovedSha: headSha,
+        ownerAction: null,
+        escalatedTo: null,
+        reason: null,
+      });
+      await this.mirror(next, to);
+      return next;
     });
   }
 
@@ -1228,15 +1228,15 @@ export class Pipeline {
    * task's lock, it still has no thread and no unanswered launch.
    */
   abandonUnstarted(taskId: number, reason: string): Promise<Task> {
-    return this.withTask(taskId, () => {
+    return this.withTask(taskId, async () => {
       const task = this.tasks.get(taskId);
       const pending = this.options.db
         .prepare("SELECT 1 FROM factory_launches WHERE task_id = ? AND status = 'pending'")
         .get(String(taskId));
       if (task.startedAt !== null || task.implementThread !== null || pending !== undefined) {
-        return Promise.resolve(task);
+        return task;
       }
-      return Promise.resolve(this.tasks.transition(taskId, "Abandoned", reason, { reason }));
+      return this.toAbandoned(taskId, reason);
     });
   }
 
@@ -1245,8 +1245,14 @@ export class Pipeline {
       if (version !== undefined && version !== String(this.tasks.get(taskId).version)) {
         throw new Error(`Task ${String(taskId)} changed since the page was loaded.`);
       }
-      return Promise.resolve(this.tasks.transition(taskId, "Abandoned", reason, { reason }));
+      return this.toAbandoned(taskId, reason);
     });
+  }
+
+  private async toAbandoned(taskId: number, reason: string): Promise<Task> {
+    const next = this.tasks.transition(taskId, "Abandoned", reason, { reason });
+    await this.mirror(next, "Abandoned");
+    return next;
   }
 
   /** One pass over every active task. Passes never overlap. */
@@ -2818,7 +2824,7 @@ export class Pipeline {
     const required = this.policy(task).requiredChecks.map((name) =>
       name.includes(":") ? name : `check:${name}`,
     );
-    const next = this.options.db.transaction(() => {
+    const next = transaction(this.options.db, () => {
       this.tasks.recordMerge(task.repo, pr.number, mergeSha, task.id, false);
       // The merge commit must finish every check the head ran, and every required one.
       return this.tasks.transition(
@@ -2827,7 +2833,7 @@ export class Pipeline {
         `merged PR #${String(pr.number)} as ${mergeSha}`,
         { mergeSha, expectedChecks: [...new Set([...pr.checkNames, ...required])], waiting: null },
       );
-    })();
+    });
     await this.mirror(next, "Validating");
   }
 
@@ -3599,13 +3605,13 @@ export class Pipeline {
     const since = Date.parse(task.triageSince ?? task.createdAt);
     if (this.now().getTime() - since < minutes * 60_000) return;
     // Together, so an alert that could not be recorded is tried again on the next pass.
-    this.options.db.transaction(() => {
+    transaction(this.options.db, () => {
       this.tasks.update(task.id, { triageAlerted: true });
       this.tasks.notify(
         `Task ${String(task.id)} in ${task.repo} has waited ${String(minutes)} minutes to be queued or deferred.`,
         task.id,
       );
-    })();
+    });
   }
 
   private async mirrorHandBack(task: Task, note: string): Promise<void> {

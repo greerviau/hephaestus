@@ -1,4 +1,4 @@
-import type { Database } from "better-sqlite3";
+import { type Database, transaction } from "../store.js";
 import { diffValues, getAt, overlaps, setAt, type Change } from "./diff.js";
 import {
   ConfigValidationError,
@@ -121,28 +121,32 @@ export class ConfigStore {
     }
     const normalized = validateConfig(normalizeConfig(document));
     // One write transaction, so two writers cannot both create a first version.
-    const insert = this.db.transaction(() => {
-      if (parentId === undefined) {
-        if (this.count() > 0) throw new Error("A new version needs the parent it was built from.");
-      } else {
-        this.get(parentId);
-      }
-      return this.db
-        .prepare(
-          `INSERT INTO config_versions (parent_id, state, author, title, message, created_at, document)
+    const result = transaction(
+      this.db,
+      () => {
+        if (parentId === undefined) {
+          if (this.count() > 0)
+            throw new Error("A new version needs the parent it was built from.");
+        } else {
+          this.get(parentId);
+        }
+        return this.db
+          .prepare(
+            `INSERT INTO config_versions (parent_id, state, author, title, message, created_at, document)
            VALUES (?, 'draft', ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          parentId ?? null,
-          author,
-          name,
-          message,
-          this.now().toISOString(),
-          JSON.stringify(normalized),
-        );
-    });
-    const result = insert.immediate();
-    return this.get(Number(result.lastInsertRowid));
+          )
+          .run(
+            parentId ?? null,
+            author,
+            name,
+            message,
+            this.now().toISOString(),
+            JSON.stringify(normalized),
+          );
+      },
+      { immediate: true },
+    );
+    return this.get(result.lastInsertRowid);
   }
 
   get(id: number): ConfigVersion {
@@ -222,13 +226,13 @@ export class ConfigStore {
    * deploying it cannot silently drop changes made in between.
    */
   markDeployed(id: number): void {
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       this.assertDeployable(id);
       this.db
         .prepare("UPDATE config_versions SET state = 'superseded' WHERE state = 'deployed'")
         .run();
       this.db.prepare("UPDATE config_versions SET state = 'deployed' WHERE id = ?").run(id);
-    })();
+    });
   }
 
   /**
@@ -329,7 +333,7 @@ export class ConfigStore {
       `INSERT INTO config_versions (id, parent_id, state, author, message, created_at, document)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       for (const version of versions) {
         // A backup from before a setting existed restores with that setting's default.
         const document = validateConfig(normalizeConfig(structuredClone(version.document)));
@@ -343,7 +347,7 @@ export class ConfigStore {
           JSON.stringify(document),
         );
       }
-    })();
+    });
   }
 
   private assertState(id: number, expected: VersionState): void {
@@ -356,10 +360,10 @@ export class ConfigStore {
   }
 
   private transition(id: number, from: VersionState, to: VersionState): void {
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       this.assertState(id, from);
       this.db.prepare("UPDATE config_versions SET state = ? WHERE id = ?").run(to, id);
-    })();
+    });
   }
 }
 

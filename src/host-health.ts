@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { statfsSync } from "node:fs";
 import { cpus, freemem, loadavg, totalmem, uptime } from "node:os";
-import type { Database } from "better-sqlite3";
+import type { Database } from "./store.js";
 import { GATEWAY_SERVICE_NAME, SERVICE_NAME } from "./paths.js";
 import { parseWindow } from "./factory/stats.js";
 import {

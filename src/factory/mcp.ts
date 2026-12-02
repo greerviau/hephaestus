@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { Database } from "better-sqlite3";
+import type { Database } from "../store.js";
 import { z } from "zod";
 import { ROLE_NAMES, type RoleName } from "../config/document.js";
 import { shippedInstructions } from "../config/shipped.js";
@@ -712,8 +712,8 @@ export class FactoryMcp {
                  UNION ALL SELECT title FROM pending_issues UNION ALL SELECT body FROM pending_issues
                ) WHERE text IS NOT NULL`,
           )
-          .pluck()
-          .all() as string[],
+          .all()
+          .map((row) => (row as { text: string }).text),
       }),
       now: this.now,
       ...(options.researchTransport === undefined ? {} : { transport: options.researchTransport }),
