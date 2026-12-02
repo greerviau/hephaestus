@@ -8,7 +8,14 @@ import {
   withAttachments,
   type StoredAttachment,
 } from "./attachments.js";
-import { INTAKE_READ_TIMEOUT_MS, OPEN_ISSUES_LIMIT, type GitHub, type Issue } from "./github.js";
+import {
+  INTAKE_READ_TIMEOUT_MS,
+  OPEN_ISSUES_LIMIT,
+  type GitHub,
+  type Issue,
+  type IssueRef,
+  type OpenIssue,
+} from "./github.js";
 
 /** Issues missing from the open lists that one poll reads on their own, split among the projects; each gets at least one. */
 const LOOKUPS_PER_POLL = 10;
@@ -71,6 +78,12 @@ export interface TrackedIssue {
   closed: boolean;
   /** The body as intake last read it while the issue waited for the owner; null until read. */
   body: string | null;
+  /** The issue this one is a sub-issue of, as the open list last gave it. */
+  parent: IssueRef | null;
+  /** Whether the issue has sub-issues, as the open list last gave it. */
+  container: boolean;
+  /** The issues that block this one, as the open list last gave them. */
+  blockedBy: OpenIssue["blockedBy"];
   createdAt: string;
 }
 
@@ -139,6 +152,10 @@ interface Row {
   task_id: number | null;
   closed: number;
   body: string | null;
+  parent_repo: string | null;
+  parent_number: number | null;
+  container: number;
+  blocked_by: string;
   created_at: string;
 }
 
@@ -155,6 +172,12 @@ function toIssue(row: Row): TrackedIssue {
     taskId: row.task_id,
     closed: row.closed === 1,
     body: row.body,
+    parent:
+      row.parent_repo === null || row.parent_number === null
+        ? null
+        : { repo: row.parent_repo, number: row.parent_number },
+    container: row.container === 1,
+    blockedBy: JSON.parse(row.blocked_by) as OpenIssue["blockedBy"],
     createdAt: row.created_at,
   };
 }
@@ -345,9 +368,39 @@ export class Intake {
         holdMerge: false,
       });
     }
+    this.recordLinks(repo, open);
     this.recordWaitingText(repo, open);
     this.options.tasks.recordGitHubText(repo, open);
     await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads, seenOpen);
+  }
+
+  /**
+   * Keeps each listed issue's parent, container flag, and blockers as GitHub has them now. A repo
+   * that is a factory project takes the config's spelling, so its issues are found by either.
+   */
+  private recordLinks(repo: string, open: readonly OpenIssue[]): void {
+    const projects = this.options.config()?.projects;
+    const spelled = (ref: IssueRef): IssueRef => ({
+      ...ref,
+      repo: projectKey(projects, ref.repo) ?? ref.repo,
+    });
+    const write = this.db.prepare(
+      `UPDATE issues SET parent_repo = ?, parent_number = ?, container = ?, blocked_by = ?
+       WHERE repo = ? COLLATE NOCASE AND number = ?`,
+    );
+    this.db.transaction(() => {
+      for (const issue of open) {
+        const parent = issue.parent === null ? null : spelled(issue.parent);
+        write.run(
+          parent?.repo ?? null,
+          parent?.number ?? null,
+          issue.container ? 1 : 0,
+          JSON.stringify(issue.blockedBy.map((blocker) => ({ ...blocker, ...spelled(blocker) }))),
+          repo,
+          issue.number,
+        );
+      }
+    })();
   }
 
   /**
@@ -387,7 +440,7 @@ export class Intake {
    */
   private async settlePending(
     repo: string,
-    open: readonly Issue[],
+    open: readonly OpenIssue[],
     title?: string,
   ): Promise<number | undefined> {
     const rows = this.db
@@ -683,7 +736,10 @@ export class Intake {
   }
 
   private record(
-    issue: Omit<TrackedIssue, "state" | "taskId" | "closed" | "body" | "createdAt">,
+    issue: Omit<
+      TrackedIssue,
+      "state" | "taskId" | "closed" | "body" | "parent" | "container" | "blockedBy" | "createdAt"
+    >,
   ): void {
     const at = this.now().toISOString();
     this.db

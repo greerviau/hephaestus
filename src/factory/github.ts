@@ -120,6 +120,78 @@ export interface Issue {
   updatedAt?: string;
 }
 
+/** An issue named by its repo and number; a sub-issue can be in another repo of the same owner. */
+export interface IssueRef {
+  repo: string;
+  number: number;
+}
+
+/** An open issue as intake lists it, with its links to other issues. */
+export interface OpenIssue extends Issue {
+  /** The issue this one is a sub-issue of, or null. */
+  parent: IssueRef | null;
+  /**
+   * Whether the issue has sub-issues, by GitHub's summary count. The count lags a few seconds
+   * behind writes, so a poll can see a new container one poll late.
+   */
+  container: boolean;
+  /** The first issues that block this one, at most {@link BLOCKERS_READ}, open or closed. */
+  blockedBy: (IssueRef & { state: "OPEN" | "CLOSED" })[];
+}
+
+/** The most blockers one read gives for each open issue. */
+export const BLOCKERS_READ = 10;
+
+/** Open issues one GraphQL page holds, the most GitHub serves. */
+const OPEN_ISSUES_PAGE = 100;
+
+const OPEN_ISSUES_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
+  rateLimit { cost remaining }
+  repository(owner: $owner, name: $name) {
+    issues(states: OPEN, first: ${String(OPEN_ISSUES_PAGE)}, after: $cursor, orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title body updatedAt
+        author { login }
+        parent { number repository { nameWithOwner } }
+        subIssuesSummary { total }
+        blockedBy(first: ${String(BLOCKERS_READ)}) { nodes { number state repository { nameWithOwner } } }
+      }
+    }
+  }
+}`;
+
+interface GraphQLIssueRef {
+  number: number;
+  repository: { nameWithOwner: string };
+}
+
+interface OpenIssuesPage {
+  data?: {
+    rateLimit?: { cost: number; remaining: number } | null;
+    repository: {
+      issues: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: {
+          number: number;
+          title: string;
+          body: string;
+          updatedAt: string;
+          author: { login: string } | null;
+          parent: GraphQLIssueRef | null;
+          subIssuesSummary: { total: number } | null;
+          blockedBy: { nodes: (GraphQLIssueRef & { state: "OPEN" | "CLOSED" })[] } | null;
+        }[];
+      };
+    } | null;
+  };
+  errors?: { message: string }[];
+}
+
+function toRef(ref: GraphQLIssueRef): IssueRef {
+  return { repo: ref.repository.nameWithOwner, number: ref.number };
+}
+
 /** An issue as the REST API gives it; `pull_request` is set when the number belongs to a PR. */
 interface RestIssue {
   number: number;
@@ -471,38 +543,61 @@ export class GitHub {
     }
   }
 
-  async openIssues(repo: string): Promise<Issue[]> {
-    const issues = await this.json<
-      {
-        number: number;
-        title: string;
-        body: string;
-        author: { login: string } | null;
-        updatedAt: string;
-      }[]
-    >(
-      [
-        "issue",
-        "list",
-        "-R",
-        repo,
-        "--state",
-        "open",
-        "--limit",
-        String(OPEN_ISSUES_LIMIT),
-        "--json",
-        "number,title,body,author,updatedAt",
-      ],
-      INTAKE_READ_TIMEOUT_MS,
-    );
-    return issues.map((issue) => ({
-      number: issue.number,
-      title: issue.title,
-      body: issue.body,
-      author: issue.author?.login ?? "",
-      state: "OPEN",
-      updatedAt: issue.updatedAt,
-    }));
+  /**
+   * The newest open issues, at most {@link OPEN_ISSUES_LIMIT}, with each one's parent, whether it
+   * has sub-issues, and its blockers. GraphQL lists issues without pull requests, one page of 100
+   * per call, and the log gets each page's rate-limit cost.
+   */
+  async openIssues(repo: string): Promise<OpenIssue[]> {
+    const [owner = "", name = ""] = repo.split("/");
+    const issues: OpenIssue[] = [];
+    let cursor: string | null = null;
+    for (let page = 1; issues.length < OPEN_ISSUES_LIMIT; page++) {
+      const result: OpenIssuesPage = await this.json<OpenIssuesPage>(
+        [
+          "api",
+          "graphql",
+          "-f",
+          `query=${OPEN_ISSUES_QUERY}`,
+          "-f",
+          `owner=${owner}`,
+          "-f",
+          `name=${name}`,
+          ...(cursor === null ? [] : ["-f", `cursor=${cursor}`]),
+        ],
+        INTAKE_READ_TIMEOUT_MS,
+      );
+      if (result.errors !== undefined && result.errors.length > 0) {
+        throw new Error(
+          `GitHub refused the open-issue read of ${repo}: ${result.errors.map((error) => error.message).join("; ")}`,
+        );
+      }
+      const connection = result.data?.repository?.issues;
+      if (connection === undefined) throw new Error(`GitHub returned no issues for ${repo}.`);
+      const cost = result.data?.rateLimit?.cost;
+      console.log(
+        `Read the open issues of ${repo}, page ${String(page)}: GraphQL cost ${cost === undefined ? "unknown" : String(cost)}`,
+      );
+      for (const node of connection.nodes) {
+        issues.push({
+          number: node.number,
+          title: node.title,
+          body: node.body,
+          author: node.author?.login ?? "",
+          state: "OPEN",
+          updatedAt: node.updatedAt,
+          parent: node.parent === null ? null : toRef(node.parent),
+          container: (node.subIssuesSummary?.total ?? 0) > 0,
+          blockedBy: (node.blockedBy?.nodes ?? []).map((blocker) => ({
+            ...toRef(blocker),
+            state: blocker.state,
+          })),
+        });
+      }
+      if (!connection.pageInfo.hasNextPage || connection.pageInfo.endCursor === null) break;
+      cursor = connection.pageInfo.endCursor;
+    }
+    return issues.slice(0, OPEN_ISSUES_LIMIT);
   }
 
   /** One issue; intake passes a timeout, so a stalled read cannot hold up its poll. */

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AlreadyMergedError,
   MergeConflictError,
@@ -9,6 +9,7 @@ import {
   GitHub,
   GH_TIMEOUT_MS,
   INTAKE_READ_TIMEOUT_MS,
+  OPEN_ISSUES_LIMIT,
   foldChecks,
 } from "../../src/factory/github.js";
 import { blobSha } from "../../src/factory/attachments.js";
@@ -505,6 +506,7 @@ describe("GitHub", () => {
         return Promise.resolve('{"number":7,"title":"t","body":"","author":null,"state":"OPEN"}');
       }
       if (args[1] === "create") return Promise.resolve("https://github.com/octo/app/issues/42\n");
+      if (args[1] === "graphql") return Promise.resolve(openPage([], false));
       return Promise.resolve("[]");
     };
     const github = new GitHub("gh", exec);
@@ -540,6 +542,145 @@ describe("GitHub", () => {
     await github.revertPullRequest("octo/app", 5);
     await github.commentOnIssue("octo/app", 7, "hi");
     expect(timeouts.every((t) => t !== undefined && t > 0)).toBe(true);
+  });
+});
+
+/** One page of the open-issue GraphQL query, as GitHub answers it. */
+function openPage(
+  nodes: Record<string, unknown>[],
+  hasNextPage: boolean,
+  endCursor = "c1",
+  cost = 1,
+): string {
+  return JSON.stringify({
+    data: {
+      rateLimit: { cost, remaining: 4999 },
+      repository: { issues: { pageInfo: { hasNextPage, endCursor }, nodes } },
+    },
+  });
+}
+
+function openNode(number: number, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    number,
+    title: `Issue ${String(number)}`,
+    body: "Body",
+    updatedAt: "2026-12-01T00:00:00Z",
+    author: { login: "someone" },
+    parent: null,
+    subIssuesSummary: { total: 0 },
+    blockedBy: { nodes: [] },
+    ...fields,
+  };
+}
+
+describe("GitHub.openIssues", () => {
+  it("reads open issues with their links through GraphQL, 100 a page", async () => {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push(args);
+      const cursor = args.find((arg) => arg.startsWith("cursor="));
+      return Promise.resolve(
+        cursor === undefined
+          ? openPage(
+              [
+                openNode(3, {
+                  parent: { number: 2, repository: { nameWithOwner: "octo/app" } },
+                  blockedBy: {
+                    nodes: [
+                      { number: 9, state: "OPEN", repository: { nameWithOwner: "octo/lib" } },
+                    ],
+                  },
+                }),
+                openNode(2, {
+                  parent: { number: 1, repository: { nameWithOwner: "octo/app" } },
+                  subIssuesSummary: { total: 1 },
+                  author: null,
+                }),
+              ],
+              true,
+              "next",
+            )
+          : openPage([openNode(1, { subIssuesSummary: { total: 2 } })], false),
+      );
+    };
+    const issues = await new GitHub("gh", exec).openIssues("octo/app");
+    expect(calls).toHaveLength(2);
+    for (const args of calls) {
+      expect(args.slice(0, 2)).toEqual(["api", "graphql"]);
+      expect(args).toContain("owner=octo");
+      expect(args).toContain("name=app");
+    }
+    expect(calls[0]?.some((arg) => arg.startsWith("cursor="))).toBe(false);
+    expect(calls[1]).toContain("cursor=next");
+    expect(calls[0]?.find((arg) => arg.startsWith("query="))).toMatch(/first: 100/);
+    expect(issues).toEqual([
+      {
+        number: 3,
+        title: "Issue 3",
+        body: "Body",
+        author: "someone",
+        state: "OPEN",
+        updatedAt: "2026-12-01T00:00:00Z",
+        parent: { repo: "octo/app", number: 2 },
+        container: false,
+        blockedBy: [{ repo: "octo/lib", number: 9, state: "OPEN" }],
+      },
+      expect.objectContaining({
+        number: 2,
+        author: "",
+        parent: { repo: "octo/app", number: 1 },
+        container: true,
+        blockedBy: [],
+      }),
+      expect.objectContaining({ number: 1, parent: null, container: true }),
+    ]);
+  });
+
+  it("stops at the open-issue limit", async () => {
+    let calls = 0;
+    const exec: CommandRun = () => {
+      calls += 1;
+      const start = (calls - 1) * 100;
+      return Promise.resolve(
+        openPage(
+          Array.from({ length: 100 }, (_, index) => openNode(1000 - start - index)),
+          true,
+          `c${String(calls)}`,
+        ),
+      );
+    };
+    const issues = await new GitHub("gh", exec).openIssues("octo/app");
+    expect(issues).toHaveLength(OPEN_ISSUES_LIMIT);
+    expect(calls).toBe(OPEN_ISSUES_LIMIT / 100);
+  });
+
+  it("logs the query's rate-limit cost for each page", async () => {
+    const logged: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((line: string) => {
+      logged.push(line);
+    });
+    try {
+      let page = 0;
+      const exec: CommandRun = () => {
+        page += 1;
+        return Promise.resolve(openPage([openNode(page)], page === 1, "next", page + 1));
+      };
+      await new GitHub("gh", exec).openIssues("octo/app");
+    } finally {
+      log.mockRestore();
+    }
+    expect(logged).toHaveLength(2);
+    expect(logged[0]).toMatch(/octo\/app.*page 1.*cost 2/);
+    expect(logged[1]).toMatch(/octo\/app.*page 2.*cost 3/);
+  });
+
+  it("passes on a GraphQL error", async () => {
+    const exec: CommandRun = () =>
+      Promise.resolve(JSON.stringify({ errors: [{ message: "Something went wrong" }] }));
+    await expect(new GitHub("gh", exec).openIssues("octo/app")).rejects.toThrow(
+      /Something went wrong/,
+    );
   });
 });
 

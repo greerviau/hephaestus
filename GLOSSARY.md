@@ -4,6 +4,18 @@
 
 An open GitHub issue on a factory project that Hephaestus did not file. Intake records it with `provenance = 'external'` and state `awaiting-owner`, and it waits for the owner to admit or reject it on the Triage page. See `src/factory/intake.ts`.
 
+## Container issue
+
+An issue with one or more sub-issues on GitHub. Intake reads whether an issue has sub-issues from GitHub's sub-issue count in its open-issue read and stores it on the issue's record as `container`.
+
+## Leaf issue
+
+An issue with no sub-issues.
+
+## Issue tree
+
+A container issue plus every issue under it, at any depth. Hephaestus does not store trees: it derives one from the parent link each issue's record keeps (`parent_repo`, `parent_number`). A sub-issue can be in another repo of the same owner.
+
 ## Factory-filed issue
 
 An issue Hephaestus filed for a role, such as one the communicator files from a chat or one the lead files to split a task. Intake records it with `provenance = 'factory'` and admits it when it is filed.
