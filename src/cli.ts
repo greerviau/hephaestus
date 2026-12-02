@@ -315,6 +315,7 @@ function factoryEngine(
     store,
     events,
     deploy: (id) => workers.deployVersion(id),
+    environments: () => t3.environments(),
     tokens: () =>
       Object.fromEntries(ROLE_NAMES.map((role) => [role, secrets.get(mcpTokenSecret(role))])),
     // Hermes caches the files a chat sends under the profile's home.

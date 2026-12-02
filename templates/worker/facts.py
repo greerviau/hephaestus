@@ -1,6 +1,7 @@
-# Prints one FACTS line about this machine: its OS, CPU architecture, and toolchains.
+# Prints one FACTS line about this machine: its OS, CPU architecture, toolchains, and its CPU load,
+# memory, and disk use.
 # Each fact is read on its own, so one that fails is left unreported and the rest still print.
-import json, os, platform, shutil, subprocess
+import json, os, platform, re, shutil, subprocess
 
 FAILED = object()
 
@@ -14,8 +15,9 @@ def known(fields):
     # A fact whose read failed is left out, or null at the top level, so it shows as not reported.
     return {k: v for k, v in fields.items() if v is not FAILED}
 
-def output(*command, any_exit=False):
-    # A tool that is not installed, fails, or hangs counts as absent.
+def output(*command, any_exit=False, limit=300):
+    # A tool that is not installed, fails, or hangs counts as absent. A version line is cut short,
+    # but a caller that parses the whole output passes limit=None.
     path = shutil.which(command[0])
     if path is None:
         return None
@@ -24,7 +26,7 @@ def output(*command, any_exit=False):
                               text=True, errors="replace", timeout=20)
     except (OSError, subprocess.SubprocessError):
         return None
-    text = (done.stdout.strip() or done.stderr.strip())[:300]
+    text = (done.stdout.strip() or done.stderr.strip())[:limit]
     return text if (done.returncode == 0 or any_exit) and text else None
 
 def linux():
@@ -54,6 +56,41 @@ def msvc():
 def python():
     return "Python " + platform.python_version()
 
+def memory():
+    # Available memory counts what the system can hand out without swapping, not only free pages.
+    system = platform.system()
+    if system == "Linux":
+        fields = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                name, _, rest = line.partition(":")
+                fields[name] = int(rest.split()[0]) * 1024
+        return {"total": fields["MemTotal"], "available": fields["MemAvailable"]}
+    if system == "Darwin":
+        total = int(output("sysctl", "-n", "hw.memsize"))
+        stats = output("vm_stat", limit=None)
+        page = int(re.search(r"page size of (\d+)", stats).group(1))
+        pages = dict((name.strip(), int(value.strip().rstrip("."))) for name, value in
+                     (line.split(":", 1) for line in stats.splitlines()[1:] if ":" in line))
+        # A missing counter fails the reading rather than counting as zero.
+        free = sum(pages[name] for name in ("Pages free", "Pages inactive", "Pages speculative"))
+        return {"total": total, "available": free * page}
+    import ctypes
+    class Status(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                    ("total", ctypes.c_ulonglong), ("available", ctypes.c_ulonglong),
+                    ("page_total", ctypes.c_ulonglong), ("page_available", ctypes.c_ulonglong),
+                    ("virtual_total", ctypes.c_ulonglong), ("virtual_available", ctypes.c_ulonglong),
+                    ("extended", ctypes.c_ulonglong)]
+    status = Status(length=ctypes.sizeof(Status))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise OSError("GlobalMemoryStatusEx failed")
+    return {"total": status.total, "available": status.available}
+
+def disk():
+    usage = shutil.disk_usage(os.path.expanduser("~"))
+    return {"total": usage.total, "free": usage.free}
+
 system = guard(platform.system)
 facts = {
     "system": system,
@@ -69,6 +106,13 @@ facts = {
         "node": guard(lambda: output("node", "--version")),
         "python": guard(python),
         "git": guard(lambda: output("git", "--version")),
+    }),
+    # Windows has no load average, so its CPU load is left unreported.
+    "resources": known({
+        "load": guard(lambda: list(os.getloadavg())),
+        "cpus": guard(os.cpu_count),
+        "memory": guard(memory),
+        "disk": guard(disk),
     }),
 }
 facts = {k: (None if v is FAILED else v) for k, v in facts.items()}

@@ -208,8 +208,8 @@ describe("UsageMonitor with workers' own sign-ins", () => {
       },
     });
     await usage.poll();
-    // Only w2 has an instance no shared account maps, so only it is read on the worker.
-    expect(started).toEqual(["env-2"]);
+    // Shared accounts map both of w1's instances, and it is still read for its CPU, memory, and disk.
+    expect(started).toEqual(["env-1", "env-2"]);
     expect(usage.holdBecause("env-2", "claude")).toBe(
       "Claude on w2 has used 61% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC.",
     );
