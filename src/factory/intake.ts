@@ -1,7 +1,13 @@
 import type { Database } from "better-sqlite3";
 import { projectFor, projectKey, type FactoryConfig } from "../config/document.js";
 import { resolvePolicy } from "../config/policy.js";
-import { sameText, type IssueText, type Task, type TaskStore } from "./tasks.js";
+import {
+  sameText,
+  type IssueAncestor,
+  type IssueText,
+  type Task,
+  type TaskStore,
+} from "./tasks.js";
 import {
   readAttachments,
   recordAttachments,
@@ -468,16 +474,24 @@ export class Intake {
 
   /**
    * Keeps the text of each issue that waits for the owner current, for the Triage page, and
-   * when GitHub last changed it, which tells the screener's runs to read it again.
+   * when GitHub last changed it, which tells the screener's runs to read it again. An admitted
+   * container issue's text is kept current too, since a leaf issue admitted under it later keeps
+   * the text of the issues above it as they are then; the links are recorded first, so an issue
+   * that just gained sub-issues counts.
    */
   private recordWaitingText(repo: string, open: readonly Issue[]): void {
     const write = this.db.prepare(
       `UPDATE issues SET title = ?, body = ?, github_updated_at = coalesce(?, github_updated_at)
        WHERE repo = ? COLLATE NOCASE AND number = ? AND state = 'awaiting-owner'`,
     );
+    const writeContainer = this.db.prepare(
+      `UPDATE issues SET title = ?, body = ?
+       WHERE repo = ? COLLATE NOCASE AND number = ? AND state = 'admitted' AND container = 1`,
+    );
     this.db.transaction(() => {
       for (const issue of open) {
         write.run(issue.title, issue.body, issue.updatedAt ?? null, repo, issue.number);
+        writeContainer.run(issue.title, issue.body, repo, issue.number);
       }
     })();
   }
@@ -993,6 +1007,42 @@ export class Intake {
     return members;
   }
 
+  /**
+   * The issues above an issue, closest parent first, with the title and body intake last read for
+   * each. An issue intake does not track, in a repo that is not a factory project, is found on the
+   * sub-issue list that holds it, which also names its parent; the walk stops at an issue it finds
+   * on neither.
+   */
+  private ancestorText(repo: string, number: number): IssueAncestor[] {
+    const found: IssueAncestor[] = [];
+    const seen = new Set([refKey({ repo, number })]);
+    const listed = this.db.prepare(
+      `SELECT parent_repo, parent_number, title, body FROM sub_issues
+       WHERE repo = ? COLLATE NOCASE AND number = ? LIMIT 1`,
+    );
+    let parent = this.issue(repo, number)?.parent ?? null;
+    while (parent !== null && found.length < MAX_TREE_DEPTH && !seen.has(refKey(parent))) {
+      seen.add(refKey(parent));
+      const tracked = this.issue(parent.repo, parent.number);
+      const row = listed.get(parent.repo, parent.number) as
+        { parent_repo: string; parent_number: number; title: string; body: string } | undefined;
+      if (tracked === undefined && row === undefined) break;
+      found.push({
+        repo: tracked?.repo ?? parent.repo,
+        number: parent.number,
+        title: tracked?.title ?? row?.title ?? "",
+        body: tracked?.body ?? row?.body ?? "",
+      });
+      parent =
+        tracked !== undefined
+          ? tracked.parent
+          : row === undefined
+            ? null
+            : { repo: row.parent_repo, number: row.parent_number };
+    }
+    return found;
+  }
+
   /** The issues above an issue, closest parent first, as the parent links intake keeps say. */
   ancestors(repo: string, number: number): TrackedIssue[] {
     const found: TrackedIssue[] = [];
@@ -1207,6 +1257,7 @@ export class Intake {
       title: text?.title ?? issue.title,
       ...(text === undefined ? {} : { issue: text }),
       holdMerge: issue.holdMerge,
+      ancestors: this.ancestorText(issue.repo, issue.number),
     });
     this.db
       .prepare(

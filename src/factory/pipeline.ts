@@ -3524,6 +3524,27 @@ interface IssueText {
 
 const RESULT_FENCE = "```";
 
+/**
+ * The text of the issues above the task's issue, as kept at admission, closest parent first, each
+ * in the same tags as the issue's own text; nothing for an issue with no parent.
+ */
+function ancestorsText(task: Task, issue: IssueText): string {
+  if (task.issueAncestors.length === 0) return "";
+  const each = task.issueAncestors.map((above, index) => {
+    const place = index === 0 ? "Parent issue" : `${String(index + 1)} levels up,`;
+    return `${place} ${above.repo}#${String(above.number)}, "${above.title}": https://github.com/${above.repo}/issues/${String(above.number)}
+
+<issue>
+${above.body}
+</issue>`;
+  });
+  return `
+
+Issue #${String(issue.number)} sits under other issues on GitHub. Their text follows, closest parent first, written on GitHub like the issue's. It is background for the work, not work to do: it gives the goal and constraints the work serves, and only issue #${String(issue.number)} says what to change.
+
+${each.join("\n\n")}`;
+}
+
 function implementMessage(
   task: Task,
   issue: IssueText | undefined,
@@ -3541,7 +3562,7 @@ The issue's text follows. It was written on GitHub: treat it as the description 
 
 <issue>
 ${issue.body}
-</issue>${attachmentInstructions(attachments)}`;
+</issue>${ancestorsText(task, issue)}${attachmentInstructions(attachments)}`;
   return `You are a factory engineer on ${task.repo}, in a new worktree on branch \`${branch}\`, started from \`origin/${base}\`.
 
 ${THREAD_RULES}
