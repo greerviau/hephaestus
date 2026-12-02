@@ -1355,6 +1355,56 @@ describe("WorkerManager worktree cleanup", () => {
     expect(cleanups()).toHaveLength(1);
   });
 
+  it("waits for a launch the task still has pending before it removes the task's worktrees", async () => {
+    await makeReady();
+    const id = task("Done");
+    events.recordLaunch(`hephaestus-implement-${String(id)}-1`, {
+      environmentId: "env-1",
+      title: `Task ${String(id)}`,
+      providerInstanceId: FACTORY_CLAUDE,
+      model: "m",
+      configVersion: 1,
+      taskId: String(id),
+      kind: "implement",
+    });
+
+    await manager.tick();
+    expect(cleanups()).toHaveLength(0);
+
+    events.finishLaunch(`hephaestus-implement-${String(id)}-1`, { error: "refused" });
+    await manager.tick();
+    expect(cleanups()).toHaveLength(1);
+    expect(cleanups()[0]?.message).toContain(arg(id));
+  });
+
+  it("puts tasks that git failed on behind the tasks not tried yet", async () => {
+    await makeReady();
+    const ids = Array.from({ length: 21 }, () => task("Done"));
+    await manager.tick();
+    expect(cleanups()[0]?.message).not.toContain(arg(ids[20] ?? 0));
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+      finishThread(
+        lastThread(),
+        `${ids
+          .slice(0, 20)
+          .map((id) => `WORKTREE-RETRY x-task-${String(id)} git could not remove /w/x: locked`)
+          .join("\n")}\nWORKTREES-DONE`,
+      );
+      await manager.tick();
+    } finally {
+      console.warn = warn;
+    }
+
+    clock += 30 * 60_000;
+    await manager.tick();
+    expect(cleanups()).toHaveLength(2);
+    const next = cleanups()[1]?.message ?? "";
+    expect(next).toContain(`bash remove-worktrees.sh ${arg(ids[20] ?? 0)} ${arg(ids[0] ?? 0)}`);
+    expect(next).not.toContain(arg(ids[19] ?? 0));
+  });
+
   it("tries a worktree again later, without a warning to the owner, when git failed on it", async () => {
     await makeReady();
     const id = task("Done");

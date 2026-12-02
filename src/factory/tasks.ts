@@ -451,8 +451,10 @@ export class TaskStore {
   }
 
   /**
-   * Done or abandoned tasks on the worker whose worktrees are still there, oldest first, once
-   * none of their threads runs or waits to be settled, so no thread loses its worktree.
+   * Done or abandoned tasks on the worker whose worktrees are still there, once none of their
+   * threads runs or waits to be settled, so no thread loses its worktree. Tasks not tried yet come
+   * first, oldest first, then those git failed on, longest ago first, so a lasting failure cannot
+   * hold up newer tasks.
    */
   finishedWorktrees(
     environmentId: string,
@@ -467,7 +469,7 @@ export class TaskStore {
            WHERE f.task_id = CAST(t.id AS TEXT) AND f.settled_at IS NULL)
          AND NOT EXISTS (SELECT 1 FROM factory_launches l
            WHERE l.task_id = CAST(t.id AS TEXT) AND l.status = 'pending')
-         ORDER BY id LIMIT ?`,
+         ORDER BY worktrees_failed_at IS NOT NULL, worktrees_failed_at, id LIMIT ?`,
       )
       .all(environmentId, limit) as {
       id: number;
@@ -475,6 +477,13 @@ export class TaskStore {
       branch: string;
       headSha: string | null;
     }[];
+  }
+
+  /** Records that git failed on the removal of the task's worktrees, which a later cleanup tries again. */
+  worktreesFailed(id: number): void {
+    this.db
+      .prepare("UPDATE tasks SET worktrees_failed_at = ? WHERE id = ?")
+      .run(this.now().toISOString(), id);
   }
 
   /** Records that the task's worktrees are gone, or why they were kept, so neither is tried again. */
