@@ -10,6 +10,7 @@ import type { T3Adapter, ThreadPage } from "../../src/t3/adapter.js";
 import { ThreadFollower } from "../../src/t3/follower.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX } from "../../src/workers/manager.js";
 import { PRESETS } from "../../src/config/policy.js";
+import { CHECKS_POLL_MS } from "../../src/factory/pipeline.js";
 import { changedIssueText, issueTextDigest, totalRounds } from "../../src/factory/tasks.js";
 import type { FactoryConfig } from "../../src/config/document.js";
 import {
@@ -1032,6 +1033,7 @@ describe("Pipeline", () => {
     expect(h.tasks.get(id)).toMatchObject({ stage: "Merging", waiting: "checks are running" });
 
     h.github.prs.set(5, pr(5, SHA, { checks: "failure", failedChecks: ["test"] }));
+    h.setClock(Date.parse("2026-11-25T12:02:00Z"));
     await h.pipeline.tick();
     expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
   });
@@ -1421,6 +1423,7 @@ describe("Pipeline", () => {
     await h.pipeline.tick();
     delete h.config.projects["octo/app"];
     h.github.commits.set(MERGE, checks("failure", ["ci"], ["ci"]));
+    h.setClock(Date.parse("2026-11-25T12:02:00Z"));
     await h.pipeline.tick();
     expect(h.github.reverted).toEqual([5]);
   });
@@ -1457,6 +1460,7 @@ describe("Pipeline", () => {
     expect(h.tasks.get(id).waiting).toMatch(/lint/);
 
     h.github.commits.set(MERGE, checks("success", ["ci", "lint"]));
+    h.setClock(Date.parse("2026-11-25T12:02:00Z"));
     await h.pipeline.tick();
     expect(h.tasks.get(id).stage).toBe("Done");
   });
@@ -1483,6 +1487,7 @@ describe("Pipeline", () => {
       MERGE,
       checks("success", ["check:container", "check:e2e:smoke", "status:ci/build"]),
     );
+    h.setClock(Date.parse("2026-11-25T12:02:00Z"));
     await h.pipeline.tick();
     expect(h.tasks.get(id).waiting).toBe("checks are running on the merge commit: check");
   });
@@ -3860,5 +3865,140 @@ describe("Pipeline with a resumed implement thread", () => {
     await h.pipeline.tick();
     expect(h.tasks.get(id)).toMatchObject({ stage: "Reviewing", headSha: SHA });
     expect(h.t3.sends).toHaveLength(1);
+  });
+});
+
+describe("Pipeline reads while checks run", () => {
+  const START = Date.parse("2026-11-25T12:00:00Z");
+  const PASS_MS = 20_000;
+
+  function unreviewed(): Harness {
+    return harness((config) => {
+      config.projects["octo/app"] = {
+        policy: { preset: "yolo", overrides: { requireReview: false } },
+      };
+    });
+  }
+
+  function count(h: Harness, what: string): number {
+    return h.github.ghReads.filter((read) => read === what).length;
+  }
+
+  /** Puts the task in Merging with its PR's checks running, read at START. */
+  async function merging(h: Harness): Promise<number> {
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.github.prs.set(5, pr(5, SHA, { checks: "pending" }));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Merging", waiting: "checks are running" });
+    return id;
+  }
+
+  /** Runs a pass every 20 s until just before the interval ends, and expects no read of `what`. */
+  async function passesWithoutRead(h: Harness, what: string, from: number): Promise<void> {
+    const reads = count(h, what);
+    for (let at = from + PASS_MS; at < from + CHECKS_POLL_MS; at += PASS_MS) {
+      h.setClock(at);
+      await h.pipeline.tick();
+    }
+    h.setClock(from + CHECKS_POLL_MS - 1);
+    await h.pipeline.tick();
+    expect(count(h, what)).toBe(reads);
+  }
+
+  it("reads a Merging task's PR once per interval and merges it on the read after its checks pass", async () => {
+    const h = unreviewed();
+    const id = await merging(h);
+    await passesWithoutRead(h, "pr:5", START);
+    expect(h.github.merged).toEqual([]);
+
+    // Still running at the next read, which starts the next interval.
+    h.setClock(START + CHECKS_POLL_MS);
+    const reads = count(h, "pr:5");
+    await h.pipeline.tick();
+    expect(count(h, "pr:5")).toBe(reads + 1);
+    await passesWithoutRead(h, "pr:5", START + CHECKS_POLL_MS);
+
+    h.github.prs.set(5, pr(5, SHA));
+    h.setClock(START + 2 * CHECKS_POLL_MS);
+    await h.pipeline.tick();
+    expect(h.github.merged).toEqual([5]);
+    expect(h.tasks.get(id).stage).toBe("Validating");
+  });
+
+  it("escalates a Merging task whose checks fail on the first read after the interval", async () => {
+    const h = unreviewed();
+    const id = await merging(h);
+    h.github.prs.set(5, pr(5, SHA, { checks: "failure", failedChecks: ["test"] }));
+    await passesWithoutRead(h, "pr:5", START);
+    expect(h.tasks.get(id).stage).toBe("Merging");
+    h.setClock(START + CHECKS_POLL_MS);
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
+  });
+
+  it("reads a Validating task's merge commit once per interval and finishes it after its checks pass", async () => {
+    const h = unreviewed();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Validating" });
+    expect(h.tasks.get(id).waiting).toMatch(/^checks are running on the merge commit/);
+
+    await passesWithoutRead(h, `checks:${MERGE}`, START);
+    h.github.commits.set(MERGE, checks("success", ["ci"]));
+    h.setClock(START + CHECKS_POLL_MS);
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).stage).toBe("Done");
+  });
+
+  it("reads a Reverting task's revert PR once per interval and merges it after its checks pass", async () => {
+    const h = unreviewed();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("failure", ["ci"], ["ci"]));
+    await h.pipeline.tick();
+    h.github.prs.set(9, pr(9, SHA2, { headBranch: "revert-5", checks: "pending" }));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Reverting",
+      waiting: "revert PR: checks are running",
+    });
+
+    const reads = count(h, "state:9");
+    await passesWithoutRead(h, "pr:9", START);
+    expect(count(h, "state:9")).toBe(reads);
+    h.github.prs.set(9, pr(9, SHA2, { headBranch: "revert-5" }));
+    h.setClock(START + CHECKS_POLL_MS);
+    await h.pipeline.tick();
+    expect(h.github.merged).toEqual([5, 9]);
+    expect(h.tasks.get(id).stage).toBe("Implementing");
+  });
+
+  it("reads the PR on the first pass after a restart", async () => {
+    const h = unreviewed();
+    await merging(h);
+    const restarted = h.restart();
+    h.setClock(START + PASS_MS);
+    const reads = count(h, "pr:5");
+    await restarted.tick();
+    expect(count(h, "pr:5")).toBe(reads + 1);
+  });
+
+  it("reads the PR on the next pass after the task changes", async () => {
+    const h = unreviewed();
+    const id = await merging(h);
+    await h.pipeline.setHoldMerge(id, true);
+    h.setClock(START + PASS_MS);
+    const reads = count(h, "pr:5");
+    await h.pipeline.tick();
+    expect(count(h, "pr:5")).toBe(reads + 1);
   });
 });
