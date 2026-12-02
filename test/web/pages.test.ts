@@ -181,7 +181,6 @@ function pagePaths(tasks: Tasks): string[] {
   return [
     "/",
     "/work",
-    "/work?view=board",
     "/work?tab=needs",
     "/work?tab=finished",
     "/work?tab=all",
@@ -324,26 +323,22 @@ describe("Every page", () => {
 });
 
 describe("Stage names", () => {
-  it("are the task page's on Work, the board, Home, and Activity", async () => {
+  it("are the task page's on Work, Home, and Activity", async () => {
     dashboard = await startDashboard();
     const tasks = await populate(dashboard);
 
     const list = main((await dashboard.get("/work")).html);
-    const board = main((await dashboard.get("/work?view=board")).html);
     const home = main((await dashboard.get("/")).html);
     const activity = main((await dashboard.get("/activity")).html);
 
-    for (const page of [list, board, home]) {
+    for (const page of [list, home]) {
       for (const name of ["Testing", "Merging", "Verifying"]) {
         expect(page).toContain(`${name}</span>`);
       }
     }
-    for (const name of ["Implementing", "Testing", "Merging", "Verifying"]) {
-      expect(board).toContain(`<section class="lane" aria-label="${name}">`);
-    }
     expect(activity).toContain("moved to Testing");
     expect(activity).toContain("moved to Verifying");
-    for (const page of [list, board, home, activity]) {
+    for (const page of [list, home, activity]) {
       expect(page).not.toContain("Validating");
       expect(page).not.toContain("moved to Merging");
     }
@@ -370,7 +365,6 @@ describe("Reloading", () => {
     const reloading: [path: string, reload: string][] = [
       ["/", "10;url=/"],
       ["/work", "10;url=/work"],
-      ["/work?view=board", "10;url=/work?view=board"],
       ["/work?tab=needs", "10;url=/work?tab=needs"],
       ["/work?tab=finished", "10;url=/work?tab=finished"],
       ["/work?tab=all", "10;url=/work?tab=all"],

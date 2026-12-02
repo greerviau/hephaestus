@@ -42,7 +42,6 @@ import {
   shortSha,
   stageName,
   stagePill,
-  taskStage,
   threadHref,
   withNotice,
   underWay,
@@ -81,7 +80,6 @@ import {
   rowTitle,
   saveBar,
   section,
-  segmented,
   select,
   statusText,
   tabs,
@@ -220,17 +218,6 @@ function usagePanel(usage: NonNullable<FactoryPages["usage"]>): { holds: string;
     section: rows.length === 0 ? "" : section({ title: "Provider usage", body: rowList(rows) }),
   };
 }
-
-/** The board's lanes, in the order work moves through them: the task page's steps, then the two holds. */
-const LANES = [
-  "Implementing",
-  "Reviewing",
-  "Testing",
-  "Merging",
-  "Verifying",
-  "Reverting",
-  REPLANNING,
-];
 
 /** Factory projects in the config, plus any repo a task or issue names. */
 export function projects(factory: FactoryPages, tasks: Task[], issues: TrackedIssue[]): string[] {
@@ -466,30 +453,6 @@ function gridRows(items: Task[], why: (item: Task) => string, now: number): stri
       };
     }),
   );
-}
-
-/**
- * The tasks in progress, in a lane for every stage. Empty lanes stay so the
- * board keeps one layout as tasks move through the pipeline.
- */
-function board(items: Task[], lines: Map<number, string>): string {
-  const laneOf = (item: Task): string =>
-    item.stage === "Escalated" ? REPLANNING : taskStage(item);
-  const lanes = LANES.map((lane) => {
-    const inLane = items.filter((item) => laneOf(item) === lane);
-    const tiles = inLane
-      .map((item) => {
-        const sub =
-          item.waiting ??
-          (lines.get(item.id) ||
-            (item.stage === "Escalated" ? (item.reason ?? item.repo) : item.repo));
-        return `<li><a class="tile" href="/work/${String(item.id)}"><span class="title">${escapeHtml(taskLabel(item))}</span><span class="subline">${subline(escapeHtml(taskId(item)), escapeHtml(sub))}</span>${stagePill(item)}</a></li>`;
-      })
-      .join("");
-    const content = tiles === "" ? '<p class="empty muted">No tasks</p>' : `<ul>${tiles}</ul>`;
-    return `<section class="lane" aria-label="${lane}"><h2>${lane}<span class="n">${String(inLane.length)}</span></h2>${content}</section>`;
-  });
-  return `<div class="board" tabindex="0" role="region" aria-label="Tasks by stage">${lanes.join("")}</div>`;
 }
 
 /** The steps the task page shows. Testing and Merging are both the internal Merging stage. */
@@ -1265,7 +1228,6 @@ export function workRoutes(factory: FactoryPages): Route[] {
           requested === "all"
             ? requested
             : "active";
-        const boardView = tab === "active" && url.searchParams.get("view") === "board";
         const back = here(url);
         const inProject = (item: { repo: string }): boolean =>
           project === undefined || item.repo === project;
@@ -1387,21 +1349,14 @@ export function workRoutes(factory: FactoryPages): Route[] {
           const usage =
             shared === undefined ? undefined : read("provider usage", () => usagePanel(shared));
           failed ||= usage?.ok === false;
-          body = `<div class="bar"><p class="muted">${capacity.join(DOT)}</p>${segmented("Layout", [
-            { href: "/work", label: "List", current: !boardView },
-            { href: "/work?view=board", label: "Board", current: boardView },
-          ])}</div>${why}${usage?.ok === true ? usage.value.holds : ""}${
-            boardView
-              ? board(active, lines)
-              : taskRows(
-                  active,
-                  lines,
-                  now(),
-                  all.length === 0
-                    ? "No tasks yet. Request work to file the first one."
-                    : "No task is in progress.",
-                )
-          }${usage?.ok === true ? usage.value.section : ""}`;
+          body = `<div class="bar"><p class="muted">${capacity.join(DOT)}</p></div>${why}${usage?.ok === true ? usage.value.holds : ""}${taskRows(
+            active,
+            lines,
+            now(),
+            all.length === 0
+              ? "No tasks yet. Request work to file the first one."
+              : "No task is in progress.",
+          )}${usage?.ok === true ? usage.value.section : ""}`;
         } else {
           body = taskRows(
             tab === "finished" ? finished : all,
