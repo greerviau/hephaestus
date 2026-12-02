@@ -7,6 +7,17 @@ function board(): { hermes: FakeHermes; board: FactoryBoard } {
   return { hermes, board: new FactoryBoard({ root: "/factory", run: hermes.run }) };
 }
 
+/** Answers `set-stage` as the plugin does: it notes the stage only on a task already in the stage's state. */
+function stages(hermes: FakeHermes, status: () => string): void {
+  hermes.answer(
+    (args) => args.includes("set-stage"),
+    (args) => {
+      const state = args.find((arg) => arg.startsWith("--state="))?.slice("--state=".length);
+      return JSON.stringify({ ok: true, status: status(), recorded: status() === state });
+    },
+  );
+}
+
 describe("kanbanStateFor", () => {
   it("maps task stages onto kanban states as the Hermes prototype proposed", () => {
     expect(kanbanStateFor("Admitted")).toBe("ready");
@@ -66,6 +77,7 @@ describe("FactoryBoard", () => {
   it("parks a task for a tracked stage once, without a block Hermes counts, and records the stage", async () => {
     const { hermes, board: b } = board();
     let status = "ready";
+    stages(hermes, () => status);
     hermes.answer(
       (args) => args.includes("show"),
       () => JSON.stringify({ task: { id: "t_1", status } }),
@@ -81,11 +93,25 @@ describe("FactoryBoard", () => {
     await b.setStage("t_1", "Implementing", "thread-9");
     await b.setStage("t_1", "Reviewing", "thread-10");
 
-    expect(hermes.lines().filter((line) => !line.includes(" show "))).toEqual([
+    expect(hermes.lines()).toEqual([
+      "hephaestus set-stage --board=factory --state=scheduled -- t_1 stage=Implementing thread=thread-9",
       "kanban --board factory schedule -- t_1 stage=Implementing",
+      "kanban --board factory show --json -- t_1",
       "kanban --board factory comment --author=hephaestus -- t_1 stage=Implementing thread=thread-9",
-      "kanban --board factory comment --author=hephaestus -- t_1 stage=Reviewing thread=thread-10",
+      // Already scheduled: the plugin notes the stage, with no move and no read-back.
+      "hephaestus set-stage --board=factory --state=scheduled -- t_1 stage=Reviewing thread=thread-10",
     ]);
+  });
+
+  it("fails a stage change the plugin refuses or cannot run", async () => {
+    const { hermes, board: b } = board();
+    hermes.answer(
+      (args) => args.includes("set-stage"),
+      JSON.stringify({ refused: "Task t_9 is not on board factory." }),
+    );
+
+    await expect(b.setStage("t_9", "Queued")).rejects.toThrow(/not on board factory/);
+    expect(hermes.lines()).toHaveLength(1);
   });
 
   it("parks a deferred task as scheduled, from ready or from triage, with the reason", async () => {
@@ -143,6 +169,7 @@ describe("FactoryBoard", () => {
   it("records Done only after the task completes, and archives for Abandoned", async () => {
     const { hermes, board: b } = board();
     let status = "blocked";
+    stages(hermes, () => status);
     hermes.answer(
       (args) => args.includes("show"),
       () => JSON.stringify({ task: { id: "t_1", status } }),
@@ -158,7 +185,7 @@ describe("FactoryBoard", () => {
     await b.setStage("t_1", "Done");
     await b.setStage("t_2", "Abandoned");
 
-    expect(hermes.lines().filter((line) => !line.includes(" show "))).toEqual([
+    expect(hermes.lines().filter((line) => !/ show |set-stage/.test(line))).toEqual([
       "kanban --board factory complete --result=Validated and merged. -- t_1",
       "kanban --board factory comment --author=hephaestus -- t_1 stage=Done",
       "kanban --board factory archive -- t_2",
@@ -168,6 +195,7 @@ describe("FactoryBoard", () => {
 
   it("fails without recording the stage when the task did not reach its state", async () => {
     const { hermes, board: b } = board();
+    stages(hermes, () => "blocked");
     hermes.answer(
       (args) => args.includes("show"),
       JSON.stringify({ task: { id: "t_1", status: "blocked" } }),
@@ -180,6 +208,7 @@ describe("FactoryBoard", () => {
   it("moves a scheduled task back to ready for Admitted, and refuses from done", async () => {
     const { hermes, board: b } = board();
     let status = "scheduled";
+    stages(hermes, () => status);
     hermes.answer(
       (args) => args.includes("show"),
       () => JSON.stringify({ task: { id: "t_1", status } }),
@@ -202,6 +231,7 @@ describe("FactoryBoard", () => {
   it("parks a task Hermes moved to triage through the plugin, which can move it from there", async () => {
     const { hermes, board: b } = board();
     let status = "triage";
+    stages(hermes, () => status);
     hermes.answer(
       (args) => args.includes("show"),
       () => JSON.stringify({ task: { id: "t_1", status } }),
@@ -216,7 +246,7 @@ describe("FactoryBoard", () => {
 
     await b.setStage("t_1", "Reviewing", "thread-10");
 
-    expect(hermes.lines().filter((line) => !line.includes(" show "))).toEqual([
+    expect(hermes.lines().filter((line) => !/ show |set-stage/.test(line))).toEqual([
       "hephaestus move-task --board=factory --to=scheduled -- t_1",
       "kanban --board factory comment --author=hephaestus -- t_1 stage=Reviewing thread=thread-10",
     ]);
@@ -225,6 +255,7 @@ describe("FactoryBoard", () => {
   it("hands a task in triage back to the lead's ready queue", async () => {
     const { hermes, board: b } = board();
     let status = "triage";
+    stages(hermes, () => status);
     hermes.answer(
       (args) => args.includes("show"),
       () => JSON.stringify({ task: { id: "t_1", status } }),
@@ -241,7 +272,7 @@ describe("FactoryBoard", () => {
     status = "triage";
     await b.setStage("t_1", "Admitted");
 
-    expect(hermes.lines().filter((line) => !line.includes(" show "))).toEqual([
+    expect(hermes.lines().filter((line) => !/ show |set-stage/.test(line))).toEqual([
       "kanban --board factory comment --author=hephaestus -- t_1 Escalated to the lead: the review thread ended failed",
       "hephaestus move-task --board=factory --to=ready -- t_1",
       "hephaestus move-task --board=factory --to=ready -- t_1",
@@ -317,7 +348,7 @@ describe("FactoryBoard", () => {
     const block = (reason: string, kind = "blocked") => ({ kind, payload: { reason } });
     const tasks: Record<string, unknown> = {
       t_lead: {
-        task: { id: "t_lead", status: "blocked" },
+        status: "blocked",
         events: [
           { kind: "unblocked", payload: null },
           block("Waiting on task 5 to merge."),
@@ -325,40 +356,64 @@ describe("FactoryBoard", () => {
         ],
       },
       t_triage: {
-        task: { id: "t_triage", status: "triage" },
+        status: "triage",
         events: [block("Waiting on task 5.", "block_loop_detected")],
       },
       t_gave_up: {
-        task: { id: "t_gave_up", status: "blocked" },
+        status: "blocked",
         events: [block("Old reason."), { kind: "unblocked" }, { kind: "gave_up", payload: {} }],
       },
       // Hermes reads the status and the events apart, so an unblock can land between them.
       t_unblocking: {
-        task: { id: "t_unblocking", status: "blocked" },
+        status: "blocked",
         events: [block("Waiting on task 5."), { kind: "unblocked", payload: null }],
       },
       t_ready: {
-        task: { id: "t_ready", status: "ready" },
+        status: "ready",
         events: [block("Waiting on task 5.")],
       },
     };
     hermes.answer(
-      (args) => args.includes("show"),
-      (args) => JSON.stringify(tasks[args.at(-1) ?? ""]),
+      (args) => args[1] === "show",
+      (args) =>
+        `noise\n${JSON.stringify({
+          ok: true,
+          tasks: Object.fromEntries(
+            args.slice(args.indexOf("--") + 1).map((id) => [id, tasks[id] ?? null]),
+          ),
+        })}\n`,
     );
 
-    expect(await b.outsideBlock("t_lead")).toBe("Waiting on task 5 to merge.");
-    expect(await b.outsideBlock("t_triage")).toBe("Waiting on task 5.");
-    expect(await b.outsideBlock("t_gave_up")).toBe(
-      "Hermes stopped retrying the task after repeated failures.",
+    const ids = Object.keys(tasks);
+    expect(await b.outsideBlocks([...ids, "t_missing"])).toEqual(
+      new Map([
+        ["t_lead", "Waiting on task 5 to merge."],
+        ["t_triage", "Waiting on task 5."],
+        ["t_gave_up", "Hermes stopped retrying the task after repeated failures."],
+      ]),
     );
-    expect(await b.outsideBlock("t_unblocking")).toBeUndefined();
-    expect(await b.outsideBlock("t_ready")).toBeUndefined();
+    // One process reads every task.
+    expect(hermes.lines()).toEqual([
+      `hephaestus show --board=factory -- ${ids.join(" ")} t_missing`,
+    ]);
+    expect(await b.outsideBlocks([])).toEqual(new Map());
+    expect(hermes.lines()).toHaveLength(1);
+  });
+
+  it("fails a read of parked tasks the plugin refuses or cannot run", async () => {
+    const { hermes, board: b } = board();
+    hermes.answer(
+      (args) => args[1] === "show",
+      JSON.stringify({ outdated: "ImportError: kanban_db" }),
+    );
+
+    await expect(b.outsideBlocks(["t_1"])).rejects.toThrow(/missing \(ImportError: kanban_db\)/);
   });
 
   it("completes a parked task through blocked, which Hermes completes and no worker claims", async () => {
     const { hermes, board: b } = board();
     let status = "scheduled";
+    stages(hermes, () => status);
     hermes.answer(
       (args) => args.includes("show"),
       () => JSON.stringify({ task: { id: "t_1", status } }),
@@ -382,7 +437,7 @@ describe("FactoryBoard", () => {
     status = "triage";
     await b.setStage("t_1", "Done");
 
-    expect(hermes.lines().filter((line) => !line.includes(" show "))).toEqual([
+    expect(hermes.lines().filter((line) => !/ show |set-stage/.test(line))).toEqual([
       "hephaestus move-task --board=factory --to=blocked -- t_1",
       "kanban --board factory complete --result=Validated and merged. -- t_1",
       "kanban --board factory comment --author=hephaestus -- t_1 stage=Done",

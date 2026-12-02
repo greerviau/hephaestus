@@ -4,7 +4,8 @@ Hephaestus installs this plugin in the factory's own Hermes home and runs
 `hermes hephaestus <action>` with HERMES_HOME set to that home. Each action
 calls the same Hermes code that Hermes's own dashboard uses, so every
 provider Hermes supports works here too. A kanban task moves through Hermes's
-kanban DB code, the way a drag on the dashboard's board moves it.
+kanban DB code, the way a drag on the dashboard's board moves it, and many
+tasks are read, or a stage noted, in one process instead of one each.
 
 Every action prints JSON lines on stdout. A refusal is `{"refused": ...}`, a
 refusal after some scopes were written is `{"partial": ...}`, a warning that
@@ -293,12 +294,58 @@ def _move_task(args):
         conn.close()
 
 
+def _show(args):
+    """Reads each task's status and events in one process, the way `hermes kanban show` does,
+    and changes nothing. A task that is not on the board reads as null."""
+    from hermes_cli import kanban_db, kanban_db_connect
+
+    conn = kanban_db_connect.connect(board=args.board)
+    try:
+        tasks = {}
+        for task_id in args.tasks:
+            task = kanban_db.get_task(conn, task_id)
+            tasks[task_id] = None if task is None else {
+                "status": task.status,
+                "events": [
+                    {"kind": event.kind, "payload": event.payload}
+                    for event in kanban_db.list_events(conn, task_id)
+                ],
+            }
+        _emit({"ok": True, "tasks": tasks})
+    finally:
+        conn.close()
+
+
+def _set_stage(args):
+    """Records a task's stage in a comment when the task is already in the kanban
+    state the stage maps to, and otherwise says which status the task is in."""
+    from hermes_cli import kanban_db, kanban_db_connect
+
+    conn = kanban_db_connect.connect(board=args.board)
+    try:
+        # The read and the comment share a transaction, so a task that moved meanwhile is never
+        # recorded as reaching a state it left.
+        with kanban_db_connect.write_txn(conn):
+            row = conn.execute("SELECT status FROM tasks WHERE id = ?", (args.task,)).fetchone()
+            if row is None:
+                raise Refused(f"Task {args.task} is not on board {args.board}.")
+            status = row[0]
+            recorded = status == args.state
+            if recorded:
+                kanban_db.add_comment(conn, args.task, "hephaestus", args.note)
+        _emit({"ok": True, "status": status, "recorded": recorded})
+    finally:
+        conn.close()
+
+
 ACTIONS = {
     "catalog": _catalog,
     "add-key": _add_key,
     "login": _login,
     "set-model": _set_model,
     "move-task": _move_task,
+    "show": _show,
+    "set-stage": _set_stage,
 }
 
 
@@ -324,6 +371,16 @@ def _setup(parser):
     move_task.add_argument("--board", required=True)
     move_task.add_argument("--to", required=True, choices=tuple(MOVES_FROM))
     move_task.add_argument("task")
+    show = actions.add_parser("show", help="Print the status and events of each kanban task named, as JSON")
+    show.add_argument("--board", required=True)
+    show.add_argument("tasks", nargs="+")
+    set_stage = actions.add_parser(
+        "set-stage", help="Record a task's stage in a comment when the task is already in the stage's kanban state",
+    )
+    set_stage.add_argument("--board", required=True)
+    set_stage.add_argument("--state", required=True)
+    set_stage.add_argument("task")
+    set_stage.add_argument("note")
 
 
 def _neutral(text, args):
