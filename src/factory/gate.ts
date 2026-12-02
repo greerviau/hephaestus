@@ -206,10 +206,13 @@ export const PAST_CHECKS = {
   noAutoMerge: "the policy does not allow auto-merge",
 } as const;
 
+/** The gate's wait while the head commit's checks are still running. */
+export const CHECKS_RUNNING = "checks are running";
+
 /** Decides, in code, whether Hephaestus may merge a PR now. */
 export function decideMerge(input: GateInput): GateDecision {
   const { policy } = input;
-  if (input.checks === "pending") return { action: "wait", reason: "checks are running" };
+  if (input.checks === "pending") return { action: "wait", reason: CHECKS_RUNNING };
   if (input.checks === "none" && !policy.allowNoChecks) {
     return { action: "wait", reason: "no checks have run on the head commit yet" };
   }

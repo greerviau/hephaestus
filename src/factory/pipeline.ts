@@ -37,7 +37,13 @@ import {
   type Provider,
 } from "./tasks.js";
 import { attachmentInstructions, storedAttachments, type AttachmentRef } from "./attachments.js";
-import { PAST_CHECKS, decideMerge, parseImplementResult, parseReviewResult } from "./gate.js";
+import {
+  CHECKS_RUNNING,
+  PAST_CHECKS,
+  decideMerge,
+  parseImplementResult,
+  parseReviewResult,
+} from "./gate.js";
 import { createHash } from "node:crypto";
 import {
   AlreadyMergedError,
@@ -131,6 +137,8 @@ const FOREIGN_CHECK_MS = 5 * 60_000;
 const CHECKS_GRACE_MS = 10 * 60_000;
 /** A head or merge commit whose checks have not all appeared is escalated after this. */
 const CHECKS_DEADLINE_MS = 60 * 60_000;
+/** While a task's checks are running, its PR or merge commit is read again only after this. */
+export const CHECKS_POLL_MS = 2 * 60_000;
 
 /**
  * A check's name as the owner writes it in requiredChecks: check runs are
@@ -294,6 +302,8 @@ export class Pipeline {
   private readonly moveFailedAt = new Map<string, number>();
   /** Threads T3 may have moved to another model, though its reply was lost and no read told. */
   private readonly unconfirmedMoves = new Set<string>();
+  /** Tasks whose checks were running at their last read: the task's version then, and the next read's time. */
+  private readonly checksPolls = new Map<number, { version: number; at: number }>();
 
   constructor(private readonly options: PipelineOptions) {
     this.now = options.now ?? (() => new Date());
@@ -1245,7 +1255,10 @@ export class Pipeline {
       try {
         // First, so a task the lead parked on the board goes to the owner before anything else.
         await this.escalateParkedCards();
-        for (const { id } of this.tasks.list(ACTIVE).reverse()) {
+        const active = this.tasks.list(ACTIVE);
+        const ids = new Set(active.map((task) => task.id));
+        for (const id of this.checksPolls.keys()) if (!ids.has(id)) this.checksPolls.delete(id);
+        for (const { id } of active.reverse()) {
           await this.withTask(id, async () => {
             const task = this.tasks.get(id);
             if (!ACTIVE.includes(task.stage)) return;
@@ -1290,14 +1303,17 @@ export class Pipeline {
         else await this.afterReview(task);
         return;
       case "Merging":
+        if (this.checksPolledRecently(task)) return;
         await this.gate(task);
         return;
       case "Validating":
         this.recordPolicy(task);
+        if (this.checksPolledRecently(task)) return;
         await this.validate(task);
         return;
       case "Reverting":
         this.recordPolicy(task);
+        if (this.checksPolledRecently(task)) return;
         await this.revert(task);
         return;
       case "Parked":
@@ -1323,6 +1339,26 @@ export class Pipeline {
       this.tasks.update(task.id, { policy: settings });
     }
     return settings;
+  }
+
+  /**
+   * Whether the task's checks were running at a read less than CHECKS_POLL_MS ago and the task
+   * has not changed since, so its PR or merge commit is not read again yet.
+   */
+  private checksPolledRecently(task: Task): boolean {
+    const poll = this.checksPolls.get(task.id);
+    if (poll?.version === task.version && this.now().getTime() < poll.at) return true;
+    this.checksPolls.delete(task.id);
+    return false;
+  }
+
+  /** Waits on running checks, and reads the task's PR or merge commit again in CHECKS_POLL_MS. */
+  private waitOnChecks(task: Task, reason: string): void {
+    this.wait(task, reason);
+    this.checksPolls.set(task.id, {
+      version: this.tasks.get(task.id).version,
+      at: this.now().getTime() + CHECKS_POLL_MS,
+    });
   }
 
   private wait(task: Task, reason: string): void {
@@ -2661,10 +2697,7 @@ export class Pipeline {
       holdMerge: task.holdMerge,
     });
     if (decision.action === "wait") {
-      if (
-        decision.reason !== "checks are running" &&
-        this.olderThan(task.headAt, CHECKS_DEADLINE_MS)
-      ) {
+      if (decision.reason !== CHECKS_RUNNING && this.olderThan(task.headAt, CHECKS_DEADLINE_MS)) {
         return this.escalate(
           task,
           "owner",
@@ -2674,7 +2707,8 @@ export class Pipeline {
           { ownerAction: "merge" },
         );
       }
-      this.wait(task, decision.reason);
+      if (decision.reason === CHECKS_RUNNING) this.waitOnChecks(task, decision.reason);
+      else this.wait(task, decision.reason);
       return;
     }
     if (decision.action === "escalate") {
@@ -2820,11 +2854,14 @@ export class Pipeline {
             `Checks have not finished on the merge commit of PR #${String(task.prNumber)} in ${task.repo} (task ${String(task.id)}) after an hour: ${named.join(", ") || "still running"}.`,
             task.id,
           );
-          this.wait(task, `overdue: ${named.join(", ") || "checks still running"}`);
+          this.waitOnChecks(task, `overdue: ${named.join(", ") || "checks still running"}`);
           return;
         }
-        if (task.waiting?.startsWith("overdue") === true) return;
-        this.wait(
+        if (task.waiting?.startsWith("overdue") === true) {
+          this.waitOnChecks(task, task.waiting);
+          return;
+        }
+        this.waitOnChecks(
           task,
           `checks are running on the merge commit${named.length > 0 ? `: ${named.join(", ")}` : ""}`,
         );
@@ -3006,7 +3043,9 @@ export class Pipeline {
           { ownerAction: "revert-merge" },
         );
       }
-      this.wait(task, `revert PR: ${decision.reason}`);
+      if (decision.reason === CHECKS_RUNNING) {
+        this.waitOnChecks(task, `revert PR: ${decision.reason}`);
+      } else this.wait(task, `revert PR: ${decision.reason}`);
       return;
     }
     if (decision.action === "escalate") {

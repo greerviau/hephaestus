@@ -321,13 +321,17 @@ export class FakeGitHub {
   defaultBranch(): Promise<string> {
     return Promise.resolve("main");
   }
+  /** Every PR, merge state, and commit check read, in order, as `pr:5`, `state:9`, or `checks:<sha>`. */
+  ghReads: string[] = [];
   pullRequest(_repo: string, number: number): Promise<PullRequest> {
+    this.ghReads.push(`pr:${String(number)}`);
     const pr = this.prs.get(number);
     return pr === undefined
       ? Promise.reject(new Error(`no PR ${String(number)}`))
       : Promise.resolve({ ...pr });
   }
   mergeState(_repo: string, number: number): Promise<MergeState> {
+    this.ghReads.push(`state:${String(number)}`);
     const pr = this.prs.get(number);
     if (pr === undefined) return Promise.reject(new Error(`no PR ${String(number)}`));
     return Promise.resolve({
@@ -355,6 +359,7 @@ export class FakeGitHub {
     return Promise.resolve(this.ownMerges.has(mergeSha));
   }
   commitChecks(_repo: string, sha: string): Promise<CheckSummary> {
+    this.ghReads.push(`checks:${sha}`);
     return Promise.resolve(this.commits.get(sha) ?? checks("pending"));
   }
   revertPullRequest(_repo: string, number: number): Promise<number> {
