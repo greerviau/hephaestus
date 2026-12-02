@@ -545,6 +545,8 @@ const MIGRATIONS: string[] = [
   "ALTER TABLE tasks ADD COLUMN issue_ancestors TEXT NOT NULL DEFAULT '[]';",
   // The sub-issue list a container issue had when Hephaestus closed it, so a reopen sticks.
   "ALTER TABLE issues ADD COLUMN closed_list TEXT;",
+  // Whether a task's deferral is Hephaestus's own, for issues that block its issue on GitHub.
+  "ALTER TABLE tasks ADD COLUMN defer_blocked INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */

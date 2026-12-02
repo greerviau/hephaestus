@@ -30,6 +30,7 @@ import {
   taskRef,
   evidenceRefFor,
   totalRounds,
+  type Blocker,
   type Task,
   type TaskStore,
   type EscalationTarget,
@@ -600,6 +601,12 @@ export class Pipeline {
         );
       }
       this.refuseWhileStarting(task, "moved or given a new brief");
+      const blockers = this.tasks.blockers(task);
+      if (blockers.length > 0) {
+        throw new Error(
+          `${blockedReason(task, blockers)} Hephaestus defers task ${String(taskId)} until they finish, then gives it back.`,
+        );
+      }
       await this.enqueue(task, before, brief);
     });
     await this.passAfterQueuing();
@@ -694,50 +701,119 @@ export class Pipeline {
    * Its board task leaves the lead's ready list until then.
    */
   defer(taskId: number, reason: string, after?: number): Promise<Task> {
-    return this.withTask(taskId, async () => {
-      const task = this.tasks.get(taskId);
-      if (task.stage !== "Admitted" && task.stage !== "Queued") {
-        throw new Error(
-          `Task ${String(taskId)} is ${task.stage}; defer_work needs an admitted or queued task.`,
-        );
+    return this.withTask(taskId, () => this.deferNow(taskId, reason, after, false));
+  }
+
+  /** Defers a task, as {@link defer} does; `blocked` marks Hephaestus's own blocked-by deferral. */
+  private async deferNow(
+    taskId: number,
+    reason: string,
+    after: number | undefined,
+    blocked: boolean,
+  ): Promise<Task> {
+    const task = this.tasks.get(taskId);
+    if (task.stage !== "Admitted" && task.stage !== "Queued") {
+      throw new Error(
+        `Task ${String(taskId)} is ${task.stage}; defer_work needs an admitted or queued task.`,
+      );
+    }
+    // T3 may already have its thread, which a deferral would leave running unwatched.
+    this.refuseWhileStarting(task, "deferred");
+    if (after !== undefined) {
+      if (after === taskId) throw new Error("A task cannot be deferred until itself finishes.");
+      const target = this.tasks.find(after);
+      if (target === undefined) throw new Error(`There is no task ${String(after)}.`);
+      if (target.stage === "Done" || target.stage === "Abandoned") {
+        throw new Error(`Task ${String(after)} is already finished.`);
       }
-      // T3 may already have its thread, which a deferral would leave running unwatched.
-      this.refuseWhileStarting(task, "deferred");
-      if (after !== undefined) {
-        if (after === taskId) throw new Error("A task cannot be deferred until itself finishes.");
-        const target = this.tasks.find(after);
-        if (target === undefined) throw new Error(`There is no task ${String(after)}.`);
-        if (target.stage === "Done" || target.stage === "Abandoned") {
-          throw new Error(`Task ${String(after)} is already finished.`);
-        }
+    }
+    const note =
+      after === undefined
+        ? `Deferred until a task finishes: ${reason}`
+        : `Deferred until task ${String(after)} is finished: ${reason}`;
+    // Taken before the board call, so a task that finishes meanwhile still ends the deferral.
+    const deferMark = this.tasks.lastEventId();
+    // Parked first: a deferral the board did not take would leave the task with the lead.
+    const board = this.options.board?.();
+    if (board !== undefined && task.hermesTaskId !== null) {
+      await board.park(task.hermesTaskId, note);
+    }
+    const fields = {
+      deferReason: reason,
+      deferAfter: after ?? null,
+      deferMark,
+      deferBlocked: blocked,
+      queueOrder: null,
+      waiting: null,
+      workerEnv: this.keptWorker(task),
+    };
+    if (task.stage === "Queued") {
+      this.tasks.transition(
+        taskId,
+        "Admitted",
+        blocked ? "issues with unfinished tasks block its issue" : "the lead deferred the work",
+        fields,
+      );
+    } else {
+      this.tasks.update(taskId, fields);
+    }
+    this.tasks.event(taskId, "deferred", note);
+    return this.tasks.get(taskId);
+  }
+
+  /**
+   * Defers an admitted or queued task, until the first of them finishes, while open issues with
+   * unfinished tasks block its issue on GitHub, the way the lead's defer_work does. Returns
+   * whether they hold it back, even when its board task could not be parked, which the next pass
+   * tries again; a queued task waits meanwhile. A queued task already starting is left to start.
+   */
+  private async deferIfBlocked(task: Task): Promise<boolean> {
+    if (task.deferReason !== null) return false;
+    if (task.stage !== "Admitted" && task.stage !== "Queued") return false;
+    if (
+      task.stage === "Queued" &&
+      (this.pendingLaunch(implementRequest(task)) !== undefined ||
+        this.recordedImplementThread(task.id) !== undefined)
+    ) {
+      return false;
+    }
+    this.noteBlockingLoops(task);
+    const blockers = this.tasks.blockers(task);
+    const first = blockers[0];
+    if (first === undefined) return false;
+    const reason = blockedReason(task, blockers);
+    try {
+      await this.deferNow(task.id, reason, first.taskId, true);
+    } catch (error) {
+      // Only logged, since a board that is down would otherwise add an error event on every pass.
+      console.error(`Deferring blocked task ${String(task.id)} failed`, error);
+      const now = this.tasks.get(task.id);
+      if (now.stage === "Queued") this.wait(now, reason);
+    }
+    return true;
+  }
+
+  /**
+   * Tells the owner, once for each loop, that issues block each other on GitHub, which holds none
+   * of their tasks back. The loop's lowest task tells, since every task on it finds the loop.
+   */
+  private noteBlockingLoops(task: Task): void {
+    for (const loop of this.tasks.blockingLoops(task)) {
+      if (Math.min(...loop.map((member) => member.id)) !== task.id) continue;
+      const issues = loop.map((member) => `${member.repo}#${String(member.issueNumber ?? 0)}`);
+      const text = `On GitHub, ${issues.join(", ")} block each other in a loop, so Hephaestus holds none of their tasks back for those links. Remove the link that is wrong.`;
+      if (
+        this.tasks
+          .events(task.id)
+          .some((event) => event.kind === "blocked-loop" && event.detail === text)
+      ) {
+        continue;
       }
-      const note =
-        after === undefined
-          ? `Deferred until a task finishes: ${reason}`
-          : `Deferred until task ${String(after)} is finished: ${reason}`;
-      // Taken before the board call, so a task that finishes meanwhile still ends the deferral.
-      const deferMark = this.tasks.lastEventId();
-      // Parked first: a deferral the board did not take would leave the task with the lead.
-      const board = this.options.board?.();
-      if (board !== undefined && task.hermesTaskId !== null) {
-        await board.park(task.hermesTaskId, note);
-      }
-      const fields = {
-        deferReason: reason,
-        deferAfter: after ?? null,
-        deferMark,
-        queueOrder: null,
-        waiting: null,
-        workerEnv: this.keptWorker(task),
-      };
-      if (task.stage === "Queued") {
-        this.tasks.transition(taskId, "Admitted", "the lead deferred the work", fields);
-      } else {
-        this.tasks.update(taskId, fields);
-      }
-      this.tasks.event(taskId, "deferred", note);
-      return this.tasks.get(taskId);
-    });
+      this.options.db.transaction(() => {
+        this.tasks.event(task.id, "blocked-loop", text);
+        this.tasks.notify(text, task.id);
+      })();
+    }
   }
 
   /** The lead's start_work: restarts a task escalated to the lead with a new brief. */
@@ -1014,6 +1090,7 @@ export class Pipeline {
           deferUntil: until,
           deferAfter: null,
           deferMark: null,
+          deferBlocked: false,
           waiting: null,
           // A thread lives on its worker, so work goes on there; a task with none lets it go.
           workerEnv:
@@ -1197,7 +1274,7 @@ export class Pipeline {
     switch (task.stage) {
       case "Admitted":
         if (task.deferReason !== null) await this.endDeferral(task);
-        else this.alertTriage(task);
+        else if (!(await this.deferIfBlocked(task))) this.alertTriage(task);
         return;
       case "Implementing":
         if (task.limitUntil !== null && task.implementThread !== null) {
@@ -3257,6 +3334,7 @@ export class Pipeline {
           if (task.parkPending) await this.parkQueued(task);
           const recorded = this.recordedImplementThread(id);
           if (recorded !== undefined) await this.adoptThread(task, recorded);
+          else await this.deferIfBlocked(this.tasks.get(id));
         } catch (error) {
           console.error(`Taking up queued task ${String(id)} failed`, error);
           this.tasks.event(id, "error", "A step failed; the service log has the error.");
@@ -3273,6 +3351,8 @@ export class Pipeline {
       await this.withTask(next.id, async () => {
         const task = this.tasks.get(next.id);
         if (task.stage !== "Queued") return;
+        // Again here, since a task can be queued, or linked on GitHub, after the first loop.
+        if (await this.deferIfBlocked(task)) return;
         if (blocked !== undefined && this.pendingLaunch(implementRequest(task)) === undefined) {
           this.wait(task, blocked);
           return;
@@ -3407,13 +3487,23 @@ export class Pipeline {
   /** Gives a deferred task back to the lead once the task it waits for, or any task, has finished. */
   private async endDeferral(task: Task): Promise<void> {
     let note: string;
-    if (task.deferAfter !== null) {
+    if (task.deferBlocked) {
+      // Every blocker counts, and a link removed on GitHub stops holding the task back.
+      if (this.tasks.blockers(task).some((blocker) => blocker.taskId === task.deferAfter)) return;
+      note = "No issue with an unfinished task blocks its issue any more";
+    } else if (task.deferAfter !== null) {
       const target = this.tasks.find(task.deferAfter);
       if (target !== undefined && target.stage !== "Done" && target.stage !== "Abandoned") return;
       note = `Task ${String(task.deferAfter)} is finished`;
     } else {
       if (!this.tasks.finishedSince(task.deferMark ?? 0, task.id)) return;
       note = "A task finished";
+    }
+    // Before the hand-back, since the next pass would only park the task again.
+    const blockers = this.tasks.blockers(task);
+    if (blockers.length > 0) {
+      await this.deferOnBlockers(task, blockers);
+      return;
     }
     note = `${note}, so this task is no longer deferred. It was deferred because: ${task.deferReason ?? ""}`;
     const board = this.options.board?.();
@@ -3430,10 +3520,37 @@ export class Pipeline {
       deferReason: null,
       deferAfter: null,
       deferMark: null,
+      deferBlocked: false,
       triageSince: this.now().toISOString(),
       triageAlerted: false,
     });
     this.tasks.event(task.id, "undeferred", note);
+  }
+
+  /** Keeps a deferred task deferred, now until the first task whose issue blocks its issue finishes. */
+  private async deferOnBlockers(task: Task, blockers: readonly Blocker[]): Promise<void> {
+    const first = blockers[0];
+    if (first === undefined) return;
+    const reason = blockedReason(task, blockers);
+    const note = `Deferred until task ${String(first.taskId)} is finished: ${reason}`;
+    const board = this.options.board?.();
+    if (board !== undefined && task.hermesTaskId !== null) {
+      try {
+        await board.park(task.hermesTaskId, note);
+      } catch (error) {
+        // The board task stays parked; only the note that tells the lead why is out of date.
+        console.error(
+          `Updating deferred task ${String(task.id)} on the Hermes board failed`,
+          error,
+        );
+      }
+    }
+    this.tasks.update(task.id, {
+      deferAfter: first.taskId,
+      deferReason: reason,
+      deferBlocked: true,
+    });
+    this.tasks.event(task.id, "deferred", note);
   }
 
   /** Tells the owner, once, about an admitted task that has waited too long to be queued or deferred. */
@@ -3520,6 +3637,14 @@ interface IssueText {
   number: number;
   title: string;
   body: string;
+}
+
+/** Why a task is deferred for the issues that block its issue on GitHub. */
+function blockedReason(task: Task, blockers: readonly Blocker[]): string {
+  const named = blockers
+    .map((blocker) => `${blocker.repo}#${String(blocker.number)} (task ${String(blocker.taskId)})`)
+    .join(", ");
+  return `On GitHub, ${task.repo}#${String(task.issueNumber ?? 0)} is blocked by ${named}, which ${blockers.length === 1 ? "is" : "are"} not finished.`;
 }
 
 const RESULT_FENCE = "```";
