@@ -873,6 +873,72 @@ describe("Messaging on Slack", () => {
     expect(messaging.states().find((state) => state.platform === "slack")?.readAll).toBe(true);
   });
 
+  it("connects Slack with no request channel, to answer mentions in the channels it reads", async () => {
+    await messaging.connect("slack", {
+      token: SLACK_BOT,
+      appToken: SLACK_APP,
+      users: SLACK_USER,
+      home: "",
+      reads: `${SLACK_OTHER}, ${SLACK_THIRD}`,
+      status: SLACK_CHANNEL,
+    });
+    // Hermes answers an @mention in an allowed channel in a thread of its own; no channel is free.
+    expect(env()).toContain(`SLACK_ALLOWED_CHANNELS=${SLACK_OTHER},${SLACK_THIRD}\n`);
+    expect(env()).not.toContain("SLACK_FREE_RESPONSE_CHANNELS");
+    expect(env()).not.toContain(SLACK_USER + ",");
+    expect(env()).toContain(`SLACK_HOME_CHANNEL=${SLACK_CHANNEL}\n`);
+    expect(restarts).toBe(1);
+    expect(messaging.states().find((state) => state.platform === "slack")).toMatchObject({
+      connected: true,
+      request: undefined,
+      readAll: false,
+      reads: [SLACK_OTHER, SLACK_THIRD],
+      status: SLACK_CHANNEL,
+      home: SLACK_CHANNEL,
+    });
+    await messaging.send("slack", "status line");
+    await messaging.send("slack", "alert line", "alerts");
+    expect(calls.map((call) => call.args.at(-1))).toEqual([
+      `slack:${SLACK_CHANNEL}`,
+      `slack:${SLACK_CHANNEL}`,
+    ]);
+
+    await messaging.setChannels("slack", { readAll: true, status: SLACK_CHANNEL });
+    expect(env()).not.toContain("SLACK_ALLOWED_CHANNELS");
+    expect(env()).not.toContain("SLACK_FREE_RESPONSE_CHANNELS");
+    expect(messaging.credentials("slack")).toMatchObject({ request: undefined, readAll: true });
+  });
+
+  it("drops a saved Slack request channel when it is cleared, and keeps reading the listed channels", async () => {
+    await messaging.connect("slack", {
+      token: SLACK_BOT,
+      appToken: SLACK_APP,
+      users: SLACK_USER,
+      home: SLACK_CHANNEL,
+      reads: SLACK_OTHER,
+    });
+    await messaging.setChannels("slack", { reads: SLACK_OTHER, status: SLACK_THIRD });
+    expect(env()).not.toContain("SLACK_FREE_RESPONSE_CHANNELS");
+    expect(env()).toContain(`SLACK_ALLOWED_CHANNELS=${SLACK_OTHER}\n`);
+    expect(messaging.states().find((state) => state.platform === "slack")).toMatchObject({
+      request: undefined,
+      reads: [SLACK_OTHER],
+      home: SLACK_THIRD,
+    });
+  });
+
+  it("asks for a status channel, and a channel to read, when Slack has no request channel", async () => {
+    const good = { token: SLACK_BOT, appToken: SLACK_APP, users: SLACK_USER, home: "" };
+    await expect(messaging.connect("slack", { ...good, reads: SLACK_OTHER })).rejects.toThrow(
+      "Give the ID of the Slack channel for status posts and alerts.",
+    );
+    await expect(messaging.connect("slack", { ...good, status: SLACK_OTHER })).rejects.toThrow(
+      "List a channel the bot reads, or let it read every channel it is in.",
+    );
+    expect(env()).toBe("HEPHAESTUS_MCP_TOKEN=keep-me\n");
+    expect(restarts).toBe(0);
+  });
+
   it("refuses a wrong bot or app token, user, or channel, and changes nothing", async () => {
     const good = { token: SLACK_BOT, appToken: SLACK_APP, users: SLACK_USER, home: SLACK_CHANNEL };
     for (const input of [
@@ -882,7 +948,6 @@ describe("Messaging on Slack", () => {
       { ...good, appToken: SLACK_BOT },
       { ...good, users: USER },
       { ...good, users: "" },
-      { ...good, home: "" },
       { ...good, home: "general" },
       { ...good, reads: "#random" },
       { ...good, status: CHANNEL },

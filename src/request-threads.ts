@@ -153,17 +153,35 @@ export class RequestThreads {
     }
   }
 
-  /** The Slack side of `link`: the request channel's threads, read again only when they have new replies. */
+  /**
+   * The Slack side of `link`: a request is answered in a thread in any channel the bot reads.
+   * One channel's error is thrown only after the others are read.
+   */
   private async linkSlack(): Promise<void> {
     const credentials = this.options.messaging.credentials("slack");
-    if (credentials?.request === undefined) return;
-    const channel = credentials.request;
+    if (credentials === undefined) return;
     const api = new SlackApi(credentials.token, this.options.fetcher);
     if (this.slackBot?.token !== credentials.token) {
       this.slackBot = { token: credentials.token, id: await api.botId() };
     }
-    const botId = this.slackBot.id;
-    // A message with replies is a thread's first message; Hermes answers each request in one.
+    const channels = credentials.readAll
+      ? await api.memberChannels()
+      : [...new Set([credentials.request, ...credentials.reads])].filter(
+          (channel): channel is string => channel !== undefined,
+        );
+    const failures: unknown[] = [];
+    for (const channel of channels) {
+      try {
+        await this.linkSlackChannel(api, this.slackBot.id, channel);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0) throw failures[0];
+  }
+
+  /** One channel's threads under its newest 100 messages, each read again only when it has new replies. */
+  private async linkSlackChannel(api: SlackApi, botId: string, channel: string): Promise<void> {
     const roots = (await api.history(channel)).filter(
       (message) => message.thread_ts === message.ts && (message.reply_count ?? 0) > 0,
     );

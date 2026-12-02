@@ -65,6 +65,30 @@ export class SlackApi {
     return (await this.get<{ user_id: string }>("auth.test", {})).user_id;
   }
 
+  /**
+   * The public and private channels the bot is in, at most `pages` pages of 200. Needs the
+   * channels:read and groups:read scopes.
+   */
+  async memberChannels(pages = 5): Promise<string[]> {
+    const ids: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < pages; page += 1) {
+      const body = await this.get<{
+        channels: { id: string }[];
+        response_metadata?: { next_cursor?: string };
+      }>("users.conversations", {
+        types: "public_channel,private_channel",
+        exclude_archived: "true",
+        limit: "200",
+        cursor,
+      });
+      ids.push(...body.channels.map((channel) => channel.id));
+      cursor = body.response_metadata?.next_cursor;
+      if (cursor === undefined || cursor === "") break;
+    }
+    return ids;
+  }
+
   /** A channel's newest top-level messages, newest first. */
   async history(channel: string, limit = 100): Promise<SlackMessage[]> {
     return (

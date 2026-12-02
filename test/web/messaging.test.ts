@@ -71,37 +71,46 @@ describe("Chat page", () => {
     expect((await dashboard.get("/messaging")).status).toBe(404);
   });
 
-  it.each([
-    ["telegram", "Connect Telegram", "Request chat ID (optional)", false],
-    ["slack", "Connect Slack", "Request channel ID", true],
-  ] as const)(
-    "gives %s a connect page of its own with the steps and the form",
-    async (platform, title, channelLabel, channelRequired) => {
-      dashboard = await withMessaging();
-      const { status, html } = await dashboard.get(`/chat/connect/${platform}`);
-      expect(status).toBe(200);
-      expect(html).toContain(`<h1 id="page-title">${title}</h1>`);
-      expect(html).toContain('<a href="/chat">Chat</a>');
-      expect(html).toContain(`<form class="form" method="post" action="/chat/${platform}/connect"`);
-      expect(html).toContain('<input type="password" id="token" name="token"');
-      // Only Slack needs a second, app-level token, for Socket Mode.
-      expect(html.includes('<input type="password" id="app_token" name="app_token"')).toBe(
-        platform === "slack",
-      );
-      expect(html).toContain(`>${channelLabel}</label>`);
-      expect(/<input type="text" id="channel" name="channel"[^>]* required/.test(html)).toBe(
-        channelRequired,
-      );
-      for (const name of ["reads", "status", "alerts"]) {
-        expect(html).toMatch(new RegExp(`name="${name}"(?![^>]* required)[^>]*>`));
-      }
-      expect(html).toContain('<input type="checkbox" name="read_all" value="1">');
-      expect(html).toContain("Where to find these");
-      expect(html.match(/<ol class="steps">.*?<\/ol>/s)?.[0].match(/<li>/g)).toHaveLength(3);
-      expect(html).not.toContain('http-equiv="refresh"');
-      expect(html).not.toMatch(ROLE_NAME);
-    },
-  );
+  it("gives Telegram a connect page of its own with the steps and the form", async () => {
+    dashboard = await withMessaging();
+    const { status, html } = await dashboard.get("/chat/connect/telegram");
+    expect(status).toBe(200);
+    expect(html).toContain('<h1 id="page-title">Connect Telegram</h1>');
+    expect(html).toContain('<a href="/chat">Chat</a>');
+    expect(html).toContain('<form class="form" method="post" action="/chat/telegram/connect"');
+    expect(html).toContain('<input type="password" id="token" name="token"');
+    expect(html).not.toContain('name="app_token"');
+    expect(html).toContain(">Request chat ID (optional)</label>");
+    for (const name of ["channel", "reads", "status", "alerts"]) {
+      expect(html).toMatch(new RegExp(`name="${name}"(?![^>]* required)[^>]*>`));
+    }
+    expect(html).toContain('<input type="checkbox" name="read_all" value="1">');
+    expect(html).toContain("Where to find these");
+    expect(html.match(/<ol class="steps">.*?<\/ol>/s)?.[0].match(/<li>/g)).toHaveLength(3);
+    expect(html).not.toContain('http-equiv="refresh"');
+    expect(html).not.toMatch(ROLE_NAME);
+  });
+
+  it("gives Slack no request channel to fill in, only an optional channel that needs no mention", async () => {
+    dashboard = await withMessaging();
+    const { status, html } = await dashboard.get("/chat/connect/slack");
+    expect(status).toBe(200);
+    expect(html).toContain('<h1 id="page-title">Connect Slack</h1>');
+    expect(html).toContain('<form class="form" method="post" action="/chat/slack/connect"');
+    // Slack needs a second, app-level token, for Socket Mode.
+    expect(html).toContain('<input type="password" id="app_token" name="app_token"');
+    expect(html).not.toMatch(/request channel/i);
+    expect(html).toContain(">No-mention channel ID (optional)</label>");
+    for (const name of ["channel", "reads", "status", "alerts"]) {
+      expect(html).toMatch(new RegExp(`name="${name}"(?![^>]* required)[^>]*>`));
+    }
+    // Two ways to let the bot read, one at a time, as on Discord.
+    expect(html.match(/<input type="radio" name="read_all"/g)).toHaveLength(2);
+    expect(html).toContain("only when mentioned");
+    expect(html.match(/<ol class="steps">.*?<\/ol>/s)?.[0].match(/<li>/g)).toHaveLength(3);
+    expect(html).not.toContain('http-equiv="refresh"');
+    expect(html).not.toMatch(ROLE_NAME);
+  });
 
   it("asks for the files:read scope on Slack, so the bot can download the files people send", async () => {
     dashboard = await withMessaging();
@@ -207,6 +216,8 @@ describe("Chat page", () => {
     expect(form.html).toContain('name="status" value="1234567890123456789"');
     expect(form.html).toContain("2234567890123456789</textarea>");
     expect(form.html).not.toContain('name="token"');
+    expect(form.html).not.toContain('name="channel"');
+    expect(form.html).not.toMatch(/request channel/i);
     expect(form.html).not.toContain(TOKEN);
     expect(form.html).not.toMatch(ROLE_NAME);
 
@@ -339,7 +350,8 @@ describe("Chat page, Slack", () => {
     const page = (await dashboard.get("/chat")).html;
     expect(page).toContain(`Bot token ending <code>${SLACK_BOT.slice(-4)}</code>`);
     expect(page).toContain("answers U0123ABCDEF");
-    expect(page).toContain("reads channel C0123ABCDEF, C0456GHIJKL");
+    expect(page).toContain("reads channel C0456GHIJKL when mentioned");
+    expect(page).toContain("answers in channel C0123ABCDEF without a mention");
     expect(page).toContain("status goes to channel C0123ABCDEF");
     expect(page).toContain("alerts go to channel G0789MNOPQR");
     expect(page).toContain("Discord and Slack");
@@ -365,6 +377,55 @@ describe("Chat page, Slack", () => {
     const after = (await dashboard.get("/chat")).html;
     expect(after).toContain('href="/chat/connect/slack"');
     expect(after).not.toContain('href="/chat/connect/discord"');
+  });
+
+  it("connects Slack with no channel that needs no mention, and says where posts go", async () => {
+    const sent: string[] = [];
+    dashboard = await withMessaging(sent);
+    const connected = await dashboard.post("/chat/slack/connect", {
+      ...SLACK,
+      channel: "",
+      read_all: "0",
+      reads: "C0456GHIJKL",
+      status: "C0123ABCDEF",
+    });
+    expect(connected.headers.get("location")).toBe("/chat?notice=connected");
+    const page = (await dashboard.get("/chat")).html;
+    expect(page).toContain("reads channel C0456GHIJKL when mentioned");
+    expect(page).not.toContain("without a mention");
+    expect(page).toContain("status goes to channel C0123ABCDEF");
+    expect(page).toContain("alerts go to channel C0123ABCDEF");
+
+    await dashboard.post("/chat/slack/test");
+    expect(sent).toEqual(["Hephaestus is connected. Mention the bot to ask for work."]);
+
+    const form = (await dashboard.get("/chat/slack/channels")).html;
+    expect(form).not.toMatch(/request channel/i);
+    expect(form).toContain('name="channel" value=""');
+    expect(form).toContain("C0456GHIJKL</textarea>");
+
+    const saved = await dashboard.post("/chat/slack/channels", {
+      channel: "",
+      read_all: "1",
+      reads: "",
+      status: "C0123ABCDEF",
+      alerts: "G0789MNOPQR",
+    });
+    expect(saved.headers.get("location")).toBe("/chat?notice=channels");
+    const after = (await dashboard.get("/chat")).html;
+    expect(after).toContain("reads every channel it can see when mentioned");
+    expect(after).toContain("alerts go to channel G0789MNOPQR");
+
+    const refused = await dashboard.post("/chat/slack/channels", {
+      channel: "",
+      read_all: "0",
+      reads: "C0456GHIJKL",
+      status: "",
+    });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain(
+      "Give the ID of the Slack channel for status posts and alerts.",
+    );
   });
 
   it("says what to fix when the app token is missing, and keeps neither token", async () => {
