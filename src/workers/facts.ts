@@ -21,6 +21,8 @@ export interface WorkerFacts {
   os: { name: string | null; version: string | null };
   arch: string | null;
   tools: Partial<Record<ToolName, ToolFact>>;
+  /** Missing from facts reported before workers reported their resource use. */
+  resources?: ResourceFacts;
 }
 
 const MAX_LABEL = 40;
@@ -114,7 +116,13 @@ export function parseFacts(output: string, at: string): WorkerFacts | undefined 
     if (value === null) tools[name] = { present: false };
     else if (typeof value === "string") tools[name] = { present: true, version: versionIn(value) };
   }
-  return { at, os: osOf(fields), arch: archOf(fields.machine), tools };
+  return {
+    at,
+    os: osOf(fields),
+    arch: archOf(fields.machine),
+    tools,
+    resources: resourcesOf(fields.resources),
+  };
 }
 
 const NOT_REPORTED = "not reported";
@@ -152,4 +160,177 @@ export function factsSummary(
     labels: [...labels],
     reported_at: facts?.at ?? null,
   };
+}
+
+/** The CPU, memory, and disk use in one report; a null reading is one the worker could not take. */
+export interface ResourceFacts {
+  cpu: {
+    load: { oneMinute: number; fiveMinutes: number; fifteenMinutes: number };
+    cores: number | null;
+  } | null;
+  memory: { totalBytes: number; availableBytes: number } | null;
+  /** The disk that holds the worker's home folder, where its project clones live. */
+  disk: { totalBytes: number; freeBytes: number } | null;
+}
+
+function count(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function cpuOf(load: unknown, cores: unknown): ResourceFacts["cpu"] {
+  if (!Array.isArray(load) || load.length !== 3) return null;
+  const [one, five, fifteen] = load.map(count);
+  if (one === undefined || five === undefined || fifteen === undefined) return null;
+  const cpus = count(cores);
+  return {
+    load: { oneMinute: one, fiveMinutes: five, fifteenMinutes: fifteen },
+    cores: cpus !== undefined && Number.isInteger(cpus) && cpus > 0 ? cpus : null,
+  };
+}
+
+/** A total and the part of it still free, or null when they do not fit together. */
+function space(value: unknown, part: string): { total: number; free: number } | null {
+  if (typeof value !== "object" || value === null) return null;
+  const fields = value as Record<string, unknown>;
+  const total = count(fields.total);
+  const free = count(fields[part]);
+  return total === undefined || free === undefined || total === 0 || free > total
+    ? null
+    : { total, free };
+}
+
+function resourcesOf(value: unknown): ResourceFacts {
+  const fields =
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const memory = space(fields.memory, "available");
+  const disk = space(fields.disk, "free");
+  return {
+    cpu: cpuOf(fields.load, fields.cpus),
+    memory: memory === null ? null : { totalBytes: memory.total, availableBytes: memory.free },
+    disk: disk === null ? null : { totalBytes: disk.total, freeBytes: disk.free },
+  };
+}
+
+/** Reports older than this count as unavailable: the worker has missed two 30-minute reads. */
+export const RESOURCES_STALE_MS = 90 * 60 * 1000;
+
+/** Why a reading is unavailable: the worker is offline, never reported it, stopped reporting, or could not read it. */
+export type Unavailable = "offline" | "never" | "stale" | "failed";
+
+export type Reading<T> =
+  | { available: true; at: string; value: T }
+  | { available: false; reason: Unavailable; lastReportAt: string | null };
+
+export interface CpuReading {
+  load: { oneMinute: number; fiveMinutes: number; fifteenMinutes: number };
+  cores: number | null;
+}
+
+export interface MemoryReading {
+  usedPercent: number;
+  totalBytes: number;
+  availableBytes: number;
+}
+
+export interface DiskReading {
+  usedPercent: number;
+  totalBytes: number;
+  freeBytes: number;
+}
+
+export interface ResourceReadings {
+  cpu: Reading<CpuReading>;
+  memory: Reading<MemoryReading>;
+  disk: Reading<DiskReading>;
+}
+
+function usedPercent(free: number, total: number): number {
+  return Math.round(((total - free) / total) * 1000) / 10;
+}
+
+/**
+ * A worker's CPU, memory, and disk use as the owner may rely on it: a value only from a fresh
+ * report while the worker is online, and otherwise why there is none.
+ */
+export function resourceReadings(
+  facts: WorkerFacts | null,
+  now: number,
+  options: { offline?: boolean } = {},
+): ResourceReadings {
+  const at = facts?.resources === undefined ? null : facts.at;
+  const reason: Unavailable | undefined =
+    options.offline === true
+      ? "offline"
+      : at === null
+        ? "never"
+        : now - Date.parse(at) > RESOURCES_STALE_MS
+          ? "stale"
+          : undefined;
+  const reading = <T>(value: T | null): Reading<T> =>
+    reason !== undefined || at === null
+      ? { available: false, reason: reason ?? "never", lastReportAt: at }
+      : value === null
+        ? { available: false, reason: "failed", lastReportAt: at }
+        : { available: true, at, value };
+  const resources = facts?.resources;
+  const memory = resources?.memory ?? null;
+  const disk = resources?.disk ?? null;
+  return {
+    cpu: reading(resources?.cpu ?? null),
+    memory: reading(
+      memory === null
+        ? null
+        : { ...memory, usedPercent: usedPercent(memory.availableBytes, memory.totalBytes) },
+    ),
+    disk: reading(
+      disk === null ? null : { ...disk, usedPercent: usedPercent(disk.freeBytes, disk.totalBytes) },
+    ),
+  };
+}
+
+/** Bytes in GiB to one decimal, such as "12.5 GiB". */
+export function gibText(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+}
+
+export function cpuText(cpu: CpuReading): string {
+  const { load } = cpu;
+  const cores =
+    cpu.cores === null ? "" : ` on ${String(cpu.cores)} ${cpu.cores === 1 ? "core" : "cores"}`;
+  return `load ${load.oneMinute.toFixed(2)} (1 min), ${load.fiveMinutes.toFixed(2)} (5 min), ${load.fifteenMinutes.toFixed(2)} (15 min)${cores}`;
+}
+
+export function memoryText(memory: MemoryReading): string {
+  return `${String(memory.usedPercent)}% used, ${gibText(memory.availableBytes)} available of ${gibText(memory.totalBytes)}`;
+}
+
+export function diskText(disk: DiskReading): string {
+  return `${String(disk.usedPercent)}% used, ${gibText(disk.freeBytes)} free of ${gibText(disk.totalBytes)}`;
+}
+
+/** Why a reading is unavailable, with `time` writing the last report's time. */
+export function unavailableText(
+  reason: Unavailable,
+  lastReportAt: string | null,
+  time: (iso: string) => string = (iso) => iso,
+): string {
+  if (reason === "offline") return "the worker is offline";
+  if (reason === "never" || lastReportAt === null) return "not reported yet";
+  if (reason === "stale") return `no report since ${time(lastReportAt)}`;
+  return `the worker could not read it in its report at ${time(lastReportAt)}`;
+}
+
+/** The worker's CPU, memory, and disk use for a chat, each with when it was reported. */
+export function resourcesText(readings: ResourceReadings): string {
+  const part = <T>(name: string, reading: Reading<T>, text: (value: T) => string): string =>
+    reading.available
+      ? `${name} ${text(reading.value)} (reported ${reading.at})`
+      : `${name} unavailable (${unavailableText(reading.reason, reading.lastReportAt)})`;
+  return [
+    part("CPU", readings.cpu, cpuText),
+    part("memory", readings.memory, memoryText),
+    part("disk", readings.disk, diskText),
+  ].join("; ");
 }

@@ -12,6 +12,7 @@ import { FactoryMcp, ROLE_TOOLS, TOOL_NAMES, roleToolsDigest } from "../../src/f
 import { shippedInstructions } from "../../src/config/shipped.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { harness, type Harness } from "./harness.js";
+import type { Environment, Environments } from "../../src/t3/adapter.js";
 
 const TOKENS = {
   communicator: "communicator-token",
@@ -38,7 +39,9 @@ afterEach(async () => {
   server = undefined;
 });
 
-async function start(): Promise<{ h: Harness; url: string; store: ConfigStore; mcp: FactoryMcp }> {
+async function start(
+  links?: () => Promise<Environments>,
+): Promise<{ h: Harness; url: string; store: ConfigStore; mcp: FactoryMcp }> {
   const h = harness();
   const store = new ConfigStore(h.db);
   const first = store.createVersion({ document: sampleConfig(), author: "t", message: "first" });
@@ -59,7 +62,8 @@ async function start(): Promise<{ h: Harness; url: string; store: ConfigStore; m
     tokens: () => TOKENS,
     attachmentRoots: (role) => chatCacheDirs(join(caches ?? tmpdir(), role)),
     ...(caches === undefined ? {} : { chartDir: join(caches, "charts") }),
-    health: () => FAKE_HEALTH,
+    // With T3's links given, the report reads this host and the workers' stored facts.
+    ...(links === undefined ? { health: () => FAKE_HEALTH } : { environments: links }),
     projectDocs: PROJECT_DOCS,
     projectCode: PROJECT_CODE,
     chatTokens: (platform) => (platform === "slack" ? "xoxb-test" : undefined),
@@ -125,6 +129,7 @@ const FAKE_HEALTH = {
   uptimeSeconds: 120,
   hephaestus: { processUptimeSeconds: 60, service: "active", hermesGateway: "active" },
   workers: [],
+  workerLinks: "checked" as const,
   recentErrors: [],
   errorWindow: "24h",
 };
@@ -224,6 +229,66 @@ describe("FactoryMcp", () => {
     const status = (await lead.listTools()).tools.find((tool) => tool.name === "get_status");
     expect(Object.keys((status?.inputSchema.properties ?? {}) as object)).toEqual(["task_id"]);
     await lead.close();
+  });
+
+  it("reports an offline worker's resources as unavailable in host health, as the Workers page does", async () => {
+    const link = (environmentId: string, reachable: boolean): Environment => ({
+      environmentId,
+      label: environmentId,
+      reachable,
+      status: reachable ? "reachable" : "unreachable",
+      access: "full-access",
+      expiresAt: "2027-01-01T00:00:00.000Z",
+      lastCallFailed: false,
+    });
+    const { url, h } = await start(() =>
+      Promise.resolve({
+        localEnvironmentId: "local",
+        environments: [link("env-on", true), link("env-off", false)],
+      }),
+    );
+    const facts = JSON.stringify({
+      at: new Date(clock.now - 5 * 60 * 1000).toISOString(),
+      os: { name: null, version: null },
+      arch: null,
+      tools: {},
+      resources: {
+        cpu: { load: { oneMinute: 1, fiveMinutes: 1, fifteenMinutes: 1 }, cores: 4 },
+        memory: { totalBytes: 8 * 1024 ** 3, availableBytes: 2 * 1024 ** 3 },
+        disk: { totalBytes: 100 * 1024 ** 3, freeBytes: 10 * 1024 ** 3 },
+      },
+    });
+    h.db.exec("DELETE FROM workers");
+    h.db
+      .prepare(
+        `INSERT INTO workers (environment_id, label, enabled, facts, created_at, updated_at)
+         VALUES ('env-on', 'on-box', 1, ?, 'a', 'a'), ('env-off', 'off-box', 1, ?, 'a', 'a'),
+                ('env-gone', 'gone-box', 1, ?, 'a', 'a')`,
+      )
+      .run(facts, facts, facts);
+    const c = await client(url, TOKENS.communicator);
+
+    const host = json(await c.callTool({ name: "get_host_health", arguments: {} }));
+    const report = String(host.report);
+
+    expect(report).toContain("- Workers:\n");
+    const lines = report.split("\n");
+    const resources = (label: string): string =>
+      lines[lines.findIndex((line) => line.includes(`- ${label}:`)) + 1] ?? "";
+    expect(resources("on-box")).toContain("memory 75% used");
+    expect(resources("off-box")).toBe(
+      "    - Resources: CPU unavailable (the worker is offline); memory unavailable (the worker is offline); disk unavailable (the worker is offline).",
+    );
+    expect(resources("gone-box")).toContain("CPU unavailable (the worker is offline)");
+    await c.close();
+  });
+
+  it("says when T3 cannot say which workers are online", async () => {
+    const { url } = await start(() => Promise.reject(new Error("T3 is down")));
+    const c = await client(url, TOKENS.communicator);
+    const host = json(await c.callTool({ name: "get_host_health", arguments: {} }));
+    expect(host.workerLinks).toBe("unknown");
+    await c.close();
   });
 
   it("gives the lead each worker's machine facts and labels in the status summary", async () => {
