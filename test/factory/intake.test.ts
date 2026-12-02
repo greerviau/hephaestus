@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OPEN_ISSUES_LIMIT, type Issue } from "../../src/factory/github.js";
+import { OPEN_ISSUES_LIMIT, type OpenIssue } from "../../src/factory/github.js";
 import {
   Intake,
   NotAFactoryProjectError,
@@ -599,15 +599,19 @@ describe("Intake", () => {
     const h = harness((config) => {
       config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
     });
-    const lists: Record<string, Issue[]> = {
+    const unlinked = { parent: null, container: false, blockedBy: [] };
+    const lists: Record<string, OpenIssue[]> = {
       "octo/app": Array.from({ length: 10 }, (_, index) => ({
         number: index + 1,
         title: "Gone",
         body: "",
         author: "x",
         state: "OPEN" as const,
+        ...unlinked,
       })),
-      "octo/lib": [{ number: 20, title: "Closed", body: "", author: "x", state: "OPEN" }],
+      "octo/lib": [
+        { number: 20, title: "Closed", body: "", author: "x", state: "OPEN", ...unlinked },
+      ],
     };
     // Intake passes the repo, which the fake itself ignores.
     h.github.openIssues = (repo?: string) => Promise.resolve(lists[repo ?? ""] ?? []);

@@ -9,6 +9,9 @@ import {
   type CheckSummary,
   type Issue,
   type IssueDetail,
+  type IssueLinks,
+  type IssueRef,
+  type OpenIssue,
   type IssueSummary,
   type MergeState,
   type PullRequest,
@@ -28,8 +31,14 @@ export const SHA = "1".repeat(40);
 export const SHA2 = "2".repeat(40);
 export const MERGE = "9".repeat(40);
 
+/** An issue of octo/app as the fake keeps it, with the links GitHub keeps for it. */
+export type FakeIssue = Issue & {
+  parent?: IssueRef | null;
+  blockedBy?: OpenIssue["blockedBy"];
+};
+
 export class FakeGitHub {
-  issues = new Map<number, Issue>();
+  issues = new Map<number, FakeIssue>();
   prs = new Map<number, PullRequest>();
   commits = new Map<string, CheckSummary>();
   merged: number[] = [];
@@ -151,18 +160,60 @@ export class FakeGitHub {
       comments: comments.slice(0, 100),
     });
   }
-  /** Like gh: the newest open issues, at most the limit. */
-  openIssues(): Promise<Issue[]> {
+  /** Adds an open issue of octo/app; a numeric parent is another issue of octo/app. */
+  add(issue: {
+    number: number;
+    title: string;
+    body?: string;
+    author?: string;
+    state?: "OPEN" | "CLOSED";
+    parent?: number | IssueRef | null;
+    blockedBy?: OpenIssue["blockedBy"];
+  }): FakeIssue {
+    const added: FakeIssue = {
+      number: issue.number,
+      title: issue.title,
+      body: issue.body ?? "",
+      author: issue.author ?? "someone",
+      state: issue.state ?? "OPEN",
+      parent: ref(issue.parent),
+      blockedBy: issue.blockedBy ?? [],
+    };
+    this.issues.set(issue.number, added);
+    return added;
+  }
+  /** Attaches the issue under another parent, or detaches it with null. */
+  move(number: number, parent: number | IssueRef | null): void {
+    const issue = this.issues.get(number);
+    if (issue === undefined) throw new Error(`no issue ${String(number)}`);
+    issue.parent = ref(parent);
+  }
+  /** The issue with the links GitHub's GraphQL read gives for it. */
+  private linked(issue: FakeIssue): OpenIssue {
+    return {
+      ...issue,
+      parent: issue.parent ?? null,
+      container: [...this.issues.values()].some(
+        (other) => other.parent?.repo === "octo/app" && other.parent.number === issue.number,
+      ),
+      blockedBy: issue.blockedBy ?? [],
+    };
+  }
+  /** Like the GraphQL read: the newest open issues, at most the limit, with their links. */
+  openIssues(): Promise<OpenIssue[]> {
     return Promise.resolve(
       [...this.issues.values()]
         .filter((issue) => issue.state === "OPEN")
         .sort((a, b) => b.number - a.number)
-        .slice(0, OPEN_ISSUES_LIMIT),
+        .slice(0, OPEN_ISSUES_LIMIT)
+        .map((issue) => this.linked(issue)),
     );
   }
-  issue(_repo: string, number: number): Promise<Issue> {
+  issue(_repo: string, number: number): Promise<Issue & Partial<IssueLinks>> {
     const issue = this.issues.get(number);
-    return issue === undefined ? Promise.reject(new Error("no issue")) : Promise.resolve(issue);
+    return issue === undefined
+      ? Promise.reject(new Error("no issue"))
+      : Promise.resolve(this.linked(issue));
   }
   /** Reopens that fail before one goes through. */
   reopenFailures = 0;
@@ -218,6 +269,11 @@ export class FakeGitHub {
     this.prs.set(9, pr(9, SHA2, { headBranch: "revert-5" }));
     return Promise.resolve(9);
   }
+}
+
+function ref(parent: number | IssueRef | null | undefined): IssueRef | null {
+  if (parent === undefined || parent === null) return null;
+  return typeof parent === "number" ? { repo: "octo/app", number: parent } : parent;
 }
 
 export function pr(

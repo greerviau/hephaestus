@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AlreadyMergedError,
   MergeConflictError,
@@ -9,6 +9,7 @@ import {
   GitHub,
   GH_TIMEOUT_MS,
   INTAKE_READ_TIMEOUT_MS,
+  OPEN_ISSUES_LIMIT,
   foldChecks,
 } from "../../src/factory/github.js";
 import { blobSha } from "../../src/factory/attachments.js";
@@ -501,10 +502,9 @@ describe("GitHub", () => {
     const timeouts: (number | undefined)[] = [];
     const exec: CommandRun = (_file, args, _cwd, timeoutMs) => {
       timeouts.push(timeoutMs);
-      if (args[1] === "view") {
-        return Promise.resolve('{"number":7,"title":"t","body":"","author":null,"state":"OPEN"}');
-      }
       if (args[1] === "create") return Promise.resolve("https://github.com/octo/app/issues/42\n");
+      if (args.includes("number=7")) return Promise.resolve(issueAnswer(openNode(7)));
+      if (args[1] === "graphql") return Promise.resolve(openPage([], false));
       return Promise.resolve("[]");
     };
     const github = new GitHub("gh", exec);
@@ -540,6 +540,243 @@ describe("GitHub", () => {
     await github.revertPullRequest("octo/app", 5);
     await github.commentOnIssue("octo/app", 7, "hi");
     expect(timeouts.every((t) => t !== undefined && t > 0)).toBe(true);
+  });
+});
+
+/** One page of the open-issue GraphQL query, as GitHub answers it. */
+function openPage(
+  nodes: Record<string, unknown>[],
+  hasNextPage: boolean,
+  endCursor = "c1",
+  cost = 1,
+): string {
+  return JSON.stringify({
+    data: {
+      rateLimit: { cost, remaining: 4999 },
+      repository: { issues: { pageInfo: { hasNextPage, endCursor }, nodes } },
+    },
+  });
+}
+
+/** The single-issue GraphQL query's answer. */
+function issueAnswer(node: Record<string, unknown>): string {
+  return JSON.stringify({ data: { repository: { issue: node } } });
+}
+
+/** How the command runner fails when gh exits with an error after printing `stdout`. */
+function ghFailure(stdout: string): Error {
+  return new Error("gh api graphql failed: gh: error", {
+    cause: Object.assign(new Error("exit 1"), { stdout, stderr: "gh: error" }),
+  });
+}
+
+function openNode(number: number, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    number,
+    title: `Issue ${String(number)}`,
+    body: "Body",
+    state: "OPEN",
+    updatedAt: "2026-12-01T00:00:00Z",
+    author: { login: "someone" },
+    parent: null,
+    subIssuesSummary: { total: 0 },
+    blockedBy: { nodes: [] },
+    ...fields,
+  };
+}
+
+describe("GitHub.openIssues", () => {
+  it("reads open issues with their links through GraphQL, 100 a page", async () => {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push(args);
+      const cursor = args.find((arg) => arg.startsWith("cursor="));
+      return Promise.resolve(
+        cursor === undefined
+          ? openPage(
+              [
+                openNode(3, {
+                  parent: { number: 2, repository: { nameWithOwner: "octo/app" } },
+                  blockedBy: {
+                    nodes: [
+                      { number: 9, state: "OPEN", repository: { nameWithOwner: "octo/lib" } },
+                    ],
+                  },
+                }),
+                openNode(2, {
+                  parent: { number: 1, repository: { nameWithOwner: "octo/app" } },
+                  subIssuesSummary: { total: 1 },
+                  author: null,
+                }),
+              ],
+              true,
+              "next",
+            )
+          : openPage([openNode(1, { subIssuesSummary: { total: 2 } })], false),
+      );
+    };
+    const issues = await new GitHub("gh", exec).openIssues("octo/app");
+    expect(calls).toHaveLength(2);
+    for (const args of calls) {
+      expect(args.slice(0, 2)).toEqual(["api", "graphql"]);
+      expect(args).toContain("owner=octo");
+      expect(args).toContain("name=app");
+    }
+    expect(calls[0]?.some((arg) => arg.startsWith("cursor="))).toBe(false);
+    expect(calls[1]).toContain("cursor=next");
+    const query = calls[0]?.find((arg) => arg.startsWith("query=")) ?? "";
+    expect(query).toMatch(/first: 100/);
+    // The fake answers whatever is asked, so the query must ask for each link the answer holds.
+    expect(query).toContain("parent { number repository { nameWithOwner } }");
+    expect(query).toContain("subIssuesSummary { total }");
+    expect(query).toContain(
+      "blockedBy(first: 10) { nodes { number state repository { nameWithOwner } } }",
+    );
+    expect(issues).toEqual([
+      {
+        number: 3,
+        title: "Issue 3",
+        body: "Body",
+        author: "someone",
+        state: "OPEN",
+        updatedAt: "2026-12-01T00:00:00Z",
+        parent: { repo: "octo/app", number: 2 },
+        container: false,
+        blockedBy: [{ repo: "octo/lib", number: 9, state: "OPEN" }],
+      },
+      expect.objectContaining({
+        number: 2,
+        author: "",
+        parent: { repo: "octo/app", number: 1 },
+        container: true,
+        blockedBy: [],
+      }),
+      expect.objectContaining({ number: 1, parent: null, container: true }),
+    ]);
+  });
+
+  it("skips the null entries GitHub's schema allows in a list", async () => {
+    const node = openNode(3, {
+      blockedBy: {
+        nodes: [null, { number: 9, state: "OPEN", repository: { nameWithOwner: "octo/app" } }],
+      },
+    });
+    const exec: CommandRun = () =>
+      Promise.resolve(openPage([null, node] as unknown as Record<string, unknown>[], false));
+    const issues = await new GitHub("gh", exec).openIssues("octo/app");
+    expect(issues.map((issue) => issue.number)).toEqual([3]);
+    expect(issues[0]?.blockedBy).toEqual([{ repo: "octo/app", number: 9, state: "OPEN" }]);
+  });
+
+  it("refuses a list whose next page repeats the cursor, and shares one time limit", async () => {
+    const timeouts: (number | undefined)[] = [];
+    const exec: CommandRun = (_file, _args, _cwd, timeoutMs) => {
+      timeouts.push(timeoutMs);
+      return Promise.resolve(openPage([openNode(timeouts.length)], true, "same"));
+    };
+    await expect(new GitHub("gh", exec).openIssues("octo/app")).rejects.toThrow(/past page 2/);
+    expect(timeouts).toHaveLength(2);
+    for (const timeout of timeouts) expect(timeout).toBeLessThanOrEqual(INTAKE_READ_TIMEOUT_MS);
+  });
+
+  it("stops at the open-issue limit", async () => {
+    let calls = 0;
+    const exec: CommandRun = () => {
+      calls += 1;
+      const start = (calls - 1) * 100;
+      return Promise.resolve(
+        openPage(
+          Array.from({ length: 100 }, (_, index) => openNode(1000 - start - index)),
+          true,
+          `c${String(calls)}`,
+        ),
+      );
+    };
+    const issues = await new GitHub("gh", exec).openIssues("octo/app");
+    expect(issues).toHaveLength(OPEN_ISSUES_LIMIT);
+    expect(calls).toBe(OPEN_ISSUES_LIMIT / 100);
+  });
+
+  it("logs the query's rate-limit cost for each page", async () => {
+    const logged: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((line: string) => {
+      logged.push(line);
+    });
+    try {
+      let page = 0;
+      const exec: CommandRun = () => {
+        page += 1;
+        return Promise.resolve(openPage([openNode(page)], page === 1, "next", page + 1));
+      };
+      await new GitHub("gh", exec).openIssues("octo/app");
+    } finally {
+      log.mockRestore();
+    }
+    expect(logged).toHaveLength(2);
+    expect(logged[0]).toMatch(/octo\/app.*page 1.*cost 2/);
+    expect(logged[1]).toMatch(/octo\/app.*page 2.*cost 3/);
+  });
+
+  it("fails with GitHub's message, not the query, when GraphQL gives no data", async () => {
+    const exec: CommandRun = () =>
+      Promise.reject(ghFailure(JSON.stringify({ errors: [{ message: "Something went wrong" }] })));
+    const failed = new GitHub("gh", exec).openIssues("octo/app");
+    await expect(failed).rejects.toThrow(/Something went wrong/);
+    await expect(failed).rejects.not.toThrow(/rateLimit/);
+  });
+
+  it("takes the data GitHub gives beside errors, which gh reports as a failure", async () => {
+    const answer = JSON.parse(openPage([openNode(4)], false)) as Record<string, unknown>;
+    answer.errors = [{ message: "Resource not accessible by integration" }];
+    const exec: CommandRun = () => Promise.reject(ghFailure(JSON.stringify(answer)));
+    const failed = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const issues = await new GitHub("gh", exec).openIssues("octo/app");
+      expect(issues.map((issue) => issue.number)).toEqual([4]);
+      expect(failed).toHaveBeenCalledWith(expect.stringMatching(/Resource not accessible/));
+    } finally {
+      failed.mockRestore();
+    }
+  });
+});
+
+describe("GitHub.issue", () => {
+  it("reads one issue with its links through GraphQL", async () => {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push(args);
+      return Promise.resolve(
+        issueAnswer(
+          openNode(7, {
+            state: "CLOSED",
+            parent: { number: 2, repository: { nameWithOwner: "octo/app" } },
+            subIssuesSummary: { total: 3 },
+          }),
+        ),
+      );
+    };
+    expect(await new GitHub("gh", exec).issue("octo/app", 7)).toMatchObject({
+      number: 7,
+      state: "CLOSED",
+      parent: { repo: "octo/app", number: 2 },
+      container: true,
+      blockedBy: [],
+    });
+    // A number goes as a GraphQL Int.
+    expect(calls[0]).toEqual(expect.arrayContaining(["-F", "number=7"]));
+  });
+
+  it("says when the issue does not exist", async () => {
+    const exec: CommandRun = () =>
+      Promise.reject(
+        ghFailure(
+          JSON.stringify({
+            data: { repository: { issue: null } },
+            errors: [{ message: "Could not resolve to an Issue with the number of 9." }],
+          }),
+        ),
+      );
+    await expect(new GitHub("gh", exec).issue("octo/app", 9)).rejects.toThrow(/does not exist/);
   });
 });
 

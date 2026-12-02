@@ -514,6 +514,14 @@ const MIGRATIONS: string[] = [
      PRIMARY KEY (source, at)
    );
    CREATE INDEX metric_samples_by_at ON metric_samples (at);`,
+  // Each issue's links as the intake poll last listed them: the issue it is a sub-issue of, whether
+  // it has sub-issues, and a JSON list of the issues that block it. An issue tree is derived from
+  // the parent links, so it is not stored apart.
+  `ALTER TABLE issues ADD COLUMN parent_repo TEXT;
+   ALTER TABLE issues ADD COLUMN parent_number INTEGER;
+   ALTER TABLE issues ADD COLUMN container INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE issues ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]';
+   CREATE INDEX issues_parent ON issues (parent_repo COLLATE NOCASE, parent_number);`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
