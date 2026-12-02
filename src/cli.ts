@@ -13,7 +13,7 @@ import { VersionCheck, gitIn } from "./version-check.js";
 import { UpdateBranchSetting, updateBranchOf } from "./update-branch.js";
 import { offerStarterSkills } from "./config/starter-skills.js";
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { networkInterfaces } from "node:os";
+import { homedir, networkInterfaces } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -35,6 +35,9 @@ import { createDashboardServer } from "./server.js";
 import { SystemdUserService, runCommand } from "./service.js";
 import { hermesRunner } from "./hermes/cli.js";
 import { openStore } from "./store.js";
+import { readHost } from "./host-health.js";
+import { MetricsSampler, SAMPLER_TICK_MS, readSamples } from "./metrics.js";
+import { metricsSettings } from "./config/metrics.js";
 import { T3Adapter } from "./t3/adapter.js";
 import {
   T3Credentials,
@@ -672,7 +675,25 @@ async function main(argv: string[]): Promise<number> {
       checkVersion();
       const mcpServer = engine.mcp.listen(config.port + 1);
       engine.usage.refresh();
+      const metricSettings = (): ReturnType<typeof metricsSettings> =>
+        metricsSettings(
+          store.list().find((version) => version.state === "deployed")?.document.factory.metrics,
+        );
+      const sampler = new MetricsSampler({
+        db,
+        host: () => readHost({ path: homedir() }),
+        settings: metricSettings,
+      });
+      const sample = (): void => {
+        try {
+          sampler.tick();
+        } catch (error) {
+          console.error("Sampling resource use failed", error);
+        }
+      };
+      sample();
       const engineTicks = [
+        setInterval(sample, SAMPLER_TICK_MS),
         setInterval(() => {
           applyShipped();
           offerStarters();
@@ -809,6 +830,10 @@ async function main(argv: string[]): Promise<number> {
         mcp: engine.mcp,
         store,
         analytics: (query) => analytics(db, query),
+        metrics: {
+          settings: metricSettings,
+          samples: (source, since, until) => readSamples(db, source, since, until),
+        },
         workers,
         environments,
         deploys: new BackgroundDeploys((id) => workers.deployVersion(id)),

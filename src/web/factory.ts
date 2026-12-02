@@ -1,5 +1,6 @@
 import type { UsageMonitor } from "../factory/usage.js";
 import type { HostReadings } from "../host-health.js";
+import type { MetricHistory } from "./history.js";
 import type { SelfUpdate } from "../self-update.js";
 import type { FactoryModel } from "../hermes/factory-model.js";
 import type { Messaging } from "../messaging.js";
@@ -117,6 +118,8 @@ export interface FactoryPages {
   evidence?: Pick<PullRequestEvidence, "list" | "image">;
   /** The host's numbers for the Host page; absent, it reads the system. */
   host?: () => HostReadings;
+  /** The host's and workers' resource samples, for the charts on Host and a worker's history page. */
+  metrics: MetricHistory;
   now?: () => number;
   /** How long a page waits for T3 before it shows that section as loading. */
   t3WaitMs?: number;

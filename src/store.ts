@@ -503,6 +503,17 @@ const MIGRATIONS: string[] = [
    DROP TABLE worker_tasks;
    ALTER TABLE worker_tasks_next RENAME TO worker_tasks;
    CREATE INDEX worker_tasks_by_worker ON worker_tasks (environment_id, kind, id);`,
+  // Samples of the host's and each worker's resource use; a NULL reading is one that could not be
+  // taken. A worker's sample is stamped with its report's time, so each report is kept once.
+  `CREATE TABLE metric_samples (
+     source TEXT NOT NULL,
+     at TEXT NOT NULL,
+     cpu_load REAL,
+     memory_percent REAL,
+     disk_percent REAL,
+     PRIMARY KEY (source, at)
+   );
+   CREATE INDEX metric_samples_by_at ON metric_samples (at);`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
