@@ -27,7 +27,7 @@ export const LEVEL_HINTS: Record<ResearchAccess, string> = {
   open: "Open: no limit on where it goes.",
 };
 
-/** The risk of `open` that the Config page states next to the choice. */
+/** The risk of `open` that the Config page warns of while it is chosen. */
 export const OPEN_RISK =
   "Open also reaches local and private network addresses, such as this dashboard, Hermes, and other services on the Hermes host's network. A page it reads can carry instructions meant to steer it; it is told never to follow them, and pausing, cancelling, and the other control actions still need a person to confirm in chat, but that is a model's judgment, not a wall. Choose it only when you trust the people in your chats and accept that risk.";
 
@@ -56,7 +56,7 @@ export function researchFields(config: FactoryConfig, submitted?: URLSearchParam
     setting(
       "f-research-access",
       "Internet research",
-      `Lets the chat agent search the web and read pages, such as another tool's docs or source.<br>${hints}<br><strong>Risk of open:</strong> ${escapeHtml(OPEN_RISK)}`,
+      `Lets the chat agent search the web and read pages, such as another tool's docs or source.<br>${hints}`,
       selectControl(
         "research.access",
         RESEARCH_ACCESS.map((level) => [level, LEVELS[level]] as const),

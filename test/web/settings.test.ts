@@ -184,7 +184,7 @@ describe("Factory tab", () => {
     expect(html).not.toContain('name="claude.model"');
   });
 
-  it("shows the research level, allowlist, and caps, and states the risk of open", async () => {
+  it("shows the research level, allowlist, and caps, with one line per level and no risk paragraph", async () => {
     await start();
     const config = sampleConfig();
     config.factory.research = {
@@ -205,8 +205,12 @@ describe("Factory tab", () => {
     expect(html).toContain("github.com covers api.github.com, but not githubusercontent.com");
     expect(html).toContain('name="research.fetchesPerConversation" min="0" step="1" value="7"');
     expect(html).toContain('name="research.fetchesPerDay" min="0" step="1" value="70"');
-    expect(html).toContain("Risk of open:");
-    expect(html).toContain("reaches local and private network addresses");
+    expect(html).toContain(
+      "or source.<br>Off: the chat agent cannot search or fetch anything.<br>Allowlist only:",
+    );
+    expect(html).toContain("Open: no limit on where it goes.</");
+    expect(html).not.toContain("Risk of open");
+    expect(html).not.toContain("reaches local and private network addresses");
     expect(html).not.toContain("Research is open");
     expect(html).not.toMatch(/name="research.private"[^>]*checked/);
   });
@@ -216,10 +220,20 @@ describe("Factory tab", () => {
     expect((await dashboard.get("/config")).html).toContain(
       '<option value="off" selected>Off</option>',
     );
+    expect((await dashboard.get("/config")).html).not.toContain("Research is open");
+    const readOnly = sampleConfig();
+    readOnly.factory.research = { access: "read-only" };
+    const readOnlyId = deployVersion(readOnly);
+    expect((await dashboard.get("/config")).html).not.toContain("Research is open");
     const open = sampleConfig();
     open.factory.research = { access: "open" };
-    deployVersion(open);
-    expect((await dashboard.get("/config")).html).toContain("Research is open");
+    deployVersion(open, readOnlyId);
+    const { html } = await dashboard.get("/config");
+    expect(html).toContain("Research is open");
+    expect(html).toContain(
+      "Open also reaches local and private network addresses, such as this dashboard, Hermes, and other services on the Hermes host&#39;s network.",
+    );
+    expect(html.match(/reaches local and private network addresses/g)).toHaveLength(1);
   });
 
   it("saves the research settings as a version, and keeps none for a form left at the defaults", async () => {
