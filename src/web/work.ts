@@ -8,7 +8,7 @@ import {
   type TaskEvent,
 } from "../factory/tasks.js";
 import type { TrackedIssue } from "../factory/intake.js";
-import type { UsageRead } from "../factory/usage.js";
+import type { UsageHold, UsageRead } from "../factory/usage.js";
 import {
   DEFAULT_PARK_HOURS,
   VALIDATION_FAILED,
@@ -91,6 +91,7 @@ import {
   type Row,
   type Shell,
 } from "./html.js";
+import { groupWorkerNotices, nameList } from "./notice-groups.js";
 import { evidenceRoutes, evidenceRow, evidenceScript } from "./evidence.js";
 import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
 
@@ -128,20 +129,75 @@ function readText(read: UsageRead | undefined): string {
     .join(DOT);
 }
 
+const WAITING_START = "start on their own once the window resets.";
+
+/** One account's or worker's hold, as a box. */
+function holdCallout({ subject, why }: UsageHold): string {
+  return callout(
+    "warn",
+    `New threads wait on ${subject}`,
+    `${escapeHtml(why)} Its waiting tasks ${WAITING_START}`,
+  );
+}
+
+/** One box for each set of workers whose own sign-ins of a provider are below the same window's reserve. */
+function workerHoldCallouts(holds: UsageHold[]): string[] {
+  const key = (hold: UsageHold) => `${hold.provider}:${hold.window}:${String(hold.reserve)}`;
+  // Every hold of a key shares its provider, window, and reserve, so the first one stands for all.
+  const byKey = new Map<string, UsageHold>();
+  for (const hold of holds) if (!byKey.has(key(hold))) byKey.set(key(hold), hold);
+  const groups = groupWorkerNotices(
+    holds.map((hold) => ({
+      key: key(hold),
+      worker: hold.worker ?? "",
+      details: {
+        used: String(hold.usedPercent),
+        resets: hold.resetsAt === null ? "" : utcMinute(Date.parse(hold.resetsAt)),
+      },
+    })),
+  );
+  return groups.map(({ key: groupKey, workers, shared, perWorker }) => {
+    const first = byKey.get(groupKey) as UsageHold;
+    if (workers.length === 1) return holdCallout(first);
+    const subject = `${PROVIDER_NAMES[first.provider]} on ${nameList(workers)}`;
+    const reserve = `less than their ${String(first.reserve)}% reserve`;
+    const used =
+      shared.used === undefined
+        ? `have used so much of their ${first.window} window that it leaves ${reserve}`
+        : `have used ${shared.used}% of their ${first.window} window, which leaves ${reserve}`;
+    const resets =
+      shared.resets === undefined || shared.resets === ""
+        ? ""
+        : `, and it resets at ${shared.resets}`;
+    const lines = perWorker.map(({ worker, details }) => {
+      const parts = [
+        ...(details.used === undefined ? [] : [`${details.used}% used`]),
+        ...(details.resets === undefined
+          ? []
+          : [details.resets === "" ? "no reset time" : `resets ${details.resets}`]),
+      ];
+      return `${worker}: ${parts.join(", ")}`;
+    });
+    const body = [`${subject} ${used}${resets}.`, ...lines].map(escapeHtml).join("<br>");
+    return callout(
+      "warn",
+      `New threads wait on ${subject}`,
+      `${body}${lines.length === 0 ? " " : "<br>"}Their waiting tasks ${WAITING_START}`,
+    );
+  });
+}
+
 /**
- * Why each held account or worker keeps new threads waiting, then every shared account's latest
- * windows, and each worker instance no shared account maps with the read of its own sign-in.
+ * Why each held account or set of workers keeps new threads waiting, then every shared
+ * account's latest windows, and each worker instance no shared account maps with the read of
+ * its own sign-in.
  */
 function usagePanel(usage: NonNullable<FactoryPages["usage"]>): { holds: string; section: string } {
-  const holds = usage
-    .holds()
-    .map(({ subject, why }) =>
-      callout(
-        "warn",
-        `New threads wait on ${subject}`,
-        `${escapeHtml(why)} Its waiting tasks start on their own once the window resets.`,
-      ),
-    );
+  const all = usage.holds();
+  const holds = [
+    ...all.filter((hold) => hold.worker === undefined).map(holdCallout),
+    ...workerHoldCallouts(all.filter((hold) => hold.worker !== undefined)),
+  ];
   const accounts: Row[] = usage.usage().map(({ name, provider, read }) => ({
     title: `${PROVIDER_NAMES[provider]} account ${name}`,
     sub: readText(read),

@@ -310,11 +310,24 @@ export interface InstanceAccount {
   read: UsageRead | undefined;
 }
 
+/** The window of a read that is below its reserve. */
+export interface ReserveShortfall {
+  /** The window's name, such as "5-hour" or "weekly Opus". */
+  window: string;
+  /** The percent used, rounded. */
+  usedPercent: number;
+  reserve: number;
+  resetsAt: string | null;
+}
+
 /** A shared account or a worker's own sign-in that holds new threads, and why. */
-export interface UsageHold {
+export interface UsageHold extends ReserveShortfall {
   /** What the hold is on, such as "Claude account work" or "Codex on worker-2". */
   subject: string;
   why: string;
+  provider: Provider;
+  /** The worker's label for a hold on its own sign-in, or undefined for a shared account. */
+  worker: string | undefined;
 }
 
 /** Reads of the sign-ins the factory set up on each worker, which run as threads on the worker. */
@@ -346,6 +359,14 @@ function accountSubject(provider: Provider, name: string): string {
 
 function workerSubject(provider: Provider, label: string): string {
   return `${PROVIDER_NAMES[provider]} on ${label}`;
+}
+
+function holdText(subject: string, shortfall: ReserveShortfall): string {
+  const resets =
+    shortfall.resetsAt === null
+      ? ""
+      : `, and it resets at ${utcMinute(Date.parse(shortfall.resetsAt))}`;
+  return `${subject} has used ${String(shortfall.usedPercent)}% of its ${shortfall.window} window, which leaves less than its ${String(shortfall.reserve)}% reserve${resets}.`;
 }
 
 /**
@@ -457,22 +478,37 @@ export class UsageMonitor {
 
   /** Every shared account and worker sign-in that holds new threads now. */
   holds(): UsageHold[] {
-    const holds = this.usage().flatMap(({ name, provider, read }) => {
+    const holds: UsageHold[] = [];
+    for (const { name, provider, read } of this.usage()) {
+      const shortfall = this.shortfall(read);
+      if (shortfall === undefined) continue;
       const subject = accountSubject(provider, name);
-      const why = this.holdReason(subject, read);
-      return why === undefined ? [] : [{ subject, why }];
-    });
+      holds.push({
+        ...shortfall,
+        subject,
+        why: holdText(subject, shortfall),
+        provider,
+        worker: undefined,
+      });
+    }
     for (const { label, provider, account, read } of this.instances()) {
       if (account !== undefined) continue;
+      const shortfall = this.shortfall(read);
+      if (shortfall === undefined) continue;
       const subject = workerSubject(provider, label);
-      const why = this.holdReason(subject, read);
-      if (why !== undefined) holds.push({ subject, why });
+      holds.push({
+        ...shortfall,
+        subject,
+        why: holdText(subject, shortfall),
+        provider,
+        worker: label,
+      });
     }
     return holds;
   }
 
-  /** Why a read of `subject` is below a reserve in any window, or undefined. */
-  private holdReason(subject: string, read: UsageRead | undefined): string | undefined {
+  /** The first window of a read that is below its reserve, or undefined. */
+  private shortfall(read: UsageRead | undefined): ReserveShortfall | undefined {
     const limits = this.options.config()?.factory.limits;
     if (limits === undefined) return undefined;
     const now = this.now().getTime();
@@ -482,13 +518,20 @@ export class UsageMonitor {
       // A window whose reset time has passed has reset, whatever the last read said.
       if (window.resetsAt !== null && Date.parse(window.resetsAt) <= now) continue;
       if (100 - window.usedPercent >= reserve) continue;
-      const resets =
-        window.resetsAt === null
-          ? ""
-          : `, and it resets at ${utcMinute(Date.parse(window.resetsAt))}`;
-      return `${subject} has used ${String(Math.round(window.usedPercent))}% of its ${window.name} window, which leaves less than its ${String(reserve)}% reserve${resets}.`;
+      return {
+        window: window.name,
+        usedPercent: Math.round(window.usedPercent),
+        reserve,
+        resetsAt: window.resetsAt,
+      };
     }
     return undefined;
+  }
+
+  /** Why a read of `subject` is below a reserve in any window, or undefined. */
+  private holdReason(subject: string, read: UsageRead | undefined): string | undefined {
+    const shortfall = this.shortfall(read);
+    return shortfall === undefined ? undefined : holdText(subject, shortfall);
   }
 
   /**

@@ -304,6 +304,166 @@ describe("Work", () => {
     expect(html).not.toContain("factory.accounts");
   });
 
+  describe("usage holds on several workers", () => {
+    const AT = "2026-11-25T11:50:00Z";
+    const RESET = "2026-11-25T15:00:00Z";
+    type Read = { usedPercent: number; resetsAt: string | null };
+
+    /** A dashboard whose workers have no shared account, with each worker's own 5-hour reads. */
+    async function holdsOn(
+      reads: Map<string, Read>,
+      claudeReads = new Map<string, Read>(),
+    ): Promise<UsageMonitor> {
+      const config = sampleConfig();
+      config.factory.accounts = {};
+      const usage = new UsageMonitor({
+        config: () => config,
+        readers: { claude: () => Promise.resolve([]), codex: () => Promise.resolve([]) },
+        workers: () => [
+          { environmentId: "w1", label: "worker one" },
+          { environmentId: "w2", label: "worker two" },
+          { environmentId: "w3", label: "worker three" },
+        ],
+        workerReads: {
+          read: (environmentId) => {
+            const windows = (read: Read | undefined) => ({
+              at: AT,
+              windows:
+                read === undefined ? [] : [{ kind: "five-hour" as const, name: "5-hour", ...read }],
+            });
+            return {
+              claude: windows(claudeReads.get(environmentId)),
+              codex: windows(reads.get(environmentId)),
+            };
+          },
+          start: () => Promise.resolve(),
+        },
+        now: () => new Date(NOW),
+      });
+      await usage.poll();
+      return usage;
+    }
+
+    function cards(html: string): string[] {
+      return html.match(/New threads wait on [^<]*/g) ?? [];
+    }
+
+    it("shows one card that names every worker, with the shared details once", async () => {
+      const usage = await holdsOn(
+        new Map([
+          ["w1", { usedPercent: 97, resetsAt: RESET }],
+          ["w2", { usedPercent: 97, resetsAt: RESET }],
+        ]),
+      );
+      dashboard = await startDashboard({ usage });
+
+      const { html } = await dashboard.get("/work");
+
+      expect(cards(html)).toEqual(["New threads wait on Codex on worker one and worker two"]);
+      expect(html).toContain(
+        "Codex on worker one and worker two have used 97% of their 5-hour window, which leaves less than their 40% reserve, and it resets at 2026-11-25 15:00 UTC. Their waiting tasks start on their own once the window resets.",
+      );
+      expect(html.match(/97%/g)).toHaveLength(1 + 2);
+    });
+
+    it("keeps a short line per worker for a detail that differs", async () => {
+      const usage = await holdsOn(
+        new Map([
+          ["w1", { usedPercent: 97, resetsAt: RESET }],
+          ["w2", { usedPercent: 97, resetsAt: "2026-11-25T16:30:00Z" }],
+          ["w3", { usedPercent: 99, resetsAt: RESET }],
+        ]),
+      );
+      dashboard = await startDashboard({ usage });
+
+      const { html } = await dashboard.get("/work");
+
+      expect(cards(html)).toEqual([
+        "New threads wait on Codex on worker one, worker two, and worker three",
+      ]);
+      expect(html).toContain(
+        "Codex on worker one, worker two, and worker three have used so much of their 5-hour window that it leaves less than their 40% reserve.<br>worker one: 97% used, resets 2026-11-25 15:00 UTC<br>worker two: 97% used, resets 2026-11-25 16:30 UTC<br>worker three: 99% used, resets 2026-11-25 15:00 UTC<br>Their waiting tasks start on their own once the window resets.",
+      );
+    });
+
+    it("names only the detail that differs on each worker's line", async () => {
+      const usage = await holdsOn(
+        new Map([
+          ["w1", { usedPercent: 97, resetsAt: RESET }],
+          ["w2", { usedPercent: 97, resetsAt: "2026-11-25T16:30:00Z" }],
+        ]),
+      );
+      dashboard = await startDashboard({ usage });
+
+      const { html } = await dashboard.get("/work");
+
+      expect(html).toContain(
+        "Codex on worker one and worker two have used 97% of their 5-hour window, which leaves less than their 40% reserve.<br>worker one: resets 2026-11-25 15:00 UTC<br>worker two: resets 2026-11-25 16:30 UTC<br>Their waiting tasks",
+      );
+    });
+
+    it("keeps each provider's hold on a worker held on both in its own card", async () => {
+      const usage = await holdsOn(
+        new Map([["w1", { usedPercent: 97, resetsAt: RESET }]]),
+        new Map([
+          ["w1", { usedPercent: 97, resetsAt: RESET }],
+          ["w2", { usedPercent: 97, resetsAt: RESET }],
+        ]),
+      );
+      dashboard = await startDashboard({ usage });
+
+      const { html } = await dashboard.get("/work");
+
+      expect(cards(html)).toEqual([
+        "New threads wait on Claude on worker one and worker two",
+        "New threads wait on Codex on worker one",
+      ]);
+      expect(html).toContain(
+        "Codex on worker one has used 97% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC.",
+      );
+    });
+
+    it("says a worker's window has no reset time when only the reset time differs", async () => {
+      const usage = await holdsOn(
+        new Map([
+          ["w1", { usedPercent: 97, resetsAt: null }],
+          ["w2", { usedPercent: 97, resetsAt: RESET }],
+        ]),
+      );
+      dashboard = await startDashboard({ usage });
+
+      const { html } = await dashboard.get("/work");
+
+      expect(html).toContain(
+        "which leaves less than their 40% reserve.<br>worker one: no reset time<br>worker two: resets 2026-11-25 15:00 UTC<br>",
+      );
+    });
+
+    it("shows a single worker's hold as its own card, and drops a worker that leaves the hold", async () => {
+      const reads = new Map([
+        ["w1", { usedPercent: 97, resetsAt: RESET }],
+        ["w2", { usedPercent: 97, resetsAt: RESET }],
+      ]);
+      const usage = await holdsOn(reads);
+      dashboard = await startDashboard({ usage });
+      expect(cards((await dashboard.get("/work")).html)).toEqual([
+        "New threads wait on Codex on worker one and worker two",
+      ]);
+
+      reads.set("w2", { usedPercent: 10, resetsAt: RESET });
+      await usage.poll();
+      const { html } = await dashboard.get("/work");
+      expect(cards(html)).toEqual(["New threads wait on Codex on worker one"]);
+      expect(html).toContain(
+        "Codex on worker one has used 97% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC. Its waiting tasks start on their own once the window resets.",
+      );
+
+      reads.delete("w1");
+      await usage.poll();
+      expect(cards((await dashboard.get("/work")).html)).toEqual([]);
+    });
+  });
+
   it("says a worker's usage is not read yet before its first read", async () => {
     const usage = new UsageMonitor({
       config: () => sampleConfig(),
