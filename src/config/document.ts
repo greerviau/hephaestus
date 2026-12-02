@@ -7,6 +7,7 @@ import {
 } from "./policy.js";
 import { metricsProblems, type MetricsConfig } from "./metrics.js";
 import { researchProblems, type ResearchConfig } from "./research.js";
+import { resourceAlertsProblems, type ResourceAlertsConfig } from "./resource-alerts.js";
 
 export const ROLE_NAMES = ["communicator", "lead", "improver", "screener"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
@@ -137,6 +138,8 @@ export interface FactorySettings {
   };
   /** The chat agent's internet research. Absent means research is off. */
   research?: ResearchConfig;
+  /** Disk, memory, and CPU thresholds that alert the owner. Absent means the defaults. */
+  resourceAlerts?: ResourceAlertsConfig;
   /** How often the host's and workers' resource use is sampled and how long samples are kept. Absent means the defaults. */
   metrics?: MetricsConfig;
   /**
@@ -522,6 +525,7 @@ export function validateConfig(value: unknown): FactoryConfig {
       problems.push("factory.threadSkills must be a list of skill names");
     }
     problems.push(...researchProblems(factory.research));
+    problems.push(...resourceAlertsProblems(factory.resourceAlerts));
     problems.push(...metricsProblems(factory.metrics));
   }
 
