@@ -17,7 +17,7 @@ function shipped(h: Harness, repo: string, issue: number): void {
   h.tasks.update(id, { startedAt: new Date(NOW - 2 * 86_400_000).toISOString() });
   h.tasks.transition(id, "Queued", "the lead queued the work");
   h.tasks.transition(id, "Implementing", "work started");
-  h.tasks.transition(id, "Reviewing", "PR #5 at abc");
+  h.tasks.transition(id, "Reviewing", `PR #${String(issue)} at abc`);
   h.tasks.transition(id, "Merging", "approved");
   h.tasks.recordMerge(repo, issue, "m", id, false);
   h.tasks.transition(id, "Validating", "merged");
@@ -42,6 +42,9 @@ describe("Analytics", () => {
     expect(status).toBe(200);
     expect(page).toContain('<ul class="totals">');
     expect(page).toContain("<li><b>2</b><span>PRs</span></li>");
+    expect(page).toContain(
+      "<li><b>2</b><span>Reviews</span><span>Times a PR entered review</span></li>",
+    );
     expect(page).toContain("<li><b>2</b><span>Merged</span></li>");
     expect(page).toContain(
       "<li><b>4.0 h</b><span>Median cycle time</span><span>p90 4.0 h, 2 tasks</span></li>",
@@ -58,6 +61,25 @@ describe("Analytics", () => {
     // The finished-tasks chart has a wide and a narrow drawing, and only one shows.
     expect(page.match(/role="img"/g)).toHaveLength(5);
     expect(page).toContain("Nov 23");
+  });
+
+  it("counts a PR that entered review three times as one PR and three reviews", async () => {
+    dashboard = await startDashboard();
+    const h = dashboard.h;
+    h.setClock(NOW - 86_400_000);
+    const id = h.tasks.create({ repo: "octo/app", issueNumber: 1, title: "Work" }).id;
+    h.tasks.transition(id, "Queued", "the lead queued the work");
+    h.tasks.transition(id, "Implementing", "work started");
+    for (const head of ["a1", "a2", "a3"]) {
+      h.tasks.transition(id, "Reviewing", `PR #1 at ${head}`);
+      h.tasks.transition(id, "Implementing", "changes asked");
+    }
+
+    const page = main((await dashboard.get("/analytics?days=7")).html);
+
+    expect(page).toContain("<li><b>1</b><span>PRs</span></li>");
+    expect(page).toContain("<li><b>3</b><span>Reviews</span>");
+    expect(page).toContain('data-tip="Nov 24\nPRs 1"');
   });
 
   it("gives every chart hover tips with each day's numbers and hatches the reverted series", async () => {
@@ -103,16 +125,16 @@ describe("Analytics", () => {
       '<div class="table-region" tabindex="0" role="region" aria-label="Daily numbers">',
     );
     expect(page).toContain(
-      '<tr><th scope="col">Day</th><th scope="col" class="r">Merged</th><th scope="col" class="r">Reverted</th><th scope="col" class="r">Abandoned</th><th scope="col" class="r">PRs</th><th scope="col" class="r">Escalations</th><th scope="col" class="r">Cycle</th></tr>',
+      '<tr><th scope="col">Day</th><th scope="col" class="r">Merged</th><th scope="col" class="r">Reverted</th><th scope="col" class="r">Abandoned</th><th scope="col" class="r">PRs</th><th scope="col" class="r">Reviews</th><th scope="col" class="r">Escalations</th><th scope="col" class="r">Cycle</th></tr>',
     );
     expect(page).toContain(
-      '<tr><th scope="row">Nov 23</th><td class="r">1</td><td class="r">0</td><td class="r">0</td><td class="r">1</td><td class="r">0</td><td class="r">4.0 h</td></tr>',
+      '<tr><th scope="row">Nov 23</th><td class="r">1</td><td class="r">0</td><td class="r">0</td><td class="r">1</td><td class="r">1</td><td class="r">0</td><td class="r">4.0 h</td></tr>',
     );
     expect(page).toContain('<th scope="row">Nov 25</th><td class="r">0</td>');
     expect(page.match(/<th scope="row">/g)).toHaveLength(7);
     expect(page.indexOf("Nov 25</th>")).toBeLessThan(page.indexOf("Nov 23</th>"));
     expect(page).toMatch(
-      /<th scope="row">Nov 25<\/th>(<td class="r">0<\/td>){5}<td class="r">No reading<\/td>/,
+      /<th scope="row">Nov 25<\/th>(<td class="r">0<\/td>){6}<td class="r">No reading<\/td>/,
     );
   });
 
@@ -141,6 +163,7 @@ describe("Analytics", () => {
     const page = main(await response.text());
 
     expect(page).toContain("<li><b>1</b><span>PRs</span></li>");
+    expect(page).toContain("<li><b>1</b><span>Reviews</span>");
   });
 
   it("does not reload itself", async () => {

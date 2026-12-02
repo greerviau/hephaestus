@@ -45,4 +45,77 @@ describe("analytics", () => {
     expect(lib.totals).toMatchObject({ prs: 0, merges: 0, escalations: 1 });
     expect(lib.cycleHours.count).toBe(0);
   });
+
+  it("counts each PR once on the day it first reached the merge gate, and every review", () => {
+    let clock = Date.parse("2026-09-10T10:00:00Z");
+    const db = openStore(":memory:");
+    const tasks = new TaskStore(db, () => new Date(clock));
+    const enter = (id: number, stage: "Reviewing" | "Merging", detail: string): void => {
+      tasks.transition(id, stage, detail);
+      tasks.transition(id, "Implementing", "changes asked");
+    };
+
+    // PR #7 first reached the gate 80 days back and re-entered review inside every window.
+    const old = tasks.create({ repo: "octo/app", issueNumber: 1, title: "old" }).id;
+    tasks.transition(old, "Queued", "queued");
+    tasks.transition(old, "Implementing", "work started");
+    enter(old, "Reviewing", "PR #7 at a1");
+    clock = Date.parse("2026-11-20T10:00:00Z");
+    enter(old, "Reviewing", "PR #7 at a2");
+
+    // PR #8 enters review three times over two days.
+    const thrice = tasks.create({ repo: "octo/app", issueNumber: 2, title: "thrice" }).id;
+    tasks.transition(thrice, "Queued", "queued");
+    tasks.transition(thrice, "Implementing", "work started");
+    clock = Date.parse("2026-11-22T10:00:00Z");
+    enter(thrice, "Reviewing", "PR #8 at b1");
+    enter(thrice, "Reviewing", "PR #8 at b2");
+    clock = Date.parse("2026-11-23T10:00:00Z");
+    enter(thrice, "Reviewing", "PR #8 at b3");
+
+    // PR #9 skips review once, then later goes through it, and counts once.
+    const skip = tasks.create({ repo: "octo/lib", issueNumber: 3, title: "skip" }).id;
+    tasks.transition(skip, "Queued", "queued");
+    tasks.transition(skip, "Implementing", "work started");
+    enter(skip, "Merging", "PR #9 at c1; the policy needs no review");
+    clock = Date.parse("2026-11-24T10:00:00Z");
+    enter(skip, "Reviewing", "PR #9 at c2");
+    // The same number in another project is another PR.
+    const other = tasks.create({ repo: "octo/lib", issueNumber: 4, title: "other" }).id;
+    tasks.transition(other, "Queued", "queued");
+    tasks.transition(other, "Implementing", "work started");
+    enter(other, "Reviewing", "PR #7 at d1");
+
+    const now = new Date("2026-11-25T12:00:00Z");
+    const day = (data: ReturnType<typeof analytics>, at: string) =>
+      data.days.find((counts) => counts.day === at);
+    const sums = (data: ReturnType<typeof analytics>) => ({
+      prs: data.days.reduce((total, counts) => total + counts.prs, 0),
+      reviews: data.days.reduce((total, counts) => total + counts.reviews, 0),
+    });
+
+    const week = analytics(db, { days: 7, now });
+    expect(week.totals).toMatchObject({ prs: 4, reviews: 6, merges: 0, escalations: 0 });
+    expect(sums(week)).toEqual({ prs: 4, reviews: 6 });
+    expect(day(week, "2026-11-20")).toMatchObject({ prs: 1, reviews: 1 });
+    expect(day(week, "2026-11-22")).toMatchObject({ prs: 1, reviews: 2 });
+    expect(day(week, "2026-11-23")).toMatchObject({ prs: 1, reviews: 1 });
+    expect(day(week, "2026-11-24")).toMatchObject({ prs: 1, reviews: 2 });
+
+    const month = analytics(db, { days: 30, now });
+    expect(month.totals).toMatchObject({ prs: 4, reviews: 6 });
+    expect(sums(month)).toEqual({ prs: 4, reviews: 6 });
+
+    const quarter = analytics(db, { days: 90, now });
+    expect(quarter.totals).toMatchObject({ prs: 4, reviews: 7 });
+    expect(sums(quarter)).toEqual({ prs: 4, reviews: 7 });
+    expect(day(quarter, "2026-09-10")).toMatchObject({ prs: 1, reviews: 1 });
+    expect(day(quarter, "2026-11-20")).toMatchObject({ prs: 0, reviews: 1 });
+
+    const app = analytics(db, { repo: "octo/app", days: 30, now });
+    expect(app.totals).toMatchObject({ prs: 2, reviews: 4 });
+    const lib = analytics(db, { repo: "octo/lib", days: 90, now });
+    expect(lib.totals).toMatchObject({ prs: 2, reviews: 2 });
+    expect(day(lib, "2026-11-23")).toMatchObject({ prs: 1, reviews: 0 });
+  });
 });

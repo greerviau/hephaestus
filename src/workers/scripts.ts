@@ -86,6 +86,56 @@ export function cleanupMessage(): string {
 ${script("cleanup.sh")}\`\`\``;
 }
 
+/** A finished task's worktrees to remove from one project clone on a worker. */
+export interface WorktreeCleanup {
+  clone: string;
+  /** The task's name in its branches, such as abcd1234-task-7. */
+  ref: string;
+  /** The head commit the task's PR last had, which counts as pushed even once GitHub drops the branch. */
+  head: string | null;
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+export function worktreesMessage(cleanups: readonly WorktreeCleanup[]): string {
+  const args = cleanups
+    .flatMap(({ clone, ref, head }) => [clone, ref, head ?? "-"])
+    .map(shellQuote)
+    .join(" ");
+  return `Hephaestus worktree cleanup thread. Save the script below exactly as \`remove-worktrees.sh\` in the current directory, then run \`bash remove-worktrees.sh ${args}\` once. ${RUN_EXACTLY} Reply with the script's full output in one fenced block, and nothing else.
+
+\`\`\`bash
+${script("remove-worktrees.sh")}\`\`\``;
+}
+
+export interface WorktreesResult {
+  /** Whether the script reached its end. */
+  done: boolean;
+  removed: string[];
+  /** The work that keeps each task's worktrees for good, by ref. */
+  kept: Record<string, string>;
+  /** The git failure that stopped each task's removal, by ref, for a later run to finish. */
+  retry: Record<string, string>;
+}
+
+/** Reads what remove-worktrees.sh did for each task. */
+export function parseWorktrees(text: string): WorktreesResult {
+  const removed: string[] = [];
+  const kept: Record<string, string> = {};
+  const retry: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    const gone = /^WORKTREE-REMOVED (\S+)\s*$/.exec(line);
+    if (gone?.[1] !== undefined) removed.push(gone[1]);
+    const stayed = /^WORKTREE-KEPT (\S+) (.+)$/.exec(line);
+    if (stayed?.[1] !== undefined && stayed[2] !== undefined) kept[stayed[1]] = stayed[2].trim();
+    const failed = /^WORKTREE-RETRY (\S+) (.+)$/.exec(line);
+    if (failed?.[1] !== undefined && failed[2] !== undefined) retry[failed[1]] = failed[2].trim();
+  }
+  return { done: /^WORKTREES-DONE\s*$/m.test(text), removed, kept, retry };
+}
+
 export const TEST_REPLY = "FACTORY-READY";
 
 export function testTurnMessage(): string {
