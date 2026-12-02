@@ -791,6 +791,23 @@ describe("remove-worktrees.sh", () => {
     expect(worktrees()).toContain(other);
   });
 
+  it("removes a worktree that has a submodule checked out", () => {
+    const sub = join(root, "sub");
+    mkdirSync(sub);
+    git(sub, "init", "-q", "-b", "main");
+    writeFileSync(join(sub, "lib.txt"), "lib\n");
+    git(sub, "add", "-A");
+    git(sub, "commit", "-qm", "lib");
+    const implement = join(root, "worktrees/factory-x-task-1");
+    git(implement, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "lib");
+    git(implement, "commit", "-qm", "add lib");
+    git(implement, "push", "-q", "origin", "factory/x-task-1");
+    expect(git(implement, "status", "--porcelain")).toBe("");
+
+    expect(parseWorktrees(remove(clone, "x-task-1", head)).removed).toEqual(["x-task-1"]);
+    expect(existsSync(implement)).toBe(false);
+  });
+
   it("counts commits in the PR's head as pushed after GitHub deleted the merged branch", () => {
     git(clone, "update-ref", "-d", "refs/remotes/origin/factory/x-task-1");
 

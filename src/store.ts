@@ -473,10 +473,11 @@ const MIGRATIONS: string[] = [
    ALTER TABLE pending_issues ADD COLUMN hold_merge INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE issues ADD COLUMN hold_merge INTEGER NOT NULL DEFAULT 0;`,
   // When a finished task's worktrees were removed from its worker, or the reason they were kept,
-  // and when git last failed on their removal; worker tasks gain the worktree cleanup.
+  // and when and how often git failed on their removal; worker tasks gain the worktree cleanup.
   `ALTER TABLE tasks ADD COLUMN worktrees_removed_at TEXT;
    ALTER TABLE tasks ADD COLUMN worktrees_kept TEXT;
    ALTER TABLE tasks ADD COLUMN worktrees_failed_at TEXT;
+   ALTER TABLE tasks ADD COLUMN worktrees_failures INTEGER NOT NULL DEFAULT 0;
    CREATE TABLE worker_tasks_next (
      id INTEGER PRIMARY KEY,
      environment_id TEXT NOT NULL,

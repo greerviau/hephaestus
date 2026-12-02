@@ -34,7 +34,8 @@ function backToCardSchema(db: Database): void {
 function backToBeforeWorktreeCleanup(db: Database): void {
   db.exec(`ALTER TABLE tasks DROP COLUMN worktrees_removed_at;
     ALTER TABLE tasks DROP COLUMN worktrees_kept;
-    ALTER TABLE tasks DROP COLUMN worktrees_failed_at;`);
+    ALTER TABLE tasks DROP COLUMN worktrees_failed_at;
+    ALTER TABLE tasks DROP COLUMN worktrees_failures;`);
 }
 
 /** Puts a current database back into the shape it had before tasks kept a merge hold. */

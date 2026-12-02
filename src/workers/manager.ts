@@ -284,6 +284,8 @@ const DESIRED_KEY = "desired_deploy";
  */
 const WORKTREES_MS = 30 * MINUTE;
 const WORKTREES_PER_THREAD = 20;
+/** Git failing this often on a task's worktrees is taken as lasting, so they are kept for the owner. */
+const WORKTREE_ATTEMPTS = 5;
 
 /**
  * Sets up workers and keeps them on the deployed config version. Every step
@@ -1111,14 +1113,25 @@ export class WorkerManager {
   /**
    * Records what a worktree cleanup did for each of its tasks. A task whose removal a git failure
    * stopped goes behind the tasks not tried yet, and one the cleanup did not report stays as it was;
-   * both are left for a later cleanup.
+   * both are left for a later cleanup, until git has failed WORKTREE_ATTEMPTS times.
    */
   private recordWorktrees(task: WorkerTask, text: string): boolean {
     const result = parseWorktrees(text);
     const label = this.worker(task.environmentId)?.label ?? task.environmentId;
     const entries = (task.detail.tasks ?? []) as { taskId: number; ref: string }[];
     for (const { taskId, ref } of entries) {
-      const kept = result.kept[ref];
+      let kept = result.kept[ref];
+      const failure = result.retry[ref];
+      if (kept === undefined && failure !== undefined) {
+        const failures = this.tasks.worktreesFailed(taskId);
+        if (failures >= WORKTREE_ATTEMPTS) {
+          kept = `git failed ${String(failures)} times, last with: ${failure}`;
+        } else {
+          console.warn(
+            `Removing the worktree of task ${String(taskId)} on ${label} failed, and runs again later: ${failure}`,
+          );
+        }
+      }
       if (kept !== undefined) {
         this.tasks.worktreesRemoved(taskId, kept);
         console.warn(`Kept the worktree of task ${String(taskId)} on ${label}: ${kept}`);
@@ -1128,11 +1141,6 @@ export class WorkerManager {
         );
       } else if (result.removed.includes(ref)) {
         this.tasks.worktreesRemoved(taskId, null);
-      } else if (result.retry[ref] !== undefined) {
-        this.tasks.worktreesFailed(taskId);
-        console.warn(
-          `Removing the worktree of task ${String(taskId)} on ${label} failed, and runs again later: ${result.retry[ref]}`,
-        );
       }
     }
     return result.done;

@@ -479,11 +479,16 @@ export class TaskStore {
     }[];
   }
 
-  /** Records that git failed on the removal of the task's worktrees, which a later cleanup tries again. */
-  worktreesFailed(id: number): void {
-    this.db
-      .prepare("UPDATE tasks SET worktrees_failed_at = ? WHERE id = ?")
-      .run(this.now().toISOString(), id);
+  /** Records that git failed on the removal of the task's worktrees, and returns how often it has. */
+  worktreesFailed(id: number): number {
+    return (
+      this.db
+        .prepare(
+          `UPDATE tasks SET worktrees_failed_at = ?, worktrees_failures = worktrees_failures + 1
+           WHERE id = ? RETURNING worktrees_failures AS failures`,
+        )
+        .get(this.now().toISOString(), id) as { failures: number }
+    ).failures;
   }
 
   /** Records that the task's worktrees are gone, or why they were kept, so neither is tried again. */

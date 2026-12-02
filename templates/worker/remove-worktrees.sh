@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
-# Removes the worktrees and local branches of finished factory tasks. Takes
-# triples of arguments: a project clone, a task's ref such as abcd1234-task-7,
-# and the head commit its PR last had on GitHub, or - for none. A task's
-# branches are factory/<ref>, factory/<ref>-retry-<n>, and review/<ref>-<n>; a
-# worktree whose HEAD was detached, as a review detaches it, belongs to the
-# branch its HEAD last moved away from.
-# A worktree with uncommitted changes, or a branch with a commit that is on
-# no remote branch and not in the PR's head, keeps everything of that task.
-# Prints one line per task, then WORKTREES-DONE: WORKTREE-REMOVED, WORKTREE-KEPT
-# with the work that stays, or WORKTREE-RETRY when a git command failed, such as
-# on a lock, so a later run can finish it.
+# Removes finished factory tasks' worktrees and local branches; args are triples
+# of clone, task ref, and the PR's last head (- for none), which counts as
+# pushed after GitHub drops a merged branch. A review detaches its worktree, so
+# a detached one belongs to the branch its HEAD reflog last moved away from.
 set -uo pipefail
 
 # Prints the WORKTREE-RETRY line for a failed git command, its output on one line.
@@ -116,7 +109,8 @@ clean_task() {
   fi
 
   for path in ${paths[@]+"${paths[@]}"}; do
-    if ! output=$(git -C "$clone" worktree remove "$path" 2>&1); then
+    # The checks above guard the work; without --force git refuses any worktree with a submodule.
+    if ! output=$(git -C "$clone" worktree remove --force "$path" 2>&1); then
       retry "$ref" "remove $path" "$output"
       return
     fi

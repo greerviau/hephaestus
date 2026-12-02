@@ -1377,6 +1377,35 @@ describe("WorkerManager worktree cleanup", () => {
     expect(cleanups()[0]?.message).toContain(arg(id));
   });
 
+  it("keeps a worktree git failed on five times in a row, and warns the owner", async () => {
+    await makeReady();
+    const id = task("Done");
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
+        await manager.tick();
+        expect(cleanups()).toHaveLength(attempt);
+        finishThread(
+          lastThread(),
+          `WORKTREE-RETRY x-task-${String(id)} git could not remove /w/x: locked\nWORKTREES-DONE`,
+        );
+        await manager.tick();
+        expect(tasks.notifications()).toHaveLength(attempt === 5 ? 1 : 0);
+        clock += 30 * 60_000;
+      }
+    } finally {
+      console.warn = warn;
+    }
+
+    expect(tasks.notifications()[0]?.text).toBe(
+      `Kept the worktree of task ${String(id)} on mark-01: git failed 5 times, last with: git could not remove /w/x: locked. Remove it by hand once nothing in it is needed.`,
+    );
+    clock += 24 * 60 * 60_000;
+    await manager.tick();
+    expect(cleanups()).toHaveLength(5);
+  });
+
   it("puts tasks that git failed on behind the tasks not tried yet", async () => {
     await makeReady();
     const ids = Array.from({ length: 21 }, () => task("Done"));
