@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { Database } from "better-sqlite3";
 import { z } from "zod";
-import { isOutside, type Intake } from "./intake.js";
+import { isOutside, type Intake, type IssueTreeMember } from "./intake.js";
 import type { TaskStore } from "./tasks.js";
 
 /** The most tool calls the MCP server answers in one screener run. */
@@ -67,6 +67,10 @@ export interface ScreenerRun {
   durationMs: number | null;
   outcome: RunOutcome | null;
   error: string | null;
+  /** The issues under the run's issue that it was given, when the issue heads a tree. */
+  tree: IssueTreeMember[];
+  /** How many more issues the tree had than the run was given. */
+  treeLeftOut: number;
 }
 
 export interface Suggestion {
@@ -99,6 +103,8 @@ interface RunRow {
   duration_ms: number | null;
   outcome: RunOutcome | null;
   error: string | null;
+  tree: string;
+  tree_left_out: number;
 }
 
 interface SuggestionRow {
@@ -131,6 +137,8 @@ function toRun(row: RunRow): ScreenerRun {
     durationMs: row.duration_ms,
     outcome: row.outcome,
     error: row.error,
+    tree: JSON.parse(row.tree) as IssueTreeMember[],
+    treeLeftOut: row.tree_left_out,
   };
 }
 
@@ -169,10 +177,14 @@ export function untrustedNotice(tag: string): string {
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
+const label = (ref: { repo: string; number: number }): string =>
+  `${ref.repo}#${String(ref.number)}`;
+
 /**
- * The screener's runs and suggestions. Hephaestus opens a run for one outside issue, and the MCP
- * server answers the screener only while a run is open, only about that run's project and issue,
- * and only up to {@link SCREENER_CALL_LIMIT} calls. Everything is kept in the database, so the
+ * The screener's runs and suggestions. Hephaestus opens a run for one outside issue, with the
+ * issue tree under it when it heads one, and the MCP server answers the screener only while a run
+ * is open, only about that run's issues and their projects, and only up to
+ * {@link SCREENER_CALL_LIMIT} calls. Everything is kept in the database, so the
  * MCP server and the process that starts runs share it.
  */
 export class Screener {
@@ -192,10 +204,17 @@ export class Screener {
   }
 
   /**
-   * Opens a run for one issue and returns its id. Runs are one at a time, so a run still open
-   * belongs to a Hephaestus that stopped during it, and it ends as failed.
+   * Opens a run for one issue, with the issues under it the run is given and how many more the
+   * tree has, and returns its id. Runs are one at a time, so a run still open belongs to a
+   * Hephaestus that stopped during it, and it ends as failed.
    */
-  open(repo: string, number: number, sourceHash: string | null = null): number {
+  open(
+    repo: string,
+    number: number,
+    sourceHash: string | null = null,
+    tree: readonly IssueTreeMember[] = [],
+    treeLeftOut = 0,
+  ): number {
     const at = this.now().toISOString();
     return this.db.transaction(() => {
       for (const open of this.openRuns()) {
@@ -203,9 +222,10 @@ export class Screener {
       }
       const result = this.db
         .prepare(
-          "INSERT INTO screener_runs (repo, number, source_hash, started_at) VALUES (?, ?, ?, ?)",
+          `INSERT INTO screener_runs (repo, number, source_hash, started_at, tree, tree_left_out)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .run(repo, number, sourceHash, at);
+        .run(repo, number, sourceHash, at, JSON.stringify(tree), treeLeftOut);
       return Number(result.lastInsertRowid);
     })();
   }
@@ -264,8 +284,9 @@ export class Screener {
 
   /**
    * Returns the arguments to run a screener call with. It refuses the call when no run is open,
-   * after the call limit, or when the call names another project or issue. A call that names no
-   * project is about the run's.
+   * after the call limit, or when the call names a project or issue outside the run's tree: the
+   * run's issue, the issues under it, and their repos. A call that names no project is about the
+   * run's.
    */
   scope<T extends Record<string, unknown>>(args: T): T {
     const run = this.openRuns()[0];
@@ -277,16 +298,33 @@ export class Screener {
         `This run has reached its limit of ${String(SCREENER_CALL_LIMIT)} tool calls. Submit your suggestion now or stop.`,
       );
     }
-    const about = `${run.repo}#${String(run.number)}`;
+    const about = run.tree.length === 0 ? label(run) : `${label(run)} and its sub-issues`;
+    const issues = [run, ...run.tree];
     const repo = args.repo;
-    if (repo !== undefined && (typeof repo !== "string" || !same(repo, run.repo))) {
+    const spelled =
+      repo === undefined
+        ? run.repo
+        : issues.find((issue) => typeof repo === "string" && same(issue.repo, repo))?.repo;
+    if (spelled === undefined) {
       throw new Error(`This run is only about ${about}; no other project can be read.`);
     }
-    const issue = args.issue_number;
-    if (issue !== undefined && issue !== run.number) {
+    const number = args.issue_number;
+    if (
+      number !== undefined &&
+      !issues.some((issue) => same(issue.repo, spelled) && issue.number === number)
+    ) {
       throw new Error(`This run is only about ${about}; no other issue can be read.`);
     }
-    return { ...args, repo: run.repo };
+    return { ...args, repo: spelled };
+  }
+
+  /** The issues under an issue that the open run was given, when it is the run's issue. */
+  treeOf(repo: string, number: number): { tree: IssueTreeMember[]; leftOut: number } {
+    const run = this.openRuns()[0];
+    if (run === undefined || !same(run.repo, repo) || run.number !== number) {
+      return { tree: [], leftOut: 0 };
+    }
+    return { tree: run.tree, leftOut: run.treeLeftOut };
   }
 
   /** The open run's project: its open and recently finished tasks and its outside issues. */

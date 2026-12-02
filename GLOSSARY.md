@@ -46,11 +46,11 @@ The factory's nightly review of its own threads and the config proposals that co
 
 ## Screener
 
-The Hermes role that reads one outside issue at a time, with its project's docs and code, and stores a suggestion for the owner: admit it, reject it, or ask its author for detail. It only reads, and the owner makes every decision. See `src/factory/screener.ts`.
+The Hermes role that reads one waiting issue tree at a time, on its top issue, with its project's docs and code, and stores a suggestion for the owner: admit it, reject it, or ask its author for detail. It only reads, and the owner makes every decision. See `src/factory/screener.ts`.
 
 ## Suggestion
 
-The screener's latest verdict on an outside issue, with its reason, size, urgency, related and duplicate issues, a summary of the work, and a question for the author when the verdict is ask. Hephaestus keeps one per issue.
+The screener's latest verdict on an outside issue, or on the issue tree it heads, with its reason, size, urgency, related and duplicate issues, a summary of the work, and a question for the author when the verdict is ask. Hephaestus keeps one per issue.
 
 ## Coding thread
 

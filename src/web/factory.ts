@@ -70,7 +70,7 @@ export interface FactoryPages {
     | "reject"
     | "fileIssue"
     | "commentOnIssue"
-    | "subIssues"
+    | "children"
     | "ancestors"
   >;
   /** Each outside issue's suggestion for Triage and Home; absent where the factory has none. */

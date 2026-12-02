@@ -536,6 +536,12 @@ const MIGRATIONS: string[] = [
      container INTEGER NOT NULL,
      PRIMARY KEY (parent_repo, parent_number, position)
    );`,
+  // The screener reads a waiting issue tree as a whole: each listed sub-issue's body, the hash of
+  // the tree's sub-issue text when a top issue was last checked, and the tree each run was given.
+  `ALTER TABLE sub_issues ADD COLUMN body TEXT NOT NULL DEFAULT '';
+   ALTER TABLE issues ADD COLUMN tree_hash TEXT;
+   ALTER TABLE screener_runs ADD COLUMN tree TEXT NOT NULL DEFAULT '[]';
+   ALTER TABLE screener_runs ADD COLUMN tree_left_out INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */

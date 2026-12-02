@@ -1271,7 +1271,12 @@ export class FactoryMcp {
       },
     );
     registerChangeTools(register as ChangeRegister, this.changes);
-    registerIssueTools(register as IssueRegister, this.issues, role === "screener");
+    registerIssueTools(
+      register as IssueRegister,
+      this.issues,
+      role === "screener",
+      role === "screener" ? (repo, number) => this.screener.treeOf(repo, number) : undefined,
+    );
     registerPrTools(register as PrRegister, this.pulls);
     registerControlTools(register as ControlRegister, {
       pipeline,

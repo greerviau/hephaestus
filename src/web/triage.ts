@@ -1,6 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { projectFor } from "../config/document.js";
-import type { SubIssue } from "../factory/github.js";
 import {
   RejectedWithoutGitHubError,
   isOutside,
@@ -418,8 +417,28 @@ function suggestAgain(current: TrackedIssue, back: string, asLink: boolean): str
 /** A link in a draft question, which a hijacked suggestion could use to send the author elsewhere. */
 const LINK = /https?:\/\/|www\./i;
 
-/** The open issue's suggestion, in whatever state it is; nothing while suggestions are off. */
+/** The top issue of the tree an issue is nested in; undefined for an issue that heads one. */
+function treeTop(view: View, current: TrackedIssue): TrackedIssue | undefined {
+  const at = view.rows.findIndex(
+    (row) => row.issue !== undefined && lowerKey(row.issue) === lowerKey(current),
+  );
+  for (let index = at; index > 0 && view.rows[index]?.depth !== 0; index--) {
+    const above = view.rows[index - 1];
+    if (above?.depth === 0) return above.issue;
+  }
+  return undefined;
+}
+
+/**
+ * The open issue's suggestion, in whatever state it is; nothing while suggestions are off. An
+ * issue nested in a tree has none of its own: the screener suggests for the tree on its top issue.
+ */
 function suggestionHtml(view: View, current: TrackedIssue): string {
+  const top = treeTop(view, current);
+  if (top !== undefined) {
+    if (!view.states.has(lowerKey(top))) return "";
+    return `<p class="hint">The suggestion covers the whole tree, on <a href="${escapeHtml(triageLink(view.order, { issue: top }))}">#${String(top.number)}</a>.</p>`;
+  }
   const state = stateOf(view, current);
   const back = triageLink(view.order, { issue: current });
   const label = `#${String(current.number)}`;
@@ -651,38 +670,8 @@ function lowerKey(ref: { repo: string; number: number }): string {
  * not a factory project, whose own sub-issues follow it.
  */
 function treeRows(factory: FactoryPages): (top: TrackedIssue) => Row[] {
-  const tracked = factory.intake.issues();
-  const byKey = new Map(tracked.map((issue) => [lowerKey(issue), issue]));
-  const byParent = new Map<string, TrackedIssue[]>();
-  for (const issue of tracked) {
-    if (issue.parent === null) continue;
-    const under = byParent.get(lowerKey(issue.parent)) ?? [];
-    under.push(issue);
-    byParent.set(lowerKey(issue.parent), under);
-  }
   const projects = factory.store.list().find((version) => version.state === "deployed")
     ?.document.projects;
-  const children = (parent: {
-    repo: string;
-    number: number;
-  }): ({ tracked: TrackedIssue } | { sub: SubIssue })[] => {
-    const found: ({ tracked: TrackedIssue } | { sub: SubIssue })[] = [];
-    const used = new Set<string>();
-    for (const sub of factory.intake.subIssues(parent.repo, parent.number)) {
-      const issue = byKey.get(lowerKey(sub));
-      if (issue === undefined) {
-        found.push({ sub });
-      } else if (issue.parent !== null && lowerKey(issue.parent) === lowerKey(parent)) {
-        // A tracked issue moved since the list was read follows its newer parent link.
-        found.push({ tracked: issue });
-        used.add(lowerKey(issue));
-      }
-    }
-    const rest = (byParent.get(lowerKey(parent)) ?? [])
-      .filter((issue) => !used.has(lowerKey(issue)))
-      .sort((a, b) => a.number - b.number);
-    return [...found, ...rest.map((issue) => ({ tracked: issue }))];
-  };
   return (top) => {
     const rows: Row[] = [
       { depth: 0, repo: top.repo, number: top.number, title: top.title, issue: top },
@@ -696,7 +685,7 @@ function treeRows(factory: FactoryPages): (top: TrackedIssue) => Row[] {
       untracked = false,
     ): void => {
       if (depth > MAX_TREE_DEPTH) return;
-      for (const child of children(parent)) {
+      for (const child of factory.intake.children(parent.repo, parent.number)) {
         const ref = "tracked" in child ? child.tracked : child.sub;
         if (seen.has(lowerKey(ref))) continue;
         seen.add(lowerKey(ref));
@@ -778,7 +767,8 @@ export function triageRoutes(factory: FactoryPages): Route[] {
     const suggesting = suggestions?.enabled() === true;
     const states = new Map<string, SuggestionState>();
     if (suggestions !== undefined && suggesting) {
-      for (const issue of all) {
+      // The screener suggests once for each tree, on its top issue.
+      for (const issue of tops) {
         states.set(issueKey(issue).toLowerCase(), suggestions.state(issue.repo, issue.number));
       }
     }
