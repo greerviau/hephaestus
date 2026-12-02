@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThreadEvents } from "../../src/t3/events.js";
 import { openStore } from "../../src/store.js";
 
@@ -81,6 +81,41 @@ describe("ThreadEvents", () => {
       { itemId: "b", position: 1, type: "command_execution", status: "completed", text: "" },
     ]);
     expect(events.resumePosition("worker-1", "thread-1")).toBe(2);
+  });
+
+  it("reports whether a thread has an item that is not final", () => {
+    const events = new ThreadEvents(openStore(":memory:"));
+    events.recordThread(thread);
+    expect(events.hasOpenItems("worker-1", "thread-1")).toBe(false);
+
+    events.upsertItems("worker-1", "thread-1", [
+      { itemId: "a", position: 0, type: "user_message", status: "completed", text: "" },
+      { itemId: "b", position: 1, type: "command_execution", status: "running", text: "" },
+    ]);
+    expect(events.hasOpenItems("worker-1", "thread-1")).toBe(true);
+
+    events.upsertItems("worker-1", "thread-1", [
+      { itemId: "b", position: 1, type: "command_execution", status: "declined", text: "" },
+    ]);
+    expect(events.hasOpenItems("worker-1", "thread-1")).toBe(false);
+  });
+
+  it("finds where to resume reading without reading item text", () => {
+    const db = openStore(":memory:");
+    const events = new ThreadEvents(db);
+    events.recordThread(thread);
+    events.upsertItems("worker-1", "thread-1", [
+      { itemId: "a", position: 0, type: "user_message", status: "completed", text: "Brief" },
+      { itemId: "b", position: 1, type: "command_execution", status: "running", text: "$ ls" },
+    ]);
+    const prepare = vi.spyOn(db, "prepare");
+
+    events.resumePosition("worker-1", "thread-1");
+    events.hasOpenItems("worker-1", "thread-1");
+
+    const statements = prepare.mock.calls.map(([sql]) => sql);
+    expect(statements.length).toBeGreaterThan(0);
+    expect(statements.filter((sql) => /\btext\b/i.test(sql))).toEqual([]);
   });
 
   it("keeps threads and items across a restart", () => {

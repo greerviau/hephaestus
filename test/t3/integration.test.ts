@@ -5,6 +5,7 @@ import { mintPairingCode, revokeSessions, signIn, t3Runner } from "../../src/t3/
 import { T3Connection } from "../../src/t3/connection.js";
 import { ThreadEvents } from "../../src/t3/events.js";
 import { ThreadFollower } from "../../src/t3/follower.js";
+import { followUntil } from "./follow.js";
 import { FactoryThreads } from "../../src/t3/threads.js";
 import { resolveT3Origin } from "../../src/t3/origin.js";
 
@@ -58,9 +59,7 @@ describe.runIf(enabled)("T3 integration", () => {
         );
         expect(events.thread(environmentId, threadId)?.status).toBe("starting");
         const follower = new ThreadFollower(t3, events, { waitMs: 15_000 });
-        for (let round = 0; round < 20 && events.following().length > 0; round += 1) {
-          await follower.followAll();
-        }
+        await followUntil(follower, () => events.following().length === 0, 280_000);
 
         expect(events.thread(environmentId, threadId)?.status).toBe("completed");
         const items = events.items(environmentId, threadId);

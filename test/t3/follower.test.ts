@@ -5,6 +5,11 @@ import { T3Connection } from "../../src/t3/connection.js";
 import { ThreadEvents } from "../../src/t3/events.js";
 import { ThreadFollower } from "../../src/t3/follower.js";
 import { FakeFailure, FakeT3, delay } from "./fake-t3.js";
+import { followUntil } from "./follow.js";
+
+function calls(name: string): number {
+  return fake.calls.filter((call) => call.name === name).length;
+}
 
 let fake: FakeT3;
 let connection: T3Connection;
@@ -84,13 +89,12 @@ describe("ThreadFollower", () => {
       configVersion: 1,
       taskId: null,
     });
-    const follower = new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 });
+    const follower = new ThreadFollower(new T3Adapter(connection), events, {
+      waitMs: 10,
+      minIntervalMs: 10,
+    });
 
-    let rounds = 0;
-    while (events.following().length > 0 && rounds < 10) {
-      await follower.followAll();
-      rounds += 1;
-    }
+    await followUntil(follower, () => events.following().length === 0);
 
     expect(events.thread("w1", "t1")).toMatchObject({ status: "completed", latestRunId: "r1" });
     expect(events.items("w1", "t1").map((item) => [item.itemId, item.status])).toEqual([
@@ -125,7 +129,7 @@ describe("ThreadFollower", () => {
       onError: (error) => errors.push(error),
     });
 
-    await follower.followAll();
+    await followUntil(follower, () => errors.length > 0 && events.items("w1", "t1").length > 0);
 
     expect(errors).toHaveLength(1);
     expect(events.items("w1", "t1").length).toBeGreaterThan(0);
@@ -163,8 +167,9 @@ describe("ThreadFollower edge cases", () => {
     events.recordThread({ ...base, environmentId: "w1", threadId: "t1" });
     const follower = new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 });
 
-    await follower.followAll();
+    await followUntil(follower, () => events.following().length === 0);
 
+    expect(reads).toBe(3);
     expect(events.items("w1", "t1").map((item) => item.status)).toEqual(["completed", "completed"]);
     expect(events.thread("w1", "t1")?.status).toBe("completed");
   });
@@ -183,7 +188,7 @@ describe("ThreadFollower edge cases", () => {
       onError: () => undefined,
     });
 
-    await follower.followAll();
+    await followUntil(follower, () => events.following().length === 0);
 
     expect(events.thread("w1", "gone")?.status).toBe("unavailable");
     expect(events.following()).toEqual([]);
@@ -203,14 +208,17 @@ describe("ThreadFollower edge cases", () => {
       now: () => now,
     });
 
-    await follower.followAll();
-    await follower.followAll();
-    const waitsAfterTwoRounds = fake.calls.filter((call) => call.name === "t3_thread_wait").length;
+    const stop = new AbortController();
+    const running = follower.run(stop.signal, 10);
+    await delay(300);
+    stop.abort();
+    await running;
+    const waitsWhileBackingOff = calls("t3_thread_wait");
     now += 60_000;
-    await follower.followAll();
+    await followUntil(follower, () => calls("t3_thread_wait") === 2);
 
-    expect(waitsAfterTwoRounds).toBe(1);
-    expect(fake.calls.filter((call) => call.name === "t3_thread_wait")).toHaveLength(2);
+    expect(waitsWhileBackingOff).toBe(1);
+    expect(calls("t3_thread_wait")).toBe(2);
   });
 
   it("keeps polling a healthy thread while another one stalls", async () => {
@@ -259,7 +267,8 @@ describe("ThreadFollower with a waiting thread", () => {
     }));
     const events = new ThreadEvents(openStore(":memory:"));
     events.recordThread({ ...base, environmentId: "w1", threadId: "t1" });
-    await new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 }).followAll();
+    const follower = new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 });
+    await followUntil(follower, () => calls("t3_thread_read") > 0);
     return events.thread("w1", "t1")?.status;
   }
 
@@ -330,8 +339,10 @@ describe("ThreadFollower pacing", () => {
       return { thread: { status: "completed" }, items: [], nextPosition: -1, hasMore: false };
     });
 
-    await new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 }).followAll();
+    const follower = new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 });
+    await followUntil(follower, () => calls("t3_thread_read") > 0);
 
+    expect(calls("t3_thread_read")).toBe(1);
     expect(events.thread("w1", "t1")?.status).toBe("starting");
   });
 });
@@ -371,11 +382,11 @@ describe("ThreadFollower after a message is sent", () => {
     events.setStatus("w1", "t1", "starting");
     const follower = new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 });
 
-    await follower.followAll();
+    await followUntil(follower, () => calls("t3_thread_read") > 0);
     expect(events.thread("w1", "t1")).toMatchObject({ status: "starting", latestRunId: "r3" });
 
     run = "r4";
-    await follower.followAll();
+    await followUntil(follower, () => events.following().length === 0);
     expect(events.thread("w1", "t1")).toMatchObject({ status: "completed", latestRunId: "r4" });
     expect(events.items("w1", "t1").map((item) => item.itemId)).toEqual(["d"]);
   });
@@ -390,7 +401,8 @@ describe("ThreadFollower after a message is sent", () => {
     }));
     const events = new ThreadEvents(openStore(":memory:"));
     events.recordThread({ ...base, environmentId: "w1", threadId: "t1" });
-    await new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 }).followAll();
+    const follower = new ThreadFollower(new T3Adapter(connection), events, { waitMs: 10 });
+    await followUntil(follower, () => events.following().length === 0);
     expect(events.thread("w1", "t1")).toMatchObject({ status: "completed", latestRunId: "r1" });
   });
 });

@@ -19,6 +19,7 @@ const FINAL_ITEM_STATUSES = new Set([
   "declined",
   "interrupted",
 ]);
+const FINAL_STATUS_PLACEHOLDERS = [...FINAL_ITEM_STATUSES].map(() => "?").join(", ");
 
 /** What a thread used, when something recorded it. Each field is absent when it was not recorded. */
 export interface ThreadUsage {
@@ -292,10 +293,29 @@ export class ThreadEvents {
    * items in place, so a cursor that only moves forward would miss their final status.
    */
   resumePosition(environmentId: string, threadId: string): number {
-    const items = this.items(environmentId, threadId);
-    const open = items.find((item) => !FINAL_ITEM_STATUSES.has(item.status));
-    if (open !== undefined) return open.position - 1;
-    return items.at(-1)?.position ?? -1;
+    const row = this.db
+      .prepare(
+        `SELECT MIN(CASE WHEN status NOT IN (${FINAL_STATUS_PLACEHOLDERS}) THEN position END) AS open,
+           MAX(position) AS last
+         FROM thread_items WHERE environment_id = ? AND thread_id = ?`,
+      )
+      .get(...FINAL_ITEM_STATUSES, environmentId, threadId) as {
+      open: number | null;
+      last: number | null;
+    };
+    if (row.open !== null) return row.open - 1;
+    return row.last ?? -1;
+  }
+
+  /** Whether any stored item of the thread may still change. */
+  hasOpenItems(environmentId: string, threadId: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT EXISTS (SELECT 1 FROM thread_items WHERE environment_id = ? AND thread_id = ?
+           AND status NOT IN (${FINAL_STATUS_PLACEHOLDERS})) AS open`,
+      )
+      .get(environmentId, threadId, ...FINAL_ITEM_STATUSES) as { open: number };
+    return row.open === 1;
   }
 
   /**
