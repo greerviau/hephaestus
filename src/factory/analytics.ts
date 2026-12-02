@@ -3,8 +3,10 @@ import type { Database } from "better-sqlite3";
 export interface DailyCounts {
   /** UTC day, `YYYY-MM-DD`. */
   day: string;
-  /** PRs factory threads opened that reached the merge gate. */
+  /** Distinct PRs that first reached the merge gate in the window on this day. */
   prs: number;
+  /** Reviews started: each time a task entered Reviewing with a PR, so one PR can count again. */
+  reviews: number;
   merges: number;
   reverts: number;
   escalations: number;
@@ -15,7 +17,14 @@ export interface DailyCounts {
 
 export interface Analytics {
   days: DailyCounts[];
-  totals: { prs: number; merges: number; reverts: number; escalations: number; abandoned: number };
+  totals: {
+    prs: number;
+    reviews: number;
+    merges: number;
+    reverts: number;
+    escalations: number;
+    abandoned: number;
+  };
   /** Hours from a task's first thread to Done, for tasks done in the window. */
   cycleHours: { median: number | null; p90: number | null; count: number };
 }
@@ -55,6 +64,7 @@ export function analytics(
     const counts: DailyCounts = {
       day,
       prs: 0,
+      reviews: 0,
       merges: 0,
       reverts: 0,
       escalations: 0,
@@ -67,19 +77,28 @@ export function analytics(
 
   const events = db
     .prepare(
-      `SELECT e.kind, e.at, e.detail FROM task_events e JOIN tasks c ON c.id = e.task_id
-       WHERE e.at >= ? AND e.kind IN ('stage:Reviewing', 'stage:Merging', 'stage:Escalated', 'stage:Reverting', 'stage:Abandoned')${repoFilter}`,
+      `SELECT e.kind, e.at, e.detail, c.repo FROM task_events e JOIN tasks c ON c.id = e.task_id
+       WHERE e.at >= ? AND e.kind IN ('stage:Reviewing', 'stage:Merging', 'stage:Escalated', 'stage:Reverting', 'stage:Abandoned')${repoFilter}
+       ORDER BY e.at, e.id`,
     )
-    .all(since, ...repoArgs) as { kind: string; at: string; detail: string }[];
+    .all(since, ...repoArgs) as { kind: string; at: string; detail: string; repo: string }[];
+  const gated = new Set<string>();
   for (const event of events) {
     const counts = byDay.get(dayOf(event.at));
     if (counts === undefined) continue;
+    const pr = /^PR #(\d+)/.exec(event.detail)?.[1];
     // A PR reaches the gate through review, or straight to Merging when the policy needs none.
     if (
       event.kind === "stage:Reviewing" ||
       (event.kind === "stage:Merging" && event.detail.includes("needs no review"))
     ) {
-      if (event.detail.startsWith("PR #")) counts.prs += 1;
+      if (pr === undefined) continue;
+      if (event.kind === "stage:Reviewing") counts.reviews += 1;
+      const key = `${event.repo}#${pr}`;
+      if (!gated.has(key)) {
+        gated.add(key);
+        counts.prs += 1;
+      }
     } else if (event.kind === "stage:Escalated") counts.escalations += 1;
     else if (event.kind === "stage:Abandoned") counts.abandoned += 1;
   }
@@ -120,12 +139,14 @@ export function analytics(
     counts.cycleHours = percentile(that, 0.5);
   }
 
-  const sum = (key: "prs" | "merges" | "reverts" | "escalations" | "abandoned"): number =>
-    days.reduce((total, counts) => total + counts[key], 0);
+  const sum = (
+    key: "prs" | "reviews" | "merges" | "reverts" | "escalations" | "abandoned",
+  ): number => days.reduce((total, counts) => total + counts[key], 0);
   return {
     days,
     totals: {
       prs: sum("prs"),
+      reviews: sum("reviews"),
       merges: sum("merges"),
       reverts: sum("reverts"),
       escalations: sum("escalations"),
