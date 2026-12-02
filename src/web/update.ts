@@ -22,7 +22,7 @@ const BRANCH_PATH = "/update/branch";
 /** How often the page reloads while an update runs. */
 const RELOAD_SECONDS = 3;
 
-/** The update page: start `update` on the Hermes host, and follow its log. */
+/** The update page: start `update` on the Hephaestus host, and follow its log. */
 export function updateRoutes(factory: FactoryPages): Route[] {
   function show(
     context: RouteContext,
@@ -80,7 +80,7 @@ export function updateRoutes(factory: FactoryPages): Route[] {
       ])}${
         version === undefined
           ? ""
-          : `<p class="hint">If the dashboard does not come back after an update, run <code>${escapeHtml(version.command)}</code> on the Hermes host.</p>`
+          : `<p class="hint">If the dashboard does not come back after an update, run <code>${escapeHtml(version.command)}</code> on the Hephaestus host.</p>`
       }</div>`,
     });
     const missing =
@@ -123,7 +123,7 @@ export function updateRoutes(factory: FactoryPages): Route[] {
               "The last update stopped before it finished",
               `It was stopped, or the host restarted, partway through, so the checkout may be half updated. Run ${
                 version === undefined ? "<code>update</code>" : "the command below"
-              } on the Hermes host to finish it or roll it back.`,
+              } on the Hephaestus host to finish it or roll it back.`,
             )
           : callout("err", "The last update did not finish", "Its log below says why.");
     const refusal = refused === undefined ? "" : callout("err", "Not started", escapeHtml(refused));

@@ -231,7 +231,7 @@ describe("Factory tab", () => {
     const { html } = await dashboard.get("/config");
     expect(html).toContain("Research is open");
     expect(html).toContain(
-      "Open also reaches local and private network addresses, such as this dashboard, Hermes, and other services on the Hermes host&#39;s network.",
+      "Open also reaches local and private network addresses, such as this dashboard, Hermes, and other services on the Hephaestus host&#39;s network.",
     );
     expect(html.match(/reaches local and private network addresses/g)).toHaveLength(1);
   });
@@ -765,7 +765,7 @@ describe("Factory tab", () => {
   });
 });
 
-/** Runs `body` with the host's time zone set to `zone`, as the Hermes host's would be. */
+/** Runs `body` with the host's time zone set to `zone`, as the Hephaestus host's would be. */
 async function onHostZone<T>(zone: string, body: () => Promise<T>): Promise<T> {
   const saved = process.env.TZ;
   process.env.TZ = zone;
@@ -809,7 +809,7 @@ describe("scheduleSummary", () => {
     (zone, _season, now, utc) => {
       expect(
         scheduleSummary({ name: "nightly", schedule: "30 2 * * *", prompt: "" }, zone, now),
-      ).toBe(`Runs every day at ${utc}, 02:30 Hermes host time (${zone}).`);
+      ).toBe(`Runs every day at ${utc}, 02:30 host time (${zone}).`);
     },
   );
 
@@ -822,7 +822,7 @@ describe("scheduleSummary", () => {
         "America/New_York",
         beforeChange,
       ),
-    ).toBe("Runs every day at 07:30 UTC, 03:30 Hermes host time (America/New_York).");
+    ).toBe("Runs every day at 07:30 UTC, 03:30 host time (America/New_York).");
   });
 
   it("treats a zone that keeps UTC's clock all year as UTC", () => {
@@ -838,7 +838,7 @@ describe("scheduleSummary", () => {
         "Europe/London",
         JULY,
       ),
-    ).toBe("Runs every day at 01:30 UTC, 02:30 Hermes host time (Europe/London).");
+    ).toBe("Runs every day at 01:30 UTC, 02:30 host time (Europe/London).");
   });
 
   it("picks the first of a repeated hour when the host's clocks go back", () => {
@@ -850,7 +850,7 @@ describe("scheduleSummary", () => {
         "Europe/Berlin",
         beforeChange,
       ),
-    ).toBe("Runs every day at 00:30 UTC, 02:30 Hermes host time (Europe/Berlin).");
+    ).toBe("Runs every day at 00:30 UTC, 02:30 host time (Europe/Berlin).");
   });
 
   it("gives a time the host's clocks jump over the run time Hermes computes", () => {
@@ -862,7 +862,7 @@ describe("scheduleSummary", () => {
         "America/New_York",
         beforeChange,
       ),
-    ).toBe("Runs every day at 07:30 UTC, 02:30 Hermes host time (America/New_York).");
+    ).toBe("Runs every day at 07:30 UTC, 02:30 host time (America/New_York).");
   });
 
   it("gives the next day's run once the first pass of a repeated time is over, as Hermes does", () => {
@@ -875,7 +875,7 @@ describe("scheduleSummary", () => {
         "America/New_York",
         afterFirst,
       ),
-    ).toBe("Runs every day at 07:30 UTC, 01:30 Hermes host time (America/New_York).");
+    ).toBe("Runs every day at 07:30 UTC, 01:30 host time (America/New_York).");
   });
 
   it("gives a custom cron schedule's next run in UTC and says which zone it is read in", () => {
@@ -884,7 +884,7 @@ describe("scheduleSummary", () => {
       "Runs on the custom schedule 0 9 * * 1, read in UTC. Next run Mon Nov 30 09:00 UTC.",
     );
     expect(scheduleSummary(job, "America/New_York", NOVEMBER)).toBe(
-      "Runs on the custom schedule 0 9 * * 1, read in Hermes host time (America/New_York). Next run Mon Nov 30 14:00 UTC.",
+      "Runs on the custom schedule 0 9 * * 1, read in host time (America/New_York). Next run Mon Nov 30 14:00 UTC.",
     );
   });
 
@@ -906,7 +906,7 @@ describe("scheduleSummary", () => {
         NOVEMBER,
       ),
     ).toBe(
-      "Runs on the custom schedule 0 9 * * MON, read in Hermes host time (America/New_York). Next run Mon Nov 30 14:00 UTC.",
+      "Runs on the custom schedule 0 9 * * MON, read in host time (America/New_York). Next run Mon Nov 30 14:00 UTC.",
     );
   });
 
@@ -926,9 +926,7 @@ describe("scheduleSummary", () => {
         "America/New_York",
         NOVEMBER,
       ),
-    ).toBe(
-      "Runs on the custom schedule 0 9 * * FUNDAY, read in Hermes host time (America/New_York).",
-    );
+    ).toBe("Runs on the custom schedule 0 9 * * FUNDAY, read in host time (America/New_York).");
   });
 });
 
@@ -954,7 +952,7 @@ describe("Factory tab schedules", () => {
     }));
 
     expect(row).toContain('name="cron.improver.nightly.time" value="02:30"');
-    expect(row).toContain(`Runs every day at 21:00 UTC, 02:30 Hermes host time (${zone}).`);
+    expect(row).toContain(`Runs every day at 21:00 UTC, 02:30 host time (${zone}).`);
   });
 
   it.each([

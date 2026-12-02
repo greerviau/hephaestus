@@ -434,7 +434,7 @@ function utcDay(ms: number): string {
 export function scheduleSummary(job: CronJob, timeZone = hostTimeZone(), now = Date.now()): string {
   if (job.enabled === false) return "Off: this job does not run.";
   const utc = keepsUtc(timeZone, now);
-  const host = `Hermes host time (${timeZone})`;
+  const host = `host time (${timeZone})`;
   const cron = parseCron(job.schedule);
   const at = cron === undefined ? undefined : nextRun(cron, timeZone, now);
   const clock = dailyClock(job.schedule);

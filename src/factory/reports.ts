@@ -57,7 +57,7 @@ export const LATE_RUN_MS = 60 * 60_000;
 export const MAX_REPORTS_PER_CONVERSATION = 20;
 const MAX_ERROR = 300;
 
-/** The time zone the Hermes host keeps, which a schedule with none named is read in. */
+/** The time zone the Hephaestus host keeps, which a schedule with none named is read in. */
 export function hostTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
@@ -108,7 +108,7 @@ export function makeSchedule(input: {
     new Intl.DateTimeFormat("en-US", { timeZone });
   } catch {
     throw new Error(
-      `"${timeZone}" is not a time zone. Give an IANA time zone such as Europe/Berlin or America/New_York, or leave it out for the Hermes host's.`,
+      `"${timeZone}" is not a time zone. Give an IANA time zone such as Europe/Berlin or America/New_York, or leave it out for the Hephaestus host's.`,
     );
   }
   const given = new Set(

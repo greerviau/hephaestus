@@ -227,7 +227,7 @@ function versionLines(version: NonNullable<Shell["version"]>): string {
       : `<p class="hint side-update">${behind === 1 ? "1 new commit" : `${String(behind)} new commits`} on origin/${escapeHtml(version.branch ?? "main")}. ${
           version.updatable === true
             ? '<a href="/update">Update</a>'
-            : `To update, run <code>${escapeHtml(version.command)}</code> on the Hermes host.`
+            : `To update, run <code>${escapeHtml(version.command)}</code> on the Hephaestus host.`
         }</p>`;
   const short = escapeHtml(version.commit.slice(0, 7));
   const label = `Version <code>${short}</code>`;
@@ -252,7 +252,7 @@ function updateNotice(version: NonNullable<Shell["version"]>): string {
   if (version.updatable !== true) {
     return box(
       "Update available",
-      `${commits} To update, run <code>${escapeHtml(version.command)}</code> on the Hermes host.`,
+      `${commits} To update, run <code>${escapeHtml(version.command)}</code> on the Hephaestus host.`,
     );
   }
   if (version.updating === true) {

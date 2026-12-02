@@ -1,6 +1,6 @@
 # Architecture
 
-Hephaestus is one Node.js process, `hephaestus.service`, that runs as a systemd user service on the Hermes host. It owns all factory state in one SQLite database and drives everything else through other programs' interfaces: T3 Code runs the coding threads on workers, a separate Hermes Agent root runs the factory's planning and chat agents, and `gh` reads and changes GitHub. Hephaestus never runs code on a worker directly, and no agent changes factory state except through Hephaestus's MCP server.
+Hephaestus is one Node.js process, `hephaestus.service`, that runs as a systemd user service on the Hephaestus host. It owns all factory state in one SQLite database and drives everything else through other programs' interfaces: T3 Code runs the coding threads on workers, a separate Hermes Agent root runs the factory's planning and chat agents, and `gh` reads and changes GitHub. Hephaestus never runs code on a worker directly, and no agent changes factory state except through Hephaestus's MCP server.
 
 The other docs describe each feature in full. This page shows how the parts fit together.
 
@@ -10,7 +10,7 @@ The other docs describe each feature in full. This page shows how the parts fit 
 flowchart TB
   owner([Owner])
   chat[Discord, Slack,<br/>or Telegram]
-  subgraph host[Hermes host]
+  subgraph host[Hephaestus host]
     svc["hephaestus.service<br/>dashboard, MCP server,<br/>state.db"]
     gw["Factory Hermes gateway<br/>roles, factory board"]
     t3["T3 server"]
@@ -32,7 +32,7 @@ flowchart TB
 | `hephaestus.service`                                        | The process `node dist/cli.js serve` starts. It serves the dashboard on the configured port (7700 by default) on all interfaces, and the factory MCP server on the next port on `127.0.0.1`.                                               | -                                                                                                                                                                                                          |
 | Factory Hermes root and `hephaestus-hermes-gateway.service` | A Hermes home of its own in `~/.hephaestus/hermes/`, with one profile per role, the factory kanban board, and a gateway that runs the chat bot, the board's dispatcher, which starts the lead on ready tasks, and the improver's cron job. | The `hermes` CLI, always with `HERMES_HOME` and `HERMES_KANBAN_HOME` set to the factory root (`src/hermes/cli.ts`). The `hephaestus` Hermes plugin (`templates/hermes/plugin/`) covers what the CLI lacks. |
 | Hermes roles                                                | The communicator, lead, improver, and screener.                                                                                                                                                                                            | They call Hephaestus, over the factory MCP server, each with its own bearer token.                                                                                                                         |
-| T3 server                                                   | T3 Code on the Hermes host, with each worker linked to it as an environment.                                                                                                                                                               | T3's outside MCP server over loopback, signed in with a token from `t3 auth pairing create` (`src/t3/`).                                                                                                   |
+| T3 server                                                   | T3 Code on the Hephaestus host, with each worker linked to it as an environment.                                                                                                                                                           | T3's outside MCP server over loopback, signed in with a token from `t3 auth pairing create` (`src/t3/`).                                                                                                   |
 | Worker                                                      | A linked T3 environment the owner marked as a worker. It runs the Factory Claude and Factory Codex provider instances and keeps one clone of each factory project under `~/.hephaestus/projects/`.                                         | Only through T3 threads. Setup threads run fixed scripts from `templates/worker/`; implement and review threads run the coding agents.                                                                     |
 | GitHub                                                      | The factory projects' issues, PRs, and checks, and the private config repo.                                                                                                                                                                | The signed-in `gh` CLI (`src/factory/github.ts`), and `git` for the config repo (`src/workers/config-repo.ts`).                                                                                            |
 | Chat platforms                                              | The owner's bot on Discord, Telegram, or Slack.                                                                                                                                                                                            | The factory gateway runs the bot. Hephaestus posts through `hermes -p communicator send`, and reads Discord and Slack threads with the bot token for request progress (`src/request-threads.ts`).          |
@@ -72,7 +72,7 @@ The dashboard (`src/server.ts`, routes in `src/web/`) and the MCP server (`Facto
 
 ## State
 
-Everything Hephaestus keeps on the Hermes host lives in `~/.hephaestus/` (mode 700):
+Everything Hephaestus keeps on the Hephaestus host lives in `~/.hephaestus/` (mode 700):
 
 | Path            | Contents                                                                                                            |
 | --------------- | ------------------------------------------------------------------------------------------------------------------- |

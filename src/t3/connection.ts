@@ -46,7 +46,7 @@ function failureOf(content: unknown): { code: string; message: string } | undefi
 }
 
 /**
- * A connection to T3's outside MCP server on the Hermes host. It connects on
+ * A connection to T3's outside MCP server on the Hephaestus host. It connects on
  * first use; concurrent calls share one connection attempt and one renewal.
  * After T3 rejects the token it renews the credential and retries once.
  */

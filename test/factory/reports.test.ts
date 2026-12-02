@@ -159,7 +159,7 @@ describe("schedule_report", () => {
     expect(body.posts_to).toBe(SLACK_THREAD);
   });
 
-  it("reads the time in the Hermes host's time zone when none is given, and says which", async () => {
+  it("reads the time in the Hephaestus host's time zone when none is given, and says which", async () => {
     const { call } = await start();
     const { body } = await call("schedule_report", { ...WEEKDAY_STATS, time_zone: undefined });
     expect(body.time_zone).toBe(hostTimeZone());
@@ -171,7 +171,10 @@ describe("schedule_report", () => {
     const refusals: [Record<string, unknown>, RegExp][] = [
       [{ time: "9am" }, /not a time of day.*HH:MM/],
       [{ time: "24:00" }, /not a time of day/],
-      [{ time_zone: "Mars/Olympus" }, /not a time zone.*IANA/],
+      [
+        { time_zone: "Mars/Olympus" },
+        /not a time zone.*IANA.*leave it out for the Hephaestus host's\./,
+      ],
       [{ window: "forever" }, /window "forever" is not valid/],
       [{ report: "chart" }, /chart report needs a metric/],
       [{ metric: "merges_per_day" }, /Only a chart report takes a metric/],

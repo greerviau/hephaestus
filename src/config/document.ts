@@ -144,7 +144,7 @@ export interface FactorySettings {
   metrics?: MetricsConfig;
   /**
    * The Claude and Codex accounts factory threads share with the owner, by name. Hephaestus reads
-   * each one's usage on the Hermes host and holds new threads on the workers mapped to it.
+   * each one's usage on the Hephaestus host and holds new threads on the workers mapped to it.
    */
   accounts: Record<string, UsageAccount>;
   /** Default usage reserves of every account and worker of one provider, which come before `limits`. */
@@ -176,7 +176,7 @@ export interface WorkerReserves extends UsageReserves {
 export interface UsageAccount extends UsageReserves {
   provider: UsageProvider;
   /**
-   * The folder on the Hermes host that holds the account's sign-in: a Claude config folder with
+   * The folder on the Hephaestus host that holds the account's sign-in: a Claude config folder with
    * `.credentials.json`, or a CODEX_HOME.
    */
   home: string;
@@ -481,7 +481,7 @@ export function validateConfig(value: unknown): FactoryConfig {
         problems.push(`${path}.provider must be "claude" or "codex"`);
       }
       if (typeof account.home !== "string" || !account.home.startsWith("/")) {
-        problems.push(`${path}.home must be an absolute path on the Hermes host`);
+        problems.push(`${path}.home must be an absolute path on the Hephaestus host`);
       }
       if (
         !Array.isArray(account.workers) ||
