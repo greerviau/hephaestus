@@ -13,7 +13,7 @@ import { VersionCheck, gitIn } from "./version-check.js";
 import { UpdateBranchSetting, updateBranchOf } from "./update-branch.js";
 import { offerStarterSkills } from "./config/starter-skills.js";
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { networkInterfaces } from "node:os";
+import { homedir, networkInterfaces } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -27,6 +27,9 @@ import { FactoryModel, spawnLogin } from "./hermes/factory-model.js";
 import { hermesModel } from "./hermes/model.js";
 import { PLUGIN_NAME } from "./hermes/plugin.js";
 import { Messaging, proposalAlerts } from "./messaging.js";
+import { readHost, systemProbe } from "./host-health.js";
+import { resourceAlertSettings } from "./config/resource-alerts.js";
+import { ResourceAlerts } from "./resource-alerts.js";
 import { RequestThreads } from "./request-threads.js";
 import { GATEWAY_SERVICE_NAME, resolvePaths } from "./paths.js";
 import { readPassword } from "./prompt.js";
@@ -698,6 +701,27 @@ async function main(argv: string[]): Promise<number> {
             });
         }, 120_000),
       ];
+      const resourceAlerts = new ResourceAlerts({
+        db,
+        tasks: engine.tasks,
+        thresholds: () =>
+          resourceAlertSettings(
+            store.list().find((version) => version.state === "deployed")?.document.factory
+              .resourceAlerts,
+          ),
+        // Alerts need no service states, and asking systemd each minute would cost two spawns.
+        host: () =>
+          readHost({ path: homedir(), probe: { ...systemProbe, serviceState: () => undefined } }),
+      });
+      engineTicks.push(
+        setInterval(() => {
+          try {
+            resourceAlerts.check();
+          } catch (error) {
+            console.error("Checking the host and worker resources failed", error);
+          }
+        }, 60_000),
+      );
       const ticking = setInterval(() => {
         workers.tick().catch((error: unknown) => {
           console.error("Advancing worker tasks failed", error);

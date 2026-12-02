@@ -291,6 +291,82 @@ describe("Factory tab", () => {
     expect(dashboard.store.list()).toHaveLength(1);
   });
 
+  it("shows each resource alert threshold for the host and for workers, with 0 for off", async () => {
+    await start();
+    const config = sampleConfig();
+    config.factory.resourceAlerts = { host: { diskPercent: 85 }, workers: { cpuPercent: 300 } };
+    deployVersion(config);
+
+    const { html } = await dashboard.get("/config");
+
+    expect(html).toContain("<legend>Resource alerts</legend>");
+    expect(html).toContain(
+      'name="resourceAlerts.host.diskPercent" min="0" max="100" step="1" value="85"',
+    );
+    expect(html).toContain(
+      'name="resourceAlerts.host.memoryPercent" min="0" max="100" step="1" value="90"',
+    );
+    expect(html).toContain(
+      'name="resourceAlerts.host.cpuPercent" min="0" max="1000" step="1" value="0"',
+    );
+    expect(html).toContain(
+      'name="resourceAlerts.workers.cpuPercent" min="0" max="1000" step="1" value="300"',
+    );
+    expect(html).toContain("0 turns it off.");
+  });
+
+  it("saves resource alert thresholds as a version, and keeps none for a form left at the defaults", async () => {
+    await start({}, true);
+    const fields = (host: string[], workers: string[]): Record<string, string> => ({
+      "resourceAlerts.host.diskPercent": host[0] ?? "",
+      "resourceAlerts.host.memoryPercent": host[1] ?? "",
+      "resourceAlerts.host.cpuPercent": host[2] ?? "",
+      "resourceAlerts.workers.diskPercent": workers[0] ?? "",
+      "resourceAlerts.workers.memoryPercent": workers[1] ?? "",
+      "resourceAlerts.workers.cpuPercent": workers[2] ?? "",
+    });
+
+    const unchanged = await dashboard.post("/config/factory", {
+      ...FACTORY_FIELDS,
+      "limits.threads": "6",
+      ...fields(["90", "90", "0"], ["90", "90", "0"]),
+      deploy: "on",
+    });
+    expect(unchanged.status).toBe(303);
+    expect(dashboard.store.get(2).document.factory.resourceAlerts).toBeUndefined();
+
+    const response = await dashboard.post("/config/factory", {
+      ...FACTORY_FIELDS,
+      parentId: "2",
+      "limits.threads": "6",
+      ...fields(["80", "0", "150"], ["95", "90", "0"]),
+    });
+    expect(response.status).toBe(303);
+    expect(dashboard.store.get(3).document.factory.resourceAlerts).toEqual({
+      host: { diskPercent: 80, memoryPercent: 0, cpuPercent: 150 },
+      workers: { diskPercent: 95, memoryPercent: 90, cpuPercent: 0 },
+    });
+  });
+
+  it("refuses a resource alert threshold out of range, and saves nothing", async () => {
+    await start();
+    const bad = await dashboard.post("/config/factory", {
+      ...FACTORY_FIELDS,
+      "resourceAlerts.host.diskPercent": "101",
+      "resourceAlerts.host.memoryPercent": "90",
+      "resourceAlerts.host.cpuPercent": "",
+      "resourceAlerts.workers.diskPercent": "90",
+      "resourceAlerts.workers.memoryPercent": "-5",
+      "resourceAlerts.workers.cpuPercent": "0",
+    });
+    const html = await bad.text();
+    expect(bad.status).toBe(400);
+    expect(html).toContain("Host disk used (%): give a whole number from 0 to 100.");
+    expect(html).toContain("Host CPU load (%): give a whole number from 0 to 1000.");
+    expect(html).toContain("Worker memory used (%): give a whole number from 0 to 100.");
+    expect(dashboard.store.list()).toHaveLength(1);
+  });
+
   it("saves changed limits and a schedule as an approved version, and keeps the models", async () => {
     await start();
     const withCron = sampleConfig();

@@ -343,7 +343,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
         : rowList([
             {
               title: "Post what needs you to the chat",
-              sub: `Escalations, reverts, proposals, and worker sign-ins, to the alerts channel on ${escapeHtml(listed(connected.map((state) => state.label)))}.`,
+              sub: `Escalations, reverts, proposals, worker sign-ins, and resource thresholds, to the alerts channel on ${escapeHtml(listed(connected.map((state) => state.label)))}.`,
               aside: `${statusText(alerts ? "done" : "off", alerts ? "On" : "Off")}${postButton(
                 `/chat/alerts/${alerts ? "off" : "on"}`,
                 alerts ? "Turn alerts off" : "Turn alerts on",

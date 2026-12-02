@@ -6,6 +6,7 @@ import {
   type Policy,
 } from "./policy.js";
 import { researchProblems, type ResearchConfig } from "./research.js";
+import { resourceAlertsProblems, type ResourceAlertsConfig } from "./resource-alerts.js";
 
 export const ROLE_NAMES = ["communicator", "lead", "improver", "screener"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
@@ -136,6 +137,8 @@ export interface FactorySettings {
   };
   /** The chat agent's internet research. Absent means research is off. */
   research?: ResearchConfig;
+  /** Disk, memory, and CPU thresholds that alert the owner. Absent means the defaults. */
+  resourceAlerts?: ResourceAlertsConfig;
   /**
    * The Claude and Codex accounts factory threads share with the owner, by name. Hephaestus reads
    * each one's usage on the Hermes host and holds new threads on the workers mapped to it.
@@ -487,6 +490,7 @@ export function validateConfig(value: unknown): FactoryConfig {
       problems.push("factory.threadSkills must be a list of skill names");
     }
     problems.push(...researchProblems(factory.research));
+    problems.push(...resourceAlertsProblems(factory.resourceAlerts));
   }
 
   const projects = object("projects", root.projects) ?? {};
