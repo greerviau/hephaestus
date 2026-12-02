@@ -211,6 +211,14 @@ describe("the communicator's shipped instructions", () => {
     expect(text).toMatch(/matches more than one project or none[^.]*ask which project they mean/);
   });
 
+  it("tell the communicator what to do when the channel metadata could not be read", () => {
+    const text = collapse(shippedInstructions("communicator"));
+    // The plugin puts a failed lookup under this note.
+    expect(text).toMatch(/\[Chat channel metadata could not be read/);
+    expect(text).toMatch(/do not guess the project from the channel/);
+    expect(text).toMatch(/names a missing scope[^.]*owner/);
+  });
+
   it("tell the communicator to answer stats questions from the stats tools, without tables, and to say when data is missing", () => {
     const text = collapse(shippedInstructions("communicator"));
 

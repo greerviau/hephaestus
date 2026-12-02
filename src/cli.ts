@@ -641,7 +641,7 @@ async function main(argv: string[]): Promise<number> {
           console.error("Applying the shipped role instructions failed", error);
         });
       };
-      // An update that ships new starter skills offers them on Proposals, and a draft that a
+      // An update that ships new starter skills offers them on Self-improvement, and a draft that a
       // deploy left behind is offered again on the deployed version.
       const offerStarters = (): void => {
         try {

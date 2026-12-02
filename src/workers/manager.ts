@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { Database } from "better-sqlite3";
 import { DEFAULT_FACTORY, type FactoryConfig, type ModelChoice } from "../config/document.js";
 import { PROVIDERS, PROVIDER_LABELS, launchModel, providerOfInstance } from "../config/effort.js";
-import { jobProvider, modelFor, namedProviders, type FactoryJob } from "../config/jobs.js";
+import {
+  jobBackup,
+  jobProvider,
+  modelFor,
+  namedProviders,
+  type FactoryJob,
+} from "../config/jobs.js";
 import type { ConfigStore } from "../config/store.js";
 import { getMeta, setMeta } from "../meta.js";
 import type { T3Adapter } from "../t3/adapter.js";
@@ -424,7 +430,23 @@ export class WorkerManager {
       // follows it, so it may be the only one needed.
       const named = this.namedProviders();
       const unsigned = unsignedAll.find((provider) => named.includes(provider)) ?? unsignedAll[0];
-      const limited = needed.find((provider) => states[provider] === "limited");
+      // A limited provider whose jobs all have a backup signed in here holds nothing back,
+      // since the jobs' threads start on or move to that backup.
+      const factory = this.deployedOrCurrent()?.document.factory ?? DEFAULT_FACTORY;
+      const covered = (provider: Provider): boolean =>
+        (Object.keys(jobs) as FactoryJob[])
+          .filter((job) => jobs[job] === provider)
+          .every((job) => {
+            const backup = jobBackup(factory, job);
+            return (
+              backup !== undefined &&
+              backup.provider !== provider &&
+              states[backup.provider] === "signed-in"
+            );
+          });
+      const limited = needed.find(
+        (provider) => states[provider] === "limited" && !covered(provider),
+      );
       if (unsigned !== undefined) {
         const name = PROVIDER_LABELS[unsigned];
         automatic =

@@ -43,12 +43,12 @@ Install asks for a dashboard password of 12 or more characters, then starts the 
 3. **Projects**: add each repo and pick a policy preset.
 4. **Config > Versions**: approve and deploy a config version.
 5. **Config > Models > Planning and chat**: pick a provider, sign in, and choose the model the factory plans and chats with.
-6. **Config > Models** (optional): choose the provider and model for Implement and Review. A job you leave unset runs on the provider a worker has signed in. With both signed in, Implement runs on Claude and Review on Codex.
+6. **Config > Models** (optional): choose the provider and model for Implement and Review. A job you leave unset runs on the provider a worker has signed in. With both signed in, Implement runs on Claude and Review on Codex. Each job can also have a backup model, which its threads move to when the job's own model runs out of usage.
 7. **Chat** (optional): connect a Discord, Telegram, or Slack bot.
 
 ## Use it
 
-Ask for work in chat, with **Request work** on the **Work** page, or by opening an issue on a factory repo and admitting it. **Home** lists everything that needs you: merges to approve, improvement proposals, workers to sign in, and how many issues opened outside Hephaestus wait on **Triage**, where you admit or reject them. **Pause** in the sidebar stops new tasks from starting.
+Ask for work in chat, with **Request work** on the **Work** page, or by opening an issue on a factory repo and admitting it. **Home** lists everything that needs you: merges to approve, self-improvement proposals, workers to sign in, and how many issues opened outside Hephaestus wait on **Triage**, where you admit or reject them. **Pause** in the sidebar stops new tasks from starting.
 
 Each project's policy starts from a preset, and you can change any setting:
 

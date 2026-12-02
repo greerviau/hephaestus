@@ -428,8 +428,14 @@ def _slack_metadata(chat_id, chat_type):
     query = urllib.parse.urlencode({"channel": chat_id})
     body = _http_get(f"https://slack.com/api/conversations.info?{query}", {"Authorization": f"Bearer {token}"})
     if not body.get("ok"):
-        needed = f" (the app needs the {body['needed']} scope)" if body.get("needed") else ""
-        raise LookupFailed(f"Slack refused conversations.info: {body.get('error', 'no reason given')}{needed}")
+        error = body.get("error", "no reason given")
+        if body.get("needed"):
+            needed = f" (the app needs the {body['needed']} bot scope)"
+        elif error == "missing_scope":
+            needed = " (the app needs the channels:read bot scope for public channels and groups:read for private ones)"
+        else:
+            needed = ""
+        raise LookupFailed(f"Slack refused conversations.info: {error}{needed}")
     channel = body.get("channel") or {}
     return [
         ("Channel name", channel.get("name")),
@@ -503,6 +509,11 @@ def _channel_text(platform, fields):
     return "\n".join(lines) if len(lines) > 1 else None
 
 
+def _failure_text(platform, reason):
+    return (f"[Chat channel metadata could not be read from {PLATFORM_TITLES[platform]} when this conversation "
+            f"started, so there is no channel hint for which project the person means. The reason: {_inert(reason)}]")
+
+
 def _scrub(text):
     for name in ("SLACK_BOT_TOKEN", "DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN"):
         token = _token(name)
@@ -524,9 +535,10 @@ def _lookup_channel(platform, chat_id, chat_type):
             logger.warning("No %s channel metadata for chat %s; the session starts without it.",
                            PLATFORM_TITLES[platform], chat_id)
     except Exception as error:
-        text = None
+        reason = _scrub(str(error))
+        text = _failure_text(platform, reason)
         logger.warning("Looking up %s channel metadata for chat %s failed; the session starts without it: %s",
-                       PLATFORM_TITLES[platform], chat_id, _scrub(str(error)))
+                       PLATFORM_TITLES[platform], chat_id, reason)
     with _channel_lock:
         if len(_channel_cache) >= CHANNEL_CACHE_SIZE:
             _channel_cache.pop(next(iter(_channel_cache)))

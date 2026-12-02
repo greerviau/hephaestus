@@ -85,7 +85,7 @@ const NAV = [
       ["/projects", "Projects"],
       ["/workers", "Workers"],
       ["/chat", "Chat"],
-      ["/proposals", "Proposals"],
+      ["/proposals", "Self-improvement"],
       ["/config", "Config"],
     ],
   ],
@@ -823,8 +823,9 @@ export function modelSelect(
   options: string,
   current: string,
   attributes = "",
+  required = true,
 ): string {
-  return `<select class="model" name="${escapeHtml(name)}"${attributes} required>${placeholderOption("Select model", current)}${options}</select>`;
+  return `<select class="model" name="${escapeHtml(name)}"${attributes}${required ? " required" : ""}>${placeholderOption("Select model", current)}${options}</select>`;
 }
 
 /** A labelled select with `value` selected. */

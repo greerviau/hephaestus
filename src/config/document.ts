@@ -29,7 +29,7 @@ export const ROLES: Record<
   },
   improver: {
     title: "Improver",
-    job: "the nightly review",
+    job: "self-improvement",
     does: "Reads the day's factory threads and proposes config changes.",
     startedBy: "the nightly job",
   },
@@ -89,6 +89,16 @@ export interface ModelChoice {
  */
 export interface JobModelChoice extends ModelChoice {
   provider?: EffortProvider;
+  /**
+   * The model a thread of the job moves to when its own model stops on a usage limit, and a new
+   * thread starts on while the job's own account is below its usage reserve.
+   */
+  backup?: BackupModelChoice;
+}
+
+/** A coding job's backup: a model on the factory instance of `provider`. */
+export interface BackupModelChoice extends ModelChoice {
+  provider: EffortProvider;
 }
 
 /** How Hephaestus runs factory threads and the setup threads on each worker. */
@@ -379,6 +389,20 @@ export function validateConfig(value: unknown): FactoryConfig {
         );
         if (choice?.provider !== undefined && asEffortProvider(choice.provider) === undefined) {
           problems.push(`${path}.provider must be "claude" or "codex"`);
+        }
+        const backup =
+          choice?.backup === undefined
+            ? undefined
+            : model(`${path}.backup`, choice.backup, (backup) => asEffortProvider(backup.provider));
+        if (backup !== undefined) {
+          if (asEffortProvider(backup.provider) === undefined) {
+            problems.push(`${path}.backup.provider must be "claude" or "codex"`);
+          } else if (
+            backup.provider === (choice?.provider ?? slot) &&
+            backup.model === choice?.model
+          ) {
+            problems.push(`${path}.backup must name another provider or model than the job's own`);
+          }
         }
       }
     }

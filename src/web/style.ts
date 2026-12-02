@@ -63,7 +63,7 @@ code { overflow-wrap: anywhere; }
 a[target="_blank"] > .ic { margin-left: 4px; vertical-align: -2px; }
 
 /* shell */
-.shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); }
+.shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); }
 /* The sidebar is a popover so the Menu button can open it on a small screen. These rules undo the browser's popover box and keep it in place on a wide one. */
 aside.side { position: sticky; inset: 0 auto auto auto; width: auto; height: auto; max-height: 100vh; margin: 0; border: 0; padding: 24px 16px; overflow-y: auto; color: inherit; background: transparent; display: flex; flex-direction: column; gap: 24px; align-self: start; }
 aside.side::backdrop { display: none; }
@@ -82,7 +82,7 @@ aside.side::backdrop { display: none; }
 .nav-group a:hover { background: var(--sunk); color: var(--ink); }
 .nav-group a[aria-current="page"] { background: var(--wash); color: var(--ink); font-weight: 500; }
 .nav-group a[aria-current="page"]::before { content: ">"; color: var(--accent); margin-right: -2px; }
-.nav-group a span.lbl { flex: 1; }
+.nav-group a span.lbl { flex: 1; white-space: nowrap; }
 .count { font-size: 12px; color: var(--warn); border: 1px solid currentColor; border-radius: 999px; min-width: 22px; padding: 0 6px; text-align: center; line-height: 18px; }
 .side-foot { margin-top: 24px; display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 16px; }
 .side-foot .row-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px; }
