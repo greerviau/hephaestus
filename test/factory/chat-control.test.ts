@@ -316,6 +316,24 @@ describe("controlling the factory from chat", () => {
     await c.close();
   });
 
+  it("admits a container issue, which gets no task, and names the tasks under it", async () => {
+    const { h, c } = await start();
+    h.github.add({ number: 40, title: "Epic" });
+    h.github.add({ number: 41, title: "Part", parent: 40 });
+    await h.intake.poll();
+
+    const asked = await call(c, "admit_issue", { repo: "octo/app", issue_number: 40 });
+    expect(String(asked.body.action)).toContain("no task of its own");
+    const admitted = await confirmed(c, "admit_issue", { repo: "octo/app", issue_number: 40 });
+    expect(admitted.body.result).toMatchObject({
+      issue: 40,
+      container_issue: true,
+      tasks: [{ issue: 41, stage: "Admitted" }],
+    });
+    expect(h.intake.issue("octo/app", 40)?.taskId).toBeNull();
+    await c.close();
+  });
+
   it("rejects a held issue by its number, and refuses one that no longer waits", async () => {
     const { h, c } = await start();
     await heldIssue(h);

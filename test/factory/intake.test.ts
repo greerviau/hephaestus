@@ -5,7 +5,7 @@ import {
   NotAFactoryProjectError,
   RejectedWithoutGitHubError,
 } from "../../src/factory/intake.js";
-import { harness } from "./harness.js";
+import { harness, only } from "./harness.js";
 
 describe("Intake", () => {
   it("admits an issue filed through file_issue and gives it a task", async () => {
@@ -179,7 +179,7 @@ describe("Intake", () => {
     });
     expect(h.tasks.list()).toEqual([]);
 
-    const task = await h.intake.approve("octo/app", 7);
+    const task = await only(h.intake.approve("octo/app", 7));
     expect(task.issueNumber).toBe(7);
     expect(h.intake.issue("octo/app", 7)?.state).toBe("admitted");
   });
@@ -202,7 +202,7 @@ describe("Intake", () => {
       author: "someone",
       state: "OPEN",
     });
-    const task = await h.intake.approve("octo/app", 7);
+    const task = await only(h.intake.approve("octo/app", 7));
     expect(task).toMatchObject({
       title: "Crash on startup",
       issueTitle: "Crash on startup",
@@ -244,7 +244,7 @@ describe("Intake", () => {
       state: "OPEN",
     });
     await h.intake.poll();
-    const task = await h.intake.approve("octo/app", 7);
+    const task = await only(h.intake.approve("octo/app", 7));
     h.tasks.transition(task.id, "Queued", "queued");
     h.tasks.transition(task.id, "Implementing", "started", { startedAt: "2026-11-25T12:00:00Z" });
     for (let number = 1000; number < 1000 + OPEN_ISSUES_LIMIT; number += 1) {
@@ -273,7 +273,7 @@ describe("Intake", () => {
       state: "OPEN",
     });
     await h.intake.poll();
-    const task = await h.intake.approve("octo/app", 7);
+    const task = await only(h.intake.approve("octo/app", 7));
     h.tasks.transition(task.id, "Queued", "queued");
     h.tasks.transition(task.id, "Implementing", "started", { startedAt: "2026-11-25T12:00:00Z" });
     h.github.issues.set(7, {
@@ -304,7 +304,7 @@ describe("Intake", () => {
       state: "OPEN",
     });
     await h.intake.poll();
-    const task = await h.intake.approve("octo/app", 7);
+    const task = await only(h.intake.approve("octo/app", 7));
     await h.intake.poll();
     h.github.openIssues = () => Promise.reject(new Error("GitHub is down"));
     await h.intake.poll();
@@ -408,7 +408,7 @@ describe("Intake", () => {
     h.github.issues.set(7, { number: 7, title: "Maybe", body: "", author: "x", state: "OPEN" });
     await h.intake.poll();
     expect(h.intake.issues(["awaiting-owner"]).map((issue) => issue.number)).toEqual([7]);
-    expect((await h.intake.approve("octo/app", 7)).issueNumber).toBe(7);
+    expect((await only(h.intake.approve("octo/app", 7))).issueNumber).toBe(7);
   });
 
   it("finds a reopened issue that a full open list leaves out", async () => {

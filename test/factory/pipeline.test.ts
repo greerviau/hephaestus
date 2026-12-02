@@ -19,6 +19,7 @@ import {
   checks,
   harness,
   implementResult,
+  only,
   pr,
   reviewResult,
   type Harness,
@@ -3520,7 +3521,7 @@ describe("the issue text the engineer gets", () => {
       state: "OPEN",
     });
     await h.intake.poll();
-    return (await h.intake.approve("octo/app", 7)).id;
+    return (await only(h.intake.approve("octo/app", 7))).id;
   }
 
   function edit(h: Harness, title: string, body: string): void {

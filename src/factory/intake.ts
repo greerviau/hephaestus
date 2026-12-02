@@ -21,6 +21,9 @@ import {
 /** Issues missing from the open lists that one poll reads on their own, split among the projects; each gets at least one. */
 const LOOKUPS_PER_POLL = 10;
 
+/** Deeper than GitHub nests sub-issues, which is 8 levels, so a walk down a tree always ends. */
+const MAX_TREE_DEPTH = 10;
+
 /** How long a filing whose outcome is unknown is looked for among the open issues. */
 const PENDING_FILING_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -51,6 +54,11 @@ interface Candidate {
   stage: string | null;
   /** 1 when the issue's task is unfinished and keeps its issue's text, which GitHub's text is compared with. */
   keeps: number;
+  container: number;
+}
+
+function same(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
 }
 
 /** An admitted issue's task that no thread has started, which closing the issue abandons. */
@@ -349,6 +357,7 @@ export class Intake {
         }),
       );
       await this.admitLegacyHeld(seenOpen);
+      await this.settleTrees();
     });
   }
 
@@ -519,7 +528,7 @@ export class Intake {
     const rows = this.db
       .prepare(
         `SELECT i.number, i.state, i.closed, i.task_id AS taskId, c.started_at AS startedAt, c.stage,
-           (c.issue_body IS NOT NULL AND c.stage NOT IN ('Done', 'Abandoned')) AS keeps
+           (c.issue_body IS NOT NULL AND c.stage NOT IN ('Done', 'Abandoned')) AS keeps, i.container
          FROM issues i LEFT JOIN tasks c ON c.id = i.task_id WHERE i.repo = ? COLLATE NOCASE
          AND i.state IN ('admitted', 'awaiting-owner', 'held-cap') ORDER BY i.read_order`,
       )
@@ -527,8 +536,18 @@ export class Intake {
     const candidates: Candidate[] = [];
     for (const row of rows) {
       if (row.state === "admitted") {
-        // An issue the list leaves out, open past its limit or closed, can still be edited while its task runs.
-        if ((unstarted(row) || row.keeps === 1) && !open.has(row.number)) candidates.push(row);
+        if (open.has(row.number)) {
+          // A container issue reopened on GitHub admits what is attached under it again.
+          if (row.container === 1 && row.closed === 1) mark.run(0, repo, row.number);
+        } else if (
+          // An issue the list leaves out, open past its limit or closed, can still be edited while its task runs.
+          unstarted(row) ||
+          row.keeps === 1 ||
+          // Closing a container issue abandons the unstarted tasks under it.
+          (row.container === 1 && (row.closed === 0 || !complete))
+        ) {
+          candidates.push(row);
+        }
       } else if (open.has(row.number)) {
         if (row.closed === 1) mark.run(0, repo, row.number);
       } else if (row.closed === 0 || !complete) {
@@ -559,7 +578,13 @@ export class Intake {
           if (issue !== undefined && state === "OPEN") this.recordWaitingText(repo, [issue]);
           if (state === "OPEN" && candidate.closed === 1) mark.run(0, repo, candidate.number);
           if (state === "CLOSED" && candidate.closed === 0) mark.run(1, repo, candidate.number);
-        } else if (state === "CLOSED" && candidate.taskId !== null) {
+        } else if (candidate.container === 1) {
+          if (state === "OPEN" && candidate.closed === 1) mark.run(0, repo, candidate.number);
+          // A container issue whose own task started may have been closed by that task's PR, so
+          // the tasks under it keep going; settleTrees abandons under any other.
+          if (state === "CLOSED" && candidate.closed === 0) mark.run(1, repo, candidate.number);
+        }
+        if (candidate.state === "admitted" && state === "CLOSED" && candidate.taskId !== null) {
           await this.abandonUnstarted(candidate.taskId);
         }
       } catch (error) {
@@ -568,7 +593,10 @@ export class Intake {
     }
   }
 
-  private async abandonUnstarted(taskId: number): Promise<void> {
+  private async abandonUnstarted(
+    taskId: number,
+    why = "the issue was closed before work started",
+  ): Promise<void> {
     // The task may have moved while its issue was read.
     const task = this.options.tasks.get(taskId);
     if (!unstarted({ taskId, startedAt: task.startedAt, stage: task.stage })) return;
@@ -577,17 +605,180 @@ export class Intake {
       .get(String(taskId));
     if (pending !== undefined) return;
     if (this.options.abandon !== undefined) {
-      await this.options.abandon(taskId, "the issue was closed before work started");
+      await this.options.abandon(taskId, why);
     } else {
-      this.options.tasks.transition(
-        taskId,
-        "Abandoned",
-        "the issue was closed before work started",
-        {
-          reason: "the issue was closed",
-        },
-      );
+      this.options.tasks.transition(taskId, "Abandoned", why, { reason: why });
     }
+  }
+
+  /** Abandons each task under a closed container issue that no thread has started. */
+  private async abandonUnder(repo: string, number: number): Promise<void> {
+    for (const issue of this.descendants(repo, number)) {
+      if (issue.taskId === null) continue;
+      try {
+        await this.abandonUnstarted(
+          issue.taskId,
+          `container issue ${repo}#${String(number)} was closed before work started`,
+        );
+      } catch (error) {
+        console.error(`Abandoning the task of ${issue.repo}#${String(issue.number)} failed`, error);
+      }
+    }
+  }
+
+  /**
+   * The issues under an issue, at any depth, as the parent links intake keeps say: only issues
+   * of factory projects, since intake reads no others. The issue itself is left out.
+   */
+  descendants(repo: string, number: number): TrackedIssue[] {
+    const rows = this.db
+      .prepare(
+        `WITH RECURSIVE tree (repo, number, depth) AS (
+           SELECT repo, number, 0 FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?
+           UNION
+           SELECT i.repo, i.number, t.depth + 1 FROM issues i JOIN tree t
+             ON i.parent_repo = t.repo COLLATE NOCASE AND i.parent_number = t.number
+           WHERE t.depth < ?
+         )
+         SELECT DISTINCT i.* FROM issues i JOIN tree t ON i.repo = t.repo AND i.number = t.number
+         WHERE t.depth > 0 ORDER BY i.created_at, i.repo, i.number`,
+      )
+      .all(repo, number, MAX_TREE_DEPTH) as Row[];
+    return rows.map(toIssue);
+  }
+
+  /**
+   * Settles the issue trees after a poll. An admitted issue that gained an open sub-issue intake
+   * tracks, before any thread started, has its task abandoned, since each sub-issue gets its own.
+   * Each closed admitted container issue whose own task never started has the unstarted tasks under
+   * it abandoned, again on each poll, so one whose launch was pending is abandoned once it is not.
+   * Then every issue waiting for the owner under an open admitted container issue is admitted.
+   */
+  private async settleTrees(): Promise<void> {
+    const grown = this.db
+      .prepare(
+        `SELECT i.repo, i.number, i.task_id AS taskId FROM issues i JOIN tasks c ON c.id = i.task_id
+         WHERE i.state = 'admitted' AND i.container = 1 AND c.started_at IS NULL
+           AND c.stage NOT IN ('Done', 'Abandoned')
+           AND EXISTS (SELECT 1 FROM issues s
+             WHERE s.parent_repo = i.repo COLLATE NOCASE AND s.parent_number = i.number
+               AND s.closed = 0 AND s.state IN ('awaiting-owner', 'admitted'))`,
+      )
+      .all() as { repo: string; number: number; taskId: number }[];
+    for (const row of grown) {
+      try {
+        await this.abandonUnstarted(
+          row.taskId,
+          "the issue gained sub-issues before work started, and each sub-issue gets its own task",
+        );
+      } catch (error) {
+        console.error(`Abandoning the task of ${row.repo}#${String(row.number)} failed`, error);
+      }
+    }
+    const closed = this.db
+      .prepare(
+        `SELECT i.repo, i.number FROM issues i LEFT JOIN tasks c ON c.id = i.task_id
+         WHERE i.state = 'admitted' AND i.container = 1 AND i.closed = 1 AND c.started_at IS NULL`,
+      )
+      .all() as { repo: string; number: number }[];
+    for (const row of closed) await this.abandonUnder(row.repo, row.number);
+    await this.admitUnderContainers();
+  }
+
+  /**
+   * Admits each issue that waits for the owner under an open admitted container issue, until no
+   * more are found, and returns the tasks it created. A sub-issue whose repo is not a factory
+   * project is never admitted, nor one under a closed container issue at any depth, nor one
+   * whose parent's own task may still start, which is abandoned first.
+   */
+  private async admitUnderContainers(): Promise<Task[]> {
+    const created: Task[] = [];
+    // Each issue admitted in this call, so a note can name every new sub-issue of an issue.
+    const admitted: TrackedIssue[] = [];
+    for (let level = 0; level <= MAX_TREE_DEPTH; level++) {
+      const rows = this.db
+        .prepare(
+          `SELECT c.* FROM issues c JOIN issues p
+             ON c.parent_repo = p.repo COLLATE NOCASE AND c.parent_number = p.number
+           LEFT JOIN tasks t ON t.id = p.task_id
+           WHERE c.state = 'awaiting-owner' AND c.closed = 0
+             AND p.state = 'admitted' AND p.container = 1 AND p.closed = 0
+             AND NOT (t.id IS NOT NULL AND t.started_at IS NULL AND t.stage NOT IN ('Done', 'Abandoned'))
+           ORDER BY c.created_at, c.number`,
+        )
+        .all() as Row[];
+      const admitting = rows
+        .map(toIssue)
+        .filter(
+          (issue) =>
+            projectFor(this.options.config()?.projects, issue.repo) !== undefined &&
+            !this.ancestors(issue.repo, issue.number).some(
+              (above) => above.container && above.closed,
+            ),
+        );
+      if (admitting.length === 0) break;
+      admitted.push(...admitting);
+      for (const issue of admitting) {
+        try {
+          if (issue.container) {
+            this.setState(issue.repo, issue.number, "admitted");
+            continue;
+          }
+          created.push(
+            await this.admit(
+              issue,
+              issue.body === null ? undefined : { title: issue.title, body: issue.body },
+              this.startedAncestorNote(issue, admitted),
+            ),
+          );
+        } catch (error) {
+          console.error(`Admitting ${issue.repo}#${String(issue.number)} failed`, error);
+          // Left waiting, so the next poll tries again.
+          return created;
+        }
+      }
+    }
+    return created;
+  }
+
+  /** The issues above an issue, closest parent first, as the parent links intake keeps say. */
+  ancestors(repo: string, number: number): TrackedIssue[] {
+    const found: TrackedIssue[] = [];
+    let current = this.issue(repo, number);
+    while (current?.parent !== null && current?.parent !== undefined) {
+      if (found.length >= MAX_TREE_DEPTH) break;
+      const parent = this.issue(current.parent.repo, current.parent.number);
+      if (parent === undefined) break;
+      found.push(parent);
+      current = parent;
+    }
+    return found;
+  }
+
+  /**
+   * For a sub-issue admitted under an issue whose own task already has a thread, at any depth, a
+   * note for the new task's board task that names that issue, its task, and the sub-issues
+   * admitted under it with this one: that task keeps running, so the lead decides how they fit.
+   */
+  private startedAncestorNote(
+    issue: TrackedIssue,
+    admitted: readonly TrackedIssue[],
+  ): string | undefined {
+    for (const above of this.ancestors(issue.repo, issue.number)) {
+      if (above.taskId === null) continue;
+      const task = this.options.tasks.find(above.taskId);
+      if (task === undefined || task.startedAt === null) continue;
+      if (task.stage === "Done" || task.stage === "Abandoned") continue;
+      const label = (ref: { repo: string; number: number }): string =>
+        `${ref.repo}#${String(ref.number)}`;
+      const under = admitted.filter((each) =>
+        this.ancestors(each.repo, each.number).some(
+          (other) => same(other.repo, above.repo) && other.number === above.number,
+        ),
+      );
+      return `Issue ${label(above)} gained new sub-issues after task ${String(task.id)} started work on it: ${under.map(label).join(", ")}. Task ${String(task.id)} keeps running, and each new sub-issue without sub-issues of its own gets its own task. Decide how this one fits with it.`;
+    }
+    return undefined;
   }
 
   /** The issue as GitHub has it, or undefined when it could not be read; either way it goes to the back of the line. */
@@ -608,43 +799,80 @@ export class Intake {
     }
   }
 
-  /** The owner's approval on Work. */
-  approve(repo: string, number: number): Promise<Task> {
+  /**
+   * The owner's approval on Triage, which returns the tasks it made or found. A leaf issue gets
+   * one task. A container issue gets none: it and every container issue under it are admitted,
+   * and each leaf issue under them gets a task, now and whenever one is attached later.
+   */
+  approve(repo: string, number: number): Promise<Task[]> {
     return this.serial(async () => {
       const issue = this.issue(repo, number);
       if (issue === undefined)
         throw new Error(`Hephaestus has not seen ${repo}#${String(number)}.`);
+      if (issue.container && issue.state === "admitted") {
+        await this.admitUnderContainers();
+        return this.treeTasks(issue);
+      }
       if (issue.state === "admitted" && issue.taskId !== null) {
         // A reopened issue whose task was abandoned gets a new task.
         const task = this.options.tasks.get(issue.taskId);
-        if (task.stage !== "Abandoned") return task;
+        if (task.stage !== "Abandoned") return [task];
       } else if (issue.state !== "awaiting-owner") {
         // A stale form must not undo a rejection.
         throw new Error(`${repo}#${String(number)} is ${issue.state}, not waiting for you.`);
       }
       const current = await this.options.github.issue(repo, number);
       if (current.state !== "OPEN") throw new Error(`${repo}#${String(number)} is closed.`);
-      return this.admit(issue, { title: current.title, body: current.body });
+      // The fresh read says whether it has sub-issues now, which the last poll may not have seen.
+      if (current.parent !== undefined && current.container !== undefined) {
+        this.recordLinks(issue.repo, [
+          {
+            number,
+            parent: current.parent,
+            container: current.container,
+            blockedBy: current.blockedBy ?? [],
+          },
+        ]);
+        issue.container = current.container;
+      }
+      if (issue.container) {
+        this.setState(issue.repo, issue.number, "admitted");
+        await this.admitUnderContainers();
+        return this.treeTasks(issue);
+      }
+      return [await this.admit(issue, { title: current.title, body: current.body })];
     });
+  }
+
+  /** The tasks of the leaf issues under a container issue that are admitted. */
+  private treeTasks(issue: TrackedIssue): Task[] {
+    return this.descendants(issue.repo, issue.number).flatMap((each) =>
+      each.state === "admitted" && each.taskId !== null && !each.container
+        ? [this.options.tasks.get(each.taskId)]
+        : [],
+    );
   }
 
   /**
    * The owner's rejection; it runs in turn with admissions, and only an issue waiting for the
-   * owner changes. Only then, and only when asked, the reason is posted and the issue closed on
-   * GitHub. A write GitHub refuses leaves the rejection in place and throws
-   * `RejectedWithoutGitHubError`.
+   * owner changes. Rejecting a container issue rejects every issue under it that waits for the
+   * owner too. Only then, and only when asked, the reason is posted and the issue closed on
+   * GitHub, on the rejected issue alone. A write GitHub refuses leaves the rejection in place and
+   * throws `RejectedWithoutGitHubError`.
    */
   async reject(repo: string, number: number, options: RejectOptions = {}): Promise<void> {
     await this.serial(() => {
-      const result = this.db
-        .prepare(
-          `UPDATE issues SET state = 'rejected', updated_at = ? WHERE repo = ? COLLATE NOCASE AND number = ?
-           AND state = 'awaiting-owner'`,
-        )
-        .run(this.now().toISOString(), repo, number);
-      if (result.changes === 0) {
-        throw new Error(`${repo}#${String(number)} is not waiting for you.`);
-      }
+      const write = this.db.prepare(
+        `UPDATE issues SET state = 'rejected', updated_at = ? WHERE repo = ? COLLATE NOCASE AND number = ?
+         AND state = 'awaiting-owner'`,
+      );
+      const at = this.now().toISOString();
+      this.db.transaction(() => {
+        if (write.run(at, repo, number).changes === 0) {
+          throw new Error(`${repo}#${String(number)} is not waiting for you.`);
+        }
+        for (const issue of this.descendants(repo, number)) write.run(at, issue.repo, issue.number);
+      })();
       return Promise.resolve();
     });
     const failed: ("comment" | "close")[] = [];
@@ -720,7 +948,7 @@ export class Intake {
    * Gives the issue a task that keeps `text` for its engineer, so a later edit on GitHub does not
    * reach the engineer unless the owner accepts it. Without text, the task keeps its next launch's.
    */
-  private async admit(issue: TrackedIssue, text?: IssueText): Promise<Task> {
+  private async admit(issue: TrackedIssue, text?: IssueText, note?: string): Promise<Task> {
     const task = this.options.tasks.create({
       repo: issue.repo,
       issueNumber: issue.number,
@@ -738,7 +966,7 @@ export class Intake {
       try {
         const hermesTaskId = await board.createTask({
           title: `[task ${String(task.id)}] ${issue.title}`,
-          body: `Hephaestus task ${String(task.id)} for https://github.com/${issue.repo}/issues/${String(issue.number)}. Queue it with queue_work and task_id ${String(task.id)}, or defer it with defer_work.`,
+          body: `Hephaestus task ${String(task.id)} for https://github.com/${issue.repo}/issues/${String(issue.number)}. Queue it with queue_work and task_id ${String(task.id)}, or defer it with defer_work.${note === undefined ? "" : `\n\n${note}`}`,
           idempotencyKey: `hephaestus-task-${String(task.id)}`,
         });
         this.options.tasks.update(task.id, { hermesTaskId });
