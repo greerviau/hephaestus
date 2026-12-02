@@ -141,12 +141,25 @@ export function shownVersion(
   return deploying === undefined ? factory.store.current() : factory.store.get(deploying);
 }
 
+/** What a page's save notice calls the change, and what it does once deployed. */
+export interface SavedChange {
+  /** The notice's title, escaped. */
+  title: string;
+  /** A clause that starts in lower case and ends without a stop, such as "the policy applies to the next merge". Escaped. */
+  effect: string;
+}
+
 /**
  * The callout a page shows after a save: one that created a version, from the
  * `saved` query the save redirects with, which says where that version's deploy
- * stands now, or one that changed nothing, from `unchanged`.
+ * stands now, or one that changed nothing, from `unchanged`. `change` names the
+ * change in place of a plain "Saved".
  */
-export function savedNotice(url: URL, factory: Pick<FactoryPages, "store" | "deploys">): string {
+export function savedNotice(
+  url: URL,
+  factory: Pick<FactoryPages, "store" | "deploys">,
+  change?: SavedChange,
+): string {
   const same = url.searchParams.get("unchanged") ?? "";
   if (/^\d{1,9}$/.test(same)) {
     return callout(
@@ -158,12 +171,20 @@ export function savedNotice(url: URL, factory: Pick<FactoryPages, "store" | "dep
   const id = url.searchParams.get("saved") ?? "";
   if (!/^\d{1,9}$/.test(id)) return "";
   const version = Number(id);
+  const title = change?.title ?? "Saved";
   const link = `<a href="/config/versions/${id}">`;
+  const effect = (deployed: boolean): string => {
+    if (change === undefined) return "";
+    const text = escapeHtml(change.effect);
+    return deployed
+      ? ` ${text.charAt(0).toUpperCase()}${text.slice(1)}.`
+      : ` Once it is deployed, ${text}.`;
+  };
   if (factory.deploys?.has(version) === true) {
     return callout(
       "info",
-      "Saved",
-      `Version ${id} is saved and deploying. The sidebar shows how the deploy ends. ${link}See what changed</a>.`,
+      title,
+      `Version ${id} is saved and deploying.${effect(false)} The sidebar shows how the deploy ends. ${link}See what changed</a>.`,
     );
   }
   const last = factory.deploys?.status().last;
@@ -177,8 +198,8 @@ export function savedNotice(url: URL, factory: Pick<FactoryPages, "store" | "dep
   if (last?.version === version && last.outcome === "hermes-failed") {
     return callout(
       "warn",
-      "Saved",
-      `Version ${id} is saved and deployed, but not applied to the factory Hermes root. The service log has the error. ${link}Open the version</a> to deploy it again.`,
+      title,
+      `Version ${id} is saved and deployed, but not applied to the factory Hermes root.${effect(true)} The service log has the error. ${link}Open the version</a> to deploy it again.`,
     );
   }
   let state;
@@ -187,10 +208,11 @@ export function savedNotice(url: URL, factory: Pick<FactoryPages, "store" | "dep
   } catch {
     return "";
   }
+  const deployed = state === "deployed";
   return callout(
     "info",
-    "Saved",
-    `Version ${id} is saved${state === "deployed" ? " and deployed" : ""}. ${link}See what changed</a>.`,
+    title,
+    `Version ${id} is saved${deployed ? " and deployed" : ""}.${effect(deployed)} ${link}See what changed</a>.`,
   );
 }
 

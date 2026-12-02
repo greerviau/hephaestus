@@ -448,12 +448,20 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
     if (errors !== undefined) showSet(context, { errors, form });
   }
 
-  /** The current version when it has the skill the route names, else undefined after a 404. */
+  /**
+   * The shown version when it has the skill the route names, else undefined after a 404, or
+   * after a redirect to the Agents tab for a page a save led to.
+   */
   function withSkill(context: RouteContext): { current: ConfigVersion; name: string } | undefined {
     const name = context.params[0] ?? "";
     const current = shownVersion(factory);
     if (current === undefined || skillFiles(current.document, name) === undefined) {
-      notFound(context, "skill");
+      // A skill a save created or renamed is gone again once its deploy fails, so the save's
+      // notice moves to the Agents tab, which says how the deploy ended.
+      const saved = context.url.searchParams.get("saved") ?? "";
+      if (context.request.method === "GET" && /^\d{1,9}$/.test(saved)) {
+        redirect(context.response, `${AGENTS}?saved=${saved}`);
+      } else notFound(context, "skill");
       return undefined;
     }
     return { current, name };

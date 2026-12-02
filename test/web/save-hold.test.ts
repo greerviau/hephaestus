@@ -261,3 +261,67 @@ describe("a settings page while its save deploys", () => {
     await succeed();
   });
 });
+
+describe("the notice a save leads to, once its deploy ends", () => {
+  it("says on Projects whether a project's version is deploying, deployed, or failed", async () => {
+    for (const ending of ["succeed", "fail"] as const) {
+      const run = await held();
+      const saved = await run.dashboard.post("/projects/title", {
+        parentId: "1",
+        repo: "octo/app",
+        t3Title: "App",
+        deploy: "on",
+      });
+      const location = saved.headers.get("location") ?? "";
+      expect(location).toBe("/projects?change=title&saved=2");
+
+      const during = (await run.dashboard.get(location)).html;
+      expect(during).toContain("T3 title saved");
+      // The live refresh fetches this address, so the notice follows the deploy to its end.
+      expect(during).toContain('data-live-url="/projects?change=title&amp;saved=2"');
+      expect(during).toContain(
+        "Version 2 is saved and deploying. Once it is deployed, workers that clone the project from then on register it under this title.",
+      );
+
+      await run[ending]();
+      const after = (await run.dashboard.get(location)).html;
+      expect(after).not.toContain("is saved and deploying");
+      if (ending === "succeed") {
+        expect(after).toContain(
+          "Version 2 is saved and deployed. Workers that clone the project from then on register it under this title.",
+        );
+      } else {
+        expect(after).toContain("Version 2 is saved, but its deploy failed.");
+      }
+      await run.dashboard.close();
+      dashboard = undefined;
+    }
+  });
+
+  it("sends the page of a new skill whose deploy failed to the Agents tab, which says so", async () => {
+    const { dashboard, fail } = await held();
+    const created = await dashboard.post("/config/skills", {
+      parentId: "1",
+      name: "fresh",
+      description: "A new skill.",
+      deploy: "on",
+    });
+    const location = created.headers.get("location") ?? "";
+    expect(location).toBe("/config/skills/fresh?saved=2");
+    expect((await dashboard.get(location)).status).toBe(200);
+
+    await fail();
+    const page = await fetch(`${dashboard.base}${location}`, {
+      headers: { cookie: dashboard.cookie },
+      redirect: "manual",
+    });
+
+    expect(page.status).toBe(303);
+    expect(page.headers.get("location")).toBe("/config/agents?saved=2");
+    expect((await dashboard.get("/config/agents?saved=2")).html).toContain(
+      "Version 2 is saved, but its deploy failed.",
+    );
+    // Without a save to report, a missing skill is still not found.
+    expect((await dashboard.get("/config/skills/fresh")).status).toBe(404);
+  });
+});

@@ -40,7 +40,7 @@ import {
   type Shell,
 } from "./html.js";
 import { readBody, redirect, sendHtml, type Route, type RouteContext } from "./http.js";
-import { configSaveBar, shownVersion } from "./config-page.js";
+import { configSaveBar, savedNotice, shownVersion, type SavedChange } from "./config-page.js";
 import { publishVersion, saveHold } from "./versions.js";
 
 const MAX_FORM_BYTES = 64 * 1024;
@@ -115,32 +115,22 @@ const PRESET_CHOICES: readonly (readonly [PresetName, string])[] = PRESET_NAMES.
 
 const ADD_DIALOG = "add-project";
 
-const NOTICES: Record<string, { kind: "info" | "err"; title: string; text: string }> = {
+/**
+ * The change each save on this page makes, by the `change` its redirect carries. It is not a
+ * `notice`, which a live refresh drops, since the notice follows the deploy until it ends.
+ */
+const CHANGES: Record<string, SavedChange> = {
   added: {
-    kind: "info",
     title: "Project added",
-    text: "The new version is deploying; intake reads the repo's issues on its next poll.",
+    effect: "intake reads the repo's issues on its next poll",
   },
-  saved: {
-    kind: "info",
-    title: "Policy saved",
-    text: "The new version is deploying; it applies to the next merge decision.",
-  },
-  skills: {
-    kind: "info",
-    title: "Skills saved",
-    text: "The new version is deploying; the project's next factory threads load them.",
-  },
+  saved: { title: "Policy saved", effect: "it applies to the next merge decision" },
+  skills: { title: "Skills saved", effect: "the project's next factory threads load them" },
   title: {
-    kind: "info",
     title: "T3 title saved",
-    text: "The new version is deploying; workers that clone the project from now on register it under this title.",
+    effect: "workers that clone the project from then on register it under this title",
   },
-  removed: {
-    kind: "info",
-    title: "Project removed",
-    text: "The new version is deploying; no new work starts on the repo.",
-  },
+  removed: { title: "Project removed", effect: "no new work starts on the repo" },
 };
 
 /** The Projects page: the repos the factory works on, and each one's merge policy. */
@@ -176,7 +166,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     const active = read("tasks", () =>
       factory.tasks.list().filter((task) => ACTIVE_STAGES.includes(task.stage)),
     );
-    const notice = lookup(NOTICES, url.searchParams.get("notice"));
+    const change = lookup(CHANGES, url.searchParams.get("change"));
     const parentId = version.value?.id;
     const dialogs: string[] = [];
     const rows = projects.map(([repo, project], index) => {
@@ -224,7 +214,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       submit: "Add project",
       hold: saveHold(factory.deploys),
     });
-    const body = `${notice === undefined ? "" : callout(notice.kind, notice.title, escapeHtml(notice.text))}${notSaved(problem?.errors ?? [])}${pending()}${
+    const body = `${savedNotice(url, factory, change)}${notSaved(problem?.errors ?? [])}${pending()}${
       rows.length === 0
         ? empty("No project yet. Add a repo, and the factory starts reading its issues.")
         : rowList(rows)
@@ -510,7 +500,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
     document: FactoryConfig,
     parentId: number,
     message: string,
-    notice: string,
+    change: keyof typeof CHANGES,
     back: (errors: string[]) => Promise<void>,
   ): Promise<void> {
     let published;
@@ -533,7 +523,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
     if (published.state === "draft") {
       redirect(response, `/config/versions/${String(published.id)}`);
     } else {
-      redirect(response, `/projects?notice=${notice}`);
+      redirect(response, `/projects?change=${change}&saved=${String(published.id)}`);
     }
   }
 
