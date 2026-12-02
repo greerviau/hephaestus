@@ -812,9 +812,8 @@ export class Intake {
    * Reads the sub-issue list of each open container issue that waits for the owner or is
    * admitted, and then of each sub-issue in a repo that is not a factory project that has
    * sub-issues of its own, level by level, and keeps them for the pages. A list that could not be
-   * read keeps what the last read found.
+   * read keeps what the last read found. Returns the keys of the issues whose list it read.
    */
-  /** Reads the sub-issue lists, and returns the keys of the issues whose list it read. */
   private async readSubIssueLists(): Promise<Set<string>> {
     const projects = this.options.config()?.projects;
     let parents: IssueRef[] = (
@@ -895,56 +894,83 @@ export class Intake {
    * Closes each open admitted container issue of a factory project whose sub-issues are all
    * closed, as the list read this poll gives them: as completed when any was completed, otherwise
    * as not planned. GitHub's sub-issue counts lag behind writes, so only the lists decide, and a
-   * list that could not be read this poll closes nothing. A close can finish the container
-   * issue's parent, so the check runs again up the tree in the same poll. A container issue intake
-   * already saw closed gets no call, and GitHub's own close reads the issue's state first.
+   * list that could not be read this poll closes nothing. The list is read again just before the
+   * close, so a sub-issue reopened or attached meanwhile keeps it open. A container issue whose
+   * own task is unfinished stays open, since that task's PR may still need it, and so does one
+   * the owner reopened after Hephaestus closed it, until its sub-issues change. A close can finish
+   * the container issue's parent, so the check runs again up the tree in the same poll, and each
+   * container issue is tried once a poll. One intake already saw closed gets no call.
    */
   private async closeFinishedContainers(fresh: ReadonlySet<string>): Promise<void> {
     const projects = this.options.config()?.projects;
+    const tried = new Set<string>();
     const markClosed = this.db.prepare(
-      "UPDATE issues SET closed = 1 WHERE repo = ? COLLATE NOCASE AND number = ?",
+      "UPDATE issues SET closed = 1, closed_list = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
     );
     // The parent's list was read before this close, so it still shows the issue open.
     const markListed = this.db.prepare(
       `UPDATE sub_issues SET state = 'CLOSED', state_reason = ?
        WHERE repo = ? COLLATE NOCASE AND number = ?`,
     );
+    const finished = (subs: readonly SubIssue[]): boolean =>
+      subs.length > 0 && subs.every((sub) => sub.state === "CLOSED");
+    const listKey = (subs: readonly SubIssue[]): string =>
+      JSON.stringify(subs.map((sub) => [refKey(sub), sub.state, sub.stateReason]));
     for (let round = 0; round <= MAX_TREE_DEPTH; round++) {
       const open = (
         this.db
           .prepare(
-            `SELECT repo, number FROM issues
-             WHERE state = 'admitted' AND container = 1 AND closed = 0 ORDER BY read_order`,
+            `SELECT i.repo, i.number, i.closed_list AS closedList FROM issues i
+             LEFT JOIN tasks c ON c.id = i.task_id
+             WHERE i.state = 'admitted' AND i.container = 1 AND i.closed = 0
+               AND (c.id IS NULL OR c.stage IN ('Done', 'Abandoned'))
+             ORDER BY i.read_order`,
           )
-          .all() as IssueRef[]
+          .all() as (IssueRef & { closedList: string | null })[]
       ).filter(
-        (issue) => fresh.has(refKey(issue)) && projectFor(projects, issue.repo) !== undefined,
+        (issue) =>
+          fresh.has(refKey(issue)) &&
+          !tried.has(refKey(issue)) &&
+          projectFor(projects, issue.repo) !== undefined,
       );
       let closed = 0;
       for (const container of open) {
-        const subs = this.subIssues(container.repo, container.number);
-        if (subs.length === 0 || subs.some((sub) => sub.state !== "CLOSED")) continue;
-        const reason = subs.some((sub) => sub.stateReason === "COMPLETED")
-          ? "completed"
-          : "not_planned";
+        const listed = this.subIssues(container.repo, container.number);
+        if (!finished(listed) || listKey(listed) === container.closedList) continue;
+        tried.add(refKey(container));
         const label = `${container.repo}#${String(container.number)}`;
+        let subs: SubIssue[];
+        let changed: boolean;
         try {
-          await this.options.github.setIssueState(
+          subs =
+            (await this.options.github.subIssueLists([container])).get(refKey(container)) ?? [];
+          if (!finished(subs)) continue;
+          const reason = subs.some((sub) => sub.stateReason === "COMPLETED")
+            ? "completed"
+            : "not_planned";
+          ({ changed } = await this.options.github.setIssueState(
             container.repo,
             container.number,
             "closed",
             reason,
-          );
+          ));
+          if (changed) {
+            console.log(
+              `Closed container issue ${label} as ${reason}: its sub-issues are all closed`,
+            );
+          } else {
+            console.log(`Container issue ${label} was already closed on GitHub`);
+          }
+          this.db.transaction(() => {
+            markClosed.run(listKey(subs), container.repo, container.number);
+            // Closed by someone else, its reason is not known until its parent's list is read.
+            if (changed) markListed.run(reason.toUpperCase(), container.repo, container.number);
+          })();
         } catch (error) {
           console.error(`Closing container issue ${label} failed`, error);
           continue;
         }
-        console.log(`Closed container issue ${label} as ${reason}: its sub-issues are all closed`);
-        this.db.transaction(() => {
-          markClosed.run(container.repo, container.number);
-          markListed.run(reason.toUpperCase(), container.repo, container.number);
-        })();
-        closed += 1;
+        if (changed) closed += 1;
       }
       if (closed === 0) return;
     }

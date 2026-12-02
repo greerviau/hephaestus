@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { OPEN_ISSUES_LIMIT } from "../../src/factory/github.js";
 import { Intake } from "../../src/factory/intake.js";
-import { harness, type Harness } from "./harness.js";
+import { harness, only, type Harness } from "./harness.js";
 
 /** Issue 1 holds 2, which holds 3: a three-level tree. */
 function threeLevels(h: Harness): void {
@@ -554,6 +554,122 @@ describe("Closing container issues", () => {
     await h.intake.poll();
     await h.intake.approve("octo/app", 1);
     close(h, 2, "COMPLETED");
+
+    await h.intake.poll();
+
+    expect(h.github.closed).toEqual([]);
+  });
+
+  it("leaves a container issue the owner reopens open until its sub-issues change", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    close(h, 2, "COMPLETED");
+    await h.intake.poll();
+    expect(h.github.closed).toHaveLength(1);
+
+    const epic = h.github.issues.get(1);
+    if (epic === undefined) throw new Error("no issue 1");
+    epic.state = "OPEN";
+    await h.intake.poll();
+    await h.intake.poll();
+    expect(h.github.closed).toHaveLength(1);
+
+    h.github.add({ number: 3, title: "More", parent: 1 });
+    await h.intake.poll();
+    close(h, 3, "NOT_PLANNED");
+    await h.intake.poll();
+    expect(h.github.closed).toEqual([
+      { number: 1, reason: "completed" },
+      { number: 1, reason: "completed" },
+    ]);
+  });
+
+  it("leaves a container issue open while its own task is unfinished", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    await h.intake.poll();
+    const own = (await only(h.intake.approve("octo/app", 1))).id;
+    start(h, own);
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    await h.intake.poll();
+    await h.intake.poll();
+    close(h, 2, "COMPLETED");
+
+    await h.intake.poll();
+
+    expect(h.github.closed).toEqual([]);
+  });
+
+  it("tries a close that failed once in a poll, and again on the next poll", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    h.github.add({ number: 5, title: "Other epic" });
+    h.github.add({ number: 6, title: "Other part", parent: 5 });
+    h.github.add({ number: 7, title: "Step", parent: 6 });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    await h.intake.approve("octo/app", 5);
+    close(h, 2, "COMPLETED");
+    close(h, 7, "COMPLETED");
+    const real = h.github.setIssueState.bind(h.github);
+    let tries = 0;
+    h.github.setIssueState = (repo, number, state, reason) => {
+      if (number !== 1) return real(repo, number, state, reason);
+      tries += 1;
+      return Promise.reject(new Error("GitHub refused"));
+    };
+
+    await h.intake.poll();
+    expect(tries).toBe(1);
+    expect(h.github.closed.map((each) => each.number)).toEqual([6, 5]);
+
+    await h.intake.poll();
+    expect(tries).toBe(2);
+  });
+
+  it("does not close the parent in the same poll when the container issue was already closed", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    h.github.add({ number: 3, title: "Step", parent: 2 });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    close(h, 3, "COMPLETED");
+    const real = h.github.setIssueState.bind(h.github);
+    h.github.setIssueState = async (repo, number, state, reason) => {
+      if (number !== 2) return real(repo, number, state, reason);
+      const done = await real(repo, number, state, reason);
+      h.github.closed.pop();
+      return { ...done, changed: false };
+    };
+
+    await h.intake.poll();
+
+    expect(h.github.closed).toEqual([]);
+  });
+
+  it("checks the sub-issues again just before it closes a container issue", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    close(h, 2, "COMPLETED");
+    const real = h.github.subIssueLists.bind(h.github);
+    let reads = 0;
+    h.github.subIssueLists = (issues) => {
+      reads += 1;
+      // Reopened between the poll's read and the close.
+      if (reads === 2) {
+        const part = h.github.issues.get(2);
+        if (part !== undefined) part.state = "OPEN";
+      }
+      return real(issues);
+    };
 
     await h.intake.poll();
 

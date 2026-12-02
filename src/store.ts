@@ -543,6 +543,8 @@ const MIGRATIONS: string[] = [
    ALTER TABLE screener_runs ADD COLUMN tree TEXT NOT NULL DEFAULT '[]';`,
   // The text of the issues above a task's issue when it was admitted, for its implement threads.
   "ALTER TABLE tasks ADD COLUMN issue_ancestors TEXT NOT NULL DEFAULT '[]';",
+  // The sub-issue list a container issue had when Hephaestus closed it, so a reopen sticks.
+  "ALTER TABLE issues ADD COLUMN closed_list TEXT;",
 ];
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
