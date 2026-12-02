@@ -343,7 +343,7 @@ export interface UsageMonitorOptions {
   readers: Record<Provider, UsageReader>;
   /** The workers whose factory instances the monitor follows. */
   workers: () => { environmentId: string; label: string }[];
-  /** The workers' own sign-ins, read for every instance no shared account maps. */
+  /** Reads on each worker of its own sign-ins, which count for every instance no shared account maps. */
   workerReads?: WorkerUsageReads;
   now?: () => Date;
 }
@@ -434,16 +434,14 @@ export class UsageMonitor {
     ]);
   }
 
-  /** Starts a read on each worker with an instance no shared account maps. */
+  /**
+   * Starts a read on every worker, even one whose instances shared accounts all map, since the
+   * same thread reports the worker's CPU, memory, and disk use.
+   */
   private async startWorkerReads(): Promise<void> {
     const reads = this.options.workerReads;
     if (reads === undefined) return;
-    const workers = new Set(
-      this.instances()
-        .filter((instance) => instance.account === undefined)
-        .map((instance) => instance.environmentId),
-    );
-    for (const environmentId of workers) {
+    for (const { environmentId } of this.options.workers()) {
       try {
         await reads.start(environmentId);
       } catch (error) {
