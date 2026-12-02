@@ -155,6 +155,54 @@ describe("a task held for the owner's merge approval", () => {
     expect(h.github.merged).toEqual([5]);
   });
 
+  it.each<[string, Record<string, unknown>]>([
+    ["every merge needs the owner", {}],
+    ["auto-merge is off", { autoMerge: false, ownerApprovesEveryMerge: false }],
+  ])(
+    "names the hold, and tells the owner once, when a task already waits because %s",
+    async (_, overrides) => {
+      const h = harness();
+      const id = admitted(h, "strict");
+      h.config.projects["octo/app"] = { policy: { preset: "strict", overrides } };
+      await toReview(h, id);
+      h.finish("t2", reviewResult("approve", SHA));
+      await h.pipeline.tick();
+      const policyReason = h.tasks.get(id).reason;
+      expect(policyReason).not.toBe(HELD);
+
+      await h.pipeline.setHoldMerge(id, true);
+      await h.pipeline.tick();
+      await h.pipeline.setHoldMerge(id, true);
+
+      expect(h.tasks.get(id)).toMatchObject({
+        stage: "Escalated",
+        escalatedTo: "owner",
+        ownerAction: "merge",
+        reason: HELD,
+      });
+      const told = h.tasks.notifications().filter((note) => note.taskId === id);
+      expect(told.map((note) => note.text)).toEqual([
+        `Task ${String(id)} in octo/app needs you: ${HELD}`,
+        `Task ${String(id)} in octo/app needs you: ${policyReason ?? ""}`,
+      ]);
+      expect(h.github.merged).toEqual([]);
+    },
+  );
+
+  it("keeps a reason that is not the policy's own when a hold is set", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { files: [".github/workflows/ci.yml"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    const reason = "the PR touches an escalation path: .github/workflows/ci.yml";
+
+    await h.pipeline.setHoldMerge(id, true);
+    expect(h.tasks.get(id).reason).toBe(reason);
+    expect(h.tasks.notifications().filter((note) => note.taskId === id)).toHaveLength(1);
+  });
+
   it("keeps the hold through a review round and a restart", async () => {
     const h = harness();
     const id = admitted(h, "yolo");

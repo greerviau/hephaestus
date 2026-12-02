@@ -855,11 +855,22 @@ export class Pipeline {
         hold && !task.reverting ? { holdMerge: true, ownerApprovedSha: null } : { holdMerge: hold },
       );
       this.tasks.event(taskId, "hold-merge", hold ? "on" : "off");
-      const heldOnly =
-        task.stage === "Escalated" &&
-        task.escalatedTo === "owner" &&
-        task.ownerAction === "merge" &&
-        task.reason === PAST_CHECKS.held;
+      const mergeWait =
+        task.stage === "Escalated" && task.escalatedTo === "owner" && task.ownerAction === "merge";
+      const heldOnly = mergeWait && task.reason === PAST_CHECKS.held;
+      const policyOnly =
+        mergeWait &&
+        (task.reason === PAST_CHECKS.ownerApproves || task.reason === PAST_CHECKS.noAutoMerge);
+      if (hold && policyOnly) {
+        // The gate names the hold before the policy's own wait, so the escalation says so too.
+        this.tasks.update(taskId, { reason: PAST_CHECKS.held });
+        this.tasks.event(taskId, "escalated:owner", PAST_CHECKS.held);
+        this.tasks.notify(
+          `Task ${String(taskId)} in ${task.repo} needs you: ${PAST_CHECKS.held}`,
+          taskId,
+          "escalation",
+        );
+      }
       if (!hold && heldOnly) {
         const next = this.tasks.transition(taskId, "Merging", "the owner cleared the merge hold", {
           ownerAction: null,
