@@ -7,20 +7,11 @@ import type { Stage } from "../hermes/board.js";
 import { getMeta, setMeta } from "../meta.js";
 import type { LaunchOptions, T3Adapter, ThreadState } from "../t3/adapter.js";
 import { T3ToolError } from "../t3/connection.js";
-import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
+import { ENDED_STATUSES, type Busy, type ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX, type WorkerManager } from "../workers/manager.js";
-import { finalMessage } from "../workers/scripts.js";
 import type { UsageMonitor } from "./usage.js";
-import {
-  LIMIT_CONTINUED,
-  LimitRecovery,
-  NO_LIMIT,
-  latestRun,
-  limitKey,
-  limitedSql,
-  type Selection,
-} from "./limits.js";
+import { LIMIT_CONTINUED, LimitRecovery, NO_LIMIT, limitKey, type Selection } from "./limits.js";
 import {
   DELETION_CHECK,
   DELETION_RULES,
@@ -170,7 +161,6 @@ function checkLabel(id: string): string {
 /** A new head's checks get this long to register before the gate may merge it. */
 const CHECKS_SETTLE_MS = 3 * 60_000;
 /** A thread waiting on a question runs nothing, so it holds no slot. */
-const IDLE_STATUSES = ["waiting"];
 /** The event of a send to a thread that failed in a way T3 may still have applied. */
 const UNCONFIRMED_SEND = "thread:resume-unconfirmed";
 const UNCONFIRMED_SEND_DETAIL =
@@ -386,28 +376,19 @@ export class Pipeline {
    * Factory threads running, or launched and not yet answered by T3, on one
    * worker or on all of them, leaving out `except`.
    */
-  runningThreads(environmentId?: string, except?: string, exceptRequest?: string): number {
-    const ended = [...ENDED_STATUSES, ...IDLE_STATUSES];
-    const kinds = FACTORY_KINDS.map(() => "?").join(", ");
-    const env = environmentId === undefined ? "" : " AND environment_id = ?";
-    const envArgs = environmentId === undefined ? [] : [environmentId];
-    const running = (
-      this.options.db
-        .prepare(
-          `SELECT COUNT(*) AS n FROM factory_threads WHERE kind IN (${kinds})
-           AND status NOT IN (${ended.map(() => "?").join(", ")}) AND thread_id != ?${env}`,
-        )
-        .get(...FACTORY_KINDS, ...ended, except ?? "", ...envArgs) as { n: number }
-    ).n;
-    const pending = (
-      this.options.db
-        .prepare(
-          `SELECT COUNT(*) AS n FROM factory_launches WHERE kind IN (${kinds}) AND status = 'pending'
-           AND client_request_id != ?${env}`,
-        )
-        .get(...FACTORY_KINDS, exceptRequest ?? "", ...envArgs) as { n: number }
-    ).n;
-    return running + pending;
+  runningThreads(
+    environmentId?: string,
+    except?: string,
+    exceptRequest?: string,
+    slots: Slots = this.slots(),
+  ): number {
+    return slots.busy.filter(
+      (busy) =>
+        (environmentId === undefined || busy.environmentId === environmentId) &&
+        (busy.threadId === null
+          ? busy.clientRequestId !== exceptRequest
+          : busy.threadId !== except),
+    ).length;
   }
 
   private replayWorker(environmentId: string): Worker | string {
@@ -418,57 +399,73 @@ export class Pipeline {
   }
 
   /**
-   * Tasks that hold a thread slot with no thread running: a task with the lead, whose work is
-   * not finished, a task whose thread stopped on a usage limit and waits for it to reset, and
-   * a task whose thread ended with a result not acted on yet. A task with the owner is blocked
-   * on the owner, so it holds none. A task with the lead or waiting for a usage limit whose
-   * project was removed can never start a thread again, so it holds one only while its merge
-   * or rollback is in flight, as for the task limit.
+   * What holds thread and task slots now, read once for one launch or one send, so each check
+   * of a limit counts from the same read.
    */
-  private heldTasks(environmentId?: string): Held {
-    const ended = [...ENDED_STATUSES, ...IDLE_STATUSES];
-    const kinds = FACTORY_KINDS.map(() => "?").join(", ");
-    const env = environmentId === undefined ? "" : " AND c.worker_env = ?";
-    const envArgs = environmentId === undefined ? [] : [environmentId];
-    const rows = this.options.db
-      .prepare(
-        `SELECT c.id AS id
-         FROM tasks c
-         WHERE ((c.stage = 'Escalated' AND c.escalated_to = 'lead')
-           OR (${limitedSql("c")} AND c.stage IN ('Implementing', 'Reviewing', 'Reverting')))
-         ${env}
-         AND NOT EXISTS (SELECT 1 FROM factory_threads t WHERE t.task_id = CAST(c.id AS TEXT)
-           AND t.kind IN (${kinds}) AND t.status NOT IN (${ended.map(() => "?").join(", ")}))
-         AND NOT EXISTS (SELECT 1 FROM factory_launches l WHERE l.task_id = CAST(c.id AS TEXT)
-           AND l.kind IN (${kinds}) AND l.status = 'pending')`,
-      )
-      .all(...envArgs, ...FACTORY_KINDS, ...ended, ...FACTORY_KINDS) as { id: number }[];
-    const holding = rows.map((row) => this.tasks.get(row.id)).filter((task) => this.works(task));
-    const lead = holding.filter((task) => task.stage === "Escalated").length;
-    const limited = holding.length - lead;
-    const finished = this.unhandledTasks(environmentId);
-    return { lead, limited, finished, total: lead + limited + finished };
+  private slots(): Slots {
+    const busy = this.options.events.busy().filter((each) => FACTORY_KINDS.includes(each.kind));
+    const tasks = this.tasks.list(IN_PROGRESS);
+    const running = new Set(busy.flatMap((each) => (each.taskId === null ? [] : [each.taskId])));
+    const held = tasks.flatMap((task) => {
+      const why = this.holds(task, running);
+      return why === undefined ? [] : [{ task, why }];
+    });
+    const launches = new Map(
+      busy.flatMap((each) =>
+        each.clientRequestId === null || each.taskId === null
+          ? []
+          : [[each.taskId, each.environmentId] as const],
+      ),
+    );
+    return { busy, tasks, held, launches };
   }
 
   /**
-   * Tasks whose thread ended with a result the pipeline has not acted on yet. The follower
-   * records the end before a pass reads the result, and that pass may hold the slot for a
-   * usage limit or the lead, so no new start takes the slot in between.
+   * Why a task holds a thread slot with no thread running: it is with the lead, and its work is
+   * not finished, its thread stopped on a usage limit and waits for it to reset, or its thread
+   * ended with a result not acted on yet. A task with the owner is blocked on the owner, so it
+   * holds none. A task with the lead or waiting for a usage limit whose project was removed can
+   * never start a thread again, so it holds one only while its merge or rollback is in flight,
+   * as for the task limit.
    */
-  private unhandledTasks(environmentId?: string): number {
-    return this.tasks.list(["Implementing", "Reviewing", "Reverting"]).filter((task) => {
-      if (this.limits.waiting(task)) return false;
-      if (environmentId !== undefined && task.workerEnv !== environmentId) return false;
-      const thread = task.stage === "Implementing" ? task.implementThread : task.reviewThread;
-      return thread !== null && this.newResult(task, thread) !== undefined;
-    }).length;
+  private holds(
+    task: Task,
+    running: ReadonlySet<string>,
+  ): Slots["held"][number]["why"] | undefined {
+    const threadStage = THREAD_STAGES.includes(task.stage);
+    if (
+      ((task.stage === "Escalated" && task.escalatedTo === "lead") ||
+        (this.limits.waiting(task) && threadStage)) &&
+      !running.has(String(task.id))
+    ) {
+      if (!this.works(task)) return undefined;
+      return task.stage === "Escalated" ? "lead" : "limited";
+    }
+    if (!threadStage || this.limits.waiting(task)) return undefined;
+    // The follower records the end before a pass reads the result, and that pass may hold the
+    // slot for a usage limit or the lead, so no new start takes the slot in between.
+    const thread = task.stage === "Implementing" ? task.implementThread : task.reviewThread;
+    return thread !== null && this.newResult(task, thread, undefined, false) !== undefined
+      ? "finished"
+      : undefined;
+  }
+
+  /** The tasks that hold a thread slot with no thread running, on one worker or on all of them. */
+  private heldTasks(slots: Slots, environmentId?: string): Held {
+    const held = { ...NONE_HELD };
+    for (const { task, why } of slots.held) {
+      if (environmentId !== undefined && task.workerEnv !== environmentId) continue;
+      held[why] += 1;
+      held.total += 1;
+    }
+    return held;
   }
 
   /**
    * The ready worker a task takes a task slot on: one with a free slot, preferring one whose
    * thread limit has room too, then the fewest tasks in progress, then the fewest threads.
    */
-  private freeWorker(): Worker | string {
+  private freeWorker(slots: Slots): Worker | string {
     const limits = this.options.config()?.document.factory.limits;
     if (limits === undefined) return "No config version is deployed.";
     const ready = this.readyHomes();
@@ -476,9 +473,10 @@ export class Pipeline {
     const open = ready
       .map((worker) => ({
         worker,
-        tasks: this.tasksInProgress(worker.environmentId),
+        tasks: this.tasksInProgress(worker.environmentId, slots),
         threads:
-          this.runningThreads(worker.environmentId) + this.heldTasks(worker.environmentId).total,
+          this.runningThreads(worker.environmentId, undefined, undefined, slots) +
+          this.heldTasks(slots, worker.environmentId).total,
       }))
       .filter(({ tasks }) => tasks < limits.tasksPerWorker)
       .sort(
@@ -508,61 +506,29 @@ export class Pipeline {
    * task whose launch reply was lost counts on the worker that got the launch, and a task
    * whose project was removed counts only while its merge or rollback is in flight.
    */
-  private tasksInProgress(environmentId: string): number {
-    return this.tasks
-      .list([
-        "Queued",
-        "Implementing",
-        "Reviewing",
-        "Merging",
-        "Validating",
-        "Reverting",
-        "Escalated",
-      ])
-      .filter(
-        (task) =>
-          (task.stage !== "Escalated" || task.escalatedTo === "lead") &&
-          // A queued task counts only once its launch is sent, on the worker that got it.
-          (task.stage === "Queued"
-            ? this.pendingLaunchFor(task.id)
-            : (task.workerEnv ?? this.pendingLaunchFor(task.id))) === environmentId &&
-          this.works(task),
-      ).length;
-  }
-
-  /** The worker a task's unanswered launch went to, if any. */
-  private pendingLaunchFor(taskId: number): string | undefined {
-    return (
-      this.options.db
-        .prepare(
-          "SELECT environment_id AS env FROM factory_launches WHERE task_id = ? AND status = 'pending' LIMIT 1",
-        )
-        .get(String(taskId)) as { env: string } | undefined
-    )?.env;
+  private tasksInProgress(environmentId: string, slots: Slots): number {
+    return slots.tasks.filter(
+      (task) =>
+        (task.stage !== "Escalated" || task.escalatedTo === "lead") &&
+        // A queued task counts only once its launch is sent, on the worker that got it.
+        (task.stage === "Queued"
+          ? slots.launches.get(String(task.id))
+          : (task.workerEnv ?? slots.launches.get(String(task.id)))) === environmentId &&
+        this.works(task),
+    ).length;
   }
 
   /** The worker a launch went to whose reply never came, if any. */
   private pendingLaunch(request: string): string | undefined {
-    return (
-      this.options.db
-        .prepare(
-          "SELECT environment_id AS env FROM factory_launches WHERE client_request_id = ? AND status = 'pending'",
-        )
-        .get(request) as { env: string } | undefined
-    )?.env;
+    const launch = this.options.events.launch(request);
+    return launch?.status === "pending" ? launch.environmentId : undefined;
   }
 
   /** Factory threads started since midnight UTC. */
   startsToday(): number {
     const midnight = new Date(this.now());
     midnight.setUTCHours(0, 0, 0, 0);
-    return (
-      this.options.db
-        .prepare(
-          `SELECT COUNT(*) AS n FROM factory_launches WHERE kind IN (${FACTORY_KINDS.map(() => "?").join(", ")}) AND created_at >= ?`,
-        )
-        .get(...FACTORY_KINDS, midnight.toISOString()) as { n: number }
-    ).n;
+    return this.options.events.launchesSince(FACTORY_KINDS, midnight.toISOString());
   }
 
   /**
@@ -595,6 +561,7 @@ export class Pipeline {
     environmentId: string | undefined,
     resuming?: string,
     request?: string,
+    slots: Slots = this.slots(),
   ): string | undefined {
     // A replay of a launch whose reply was lost already holds its start for the day.
     const replaying = request !== undefined && this.pendingLaunch(request) !== undefined;
@@ -602,14 +569,14 @@ export class Pipeline {
     if (halted !== undefined) return halted;
     const limits = this.options.config()?.document.factory.limits;
     if (limits === undefined) return "No config version is deployed.";
-    const held = resuming === undefined ? this.heldTasks() : NONE_HELD;
-    if (this.runningThreads(undefined, resuming, request) + held.total >= limits.threads) {
+    const held = resuming === undefined ? this.heldTasks(slots) : NONE_HELD;
+    if (this.runningThreads(undefined, resuming, request, slots) + held.total >= limits.threads) {
       return `The limit of ${String(limits.threads)} running factory threads is reached${heldNote(held)}.`;
     }
     if (environmentId !== undefined) {
-      const heldHere = resuming === undefined ? this.heldTasks(environmentId) : NONE_HELD;
+      const heldHere = resuming === undefined ? this.heldTasks(slots, environmentId) : NONE_HELD;
       if (
-        this.runningThreads(environmentId, resuming, request) + heldHere.total >=
+        this.runningThreads(environmentId, resuming, request, slots) + heldHere.total >=
         limits.threadsPerWorker
       ) {
         return `The worker's limit of ${String(limits.threadsPerWorker)} running factory threads is reached${heldNote(heldHere)}.`;
@@ -717,32 +684,10 @@ export class Pipeline {
     if (
       task.stage === "Queued" &&
       (this.pendingLaunch(implementRequest(task)) !== undefined ||
-        this.recordedImplementThread(task.id) !== undefined)
+        this.options.events.implementThreadOf(task.id) !== undefined)
     ) {
       throw new Error(`Task ${String(task.id)} is starting, so it can no longer be ${change}.`);
     }
-  }
-
-  /**
-   * The implement thread recorded for a task, as a thread or as a launch T3
-   * answered. A queued task has never had one, so one recorded for it is the
-   * thread its own launch started before the task learned of it.
-   */
-  private recordedImplementThread(
-    taskId: number,
-  ): { environmentId: string; threadId: string } | undefined {
-    return this.options.db
-      .prepare(
-        `SELECT environmentId, threadId FROM (
-           SELECT environment_id AS environmentId, thread_id AS threadId, created_at AS at
-           FROM factory_threads WHERE task_id = ? AND kind = 'implement'
-           UNION ALL
-           SELECT environment_id, thread_id, created_at FROM factory_launches
-           WHERE task_id = ? AND kind = 'implement' AND status = 'launched' AND thread_id IS NOT NULL
-         ) ORDER BY at DESC LIMIT 1`,
-      )
-      .get(String(taskId), String(taskId)) as
-      { environmentId: string; threadId: string } | undefined;
   }
 
   /**
@@ -824,7 +769,7 @@ export class Pipeline {
     if (
       task.stage === "Queued" &&
       (this.pendingLaunch(implementRequest(task)) !== undefined ||
-        this.recordedImplementThread(task.id) !== undefined)
+        this.options.events.implementThreadOf(task.id) !== undefined)
     ) {
       return false;
     }
@@ -883,33 +828,21 @@ export class Pipeline {
     }
     if (task.stage === "Escalated" && task.escalatedTo === "lead") {
       await this.refuseOnUnrecordedMerge(task);
-      const thread = task.workerEnv === null ? null : task.implementThread;
       // A fresh brief replaces the escalation; an open PR stays, and the implementer continues it.
       // The board task moves before the thread resumes, or at once though the thread may wait
       // for a free slot, so the lead's run cannot leave the task where a hand-back cannot reach it.
-      const next = await this.changeStage(
-        taskId,
-        "Implementing",
+      await this.restart(
+        task,
         "the lead restarted the work",
+        `New brief from the lead:\n\n${brief}\n\nContinue the work.\n\n${implementBlock()}`,
         {
           brief,
           ...NOT_ESCALATED,
           waiting: null,
-          ...NO_LIMIT,
           ...freshRounds(task),
           restarts: task.restarts + 1,
-          // A review that was under way is dropped; the restarted work gets a fresh one.
-          reviewThread: null,
-          ...(thread === null
-            ? {}
-            : {
-                pendingMessage: `New brief from the lead:\n\n${brief}\n\nContinue the work.\n\n${implementBlock()}`,
-              }),
         },
-        { thread: thread ?? undefined },
       );
-      if (thread === null) await this.advance(next);
-      else await this.resume(next);
       return this.tasks.get(taskId);
     }
     if (this.restartedWith(task, brief)) {
@@ -1186,26 +1119,12 @@ export class Pipeline {
     };
     if (this.workStarted(task)) {
       await this.refuseOnUnrecordedMerge(task);
-      const thread = task.workerEnv === null ? null : task.implementThread;
-      const next = await this.changeStage(
-        taskId,
-        "Implementing",
+      await this.restart(
+        task,
         UNPARKED_DETAIL,
-        {
-          ...unparked,
-          ...NO_LIMIT,
-          // A review that was under way is dropped; the work that goes on gets a fresh one.
-          reviewThread: null,
-          ...(thread === null
-            ? {}
-            : {
-                pendingMessage: `The owner answered:\n\n${text}\n\nContinue the work.\n\n${implementBlock()}`,
-              }),
-        },
-        { thread: thread ?? undefined },
+        `The owner answered:\n\n${text}\n\nContinue the work.\n\n${implementBlock()}`,
+        unparked,
       );
-      if (thread === null) await this.advance(next);
-      else await this.resume(next);
       return this.tasks.get(taskId);
     }
     if (task.brief !== null) {
@@ -1272,10 +1191,11 @@ export class Pipeline {
   abandonUnstarted(taskId: number, reason: string): Promise<Task> {
     return this.withTask(taskId, async () => {
       const task = this.tasks.get(taskId);
-      const pending = this.options.db
-        .prepare("SELECT 1 FROM factory_launches WHERE task_id = ? AND status = 'pending'")
-        .get(String(taskId));
-      if (task.startedAt !== null || task.implementThread !== null || pending !== undefined) {
+      if (
+        task.startedAt !== null ||
+        task.implementThread !== null ||
+        this.options.events.launchPending(taskId)
+      ) {
         return task;
       }
       return this.toAbandoned(taskId, reason);
@@ -1418,7 +1338,7 @@ export class Pipeline {
    * The task's worker. A task that never launched a thread moves to another worker when its
    * own is not ready, and a task with no worker gets one with a free task slot.
    */
-  private pickWorker(task: Task): Worker | string {
+  private pickWorker(task: Task, slots: Slots): Worker | string {
     if (task.workerEnv !== null) {
       const own = this.readyHomes().find((worker) => worker.environmentId === task.workerEnv);
       if (own !== undefined) return { environmentId: own.environmentId, home: own.home };
@@ -1433,24 +1353,20 @@ export class Pipeline {
       ) {
         return notReady;
       }
-      const other = this.freeWorker();
+      const other = this.freeWorker(slots);
       if (typeof other === "string") return notReady;
       this.tasks.update(task.id, { workerEnv: other.environmentId });
       return other;
     }
     // Recorded before the launch is sent, so the slot stays taken while T3 answers.
-    const free = this.freeWorker();
+    const free = this.freeWorker(slots);
     if (typeof free !== "string") this.tasks.update(task.id, { workerEnv: free.environmentId });
     return free;
   }
 
   /** Whether any launch was ever sent for the task. */
   private everLaunched(taskId: number): boolean {
-    return (
-      this.options.db
-        .prepare("SELECT 1 FROM factory_launches WHERE task_id = ? LIMIT 1")
-        .get(String(taskId)) !== undefined
-    );
+    return this.options.events.everLaunched(taskId);
   }
 
   /**
@@ -1491,7 +1407,9 @@ export class Pipeline {
 
   /**
    * Starts a factory thread once the task still needs it and nothing blocks
-   * it, checked inside the launch queue right before T3 is called.
+   * it, checked inside the launch queue right before T3 is called. A new
+   * launch first passes `admit`, which says why it may not start, from the
+   * same read of slot use as every later check.
    */
   private launch(
     task: Task,
@@ -1504,6 +1422,7 @@ export class Pipeline {
       kind: "implement" | "review";
       hold?: string;
     }>,
+    admit?: Admit,
   ): Promise<{ threadId: string; worker: Worker } | undefined> {
     return this.serialLaunch(async () => {
       const config = this.options.config();
@@ -1520,7 +1439,16 @@ export class Pipeline {
       // answers it with that thread if it started, and the replay must not wait on a rollout
       // that waits on it.
       const pending = this.pendingLaunch(request);
-      const worker = pending === undefined ? this.pickWorker(task) : this.replayWorker(pending);
+      const slots = this.slots();
+      const refused = pending === undefined ? admit?.(task, slots) : undefined;
+      if (refused !== undefined) {
+        this.wait(task, refused);
+        return undefined;
+      }
+      // Admission may have cleared the task's worker or wait.
+      task = this.tasks.get(task.id);
+      const worker =
+        pending === undefined ? this.pickWorker(task, slots) : this.replayWorker(pending);
       if (typeof worker === "string") {
         this.wait(task, worker);
         return undefined;
@@ -1529,7 +1457,7 @@ export class Pipeline {
       const current = this.tasks.get(task.id);
       if (!still(current)) return undefined;
       // Everything is checked again after the preparation's awaits, on the same worker.
-      const again = pending === undefined ? this.pickWorker(current) : worker;
+      const again = pending === undefined ? this.pickWorker(current, slots) : worker;
       // A replay goes to the instance and model it was first sent to, since T3 may already run
       // its thread.
       const options =
@@ -1542,8 +1470,12 @@ export class Pipeline {
           ? `${task.repo} is no longer a factory project.`
           : typeof again === "string" || again.environmentId !== worker.environmentId
             ? "The task's worker changed or is not ready."
-            : (this.blockedBecause(worker.environmentId, undefined, options.clientRequestId) ??
-              (pending === undefined ? this.reserveHold(worker, options) : undefined)));
+            : (this.blockedBecause(
+                worker.environmentId,
+                undefined,
+                options.clientRequestId,
+                slots,
+              ) ?? (pending === undefined ? this.reserveHold(worker, options) : undefined)));
       if (blocked !== undefined) {
         this.wait(current, blocked);
         return undefined;
@@ -1762,7 +1694,11 @@ export class Pipeline {
    * tasks ahead of it when its start began; a task the lead moves ahead of it
    * meanwhile stops the launch, so that task starts first.
    */
-  private async launchImplement(task: Task, ahead?: ReadonlySet<number>): Promise<void> {
+  private async launchImplement(
+    task: Task,
+    ahead?: ReadonlySet<number>,
+    admit?: Admit,
+  ): Promise<void> {
     // A task keeps the provider it was first implemented on; a new one takes the one configured
     // for the worker it gets.
     let implementer: Provider | null = task.implementer;
@@ -1826,6 +1762,7 @@ export class Pipeline {
           },
         };
       },
+      admit,
     );
     if (started === undefined) return;
     const projectId = (
@@ -1879,12 +1816,13 @@ export class Pipeline {
     await this.serialLaunch(async () => {
       const current = this.tasks.get(task.id);
       if (current.pendingMessage !== message) return;
-      const worker = this.pickWorker(current);
+      const slots = this.slots();
+      const worker = this.pickWorker(current, slots);
       const blocked = !this.isFactoryProject(task.repo)
         ? `${task.repo} is no longer a factory project.`
         : typeof worker === "string"
           ? worker
-          : this.blockedBecause(env, thread);
+          : this.blockedBecause(env, thread, undefined, slots);
       if (blocked !== undefined) {
         this.wait(current, blocked);
         return;
@@ -1906,12 +1844,12 @@ export class Pipeline {
         return;
       }
       const after = this.tasks.get(task.id);
-      const ready = this.pickWorker(after);
+      const ready = this.pickWorker(after, slots);
       const recheck = !this.isFactoryProject(task.repo)
         ? `${task.repo} is no longer a factory project.`
         : typeof ready === "string"
           ? ready
-          : this.blockedBecause(env, thread);
+          : this.blockedBecause(env, thread, undefined, slots);
       if (after.pendingMessage !== message || recheck !== undefined) {
         if (recheck !== undefined) this.wait(after, recheck);
         return;
@@ -1955,12 +1893,14 @@ export class Pipeline {
 
   /**
    * The thread's final message if it ended with one the pipeline has not handled yet. With
-   * `status`, the stored thread is read as though it had that status.
+   * `status`, the stored thread is read as though it had that status. Without `withText`, the
+   * text is left empty and no message text is read.
    */
   private newResult(
     task: Task,
     threadId: string,
     status?: string,
+    withText = true,
   ): { status: string; text: string; itemId: string } | undefined {
     if (task.workerEnv === null) return undefined;
     const stored = this.options.events.thread(task.workerEnv, threadId);
@@ -1972,20 +1912,18 @@ export class Pipeline {
     } else if (ENDED_STATUSES.has(thread.status)) {
       // Only the latest run counts, so a run that ends with no output of its own is a new
       // result, not the earlier run's handled one. T3's run id for the thread names that run
-      // even when it wrote no item.
-      const items = latestRun(
-        this.options.events.items(task.workerEnv, threadId),
+      // even when it wrote no item. An error counts, so a run that fails after an earlier one
+      // replied is a new result.
+      const last = this.options.events.lastReply(
+        task.workerEnv,
+        threadId,
         thread.latestRunId,
+        withText,
       );
-      const run = thread.latestRunId ?? items.at(-1)?.runId ?? null;
-      // An error counts, so a run that fails after an earlier one replied is a new result.
-      const last = items
-        .filter((item) => item.type === "assistant_message" || item.type === "error")
-        .at(-1);
       result = {
         status: thread.status,
-        text: finalMessage(items) ?? "",
-        itemId: last?.itemId ?? `ended-${run ?? thread.updatedAt}`,
+        text: last.text ?? "",
+        itemId: last.itemId ?? `ended-${last.run ?? thread.updatedAt}`,
       };
     }
     if (result === undefined || task.handled[threadId] === result.itemId) return undefined;
@@ -1994,12 +1932,13 @@ export class Pipeline {
 
   /** Why a message to the task's own thread cannot go now, or undefined when it can. */
   private continueBlocked(task: Task, env: string, threadId: string): string | undefined {
-    const worker = this.pickWorker(task);
+    const slots = this.slots();
+    const worker = this.pickWorker(task, slots);
     return !this.works(task)
       ? `${task.repo} is no longer a factory project.`
       : typeof worker === "string"
         ? worker
-        : this.blockedBecause(env, threadId);
+        : this.blockedBecause(env, threadId, undefined, slots);
   }
 
   /** The models the job of a thread stopped on a usage limit may run on, best first. */
@@ -2041,7 +1980,8 @@ export class Pipeline {
     const sentAt = Date.parse(sent.at);
     const overdue = now - sentAt >= (this.options.resumeStallMs ?? RESUME_STALL_MS);
     // T3 applies a retried send once, so the run it started for the first try is the message's own.
-    const unread = retried && !ended && this.newResult(task, threadId, "completed") !== undefined;
+    const unread =
+      retried && !ended && this.newResult(task, threadId, "completed", false) !== undefined;
     if (!ended && !overdue && !unread) return;
     const key = `${env}\n${threadId}`;
     if (now - (this.resumeCheckedAt.get(key) ?? Number.NEGATIVE_INFINITY) < RESUME_CHECK_MS) {
@@ -2083,33 +2023,61 @@ export class Pipeline {
   }
 
   /** Marks a thread's result handled, as part of the change it caused. */
-  private handled(
-    task: Task,
-    threadId: string,
-    itemId: string,
-  ): { handled: Record<string, string> } {
+  private handled(task: Task, threadId: string, itemId: string): Handled {
     return { handled: { ...this.tasks.get(task.id).handled, [threadId]: itemId } };
+  }
+
+  /**
+   * The new result of a task's thread, read by `parse`, with the fields that mark it handled. A
+   * thread with no new result is left to `idle`. A question, a run that did not complete, or a
+   * reply `parse` cannot read goes to `fail` with why, unless the run stopped on a usage limit,
+   * which holds the task until the limit resets.
+   */
+  private async readResult<T>(
+    task: Task,
+    thread: string,
+    reader: {
+      job: "implement" | "review";
+      provider: Provider;
+      parse: (text: string) => T | undefined;
+      idle: () => Promise<void>;
+      fail: (why: string, done: Handled) => Promise<void>;
+    },
+  ): Promise<{ value: T; done: Handled } | undefined> {
+    const result = this.newResult(task, thread);
+    if (result === undefined) {
+      await reader.idle();
+      return undefined;
+    }
+    const done = this.handled(task, thread, result.itemId);
+    if (result.status === "waiting") {
+      await reader.fail(`the ${reader.job} thread asked a question`, done);
+      return undefined;
+    }
+    const value = result.status === "completed" ? reader.parse(result.text) : undefined;
+    if (value !== undefined) return { value, done };
+    if (await this.limits.onResult(task, thread, reader.provider, result, done)) return undefined;
+    await reader.fail(
+      result.status === "completed"
+        ? `the ${reader.job} thread gave no valid result block`
+        : `the ${reader.job} thread ended ${result.status}`,
+      done,
+    );
+    return undefined;
   }
 
   private async afterImplement(task: Task): Promise<void> {
     const thread = task.implementThread;
     if (thread === null) return;
-    const result = this.newResult(task, thread);
-    if (result === undefined) return this.checkSent(task, thread, "implement");
-    const done = this.handled(task, thread, result.itemId);
-    if (result.status === "waiting") {
-      return this.escalate(task, "lead", "the implement thread asked a question", done);
-    }
-    const implementer = task.implementer ?? "claude";
-    if (result.status !== "completed") {
-      if (await this.limits.onResult(task, thread, implementer, result, done)) return;
-      return this.escalate(task, "lead", `the implement thread ended ${result.status}`, done);
-    }
-    const parsed = parseImplementResult(result.text);
-    if (parsed === undefined) {
-      if (await this.limits.onResult(task, thread, implementer, result, done)) return;
-      return this.escalate(task, "lead", "the implement thread gave no valid result block", done);
-    }
+    const read = await this.readResult(task, thread, {
+      job: "implement",
+      provider: task.implementer ?? "claude",
+      parse: parseImplementResult,
+      idle: () => this.checkSent(task, thread, "implement"),
+      fail: (why, done) => this.escalate(task, "lead", why, done),
+    });
+    if (read === undefined) return;
+    const { value: parsed, done } = read;
     if (parsed.status === "blocked") {
       return this.escalate(task, "lead", `the engineer is blocked: ${parsed.reason ?? ""}`, done);
     }
@@ -2239,22 +2207,16 @@ export class Pipeline {
   private async afterReview(task: Task): Promise<void> {
     const thread = task.reviewThread;
     if (thread === null || task.headSha === null) return;
-    const result = this.newResult(task, thread);
-    if (result === undefined) return this.checkSent(task, thread, "review");
-    const done = this.handled(task, thread, result.itemId);
-    if (result.status === "waiting") {
-      return this.escalate(task, "lead", "the review thread asked a question", done);
-    }
     const reviewer = this.reviewerOf(task, thread);
-    if (result.status !== "completed") {
-      if (await this.limits.onResult(task, thread, reviewer, result, done)) return;
-      return this.escalate(task, "lead", `the review thread ended ${result.status}`, done);
-    }
-    const review = parseReviewResult(result.text);
-    if (review === undefined) {
-      if (await this.limits.onResult(task, thread, reviewer, result, done)) return;
-      return this.escalate(task, "lead", "the review thread gave no valid result block", done);
-    }
+    const read = await this.readResult(task, thread, {
+      job: "review",
+      provider: reviewer,
+      parse: parseReviewResult,
+      idle: () => this.checkSent(task, thread, "review"),
+      fail: (why, done) => this.escalate(task, "lead", why, done),
+    });
+    if (read === undefined) return;
+    const { value: review, done } = read;
     const author = this.authorOf(task);
     this.tasks.recordReview({
       taskId: task.id,
@@ -2299,19 +2261,10 @@ export class Pipeline {
         { ...done, earlierRounds: task.earlierRounds + 1 },
       );
     }
-    const next = await this.changeStage(
-      task.id,
-      "Implementing",
-      CHANGES_REQUESTED_DETAIL,
-      {
-        ...done,
-        rounds: task.rounds + 1,
-        reviewThread: null,
-        pendingMessage: changesMessage(review),
-      },
-      { thread: task.implementThread ?? undefined },
-    );
-    await this.resume(next);
+    await this.restart(task, CHANGES_REQUESTED_DETAIL, changesMessage(review), {
+      ...done,
+      rounds: task.rounds + 1,
+    });
   }
 
   /** The merge gate, decided in code from the policy, the head commit's checks, and the reviews. */
@@ -2325,15 +2278,7 @@ export class Pipeline {
     const pr = await this.options.github.pullRequest(task.repo, task.prNumber);
     if (pr.state === "MERGED") {
       // A merge Hephaestus made, whose reply was lost, carries its marker.
-      const ours =
-        pr.mergeSha === null
-          ? false
-          : await this.options.github.mergedWith(
-              task.repo,
-              pr.mergeSha,
-              mergeMarker(task),
-              pr.number,
-            );
+      const ours = await this.mergedByHephaestus(task, pr);
       if (ours === undefined) {
         this.wait(task, MERGE_STEP_REASONS.readingBack);
         return;
@@ -2355,6 +2300,30 @@ export class Pipeline {
     // A conflicting head may never get its pull_request checks, so the conflict is named before
     // the gate waits on them.
     if (pr.mergeable === "CONFLICTING") return this.conflicted(task, pr);
+    const merge = await this.mergeOpen(task, pr, false);
+    if (merge === "conflict") return this.conflicted(task, pr);
+    if (merge === undefined) return;
+    if ("mergedOutside" in merge) {
+      return this.foreignMerge(task, merge.mergedOutside, { headSha: merge.headSha });
+    }
+    await this.recordOwnMerge(task, pr, merge.merged);
+  }
+
+  /**
+   * The merge step of an open PR, the task's own or its revert PR: decides the merge in code
+   * from the policy, the head commit's checks, and the reviews, then merges. Says how the merge
+   * went, or undefined when the task waits or went to the owner or the lead.
+   */
+  private async mergeOpen(
+    task: Task,
+    pr: PullRequest,
+    revert: boolean,
+  ): Promise<
+    { merged: string } | { mergedOutside: string | null; headSha: string } | "conflict" | undefined
+  > {
+    const ownerAction = revert ? "revert-merge" : "merge";
+    const what = `${revert ? "revert PR" : "PR"} #${String(pr.number)}`;
+    const ownerApproved = task.ownerApprovedSha === pr.headSha;
     const decision = decideMerge({
       policy: this.policy(task),
       checks: pr.checks,
@@ -2362,63 +2331,82 @@ export class Pipeline {
       files: pr.files,
       filesComplete: pr.filesComplete,
       checkIds: pr.checkNames,
-      approvedAtHead: this.tasks.approvedAt(task.id, pr.headSha),
-      ownerApprovedAtHead: task.ownerApprovedSha === pr.headSha,
-      body: pr.body,
-      holdMerge: task.holdMerge,
+      // The owner's approval of a revert's head stands in for its review.
+      approvedAtHead: this.tasks.approvedAt(task.id, pr.headSha) || (revert && ownerApproved),
+      ownerApprovedAtHead: ownerApproved,
+      // A revert only undoes a merge the gate let through, so it declares no deploy needs.
+      ...(revert ? {} : { body: pr.body, holdMerge: task.holdMerge }),
     });
     if (decision.action === "wait") {
-      if (decision.reason !== CHECKS_RUNNING && this.olderThan(task.headAt, CHECKS_DEADLINE_MS)) {
-        return this.escalate(
+      // Checks still running on the task's own PR keep it waiting; a stalled revert never does.
+      if (
+        (revert || decision.reason !== CHECKS_RUNNING) &&
+        this.olderThan(task.headAt, CHECKS_DEADLINE_MS)
+      ) {
+        await this.escalate(
           task,
           "owner",
-          pr.checks === "none"
-            ? "no checks ran on the head commit; set allowNoChecks in the project's policy if the repo has no CI"
-            : `after an hour, ${decision.reason}`,
-          { ownerAction: "merge" },
+          revert
+            ? `${what} has waited an hour: ${decision.reason}`
+            : pr.checks === "none"
+              ? "no checks ran on the head commit; set allowNoChecks in the project's policy if the repo has no CI"
+              : `after an hour, ${decision.reason}`,
+          { ownerAction },
         );
+        return undefined;
       }
-      if (decision.reason === CHECKS_RUNNING) this.waitOnChecks(task, decision.reason);
-      else this.wait(task, decision.reason);
-      return;
+      const reason = revert ? `revert PR: ${decision.reason}` : decision.reason;
+      if (decision.reason === CHECKS_RUNNING) this.waitOnChecks(task, reason);
+      else this.wait(task, reason);
+      return undefined;
     }
     if (decision.action === "escalate") {
-      return this.escalate(task, decision.to, decision.reason, {
-        ownerAction: decision.to === "owner" ? "merge" : null,
+      // Anything that holds up a revert goes to the owner, since the default branch is broken.
+      const to = revert ? "owner" : decision.to;
+      await this.escalate(task, to, revert ? `${what}: ${decision.reason}` : decision.reason, {
+        ownerAction: to === "owner" ? ownerAction : null,
       });
+      return undefined;
     }
     if (!this.olderThan(task.headAt, this.options.checksSettleMs ?? CHECKS_SETTLE_MS)) {
       // A fast check can finish before a slower one has even registered.
-      this.wait(task, MERGE_STEP_REASONS.settling);
-      return;
-    }
-    let mergeSha: string;
-    try {
-      mergeSha = await this.options.github.merge(
-        task.repo,
-        pr.number,
-        pr.headSha,
-        mergeMarker(task),
+      this.wait(
+        task,
+        revert ? "revert PR: letting every check register" : MERGE_STEP_REASONS.settling,
       );
+      return undefined;
+    }
+    try {
+      return {
+        merged: await this.options.github.merge(
+          task.repo,
+          pr.number,
+          pr.headSha,
+          mergeMarker(task),
+        ),
+      };
     } catch (error) {
       if (error instanceof AlreadyMergedError) {
         // Someone may have pushed a newer head and merged it after the gate read the PR.
-        return this.foreignMerge(task, error.mergeSha, { headSha: error.headSha ?? pr.headSha });
+        return { mergedOutside: error.mergeSha, headSha: error.headSha ?? pr.headSha };
       }
-      if (error instanceof MergeConflictError) return this.conflicted(task, pr);
-      if (error instanceof MergeRefusedError) return this.mergeRefused(task, pr, error);
+      if (error instanceof MergeConflictError) return "conflict";
+      if (error instanceof MergeRefusedError) {
+        await this.mergeRefused(task, pr, error, revert);
+        return undefined;
+      }
       if (error instanceof MergeOutcomeUnknownError) {
-        return this.escalate(
+        await this.escalate(
           task,
           "owner",
-          `${MERGE_STEP_REASONS.outcomeUnknown} PR #${String(pr.number)}, and Hephaestus could not read back whether it did; check the PR`,
+          `${MERGE_STEP_REASONS.outcomeUnknown} ${what}, and Hephaestus could not read back whether it did; check the PR`,
           // Approving resumes the merge step, which validates the merge if it happened.
-          { ownerAction: "merge" },
+          { ownerAction },
         );
+        return undefined;
       }
       throw error;
     }
-    await this.recordOwnMerge(task, pr, mergeSha);
   }
 
   /** A revert PR that conflicts with its base needs a person: a later change touched the same lines. */
@@ -2476,18 +2464,39 @@ export class Pipeline {
         { earlierRounds: task.earlierRounds + 1 },
       );
     }
+    await this.restart(
+      task,
+      MERGE_CONFLICT_DETAIL,
+      `GitHub cannot merge PR #${String(pr.number)}: it conflicts with \`${pr.baseBranch}\`, which changed since you started. Fetch origin, then merge \`origin/${pr.baseBranch}\` into the branch or rebase the branch onto it, resolve the conflicts keeping both changes' intent, run the tests, and push the same branch.\n\n${implementBlock()}`,
+      { rounds: task.rounds + 1 },
+    );
+  }
+
+  /**
+   * Sends a started task back to Implementing with a message for its implement thread, and sends
+   * the message, or starts a new implement thread when the task has none on a worker. A review
+   * under way is dropped, so the work that goes on gets a fresh one, and a usage limit with it.
+   */
+  private async restart(
+    task: Task,
+    detail: string,
+    message: string,
+    fields: TaskFields,
+  ): Promise<void> {
+    const thread = task.workerEnv === null ? null : task.implementThread;
     const next = await this.changeStage(
       task.id,
       "Implementing",
-      MERGE_CONFLICT_DETAIL,
+      detail,
       {
-        rounds: task.rounds + 1,
+        ...fields,
+        ...NO_LIMIT,
         reviewThread: null,
-        pendingMessage: `GitHub cannot merge PR #${String(pr.number)}: it conflicts with \`${pr.baseBranch}\`, which changed since you started. Fetch origin, then merge \`origin/${pr.baseBranch}\` into the branch or rebase the branch onto it, resolve the conflicts keeping both changes' intent, run the tests, and push the same branch.\n\n${implementBlock()}`,
+        ...(thread === null ? {} : { pendingMessage: message }),
       },
-      { thread: task.implementThread ?? undefined },
+      { thread: thread ?? undefined },
     );
-    await this.resume(next);
+    await this.advance(next);
   }
 
   private async recordOwnMerge(task: Task, pr: PullRequest, mergeSha: string): Promise<void> {
@@ -2602,15 +2611,7 @@ export class Pipeline {
     }
     if (!this.tasks.hasMerge(task.repo, pr.number)) {
       // A merge Hephaestus made, whose record was lost, carries its marker.
-      const ours =
-        pr.mergeSha === null
-          ? false
-          : await this.options.github.mergedWith(
-              task.repo,
-              pr.mergeSha,
-              mergeMarker(task),
-              pr.number,
-            );
+      const ours = await this.mergedByHephaestus(task, pr);
       if (ours === undefined) {
         this.wait(task, "reading back whether the revert merge was Hephaestus's");
         return;
@@ -2665,96 +2666,48 @@ export class Pipeline {
         await this.limits.onPass(task, task.reviewThread);
         return;
       }
-      const result = this.newResult(task, task.reviewThread);
-      if (result === undefined) {
-        this.wait(task, "the revert PR is in review");
-        return;
-      }
-      const done = this.handled(task, task.reviewThread, result.itemId);
-      const review = result.status === "completed" ? parseReviewResult(result.text) : undefined;
-      const reviewer = this.reviewerOf(task, task.reviewThread);
-      if (
-        review === undefined &&
-        (await this.limits.onResult(task, task.reviewThread, reviewer, result, done))
-      ) {
-        return;
-      }
-      if (review !== undefined) {
-        this.tasks.recordReview({
-          taskId: task.id,
-          headSha: review.headSha,
-          reviewer,
-          author: this.authorOf(task),
-          verdict: review.verdict,
-          threadId: task.reviewThread,
-          advisory: review.advisory,
-        });
-      }
-      if (review?.verdict !== "approve" || review.headSha !== pr.headSha) {
-        return this.escalate(
+      const thread = task.reviewThread;
+      const reviewer = this.reviewerOf(task, thread);
+      const notApproved = (findings: string, done: Handled): Promise<void> =>
+        this.escalate(
           task,
           "owner",
-          `the review of revert PR #${String(pr.number)} did not approve it${review === undefined ? "" : `: ${review.findings}`}`,
+          `the review of revert PR #${String(pr.number)} did not approve it${findings}`,
           { ...done, ownerAction: "revert-merge" },
         );
+      const read = await this.readResult(task, thread, {
+        job: "review",
+        provider: reviewer,
+        parse: parseReviewResult,
+        idle: () => {
+          this.wait(task, "the revert PR is in review");
+          return Promise.resolve();
+        },
+        fail: (_why, done) => notApproved("", done),
+      });
+      if (read === undefined) return;
+      const { value: review, done } = read;
+      this.tasks.recordReview({
+        taskId: task.id,
+        headSha: review.headSha,
+        reviewer,
+        author: this.authorOf(task),
+        verdict: review.verdict,
+        threadId: thread,
+        advisory: review.advisory,
+      });
+      if (review.verdict !== "approve" || review.headSha !== pr.headSha) {
+        return notApproved(`: ${review.findings}`, done);
       }
       task = this.tasks.update(task.id, done);
     }
-    const decision = decideMerge({
-      policy,
-      checks: pr.checks,
-      failedChecks: pr.failedChecks,
-      files: pr.files,
-      filesComplete: pr.filesComplete,
-      checkIds: pr.checkNames,
-      approvedAtHead:
-        !policy.requireReview || ownerApproved || this.tasks.approvedAt(task.id, pr.headSha),
-      ownerApprovedAtHead: ownerApproved,
-    });
-    if (decision.action === "wait") {
-      if (this.olderThan(task.headAt, CHECKS_DEADLINE_MS)) {
-        return this.escalate(
-          task,
-          "owner",
-          `revert PR #${String(pr.number)} has waited an hour: ${decision.reason}`,
-          { ownerAction: "revert-merge" },
-        );
-      }
-      if (decision.reason === CHECKS_RUNNING) {
-        this.waitOnChecks(task, `revert PR: ${decision.reason}`);
-      } else this.wait(task, `revert PR: ${decision.reason}`);
-      return;
-    }
-    if (decision.action === "escalate") {
-      return this.escalate(task, "owner", `revert PR #${String(pr.number)}: ${decision.reason}`, {
-        ownerAction: "revert-merge",
-      });
-    }
-    if (!this.olderThan(task.headAt, this.options.checksSettleMs ?? CHECKS_SETTLE_MS)) {
-      this.wait(task, "revert PR: letting every check register");
-      return;
-    }
-    try {
-      const mergeSha = await this.options.github.merge(
-        task.repo,
-        pr.number,
-        pr.headSha,
-        mergeMarker(task),
-      );
-      this.tasks.recordMerge(task.repo, pr.number, mergeSha, task.id, true);
-    } catch (error) {
-      if (error instanceof MergeOutcomeUnknownError) {
-        return this.escalate(
-          task,
-          "owner",
-          `GitHub may have merged revert PR #${String(pr.number)}, and Hephaestus could not read back whether it did; check the PR`,
-          { ownerAction: "revert-merge" },
-        );
-      }
-      if (error instanceof MergeConflictError) return this.revertConflicted(task, pr.number);
-      if (error instanceof MergeRefusedError) return this.mergeRefused(task, pr, error, true);
-      if (!(error instanceof AlreadyMergedError)) throw error;
-      this.tasks.recordForeignRevert(task.repo, pr.number, error.mergeSha ?? "", task.id);
+    const merge = await this.mergeOpen(task, pr, true);
+    if (merge === "conflict") return this.revertConflicted(task, pr.number);
+    if (merge === undefined) return;
+    if ("merged" in merge) {
+      this.tasks.recordMerge(task.repo, pr.number, merge.merged, task.id, true);
+    } else {
+      this.tasks.recordForeignRevert(task.repo, pr.number, merge.mergedOutside ?? "", task.id);
     }
     await this.finishRevert(task, pr.number);
   }
@@ -2956,15 +2909,7 @@ export class Pipeline {
     extra: Partial<Task> = {},
     handOn = true,
   ): Promise<void> {
-    const ours =
-      pr.mergeSha === null
-        ? false
-        : await this.options.github.mergedWith(
-            task.repo,
-            pr.mergeSha,
-            mergeMarker(task),
-            pr.number,
-          );
+    const ours = await this.mergedByHephaestus(task, pr);
     if (ours === undefined) {
       this.wait(task, MERGE_STEP_REASONS.readingBack);
       return;
@@ -2984,6 +2929,15 @@ export class Pipeline {
       ...NOT_ESCALATED,
       waiting: null,
     });
+  }
+
+  /**
+   * Whether Hephaestus made a merged PR's merge, from the marker its merge commit carries, or
+   * undefined while that cannot be read back.
+   */
+  private async mergedByHephaestus(task: Task, pr: MergeState): Promise<boolean | undefined> {
+    if (pr.mergeSha === null) return false;
+    return this.options.github.mergedWith(task.repo, pr.mergeSha, mergeMarker(task), pr.number);
   }
 
   private async escalate(
@@ -3083,7 +3037,9 @@ export class Pipeline {
         if (task.stage !== "Queued") return;
         try {
           if (task.parkPending) await this.parkQueued(task);
-          const recorded = this.recordedImplementThread(id);
+          // A queued task has never had an implement thread, so one recorded for it is the thread
+          // its own launch started before the task learned of it.
+          const recorded = this.options.events.implementThreadOf(id);
           if (recorded !== undefined) await this.adoptThread(task, recorded);
           else await this.deferIfBlocked(this.tasks.get(id));
         } catch (error) {
@@ -3152,35 +3108,37 @@ export class Pipeline {
     const queue = this.tasks.queue();
     const place = queue.findIndex((queued) => queued.id === task.id);
     const ahead = new Set(queue.slice(0, place).map((queued) => queued.id));
-    let fresh = task;
+    let admit: Admit | undefined;
     // A replayed launch goes back to the worker that may have the thread, whatever the limits say.
     if (this.pendingLaunch(implementRequest(task)) === undefined) {
       if (!this.works(task)) {
         this.wait(task, `${task.repo} is no longer a factory project.`);
         return { preempted: false };
       }
-      const pinned = task.workerEnv !== null && this.everLaunched(task.id);
-      // Paused first, then a free task slot on a worker, then that worker's thread slots.
-      const worker = this.paused()
-        ? "The factory is paused."
-        : pinned
-          ? this.pinnedWorker(task)
-          : this.freeWorker();
-      const reason =
-        typeof worker === "string" ? worker : this.blockedBecause(worker.environmentId);
-      if (reason !== undefined) {
-        this.wait(task, reason);
-        return { blocked: reason, preempted: false };
-      }
-      // An unpinned launch picks its worker afresh, and a reason left from an earlier pass must
-      // not hold back the tasks after this one.
-      const clear = {
-        ...(pinned || task.workerEnv === null ? {} : { workerEnv: null }),
-        ...(task.waiting === null ? {} : { waiting: null }),
+      admit = (current, slots) => {
+        const pinned = current.workerEnv !== null && this.everLaunched(current.id);
+        // Paused first, then a free task slot on a worker, then that worker's thread slots.
+        const worker = this.paused()
+          ? "The factory is paused."
+          : pinned
+            ? this.pinnedWorker(current, slots)
+            : this.freeWorker(slots);
+        const reason =
+          typeof worker === "string"
+            ? worker
+            : this.blockedBecause(worker.environmentId, undefined, undefined, slots);
+        if (reason !== undefined) return reason;
+        // An unpinned launch picks its worker afresh, and a reason left from an earlier pass must
+        // not hold back the tasks after this one.
+        const clear = {
+          ...(pinned || current.workerEnv === null ? {} : { workerEnv: null }),
+          ...(current.waiting === null ? {} : { waiting: null }),
+        };
+        if (Object.keys(clear).length > 0) this.tasks.update(current.id, clear);
+        return undefined;
       };
-      if (Object.keys(clear).length > 0) fresh = this.tasks.update(task.id, clear);
     }
-    await this.launchImplement(fresh, ahead);
+    await this.launchImplement(task, ahead, admit);
     const after = this.tasks.get(task.id);
     if (after.stage !== "Queued") return { preempted: false };
     if (movedAhead(this.tasks.queue(), task.id, ahead)) return { preempted: true };
@@ -3188,7 +3146,7 @@ export class Pipeline {
   }
 
   /** The worker a task that once sent a launch is pinned to, when it is ready and has a task slot. */
-  private pinnedWorker(task: Task): Worker | string {
+  private pinnedWorker(task: Task, slots: Slots): Worker | string {
     const env = task.workerEnv ?? "";
     const own = this.readyHomes().find((worker) => worker.environmentId === env);
     if (own === undefined) {
@@ -3196,7 +3154,7 @@ export class Pipeline {
     }
     const limit = this.options.config()?.document.factory.limits.tasksPerWorker;
     if (limit === undefined) return "No config version is deployed.";
-    if (this.tasksInProgress(env) >= limit) return `${limitReached(limit)}.`;
+    if (this.tasksInProgress(env, slots) >= limit) return `${limitReached(limit)}.`;
     return { environmentId: own.environmentId, home: own.home };
   }
 
@@ -3548,6 +3506,38 @@ interface Held {
   finished: number;
   total: number;
 }
+
+/** The fields that mark a thread's result handled. */
+type Handled = { handled: Record<string, string> };
+
+/** What holds thread and task slots, from one read. */
+interface Slots {
+  /** Factory threads that run, and factory launches T3 has not answered. */
+  busy: Busy[];
+  /** Tasks from Queued through Reverting, and escalated tasks. */
+  tasks: Task[];
+  /** The tasks that hold a thread slot with no thread running, and why. */
+  held: { task: Task; why: "lead" | "limited" | "finished" }[];
+  /** The worker of each task's unanswered launch, by task id. */
+  launches: Map<string, string>;
+}
+
+/** Why a new launch may not start, from one read of slot use, or undefined when it may. */
+type Admit = (task: Task, slots: Slots) => string | undefined;
+
+/** The stages in which a task's own thread runs. */
+const THREAD_STAGES: readonly Stage[] = ["Implementing", "Reviewing", "Reverting"];
+
+/** The stages of tasks that may count against a task or thread slot. */
+const IN_PROGRESS: readonly Stage[] = [
+  "Queued",
+  "Implementing",
+  "Reviewing",
+  "Merging",
+  "Validating",
+  "Reverting",
+  "Escalated",
+];
 
 const NONE_HELD: Held = { lead: 0, limited: 0, finished: 0, total: 0 };
 

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -176,5 +176,24 @@ describe("ThreadEvents.setStatusIf", () => {
     expect(envOf()).toBe("w2");
     events.recordLaunch("r", launch("w3"));
     expect(envOf()).toBe("w2");
+  });
+});
+
+describe("thread and launch tables", () => {
+  it("are queried only by ThreadEvents, besides the schema", () => {
+    const readers: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (
+          path.endsWith(".ts") &&
+          /\bfactory_(threads|launches)\b/.test(readFileSync(path, "utf8"))
+        )
+          readers.push(path);
+      }
+    };
+    walk("src");
+    expect(readers.sort()).toEqual([join("src", "store.ts"), join("src", "t3", "events.ts")]);
   });
 });

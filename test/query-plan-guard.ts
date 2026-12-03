@@ -33,10 +33,6 @@ export const ALLOWED_SCANS = new Map<string, string>([
   ],
   ["SELECT * FROM tasks ORDER BY id DESC", "The task list with no stage filter shows every task."],
   [
-    "SELECT COUNT(*) AS n FROM factory_threads WHERE kind IN (?, ?) AND status NOT IN (?, ?, ?, ?, ?, ?, ?) AND thread_id != ?",
-    "Counts running threads: NOT IN over the ended and idle statuses, which no index can serve.",
-  ],
-  [
     "SELECT SUBSTR(e.kind, 7) AS stage, COUNT(DISTINCT e.task_id) AS n FROM task_events e JOIN tasks c ON c.id = e.task_id WHERE e.kind LIKE 'stage:%' AND e.at >= @since AND e.at <= @until AND (@repo IS NULL OR c.repo = @repo) GROUP BY e.kind ORDER BY MIN(e.id)",
     "A chart of stage changes over a time range; LIKE cannot use the kind index.",
   ],
@@ -65,12 +61,8 @@ export const ALLOWED_SCANS = new Map<string, string>([
     "Stats count the tasks in every stage.",
   ],
   [
-    "SELECT t.created_at AS at, t.kind, t.model, c.id, c.repo, t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost FROM factory_threads t LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*' WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until AND (@repo IS NULL OR c.repo = @repo) ORDER BY t.created_at",
-    "A plot of thread usage over a time range.",
-  ],
-  [
-    "SELECT t.kind, t.model, c.id AS taskId, c.repo, c.title, t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost FROM factory_threads t LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*' WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until AND (@repo IS NULL OR c.repo = @repo) ORDER BY t.created_at",
-    "Stats sum thread usage over a time range.",
+    "SELECT t.created_at AS createdAt, t.kind, t.model, c.id AS taskId, c.repo, c.title, t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost FROM factory_threads t LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*' WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until AND (@repo IS NULL OR c.repo = @repo) ORDER BY t.created_at",
+    "Stats and plots of thread usage over a time range.",
   ],
   [
     "SELECT text FROM ( SELECT title AS text FROM tasks UNION ALL SELECT issue_title FROM tasks UNION ALL SELECT issue_body FROM tasks UNION ALL SELECT github_title FROM tasks UNION ALL SELECT github_body FROM tasks UNION ALL SELECT title FROM issues UNION ALL SELECT title FROM pending_issues UNION ALL SELECT body FROM pending_issues ) WHERE text IS NOT NULL",

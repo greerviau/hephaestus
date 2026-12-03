@@ -406,24 +406,9 @@ export class WorkerManager {
 
   /** Factory threads, not setup threads, running on a worker or with a launch T3 has not answered. */
   runningFactoryThreads(environmentId: string): number {
-    // A thread waiting on a question runs nothing until someone answers it.
-    const ended = [...ENDED_STATUSES, "waiting"];
-    const running = (
-      this.db
-        .prepare(
-          `SELECT COUNT(*) AS n FROM factory_threads WHERE environment_id = ? AND kind != 'setup'
-           AND status NOT IN (${ended.map(() => "?").join(", ")})`,
-        )
-        .get(environmentId, ...ended) as { n: number }
-    ).n;
-    const pending = (
-      this.db
-        .prepare(
-          "SELECT COUNT(*) AS n FROM factory_launches WHERE environment_id = ? AND kind != 'setup' AND status = 'pending'",
-        )
-        .get(environmentId) as { n: number }
-    ).n;
-    return running + pending;
+    return this.options.events
+      .busy()
+      .filter((busy) => busy.environmentId === environmentId && busy.kind !== "setup").length;
   }
 
   /** Each worker with its latest tasks and whether it can take factory threads. */
@@ -662,15 +647,7 @@ export class WorkerManager {
 
   /** Whether a deploy thread T3 is still running exists on the worker, such as one that timed out here. */
   private deployThreadRunning(environmentId: string): boolean {
-    const ended = [...ENDED_STATUSES];
-    return (
-      this.db
-        .prepare(
-          `SELECT 1 FROM factory_threads WHERE environment_id = ? AND kind = 'setup' AND title = ?
-           AND status NOT IN (${ended.map(() => "?").join(", ")}) LIMIT 1`,
-        )
-        .get(environmentId, KIND_TITLES.deploy, ...ended) !== undefined
-    );
+    return this.options.events.runningWithTitle(environmentId, "setup", KIND_TITLES.deploy);
   }
 
   /**

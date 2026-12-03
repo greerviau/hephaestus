@@ -1,4 +1,5 @@
 import type { Database } from "../store.js";
+import { ThreadEvents } from "../t3/events.js";
 import { SERIES_COLORS, type PlotFigure, type PlotPoint } from "./chart-image.js";
 import { doneTasks, parseWindow, type StatsWindow } from "./stats.js";
 
@@ -100,23 +101,9 @@ function load(db: Database, dataset: PlotDataset, window: StatsWindow, repo: str
     case "tasks": {
       const done = doneTasks(db, window, repo);
       const usage = new Map(
-        (
-          db
-            .prepare(
-              `SELECT task_id AS taskId, COUNT(*) AS threads, SUM(cost_usd) AS cost,
-                 SUM(input_tokens) AS input, SUM(output_tokens) AS output
-               FROM factory_threads
-               WHERE task_id IN (SELECT value FROM json_each(?)) AND kind IN ('implement', 'review')
-               GROUP BY task_id`,
-            )
-            .all(JSON.stringify(done.map((task) => String(task.id)))) as {
-            taskId: string;
-            threads: number;
-            cost: number | null;
-            input: number | null;
-            output: number | null;
-          }[]
-        ).map((row) => [row.taskId, row]),
+        new ThreadEvents(db)
+          .taskThreadUse(done.map((task) => task.id))
+          .map((row) => [row.taskId, row]),
       );
       return done.map((task) => {
         const used = usage.get(String(task.id));
@@ -146,29 +133,9 @@ function load(db: Database, dataset: PlotDataset, window: StatsWindow, repo: str
           .all(params) as { at: string; repo: string; id: number }[]
       ).map((row) => ({ merged_at: row.at, task: `#${String(row.id)}`, project: row.repo }));
     case "threads":
-      return (
-        db
-          .prepare(
-            `SELECT t.created_at AS at, t.kind, t.model, c.id, c.repo,
-               t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost
-             FROM factory_threads t
-             LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*'
-             WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until
-               AND (@repo IS NULL OR c.repo = @repo) ORDER BY t.created_at`,
-          )
-          .all(params) as {
-          at: string;
-          kind: string;
-          model: string;
-          id: number | null;
-          repo: string | null;
-          input: number | null;
-          output: number | null;
-          cost: number | null;
-        }[]
-      ).map((row) => ({
-        started_at: row.at,
-        task: row.id === null ? null : `#${String(row.id)}`,
+      return new ThreadEvents(db).threadUse(params, repo).map((row) => ({
+        started_at: row.createdAt,
+        task: row.taskId === null ? null : `#${String(row.taskId)}`,
         project: row.repo,
         model: row.model,
         role: ROLE_LABELS[row.kind] ?? row.kind,

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { installPrefix } from "../config.js";
 import type { PolicySettings } from "../config/policy.js";
 import { type Database, transaction } from "../store.js";
+import { threadsSettledSql } from "../t3/events.js";
 import type { Stage } from "../hermes/board.js";
 
 /** The task event detail when a PR is sent back because it no longer merges cleanly. */
@@ -495,10 +496,7 @@ export class TaskStore {
         `SELECT id, repo, branch, head_sha AS headSha FROM tasks t
          WHERE stage IN ('Done', 'Abandoned') AND worker_env = ? AND branch IS NOT NULL
          AND worktrees_removed_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM factory_threads f
-           WHERE f.task_id = CAST(t.id AS TEXT) AND f.settled_at IS NULL)
-         AND NOT EXISTS (SELECT 1 FROM factory_launches l
-           WHERE l.task_id = CAST(t.id AS TEXT) AND l.status = 'pending')
+         AND ${threadsSettledSql("t")}
          ORDER BY worktrees_failed_at IS NOT NULL, worktrees_failed_at, id LIMIT ?`,
       )
       .all(environmentId, limit) as {
