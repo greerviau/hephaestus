@@ -140,6 +140,22 @@ describe("Suggestions", () => {
     expect(suggestions.state("octo/app", 7).kind).toBe("ready");
   });
 
+  it("runs the screener for a design survey finding that waits for the owner", async () => {
+    const { h, hermes, suggestions, screener } = setUp();
+    const finding = await h.intake.fileFinding(
+      "octo/app",
+      "Branch name built twice",
+      "## Problem\n\nTwo modules build it.\n\n## Acceptance criteria\n\n1. One module builds it.",
+    );
+
+    await suggestions.sweep();
+
+    expect(runsFor(hermes)).toEqual([
+      `-p screener chat -q Check issue octo/app#${String(finding.number)}.`,
+    ]);
+    expect(screener.suggestion("octo/app", finding.number)?.verdict).toBe("admit");
+  });
+
   it("runs again after a new comment, and not after a change that leaves the text as it was", async () => {
     const { h, hermes, suggestions } = setUp();
     open(h, 7, "2026-11-25T10:00:00Z");

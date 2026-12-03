@@ -276,7 +276,7 @@ interface View {
   suggesting: boolean;
   /** The top issue of the waiting tree an issue is in, across every project. */
   topOf: (issue: TrackedIssue) => TrackedIssue;
-  /** The outside issues that wait, by issue number in each repo, for related and duplicate links. */
+  /** The issues that wait on Triage, by issue number in each repo, for related and duplicate links. */
   waiting: Map<string, TrackedIssue>;
   /** The open issue's question as the owner last typed it, when GitHub refused to post it. */
   draft?: string;

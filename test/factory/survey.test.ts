@@ -355,6 +355,18 @@ describe("file_finding", () => {
     expect(h.github.issues.size).toBe(1);
   });
 
+  it("takes a retry of a lost filing in other case or spacing as the same finding", async () => {
+    const { call, runs, h } = await start();
+    const id = runs.open("octo/app", 1);
+    h.github.createIssueLostReplies = 1;
+    expect((await call("file_finding", { title: "Lost reply", body: BODY })).error).toBe(true);
+
+    const retry = await call("file_finding", { title: " lost  REPLY", body: BODY });
+    expect(retry.error).toBe(false);
+    expect(runs.run(id)).toMatchObject({ filed: [retry.value.issue], held: [] });
+    expect(h.github.issues.size).toBe(1);
+  });
+
   it("still refuses a title another open issue has when no filing of it was lost", async () => {
     const { call, runs, h } = await start();
     runs.open("octo/app", 3);

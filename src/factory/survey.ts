@@ -4,7 +4,7 @@ import { surveySettings } from "../config/survey.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
 import { type Database, transaction } from "../store.js";
 import { nextRun, parseCron } from "../web/schedule-time.js";
-import type { Intake } from "./intake.js";
+import { titleKey, type Intake } from "./intake.js";
 import { hostTimeZone } from "./reports.js";
 import { tool } from "./tool.js";
 
@@ -169,8 +169,10 @@ export class SurveyRuns {
   ): Promise<Record<string, unknown>> {
     const next = this.filing.then(async () => {
       const run = this.current();
-      // A retry of a held title takes back its own slot.
-      const others = run.held.filter((title) => title !== input.title);
+      // A retry takes back its held slot, under the held spelling the pending filing was kept by.
+      const key = titleKey(input.title);
+      const title = run.held.find((each) => titleKey(each) === key) ?? input.title;
+      const others = run.held.filter((each) => each !== title);
       if (run.filed.length + others.length >= run.maxIssues) {
         throw new Error(
           `This run has filed its limit of ${String(run.maxIssues)} issues, so nothing was filed. Stop now.`,
@@ -183,22 +185,17 @@ export class SurveyRuns {
       }
       let issue;
       try {
-        issue = await intake.fileFinding(
-          run.repo,
-          input.title,
-          input.body,
-          run.held.includes(input.title),
-        );
+        issue = await intake.fileFinding(run.repo, title, input.body, run.held.includes(title));
       } catch (error) {
-        if (intake.pendingFiling(run.repo, input.title) && !run.held.includes(input.title)) {
+        if (intake.pendingFiling(run.repo, title) && !run.held.includes(title)) {
           this.db
             .prepare("UPDATE survey_runs SET held = ? WHERE id = ?")
-            .run(JSON.stringify([...run.held, input.title]), run.id);
+            .run(JSON.stringify([...run.held, title]), run.id);
         }
         throw error;
       }
       const filed = run.filed.includes(issue.number) ? run.filed : [...run.filed, issue.number];
-      const held = run.held.filter((title) => title !== input.title);
+      const held = others;
       this.db
         .prepare("UPDATE survey_runs SET filed = ?, held = ? WHERE id = ?")
         .run(JSON.stringify(filed), JSON.stringify(held), run.id);

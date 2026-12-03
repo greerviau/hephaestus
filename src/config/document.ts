@@ -39,8 +39,8 @@ export const ROLES: Record<
   screener: {
     title: "Screener",
     job: "issue screening",
-    does: "Reads each outside issue with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail. It only reads; the owner decides.",
-    startedBy: "Hephaestus, for one outside issue at a time",
+    does: "Reads each outside issue and design survey finding with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail. It only reads; the owner decides.",
+    startedBy: "Hephaestus, for one outside issue or survey finding at a time",
   },
   surveyor: {
     title: "Surveyor",

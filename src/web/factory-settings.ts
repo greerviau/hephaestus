@@ -276,7 +276,7 @@ export function limitsAndSchedulesFields(
   const suggestions = setting(
     "f-suggestions",
     "Suggestions on Triage",
-    "Reads each outside issue with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail.",
+    "Reads each outside issue and design survey finding with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail.",
     `<input type="checkbox" id="f-suggestions" name="suggestions" value="1"${
       (submitted === undefined ? factory.suggestions : submitted.get("suggestions") === "1")
         ? " checked"

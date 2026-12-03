@@ -112,7 +112,7 @@ export interface TrackedIssue {
 export type IssueChild = { tracked: TrackedIssue; sub?: SubIssue } | { sub: SubIssue };
 
 /**
- * Where an issue in a waiting tree stands for Hephaestus: an outside issue that waits with it; a
+ * Where an issue in a waiting tree stands for Hephaestus: an issue that waits on Triage with it; a
  * factory-filed issue that waits for admission; admitted, rejected, or closed; open in a repo that
  * is not a factory project; open in a factory project that intake has not read; or tracked under a
  * sub-issue Hephaestus does not track, which breaks intake's links, so it heads a tree of its own.
@@ -172,7 +172,7 @@ export function waitsOnTriageSql(table?: string): string {
 }
 
 /** A title as filing compares it with open issues: in lower case, with its spacing collapsed. */
-function titleKey(title: string): string {
+export function titleKey(title: string): string {
   return title.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
@@ -1294,7 +1294,7 @@ export class Intake {
 
   /**
    * The issue tree under a waiting issue, depth first in the order {@link children} gives, as
-   * Triage shows it and the screener reads it. The walk goes on below an outside issue that waits
+   * Triage shows it and the screener reads it. The walk goes on below an issue that waits on Triage
    * and below a sub-issue in a repo that is not a factory project, and stops at any other issue.
    * Each issue has the title and body intake last read: from its sub-issue list when one holds
    * it, which stays current for issues intake does not track. The issue itself is left out.
