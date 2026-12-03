@@ -519,7 +519,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
    */
   function pending(): string {
     if (saveHold(factory.deploys) !== undefined) return "";
-    const latest = read("versions", () => factory.store.list()[0]);
+    const latest = read("versions", () => factory.store.latest());
     const base = read("config", () => current());
     if (!latest.ok || !base.ok || latest.value === undefined) return "";
     if (base.value !== undefined && base.value.state !== "deployed") {

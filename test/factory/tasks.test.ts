@@ -126,3 +126,27 @@ describe("an issue's kept text", () => {
     expect(store.events(id).at(-1)).toMatchObject({ kind: "issue-text" });
   });
 });
+
+describe("notifications", () => {
+  it("narrows to a project's tasks and to notes about no task, leaving out dismissed ones", () => {
+    const store = new TaskStore(openStore(":memory:"));
+    const app = store.create({ repo: "octo/app", issueNumber: 1, title: "a" }).id;
+    const lib = store.create({ repo: "octo/lib", issueNumber: 2, title: "b" }).id;
+    store.notify("about app", app);
+    store.notify("about lib", lib);
+    store.notify("about nothing");
+    store.notify("dismissed", app);
+    const dismissed = store.notifications()[0]?.id ?? 0;
+    store.dismissNotification(dismissed);
+
+    expect(store.notifications().map((note) => note.text)).toEqual([
+      "about nothing",
+      "about lib",
+      "about app",
+    ]);
+    expect(store.notifications("octo/app").map((note) => note.text)).toEqual([
+      "about nothing",
+      "about app",
+    ]);
+  });
+});

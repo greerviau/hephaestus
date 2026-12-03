@@ -316,7 +316,7 @@ export class ChatChanges {
   }
 
   private deployed(): { id: number; document: FactoryConfig } {
-    const version = this.options.store.list().find((item) => item.state === "deployed");
+    const version = this.options.store.deployed();
     if (version === undefined) throw new ChangeError("No config version is deployed.");
     return version;
   }

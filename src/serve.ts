@@ -196,9 +196,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
   });
   const mcpServer = engine.mcp.listen(config.port + 1);
   const metricSettings = (): ReturnType<typeof metricsSettings> =>
-    metricsSettings(
-      store.list().find((version) => version.state === "deployed")?.document.factory.metrics,
-    );
+    metricsSettings(store.deployed()?.document.factory.metrics);
   const sampler = new MetricsSampler({
     db,
     host: () => readHost({ path: homedir() }),
@@ -222,7 +220,10 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
           db,
           tasks: engine.tasks,
           dashboardUrl: () => dashboardUrl(config.host, config.port),
-          extraAlerts: () => [...proposalAlerts(store.list()), ...workerAlerts(workers.views())],
+          extraAlerts: () => [
+            ...proposalAlerts(store.draftProposals()),
+            ...workerAlerts(workers.views()),
+          ],
         });
   chat.messaging = messaging;
   try {

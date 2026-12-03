@@ -114,6 +114,40 @@ describe("states", () => {
   });
 });
 
+describe("single-version reads", () => {
+  it("reads nothing before the first version", () => {
+    expect(store.deployed()).toBeUndefined();
+    expect(store.latest()).toBeUndefined();
+    expect(store.draftProposals()).toEqual([]);
+  });
+
+  it("reads no deployed version while none is deployed, though current falls back", () => {
+    const first = store.createVersion({ document: sampleConfig(), author: "owner", message: "" });
+    store.approve(first.id);
+
+    expect(store.deployed()).toBeUndefined();
+    expect(store.current()?.id).toBe(first.id);
+    expect(store.latest()?.id).toBe(first.id);
+  });
+
+  it("reads the deployed version, the newest version, and the draft proposals newest first", () => {
+    const first = deployed();
+    const draft = (author: string) =>
+      store.createVersion({ document: sampleConfig(), author, message: "", parentId: first.id });
+    const improver = draft("improver");
+    const rejected = draft("improver");
+    store.reject(rejected.id);
+    draft("owner");
+    const approved = draft("hephaestus");
+    store.approve(approved.id);
+    const starter = draft("hephaestus");
+
+    expect(store.deployed()?.id).toBe(first.id);
+    expect(store.latest()?.id).toBe(starter.id);
+    expect(store.draftProposals().map((version) => version.id)).toEqual([starter.id, improver.id]);
+  });
+});
+
 describe("revert", () => {
   it("restores what a deployed version changed and keeps later unrelated changes", () => {
     const first = deployed();

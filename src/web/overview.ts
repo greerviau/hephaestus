@@ -80,8 +80,11 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         const handoffs = handoffsFor(factory.pipeline);
         const project = shell?.project;
         const sources = ownerSources(factory, project, store);
-        const { tasks, issues, proposals, notifications, workers } = sources;
-        const owner = ownerItems(sources, project);
+        const { issues, proposals, notifications, workers } = sources;
+        const owner = ownerItems(sources);
+        const tasks = store.read("tasks", () =>
+          factory.tasks.list().filter((item) => project === undefined || item.repo === project),
+        );
         const paused = store.read("the pause switch", () => factory.pipeline.paused());
         const blocked = read("the pause and start limits", () =>
           factory.pipeline.startsHaltedBecause(),
@@ -182,7 +185,9 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         // With any source unread, an empty list or an exact count would be a claim the page cannot make.
         const incomplete =
           t3.state !== "ok" ||
-          [tasks, issues, proposals, notifications, workers].some((part) => !part.ok);
+          [tasks, sources.tasks, issues, proposals, notifications, workers].some(
+            (part) => !part.ok,
+          );
         const isPaused = paused.ok && paused.value;
         const boxes = [
           // The paused box below already says what pausing did.

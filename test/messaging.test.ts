@@ -752,7 +752,7 @@ describe("alert links", () => {
       tasks,
       dashboardUrl: () => "http://192.168.1.5:7700/",
       extraAlerts: () => [
-        ...proposalAlerts([{ id: 29, author: "improver", state: "draft" }]),
+        ...proposalAlerts([{ id: 29 }]),
         ...workerAlerts([
           {
             environmentId: "env-1",
@@ -781,12 +781,7 @@ describe("alert links", () => {
 
 describe("proposalAlerts", () => {
   it("asks for approval of each waiting proposal on the Self-improvement page, without naming a role", () => {
-    const alerts = proposalAlerts([
-      { id: 4, author: "improver", state: "draft" },
-      { id: 5, author: "improver", state: "rejected" },
-      { id: 6, author: "owner", state: "draft" },
-      { id: 7, author: "hephaestus", state: "draft" },
-    ]);
+    const alerts = proposalAlerts([{ id: 4 }, { id: 7 }]);
 
     expect(alerts).toEqual([
       {
