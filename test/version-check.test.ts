@@ -10,8 +10,10 @@ function check(answers: {
   branch?: string;
   running?: string;
   tips?: Record<string, string>;
+  log?: string;
 }) {
   const fetches: string[] = [];
+  const logs: string[] = [];
   const exec: GitExec = (args) => {
     const line = args.join(" ");
     const tips = answers.tips ?? { [answers.branch ?? "main"]: "f".repeat(16) };
@@ -27,6 +29,12 @@ function check(answers: {
         : Promise.reject(new Error("offline"));
     }
     if (args[0] === "rev-list") return Promise.resolve(answers.behind ?? "0\n");
+    if (args[0] === "log") {
+      logs.push(line);
+      return answers.log === undefined
+        ? Promise.reject(new Error("no log"))
+        : Promise.resolve(answers.log);
+    }
     if (args[0] === "rev-parse") {
       const name = (args[1] ?? "").replace("refs/remotes/origin/", "");
       return Promise.resolve(`${tips[name] ?? ""}\n`);
@@ -39,7 +47,7 @@ function check(answers: {
     return Promise.reject(new Error(`unexpected ${line}`));
   };
   const version = new VersionCheck({ exec, branch: () => answers.branch ?? "main" });
-  return { version, fetches, answers };
+  return { version, fetches, logs, answers };
 }
 
 describe("VersionCheck", () => {
@@ -107,5 +115,38 @@ describe("VersionCheck", () => {
     const t = check({ fetch: true, branch: "gone", tips: { main: RUNNING } });
     await t.version.refresh();
     expect(t.version.state()).toEqual({ commit: RUNNING, branch: "gone", missing: true });
+  });
+
+  it("reads the titles of the new commits, newest first, when the branch is ahead", async () => {
+    const t = check({
+      fetch: true,
+      behind: "2\n",
+      log: "2222222bbbb\x1f2026-11-25T10:00:00+00:00\x1ffeat(web): show the new commits\n1111111aaaa\x1f2026-11-24T09:00:00+00:00\x1ffix: keep the log short\n",
+    });
+    await t.version.refresh();
+
+    expect(t.version.state()?.commits).toEqual([
+      {
+        sha: "2222222bbbb",
+        date: "2026-11-25T10:00:00+00:00",
+        title: "feat(web): show the new commits",
+      },
+      { sha: "1111111aaaa", date: "2026-11-24T09:00:00+00:00", title: "fix: keep the log short" },
+    ]);
+    expect(t.logs).toEqual([
+      `log --format=%H%x1f%cI%x1f%s -n 20 ${RUNNING}..refs/remotes/origin/main`,
+    ]);
+  });
+
+  it("reads no log when nothing is newer, and keeps the count when the log fails", async () => {
+    const none = check({ fetch: true, behind: "0\n", tips: { main: RUNNING } });
+    await none.version.refresh();
+    expect(none.logs).toEqual([]);
+    expect(none.version.state()?.commits).toBeUndefined();
+
+    const failed = check({ fetch: true, behind: "3\n" });
+    await failed.version.refresh();
+    expect(failed.version.state()).toMatchObject({ behind: 3 });
+    expect(failed.version.state()?.commits).toBeUndefined();
   });
 });

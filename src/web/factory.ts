@@ -1,3 +1,4 @@
+import type { NewCommit } from "../version-check.js";
 import type { UsageMonitor } from "../factory/usage.js";
 import type { HostReadings, ServiceStates } from "../host-health.js";
 import type { MetricHistory } from "./history.js";
@@ -55,6 +56,7 @@ export interface FactoryPages {
         behind?: number;
         upToDate?: boolean;
         missing?: boolean;
+        commits?: readonly NewCommit[];
         command: string;
       }
     | undefined;

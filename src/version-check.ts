@@ -32,7 +32,20 @@ export interface VersionState {
   upToDate?: boolean;
   /** Set when origin has no branch by that name. */
   missing?: boolean;
+  /** The newest of the commits `behind` counts, newest first, when git could list them. */
+  commits?: NewCommit[];
 }
+
+/** A commit the update branch has that the running commit lacks. */
+export interface NewCommit {
+  sha: string;
+  /** When it was committed, as ISO 8601. */
+  date: string;
+  title: string;
+}
+
+/** How many new commits the Update page lists; the count says how many more there are. */
+const LISTED_COMMITS = 20;
 
 /**
  * The commit the service runs, read once when it starts, and how many commits
@@ -70,14 +83,21 @@ export class VersionCheck {
       await exec(["fetch", "--quiet", "origin", `+refs/heads/${branch}:${remote}`]);
       const count = (await exec(["rev-list", "--count", `${commit}..${remote}`])).trim();
       const tip = (await exec(["rev-parse", remote])).trim();
-      found = /^\d+$/.test(count)
-        ? {
-            branch,
-            behind: Number(count),
-            // On another branch, update switches even when nothing is newer, unless it is at the tip.
-            upToDate: this.running === branch ? Number(count) === 0 : tip === commit,
-          }
-        : { branch };
+      const behind = /^\d+$/.test(count) ? Number(count) : undefined;
+      const commits =
+        behind === undefined || behind === 0
+          ? undefined
+          : await newCommits(exec, `${commit}..${remote}`);
+      found =
+        behind === undefined
+          ? { branch }
+          : {
+              branch,
+              behind,
+              // On another branch, update switches even when nothing is newer, unless it is at the tip.
+              upToDate: this.running === branch ? behind === 0 : tip === commit,
+              ...(commits === undefined ? {} : { commits }),
+            };
     } catch (error) {
       found = error instanceof MissingBranch ? { branch, missing: true } : { branch };
     }
@@ -93,4 +113,21 @@ export class VersionCheck {
       ? { commit: this.commit, ...this.found }
       : { commit: this.commit, branch };
   }
+}
+
+/** The newest commits in `range`, or undefined when git cannot list them, which leaves the count. */
+async function newCommits(exec: GitExec, range: string): Promise<NewCommit[] | undefined> {
+  let out: string;
+  try {
+    out = await exec(["log", "--format=%H%x1f%cI%x1f%s", "-n", String(LISTED_COMMITS), range]);
+  } catch {
+    return undefined;
+  }
+  return out
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const [sha = "", date = "", title = ""] = line.split("\x1f");
+      return { sha, date, title };
+    });
 }
