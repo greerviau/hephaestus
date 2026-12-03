@@ -381,6 +381,14 @@ describe("rolePrompt", () => {
     expect(improver).toContain("each with its own `propose_version` call");
   });
 
+  it("tell the improver to sample merged PRs and cite the tasks a repeated finding comes from", () => {
+    const improver = collapse(shippedInstructions("improver"));
+    expect(improver).toContain("sample a few tasks that reached Done in the window");
+    expect(improver).toContain("`read_merged_pull_request_diff`");
+    expect(improver).toContain("`list_open_findings`");
+    expect(improver).toContain("cite each task that shows it by number");
+  });
+
   it("tell the lead to read the issue, docs, and code through its read tools before it queues", () => {
     const lead = collapse(shippedInstructions("lead"));
     expect(lead).toContain("read its issue with `read_issue`");
