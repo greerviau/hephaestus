@@ -75,7 +75,7 @@ export interface FactoryPages {
     | "leaves"
     | "ancestors"
   >;
-  /** Each outside issue's suggestion for Triage and Home; absent where the factory has none. */
+  /** The suggestion of each issue that waits on Triage, for Triage and Home; absent where the factory has none. */
   suggestions?: Pick<Suggestions, "enabled" | "state" | "suggestAgain" | "recordQuestion">;
   /** Where each project's design survey stands; absent where nothing runs surveys. */
   surveys?: Pick<DesignSurveys, "status">;

@@ -79,7 +79,7 @@ export function ownerItems(sources: OwnerSources): OwnerItems {
 }
 
 /**
- * How many things `ownerItems` finds, for Home's badge. The outside issues are left out: Triage
+ * How many things `ownerItems` finds, for Home's badge. The issues that wait on Triage are left out: Triage
  * has a badge of its own.
  */
 export function ownerCount(items: OwnerItems): number {

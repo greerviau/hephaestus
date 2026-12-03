@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { FactoryConfig } from "../config/document.js";
 import { surveySettings } from "../config/survey.js";
@@ -250,6 +251,8 @@ export interface DesignSurveysOptions {
   /** The time zone schedules are read in; the Hephaestus host's by default. */
   timeZone?: () => string;
   now?: () => Date;
+  /** How often the schedule rows follow the config while a run holds the pass; a minute by default. */
+  syncEveryMs?: number;
 }
 
 /** Where a project's survey stands, for its page. */
@@ -316,7 +319,7 @@ export class DesignSurveys {
       if (hermes === undefined) return;
       launched.add(due.repo.toLowerCase());
       this.schedule(due.repo, due.schedule, this.now().getTime());
-      await this.run(due.repo, due.maxIssues, hermes);
+      await this.whileSyncing(this.run(due.repo, due.maxIssues, hermes));
       // A run longer than the schedule's gap would otherwise leave the next one already due.
       this.schedule(due.repo, due.schedule, this.now().getTime());
     }
@@ -329,32 +332,76 @@ export class DesignSurveys {
   private nextDue(
     skip: ReadonlySet<string>,
   ): { repo: string; schedule: string; maxIssues: number } | undefined {
-    const projects = this.options.config()?.projects ?? {};
-    const schedules = this.schedules();
-    const on = new Set<string>();
     const now = this.now().getTime();
-    let due: { repo: string; schedule: string; maxIssues: number } | undefined;
-    for (const [repo, project] of Object.entries(projects)) {
-      const settings = surveySettings(project.survey);
-      if (!settings.enabled) continue;
-      on.add(repo.toLowerCase());
-      const row = schedules.get(repo.toLowerCase());
-      if (row === undefined || row.schedule !== settings.schedule) {
-        this.schedule(repo, settings.schedule, now);
-      } else if (
-        due === undefined &&
+    for (const { repo, settings, row } of this.sync()) {
+      if (
+        row !== undefined &&
         !skip.has(repo.toLowerCase()) &&
         Date.parse(row.next_run_at) <= now
       ) {
-        due = { repo, schedule: settings.schedule, maxIssues: settings.maxIssues };
+        return { repo, schedule: settings.schedule, maxIssues: settings.maxIssues };
       }
     }
+    return undefined;
+  }
+
+  /**
+   * Brings the schedule rows in line with the deployed config: a survey turned on or given a new
+   * schedule gets its next run from now, and one turned off or removed loses its row. Returns each
+   * survey that is on, with the row it had before, or undefined when it was just scheduled.
+   */
+  private sync(): {
+    repo: string;
+    settings: ReturnType<typeof surveySettings>;
+    row: ScheduleRow | undefined;
+  }[] {
+    const projects = this.options.config()?.projects ?? {};
+    const schedules = this.schedules();
+    const now = this.now().getTime();
+    const on: {
+      repo: string;
+      settings: ReturnType<typeof surveySettings>;
+      row: ScheduleRow | undefined;
+    }[] = [];
+    for (const [repo, project] of Object.entries(projects)) {
+      const settings = surveySettings(project.survey);
+      if (!settings.enabled) continue;
+      let row = schedules.get(repo.toLowerCase());
+      if (row === undefined || row.schedule !== settings.schedule) {
+        this.schedule(repo, settings.schedule, now);
+        row = undefined;
+      }
+      on.push({ repo, settings, row });
+    }
+    const kept = new Set(on.map(({ repo }) => repo.toLowerCase()));
     for (const repo of schedules.keys()) {
-      if (!on.has(repo)) {
+      if (!kept.has(repo)) {
         this.options.db.prepare("DELETE FROM survey_schedules WHERE repo = ?").run(repo);
       }
     }
-    return due;
+    return on;
+  }
+
+  /**
+   * Keeps the schedule rows following the config while `run` holds the pass, so a survey turned
+   * off and on again meanwhile starts from its new time instead of the time it had before.
+   */
+  private async whileSyncing(run: Promise<void>): Promise<void> {
+    const stop = new AbortController();
+    const ended = run.finally(() => {
+      stop.abort();
+    });
+    for (;;) {
+      const ticked = await Promise.race([
+        ended.then(() => false),
+        delay(this.options.syncEveryMs ?? 60_000, true, { signal: stop.signal, ref: false }).catch(
+          () => false,
+        ),
+      ]);
+      if (!ticked) break;
+      this.sync();
+    }
+    await ended;
   }
 
   private async run(repo: string, maxIssues: number, hermes: HermesRun): Promise<void> {

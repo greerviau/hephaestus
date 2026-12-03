@@ -487,6 +487,7 @@ describe("DesignSurveys", () => {
         hermes: () => hermes,
         timeZone: () => "UTC",
         now: () => clock.now,
+        syncEveryMs: 5,
       }),
     };
   }
@@ -672,7 +673,7 @@ describe("DesignSurveys", () => {
   describe("with a second project queued behind a running survey", () => {
     /** Runs a tick with octo/app and octo/lib both due, applying `change` during octo/app's run. */
     async function queued(
-      change: (config: Harness["config"]) => void,
+      change: (config: Harness["config"], h: Harness) => void | Promise<void>,
     ): Promise<{ prompts: string[]; survey: DesignSurveys }> {
       const h = harness((config) => {
         config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
@@ -699,7 +700,7 @@ describe("DesignSurveys", () => {
       await vi.waitFor(() => {
         expect(prompts).toHaveLength(1);
       });
-      change(h.config);
+      await change(h.config, h);
       release();
       await ticking;
       return { prompts, survey };
@@ -712,6 +713,25 @@ describe("DesignSurveys", () => {
       });
       expect(prompts).toEqual(["Survey octo/app. File at most 3 findings."]);
       expect(survey.status("octo/lib").nextRunAt).toBeUndefined();
+    });
+
+    it("starts a survey turned off and on again meanwhile from the time it was turned on", async () => {
+      const row = (h: Harness): unknown =>
+        h.db.prepare("SELECT next_run_at FROM survey_schedules WHERE repo = 'octo/lib'").get();
+      const { prompts, survey } = await queued(async (config, h) => {
+        const project = config.projects["octo/lib"];
+        if (project === undefined) return;
+        project.survey = { enabled: false };
+        await vi.waitFor(() => {
+          expect(row(h)).toBeUndefined();
+        });
+        project.survey = { enabled: true, schedule: "0 3 * * *" };
+        await vi.waitFor(() => {
+          expect(row(h)).toEqual({ next_run_at: "2026-12-08T03:00:00.000Z" });
+        });
+      });
+      expect(prompts).toEqual(["Survey octo/app. File at most 3 findings."]);
+      expect(survey.status("octo/lib").nextRunAt).toBe("2026-12-08T03:00:00.000Z");
     });
 
     it("launches nothing for a project removed meanwhile", async () => {

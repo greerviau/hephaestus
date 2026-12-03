@@ -124,7 +124,7 @@ export interface FactorySettings {
   models: { claude: JobModelChoice; codex: JobModelChoice };
   /** The owner is told about an admitted task the lead has neither queued nor deferred after this many minutes; 0 never tells. */
   triageAlertMinutes: number;
-  /** Whether the screener suggests a verdict for each outside issue on the Triage page. */
+  /** Whether the screener suggests a verdict for each outside issue and survey finding on the Triage page. */
   suggestions: boolean;
   /** The owner's own provider instance and model that run deploy and sign-in threads on a worker. */
   setup: ModelChoice & { instanceId: string };

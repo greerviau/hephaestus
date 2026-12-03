@@ -98,8 +98,8 @@ function suggestionHash(issueHash: string, treeHash: string | null): string {
 }
 
 /**
- * Keeps the suggestion of each waiting issue tree current, on its top issue; an outside issue
- * with no sub-issues is a tree of one. After each intake poll, `sweep` reads each top issue that
+ * Keeps the suggestion of each waiting issue tree current, on its top issue; an issue that waits
+ * on Triage with no sub-issues is a tree of one. After each intake poll, `sweep` reads each top issue that
  * GitHub changed since it was last read, with its comments, or whose tree's text as intake keeps
  * it changed, and queues a screener run when the text differs from what was read before and from
  * what the stored suggestion was made from, so a label or assignee change starts nothing. Runs go
@@ -126,7 +126,7 @@ export class Suggestions {
     this.options.screener.recover();
   }
 
-  /** Reads the outside issues GitHub changed since they were last read, then runs what is queued. */
+  /** Reads the issues that wait on Triage that GitHub changed since they were last read, then runs what is queued. */
   async sweep(): Promise<void> {
     if (!this.enabled()) return;
     const changed = (

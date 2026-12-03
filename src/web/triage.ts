@@ -241,7 +241,7 @@ function title(issue: TrackedIssue): string {
 }
 
 /**
- * One row of the list: an outside issue that waits, or under it, a sub-issue that does not, which
+ * One row of the list: an issue that waits on Triage, or under it, a sub-issue that does not, which
  * shows its state and has no box or pane.
  */
 interface Row {
@@ -626,7 +626,7 @@ function verdictFilter(
     .join("")}</div>`;
 }
 
-/** Counts of each suggested verdict among the outside issues, for Home's Triage row. */
+/** Counts of each suggested verdict among the issues that wait on Triage, for Home's Triage row. */
 export function verdictCounts(
   suggestions: NonNullable<FactoryPages["suggestions"]>,
   issues: readonly TrackedIssue[],
