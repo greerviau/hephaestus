@@ -240,6 +240,26 @@ describe("Machines rows", () => {
     expect(summary(page, "anvil")).toContain("host &middot; Ubuntu 26.04");
   });
 
+  it("offers the sign-ins as secondary buttons, since each opens a step of its own", async () => {
+    dashboard = await startDashboard({
+      workers: [{ ...signInWorker(), blocker: "Sign in Claude." }],
+      environments: {
+        environments: () =>
+          Promise.resolve({ localEnvironmentId: "local", environments: [link("w1", "forge", 26)] }),
+      },
+    });
+
+    const html = (await dashboard.get("/machines?open=w1")).html;
+    const row = body(html.slice(html.indexOf('<main id="main"')), "forge");
+
+    expect(row).toContain(
+      `<a class="btn" href="/machines/w1/sign-in-claude?back=${encodeURIComponent("/machines?open=w1")}">Sign in Claude</a>`,
+    );
+    expect(row).toContain('<button type="submit">Sign in Codex</button>');
+    expect(row).not.toContain('class="primary"');
+    expect(row).not.toContain('class="btn primary"');
+  });
+
   it("sends the old Host page to the host's row", async () => {
     const { workers, links } = machines();
     dashboard = await startDashboard({

@@ -964,8 +964,9 @@ function machineRow(row: MachineRow): string {
     const buttons: string[] = [];
     const more: MenuItem[] = [];
     // A sign-in that is running cannot be started again, so it has no button; the callout above is its next step.
+    // Each sign-in opens a step of its own rather than finishing in one click, so neither is primary.
     if (needs(view.claude, claude)) {
-      buttons.push(buttonLink(claudePath, "Sign in Claude", { variant: "primary" }));
+      buttons.push(buttonLink(claudePath, "Sign in Claude"));
     } else if (claude?.status !== "running") {
       more.push({ label: "Sign in Claude again", href: claudePath });
     }
@@ -974,7 +975,6 @@ function machineRow(row: MachineRow): string {
         postButton(
           actionPath(id, "sign-in-codex"),
           codex?.status === "failed" ? "Restart Codex sign-in" : "Sign in Codex",
-          buttons.length === 0 ? { variant: "primary" } : {},
         ),
       );
     } else if (codex?.status !== "running") {
