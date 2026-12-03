@@ -224,15 +224,16 @@ describe("host probes", () => {
   });
 
   it("asks systemd for the service states without blocking the event loop", async () => {
-    let ticked = false;
-    setTimeout(() => {
-      ticked = true;
-    }, 50);
-    const states = readServices();
-    expect(ticked).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(ticked).toBe(true);
-    expect(await states).toEqual({ service: "active", hermesGateway: "inactive" });
+    // The fake systemctl answers after 0.3 s, so a timer due at 50 ms fires first only when
+    // nothing waits on systemctl synchronously.
+    const order: string[] = [];
+    setTimeout(() => order.push("timer"), 50);
+    const states = await readServices().then((value) => {
+      order.push("services");
+      return value;
+    });
+    expect(order).toEqual(["timer", "services"]);
+    expect(states).toEqual({ service: "active", hermesGateway: "inactive" });
   });
 
   it("gives null for a service whose probe fails", async () => {

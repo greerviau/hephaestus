@@ -71,7 +71,7 @@ export interface ServiceStates {
   hermesGateway: string | null;
 }
 
-/** Asks systemd for both services' states at once. */
+/** Kept apart from readHost because asking systemd spawns processes, which only the pages need. */
 export async function readServices(
   probe: ServiceProbe = systemServiceState,
 ): Promise<ServiceStates> {
