@@ -61,7 +61,24 @@ function detail(html: string): string {
   return html.slice(start, html.indexOf("</section>", start));
 }
 
+const FINDING =
+  "## Problem\n\nTwo modules build the branch name.\n\n## Acceptance criteria\n\n1. One module builds it.";
+
 describe("Triage", () => {
+  it("lists a design survey finding that waits for the owner, from the design survey", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await outside(h, 42, 5, { author: "stranger" });
+    const finding = await h.intake.fileFinding("octo/app", "Branch name built twice", FINDING);
+
+    const { html } = await dashboard.get(`/triage?issue=${key(finding.number)}`);
+
+    expect(listed(html)).toEqual([42, finding.number]);
+    const row = html.slice(html.indexOf(`#${String(finding.number)}<`));
+    expect(row.slice(0, row.indexOf("</a>"))).toContain("<span>Design survey</span>");
+    expect(detail(html)).toContain("<span>Found by the design survey of its project</span>");
+  });
+
   it("lists only outside issues that wait for the owner, oldest first, with the first one open", async () => {
     dashboard = await startDashboard();
     const { h } = dashboard;
@@ -136,7 +153,7 @@ describe("Triage", () => {
     const { html } = await dashboard.get("/triage");
 
     expect(html).toContain(
-      "Issues opened on GitHub outside Hephaestus land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
+      "Issues opened on GitHub outside Hephaestus, and the findings of a project's design survey, land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
     );
     expect(html).not.toContain('class="tri');
   });
@@ -163,7 +180,7 @@ describe("Triage", () => {
     const html = await response.text();
 
     expect(listed(html)).toEqual([]);
-    expect(html).toContain("Issues opened on GitHub outside Hephaestus land here");
+    expect(html).toContain("Issues opened on GitHub outside Hephaestus, and the findings");
   });
 
   it("puts Triage in the sidebar with the count of issues that wait", async () => {

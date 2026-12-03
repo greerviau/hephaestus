@@ -79,6 +79,9 @@ export const DOCS_RULES = `# Docs and comments
 /** What a review thread checks docs and comments against: the rule {@link DOCS_RULES} gives the engineer. */
 export const DOCS_CHECK = `Check the docs and comments the diff adds or makes stale. Ask for changes when the diff makes a doc or comment false and leaves it, when a doc or comment describes what changed or how the code used to work instead of how it works now, or when a code comment or doc references an issue or PR. A changelog, release notes, a decision record, or a migration guide may describe before and after. A comment that only says what the code does, or runs past two lines, does not block on its own: put it in advisory.`;
 
+/** Who can ask for compatibility code: {@link DELETION_RULES} and {@link DELETION_CHECK} both name them. */
+export const COMPAT_SOURCES = "the issue, the brief, or the repository's rules";
+
 /**
  * What an implement thread is told about removing code, so it replaces old shapes instead of
  * keeping them beside the new ones, while callers outside the repo stay safe.
@@ -86,11 +89,11 @@ export const DOCS_CHECK = `Check the docs and comments the diff adds or makes st
 export const DELETION_RULES = `# Deleting code
 
 - Delete the code, tests, config, and docs the change makes dead or redundant, in the same PR. Do not comment code out or keep it in case it is needed again: git keeps it.
-- When the change gives something a new shape, update its callers and remove the old shape. Add no compatibility shim, deprecated alias, re-export, or fallback for the old behavior unless the issue, the brief, or the repository's rules ask for one.
+- When the change gives something a new shape, update its callers and remove the old shape. Add no compatibility shim, deprecated alias, re-export, or fallback for the old behavior unless ${COMPAT_SOURCES} ask for one.
 - Keep an interface that other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, unless the issue asks to change it. When it does, list the breaking change under Deploy requirements.`;
 
 /** What a review thread holds removed code to: the rule {@link DELETION_RULES} gives the engineer. */
-export const DELETION_CHECK = `Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue or the repository's rules do not ask for. Code the change makes dead and leaves in, and compatibility code nobody asked for, are findings that do not block on their own: put them in advisory. A change to an interface other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, that the issue did not ask for is scope the issue did not ask for.`;
+export const DELETION_CHECK = `Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that ${COMPAT_SOURCES} do not ask for. Code the change makes dead and leaves in, and compatibility code nobody asked for, are findings that do not block on their own: put them in advisory. A change to an interface other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, that the issue did not ask for is scope the issue did not ask for.`;
 
 /**
  * The scope rule for consolidation that the implement and review messages and the shipped

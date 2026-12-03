@@ -4,7 +4,7 @@ import type { FactoryConfig } from "../config/document.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
 import { isRateLimited, type GitHub } from "./github.js";
 import {
-  OUTSIDE_SQL,
+  WAITING_SQL,
   WAITING_TOP_SQL,
   issueKey,
   type Intake,
@@ -22,7 +22,7 @@ const AFTER_LIMIT = "Suggest again once the limit resets, usually within the hou
 const MAX_REASON = 300;
 
 /**
- * Where an outside issue's suggestion stands: suggestions are off; a run is queued or running
+ * Where the suggestion of an issue that waits on Triage stands: suggestions are off; a run is queued or running
  * and no current suggestion exists; a stored suggestion was made from older text; the last run
  * failed, with the reason; the suggestion is current; or the owner posted its question and
  * nobody has commented since.
@@ -101,8 +101,8 @@ function suggestionHash(issueHash: string, treeHash: string | null): string {
 }
 
 /**
- * Keeps the suggestion of each waiting issue tree current, on its top issue; an outside issue
- * with no sub-issues is a tree of one. After each intake poll, `sweep` reads each top issue that
+ * Keeps the suggestion of each waiting issue tree current, on its top issue; an issue that waits
+ * on Triage with no sub-issues is a tree of one. After each intake poll, `sweep` reads each top issue that
  * GitHub changed since it was last read, with its comments, or whose tree's text as intake keeps
  * it changed, and queues a screener run when the text differs from what was read before and from
  * what the stored suggestion was made from, so a label or assignee change starts nothing. Runs go
@@ -129,7 +129,7 @@ export class Suggestions {
     this.options.screener.recover();
   }
 
-  /** Reads the outside issues GitHub changed since they were last read, then runs what is queued. */
+  /** Reads the issues that wait on Triage that GitHub changed since they were last read, then runs what is queued. */
   async sweep(): Promise<void> {
     if (!this.enabled()) return;
     const changed = (
@@ -166,7 +166,7 @@ export class Suggestions {
     this.options.db
       .prepare(
         `UPDATE issues SET suggest_queued_at = coalesce(suggest_queued_at, ?), suggest_manual = 1
-         WHERE repo = ? COLLATE NOCASE AND number = ? AND ${OUTSIDE_SQL}`,
+         WHERE repo = ? COLLATE NOCASE AND number = ? AND ${WAITING_SQL}`,
       )
       .run(this.now().toISOString(), repo, number);
     await this.drain();
@@ -317,7 +317,7 @@ export class Suggestions {
       this.options.db
         .prepare(
           `UPDATE issues SET suggest_queued_at = NULL, suggest_manual = 0
-           WHERE suggest_queued_at IS NOT NULL AND NOT (${OUTSIDE_SQL})`,
+           WHERE suggest_queued_at IS NOT NULL AND NOT (${WAITING_SQL})`,
         )
         .run();
       const next = this.next();

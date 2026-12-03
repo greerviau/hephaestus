@@ -120,7 +120,7 @@ function listedJobs(output: string): Map<string, string> {
 }
 
 /**
- * Keeps the role profiles (communicator, lead, improver, and screener) in the factory Hermes root
+ * Keeps the role profiles (communicator, lead, improver, screener, and surveyor) in the factory Hermes root
  * in line with a config version. A profile distribution creates a missing
  * profile and owns only its manifest. Each role's instructions, the shipped
  * ones followed by the owner's persona, and its skills are written straight to
@@ -199,8 +199,8 @@ export class FactoryProfiles {
     for (const platform of ROLE_PLATFORMS) {
       await run(["-p", role, "config", "set", `platform_toolsets.${platform}`, allowed]);
     }
-    if (role === "screener") {
-      // The screener reads strangers' issues, so nothing one run reads may carry into the next.
+    if (role === "screener" || role === "surveyor") {
+      // Both read text the factory did not write, so nothing one run reads may carry into the next.
       for (const key of ["memory.memory_enabled", "memory.user_profile_enabled"]) {
         await run(["-p", role, "config", "set", key, "false"]);
       }

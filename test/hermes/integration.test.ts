@@ -366,6 +366,7 @@ describe.runIf(enabled)("Hermes integration", () => {
         lead: "l-token",
         improver: "i-token",
         screener: "s-token",
+        surveyor: "v-token",
       };
       const mcp = new FactoryMcp({
         db: h.db,

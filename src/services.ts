@@ -11,6 +11,7 @@ import { FactoryMcp } from "./factory/mcp.js";
 import { Pipeline } from "./factory/pipeline.js";
 import { ScheduledReports } from "./factory/reports.js";
 import { Screener } from "./factory/screener.js";
+import { DesignSurveys, SurveyRuns } from "./factory/survey.js";
 import { Suggestions } from "./factory/suggestions.js";
 import { TaskStore } from "./factory/tasks.js";
 import { UsageMonitor, claudeReader, codexReader } from "./factory/usage.js";
@@ -78,6 +79,7 @@ export function factoryEngine(
   reports: ScheduledReports;
   usage: UsageMonitor;
   suggestions: Suggestions;
+  surveys: DesignSurveys;
 } {
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
   const github = new GitHub(ghPath);
@@ -157,9 +159,20 @@ export function factoryEngine(
         ? hermesRunner(hermesPath, paths.hermes)
         : undefined,
   });
+  const surveys = new DesignSurveys({
+    db,
+    runs: new SurveyRuns({ db }),
+    config: () => deployed()?.document,
+    // A deploy, or the sync after an update that added the role, creates the surveyor's profile.
+    hermes: () =>
+      hermesPath !== undefined && existsSync(join(paths.hermes, "profiles", "surveyor"))
+        ? hermesRunner(hermesPath, paths.hermes)
+        : undefined,
+  });
   // Runs still open belong to a Hephaestus that stopped during them.
   suggestions.recover();
-  return { intake, pipeline, tasks, mcp, github, reports, usage, suggestions };
+  surveys.recover();
+  return { intake, pipeline, tasks, mcp, github, reports, usage, suggestions, surveys };
 }
 
 /** The worker manager the service and uninstall share. */

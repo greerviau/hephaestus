@@ -55,6 +55,7 @@ import {
 } from "./research.js";
 import { researchSettings } from "../config/research.js";
 import { SCREENER_TOOLS, Screener } from "./screener.js";
+import { SURVEY_TOOLS, SurveyRuns } from "./survey.js";
 import { tool, type AnyTool, type ToolContext } from "./tool.js";
 
 /** How long the health report waits for T3 to say which workers are online. */
@@ -436,13 +437,7 @@ const FACTORY_TOOLS = [
     shape: { since: z.string().describe("ISO 8601 time") },
     roles: ["improver"],
     readOnly: true,
-    run: ({ since }, { db }) =>
-      db
-        .prepare(
-          `SELECT environment_id, thread_id, title, kind, task_id, status, config_version, created_at
-           FROM factory_threads WHERE kind IN ('implement', 'review') AND created_at >= ? ORDER BY created_at`,
-        )
-        .all(since),
+    run: ({ since }, { events }) => events.codingThreadsSince(since),
   }),
   tool({
     name: "list_open_findings",
@@ -721,7 +716,7 @@ const FACTORY_TOOLS = [
           "a path from the project's docs list, such as docs/architecture.md, to read that doc",
         ),
     },
-    roles: ["communicator", "lead", "screener"],
+    roles: ["communicator", "lead", "screener", "surveyor"],
     readOnly: true,
     run: async ({ repo, doc }, { projectContext }) => {
       if (projectContext === undefined) throw new Error("Project context is not available.");
@@ -832,6 +827,7 @@ export const TOOLS = [
   ...REPORT_TOOLS,
   ...RESEARCH_TOOLS,
   ...SCREENER_TOOLS,
+  ...SURVEY_TOOLS,
 ];
 
 type Tool = (typeof TOOLS)[number]["name"];
@@ -848,6 +844,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
   lead: toolsOf("lead"),
   improver: toolsOf("improver"),
   screener: toolsOf("screener"),
+  surveyor: toolsOf("surveyor"),
 };
 
 /** The tools a role changes things with: its tools that do more than read. */
@@ -898,6 +895,7 @@ export class FactoryMcp {
   private readonly reports: ScheduledReports;
   private readonly research: WebResearch;
   private readonly screener: Screener;
+  private readonly survey: SurveyRuns;
 
   /** Whether T3 reaches each linked machine, or undefined when T3 is not given or does not answer in time. */
   private async workerLinks(): Promise<Map<string, boolean> | undefined> {
@@ -930,6 +928,7 @@ export class FactoryMcp {
       intake: options.intake,
       now: this.now,
     });
+    this.survey = new SurveyRuns({ db: options.db, now: this.now });
     this.changes = new ChatChanges({ ...options, now: this.now });
     this.issues = new ProjectIssues(
       options.issues,
@@ -1076,6 +1075,7 @@ export class FactoryMcp {
         kanbanTasks.set(call.id, kanbanTask);
       }
       if (role === "screener") this.screener.charge();
+      if (role === "surveyor") this.survey.charge();
       const name = typeof call.params?.name === "string" ? call.params.name : "";
       if (!(ROLE_TOOLS[role] as readonly string[]).includes(name)) {
         this.record(role, name, call.params?.arguments ?? {}, false, {
@@ -1199,8 +1199,13 @@ export class FactoryMcp {
         const kanbanTask = kanbanTasks.get(extra.requestId);
         const recorded = kanbanTask === undefined ? args : { ...args, kanban_task: kanbanTask };
         try {
-          // The screener is answered only within its open run; see Screener.scope.
-          const scoped = role === "screener" ? this.screener.scope(args) : args;
+          // The screener and the surveyor are answered only within their open run; see their scope.
+          const scoped =
+            role === "screener"
+              ? this.screener.scope(args)
+              : role === "surveyor"
+                ? this.survey.scope(args)
+                : args;
           const result = await each.run(scoped, context);
           this.record(role, each.name, recorded, true, result);
           return text(result);
@@ -1262,6 +1267,7 @@ export class FactoryMcp {
       reports: this.reports,
       research: this.research,
       screener: this.screener,
+      survey: this.survey,
     };
   }
 }

@@ -1,7 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
   RejectedWithoutGitHubError,
-  isOutside,
+  isSurveyFinding,
+  waitsOnTriage,
   issueKey,
   topOf,
   treeTops,
@@ -240,7 +241,7 @@ function title(issue: TrackedIssue): string {
 }
 
 /**
- * One row of the list: an outside issue that waits, or under it, a sub-issue that does not, which
+ * One row of the list: an issue that waits on Triage, or under it, a sub-issue that does not, which
  * shows its state and has no box or pane.
  */
 interface Row {
@@ -275,7 +276,7 @@ interface View {
   suggesting: boolean;
   /** The top issue of the waiting tree an issue is in, across every project. */
   topOf: (issue: TrackedIssue) => TrackedIssue;
-  /** The outside issues that wait, by issue number in each repo, for related and duplicate links. */
+  /** The issues that wait on Triage, by issue number in each repo, for related and duplicate links. */
   waiting: Map<string, TrackedIssue>;
   /** The open issue's question as the owner last typed it, when GitHub refused to post it. */
   draft?: string;
@@ -353,7 +354,7 @@ function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): str
         ...(admission === "admitting" ? [statusText("run", "Admitting")] : []),
         ...(admission === "failed" ? [statusText("bad", "Admitting failed")] : []),
         `<span>${escapeHtml(waited(issue.createdAt, view.now))}</span>`,
-        `<span>${escapeHtml(issue.author)}</span>`,
+        `<span>${escapeHtml(isSurveyFinding(issue) ? "Design survey" : issue.author)}</span>`,
         ...(view.manyProjects || row.depth > 0 ? [`<span>${escapeHtml(issue.repo)}</span>`] : []),
       ].join("");
       return `${open}<span class="cbwrap"><input type="checkbox" class="cb" name="pick" value="${escapeHtml(key)}" form="triage-picks" aria-label="Select #${String(issue.number)}" data-triage-pick></span><a class="pick" data-triage-row="${escapeHtml(key)}"${isCurrent ? ' aria-current="true"' : ""} href="${escapeHtml(triageLink(order, { issue }))}"><span class="t">${title(issue)}</span><span class="m">${meta}</span></a></li>`;
@@ -625,7 +626,7 @@ function verdictFilter(
     .join("")}</div>`;
 }
 
-/** Counts of each suggested verdict among the outside issues, for Home's Triage row. */
+/** Counts of each suggested verdict among the issues that wait on Triage, for Home's Triage row. */
 export function verdictCounts(
   suggestions: NonNullable<FactoryPages["suggestions"]>,
   issues: readonly TrackedIssue[],
@@ -689,7 +690,10 @@ function withoutNested(
   );
 }
 
-/** The Triage page, where the owner admits or rejects the issues opened outside Hephaestus. */
+/**
+ * The Triage page, where the owner admits or rejects the issues opened outside Hephaestus and the
+ * design survey's findings.
+ */
 export function triageRoutes(factory: FactoryPages): Route[] {
   const now = factory.now ?? Date.now;
 
@@ -699,7 +703,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
     const admissions = admissionsFor(factory.intake);
     // Every project's, since a tree can hold a waiting sub-issue of a project the picker leaves out.
     const everyOutside = context.store.read("issues", () =>
-      factory.intake.issues(["awaiting-owner"]).filter(isOutside),
+      factory.intake.issues(["awaiting-owner"]).filter(waitsOnTriage),
     );
     const issues = everyOutside.ok
       ? {
@@ -782,7 +786,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       all.length === 0
         ? issues.ok
           ? empty(
-              "Issues opened on GitHub outside Hephaestus land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
+              "Issues opened on GitHub outside Hephaestus, and the findings of a project's design survey, land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
             )
           : ""
         : `<div class="tri${open ? " open" : ""}" data-triage>${listHtml(view, admissions)}${list.length === 0 && view.current === undefined ? `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${empty("No issue has this suggestion.")}</div></section>` : detailHtml(view, admissions)}</div>${TRIAGE_SCRIPT_TAG}`;
@@ -841,7 +845,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
         const chosen = named(fields.getAll("issue"))[0];
         const issue =
           chosen === undefined ? undefined : factory.intake.issue(chosen.repo, chosen.number);
-        if (issue === undefined || !isOutside(issue)) {
+        if (issue === undefined || !waitsOnTriage(issue)) {
           redirect(response, withNotice(back, "triage-none"));
           return;
         }
@@ -877,7 +881,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
         const chosen = named(fields.getAll("issue"))[0];
         const issue =
           chosen === undefined ? undefined : factory.intake.issue(chosen.repo, chosen.number);
-        if (issue === undefined || !isOutside(issue)) {
+        if (issue === undefined || !waitsOnTriage(issue)) {
           redirect(response, withNotice(back, "triage-none"));
           return;
         }
@@ -917,7 +921,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
         const picks = fields.getAll("pick");
         const waiting = named(picks).some(({ repo, number }) => {
           const issue = factory.intake.issue(repo, number);
-          return issue !== undefined && isOutside(issue);
+          return issue !== undefined && waitsOnTriage(issue);
         });
         // A page posted to has no address to reload, so an empty selection goes back to the list.
         if (!waiting) {

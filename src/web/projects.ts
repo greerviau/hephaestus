@@ -15,8 +15,17 @@ import {
   type PresetName,
 } from "../config/policy.js";
 import type { ConfigVersion } from "../config/store.js";
+import {
+  DEFAULT_SURVEY,
+  MAX_SURVEY_ISSUES,
+  surveySettings,
+  type SurveySettings,
+} from "../config/survey.js";
+import type { SurveyStatus } from "../factory/survey.js";
+import { hostTimeZone } from "../factory/reports.js";
+import { parseCron } from "./schedule-time.js";
 import type { Task } from "../factory/tasks.js";
-import { ACTIVE_STAGES, read, type FactoryPages } from "./factory.js";
+import { ACTIVE_STAGES, read, type FactoryPages, type Read } from "./factory.js";
 import {
   callout,
   checkbox,
@@ -34,6 +43,7 @@ import {
   selectControl,
   setting,
   statusText,
+  when,
   type Crumb,
 } from "./html.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
@@ -126,6 +136,10 @@ const CHANGES: Record<string, SavedChange> = {
     title: "T3 title saved",
     effect: "workers that clone the project from then on register it under this title",
   },
+  survey: {
+    title: "Design survey saved",
+    effect: "its schedule applies within a minute",
+  },
   removed: { title: "Project removed", effect: "no new work starts on the repo" },
 };
 
@@ -141,6 +155,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     { method: "POST", path: /^\/projects\/save$/, handle: (context) => save(context) },
     { method: "POST", path: /^\/projects\/skills$/, handle: (context) => saveSkills(context) },
     { method: "POST", path: /^\/projects\/title$/, handle: (context) => saveTitle(context) },
+    { method: "POST", path: /^\/projects\/survey$/, handle: (context) => saveSurvey(context) },
     { method: "POST", path: /^\/projects\/remove$/, handle: (context) => remove(context) },
   ];
 
@@ -281,6 +296,18 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
         repo,
         parentId,
         problem?.t3Title ?? project.t3Title ?? "",
+        problem?.deploy,
+        saveHold(factory.deploys),
+      ),
+    })}${section({
+      title: "Design survey",
+      body: surveyControls(
+        repo,
+        parentId,
+        problem?.survey ?? surveySettings(project.survey),
+        factory.surveys === undefined
+          ? undefined
+          : store.read("survey", () => factory.surveys?.status(repo)),
         problem?.deploy,
         saveHold(factory.deploys),
       ),
@@ -450,6 +477,79 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
     );
   }
 
+  async function saveSurvey(context: RouteContext): Promise<void> {
+    const form = await context.form();
+    if (form === undefined) return;
+    const repo = form.get("repo") ?? "";
+    const schedule = (form.get("schedule") ?? "").trim();
+    const maxText = (form.get("maxIssues") ?? "").trim();
+    const shown: SurveySettings = {
+      enabled: form.get("enabled") === "on",
+      schedule,
+      maxIssues: /^\d+$/.test(maxText) ? Number(maxText) : NaN,
+    };
+    const base = current();
+    const back = (errors: string[], survey: SurveySettings = shown): Promise<void> =>
+      editPage(context, {
+        repo,
+        policy: current()?.document.projects[repo]?.policy ?? { preset: "standard", overrides: {} },
+        survey,
+        errors,
+        deploy: form.get("deploy") === "on",
+      });
+    if (base?.document.projects[repo] === undefined) {
+      redirect(context.response, "/projects");
+      return;
+    }
+    if (String(base.id) !== (form.get("parentId") ?? "")) {
+      await back(
+        [
+          "The config changed since the page was loaded. The form now shows the survey settings in force; make your change again.",
+        ],
+        surveySettings(base.document.projects[repo].survey),
+      );
+      return;
+    }
+    const errors: string[] = [];
+    if (parseCron(schedule) === undefined) {
+      errors.push(
+        "Give the schedule as five cron fields (minute, hour, day of month, month, weekday), such as 0 3 * * 1.",
+      );
+    }
+    if (
+      !Number.isInteger(shown.maxIssues) ||
+      shown.maxIssues < 1 ||
+      shown.maxIssues > MAX_SURVEY_ISSUES
+    ) {
+      errors.push(
+        `Give the issues per run as a whole number from 1 to ${String(MAX_SURVEY_ISSUES)}.`,
+      );
+    }
+    if (errors.length > 0) {
+      await back(errors);
+      return;
+    }
+    const document = structuredClone(base.document);
+    const project = document.projects[repo];
+    if (project === undefined) return;
+    const unchanged =
+      !shown.enabled &&
+      shown.schedule === DEFAULT_SURVEY.schedule &&
+      shown.maxIssues === DEFAULT_SURVEY.maxIssues;
+    // An untouched survey that is off leaves the project as a config without one has it.
+    if (unchanged) delete project.survey;
+    else project.survey = shown;
+    await publish(
+      context,
+      form,
+      document,
+      base.id,
+      `${shown.enabled ? "Turn on" : "Turn off"} the design survey of ${repo}`,
+      "survey",
+      back,
+    );
+  }
+
   async function remove(context: RouteContext): Promise<void> {
     const form = await context.form();
     if (form === undefined) return;
@@ -568,6 +668,8 @@ interface Problem {
   skills?: string[];
   /** The title the project's T3 title form held, when that form was refused. */
   t3Title?: string;
+  /** The settings the project's survey form held, when that form was refused. */
+  survey?: SurveySettings;
   errors: string[];
   /** Whether the owner asked to approve and deploy, so an error page keeps that choice. */
   deploy?: boolean;
@@ -667,6 +769,69 @@ function skillControls(
       hint: savingHint(parentId),
     },
   )}</form>`;
+}
+
+/** `status` is undefined where nothing runs surveys, so the form shows no run state. */
+function surveyControls(
+  repo: string,
+  parentId: number | undefined,
+  survey: SurveySettings,
+  status: Read<SurveyStatus | undefined> | undefined,
+  deploy: boolean | undefined,
+  hold: string | undefined,
+): string {
+  const intro = `<p class="hint">Reads the default branch of ${escapeHtml(repo)} on a schedule for design drift that no single pull request shows, such as one concept spread over several modules, and files each finding as an issue with acceptance criteria. Findings wait for you on <a href="/triage">Triage</a>. The survey changes no code, and skips a finding an open issue already covers.</p>`;
+  const zone = hostTimeZone();
+  const fields = `${checkbox("enabled", "Run the design survey", { value: "on", checked: survey.enabled })}${input(
+    "schedule",
+    "Schedule",
+    {
+      value: survey.schedule,
+      placeholder: DEFAULT_SURVEY.schedule,
+      maxlength: 100,
+      autocomplete: "off",
+      hint: `Five cron fields (minute, hour, day of month, month, weekday), read in the host's time zone (${escapeHtml(zone)}). ${escapeHtml(DEFAULT_SURVEY.schedule)} runs every Monday at 03:00.`,
+    },
+  )}${input("maxIssues", "Most issues per run", {
+    type: "number",
+    value: Number.isNaN(survey.maxIssues) ? "" : String(survey.maxIssues),
+    inputmode: "numeric",
+    hint: `From 1 to ${String(MAX_SURVEY_ISSUES)}. A run files no more than this.`,
+  })}`;
+  return `<form class="sec-body" method="post" action="/projects/survey"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${intro}${surveyState(survey, status)}${fields}${configSaveBar(
+    {
+      label: "Save survey",
+      hold,
+      deploy: deployChoice(deploy),
+      hint: savingHint(parentId),
+    },
+  )}</form>`;
+}
+
+/** Empty when there is no run to report. */
+function surveyState(
+  survey: SurveySettings,
+  status: Read<SurveyStatus | undefined> | undefined,
+): string {
+  if (status === undefined || !status.ok || status.value === undefined) return "";
+  const now = Date.now();
+  const { nextRunAt, running, last } = status.value;
+  const parts: string[] = [];
+  if (running) parts.push(statusText("run", "Running now"));
+  else if (survey.enabled && nextRunAt !== undefined)
+    parts.push(`Next run ${when(nextRunAt, now)}.`);
+  if (last !== undefined && last.endedAt !== null) {
+    const filed =
+      last.filed.length === 0
+        ? "filed nothing"
+        : `filed ${last.filed.map((number) => `<a href="https://github.com/${escapeHtml(last.repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}`;
+    parts.push(
+      last.outcome === "failed"
+        ? `Last run ${when(last.endedAt, now)} failed: ${escapeHtml(last.error ?? "")}${last.filed.length === 0 ? "" : ` It ${filed}.`}`
+        : `Last run ${when(last.endedAt, now)} ${filed}.`,
+    );
+  }
+  return parts.length === 0 ? "" : `<p class="hint">${parts.join(" ")}</p>`;
 }
 
 /** The form that names the project's factory clone in T3; blank leaves the default. */

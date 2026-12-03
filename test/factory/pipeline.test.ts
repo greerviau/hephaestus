@@ -11,7 +11,12 @@ import { ThreadFollower } from "../../src/t3/follower.js";
 import { followUntil } from "../t3/follow.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX } from "../../src/workers/manager.js";
 import { PRESETS } from "../../src/config/policy.js";
-import { OWNER_SCOPE } from "../../src/config/shipped.js";
+import {
+  COMPAT_SOURCES,
+  DELETION_CHECK,
+  DELETION_RULES,
+  OWNER_SCOPE,
+} from "../../src/config/shipped.js";
 import { starterSkills } from "../../src/config/starter-skills.js";
 import { CHECKS_POLL_MS, RATE_LIMIT_NOTE } from "../../src/factory/pipeline.js";
 import { changedIssueText, issueTextDigest, totalRounds } from "../../src/factory/tasks.js";
@@ -254,6 +259,25 @@ describe("Pipeline", () => {
     expect(message.indexOf("# Deleting code")).toBeLessThan(message.indexOf("1. Make the change"));
   });
 
+  it("names the same sources that can ask for compatibility code to the engineer and the reviewer", () => {
+    expect(COMPAT_SOURCES).toBe("the issue, the brief, or the repository's rules");
+    expect(DELETION_RULES).toContain(`unless ${COMPAT_SOURCES} ask for one.`);
+    expect(DELETION_CHECK).toContain(`that ${COMPAT_SOURCES} do not ask for.`);
+  });
+
+  it("tells the engineer the deploy hold depends on the project's policy", async () => {
+    // Under yolo the gate ignores the section, so the message must not promise a hold.
+    const h = harness((config) => {
+      config.projects["octo/app"] = { policy: { preset: "yolo", overrides: {} } };
+    });
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    const message = h.t3.launches[0]?.message ?? "";
+    expect(message).not.toContain("or has no section, waits for the owner before it merges.");
+    expect(message).toContain(
+      "A PR whose section lists an item, or has no section, waits for the owner before it merges when the project's merge policy holds PRs on their deploy requirements.",
+    );
+  });
+
   it("has the reviewer never ask for compatibility code the issue did not ask for", async () => {
     const h = harness();
     await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
@@ -262,7 +286,7 @@ describe("Pipeline", () => {
     await h.pipeline.tick();
     const review = h.t3.launches[1]?.message ?? "";
     expect(review).toContain(
-      "Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue or the repository's rules do not ask for.",
+      "Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue, the brief, or the repository's rules do not ask for.",
     );
     expect(review).toContain(
       "Code the change makes dead and leaves in, and compatibility code nobody asked for, are findings",
@@ -3414,6 +3438,30 @@ describe("Pipeline task limit", () => {
   function another(h: Harness, title: string): number {
     return h.tasks.create({ repo: "octo/app", issueNumber: 5, title }).id;
   }
+
+  it("reads slot use once for a queued launch, however many workers are ready", async () => {
+    const h = oneTask();
+    h.ready.push({ environmentId: "w2", label: "w2", home: "/home/w2" });
+    h.ready.push({ environmentId: "w3", label: "w3", home: "/home/w3" });
+    const first = admitted(h);
+    await h.pipeline.queue(first, "brief");
+    const second = another(h, "Second");
+    await h.pipeline.queue(second, "brief two");
+    const launches = h.t3.launches.length;
+    const third = another(h, "Third");
+    const reads: string[] = [];
+    const prepare = h.db.prepare.bind(h.db);
+    h.db.prepare = (sql: string) => {
+      // Slot use is the threads that have not ended, which only a scan of their statuses finds.
+      if (/FROM factory_threads\b[\s\S]*\bstatus NOT IN/.test(sql)) reads.push(sql);
+      return prepare(sql);
+    };
+
+    await h.pipeline.queue(third, "brief three");
+
+    expect(h.t3.launches).toHaveLength(launches + 1);
+    expect(reads).toHaveLength(1);
+  });
 
   it("keeps a queued task queued while its worker has a task in progress without a thread", async () => {
     const h = oneTask();

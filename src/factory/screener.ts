@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { type Database, transaction } from "../store.js";
 import { z } from "zod";
-import { isOutside, type Intake, type IssueTreeMember } from "./intake.js";
+import { waitsOnTriage, type Intake, type IssueTreeMember } from "./intake.js";
 import type { TaskStore } from "./tasks.js";
 import { tool } from "./tool.js";
 
@@ -177,7 +177,7 @@ const label = (ref: { repo: string; number: number }): string =>
   `${ref.repo}#${String(ref.number)}`;
 
 /**
- * The screener's runs and suggestions. Hephaestus opens a run for one outside issue, with the
+ * The screener's runs and suggestions. Hephaestus opens a run for one issue that waits on Triage, with the
  * issue tree under it when it heads one, and the MCP server answers the screener only while a run
  * is open, only about that run's issues and their projects, and only up to
  * {@link SCREENER_CALL_LIMIT} calls. Everything is kept in the database, so the
@@ -325,7 +325,7 @@ export class Screener {
     return run.tree;
   }
 
-  /** The open run's project: its open and recently finished tasks and its outside issues. */
+  /** The open run's project: its open and recently finished tasks and the issues that wait on Triage. */
   work(): Record<string, unknown> {
     const run = this.current();
     const cutoff = this.now().getTime() - FINISHED_DAYS * 86_400_000;
@@ -341,7 +341,7 @@ export class Screener {
     const { tag, wrap } = untrustedWrapper();
     const outside = this.options.intake
       .issues(["awaiting-owner"])
-      .filter((issue) => isOutside(issue) && same(issue.repo, run.repo))
+      .filter((issue) => waitsOnTriage(issue) && same(issue.repo, run.repo))
       .sort((a, b) => a.number - b.number);
     return {
       repo: run.repo,
@@ -474,7 +474,7 @@ export const SCREENER_TOOLS = [
   tool({
     name: "list_project_work",
     description:
-      "Read-only list of the run's project's work: its open tasks, the tasks that finished in the last 30 days, and the outside issues that wait for the owner, each with its issue number. Use it to find work that already covers the issue, or is related to it.",
+      "Read-only list of the run's project's work: its open tasks, the tasks that finished in the last 30 days, and the outside issues and design survey findings that wait for the owner, each with its issue number. Use it to find work that already covers the issue, or is related to it.",
     shape: {},
     roles: ["screener"],
     readOnly: true,

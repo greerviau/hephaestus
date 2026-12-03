@@ -118,7 +118,14 @@ describe("FactoryModel", () => {
       "openai-codex",
     ]);
     expect(calls).toEqual([
-      { args: ["hephaestus", "catalog", "--profiles", "communicator,lead,improver,screener"] },
+      {
+        args: [
+          "hephaestus",
+          "catalog",
+          "--profiles",
+          "communicator,lead,improver,screener,surveyor",
+        ],
+      },
     ]);
   });
 
@@ -141,7 +148,7 @@ describe("FactoryModel", () => {
           "--provider",
           "deepseek",
           "--profiles",
-          "communicator,lead,improver,screener",
+          "communicator,lead,improver,screener,surveyor",
         ],
         input: "sk-secret",
       },
@@ -174,7 +181,7 @@ describe("FactoryModel", () => {
           "--model",
           "deepseek-chat",
           "--profiles",
-          "communicator,lead,improver,screener",
+          "communicator,lead,improver,screener,surveyor",
         ],
         input: '{"api_key":"","base_url":""}',
       },
