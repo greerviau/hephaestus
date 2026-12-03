@@ -597,7 +597,7 @@ describe("the pull request tools' refusals", () => {
       const c = await client(url, token);
       const names = new Set((await c.listTools()).tools.map((tool) => tool.name));
       await c.close();
-      for (const tool of PR_TOOLS) expect(names.has(tool)).toBe(role === "communicator");
+      for (const { name } of PR_TOOLS) expect(names.has(name)).toBe(role === "communicator");
     }
   });
 });
