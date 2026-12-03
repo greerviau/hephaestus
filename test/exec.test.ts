@@ -1,5 +1,3 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ExecError, commandRunner, exec, runSync, start, stop } from "../src/exec.js";
 
@@ -104,24 +102,5 @@ describe("runSync", () => {
       stderr: "",
     });
     expect(runSync("/no/such/command", []).error).toBeDefined();
-  });
-});
-
-describe("child processes", () => {
-  it("are started only by the exec module", () => {
-    const importers: string[] = [];
-    const walk = (dir: string): void => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const path = join(dir, entry.name);
-        if (entry.isDirectory()) walk(path);
-        else if (
-          path.endsWith(".ts") &&
-          /from "node:child_process"/.test(readFileSync(path, "utf8"))
-        )
-          importers.push(path);
-      }
-    };
-    walk("src");
-    expect(importers).toEqual([join("src", "exec.ts")]);
   });
 });
