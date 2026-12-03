@@ -632,7 +632,7 @@ describe("worker alerts", () => {
     await messaging.connect("discord", { token: DISCORD_TOKEN, users: USER, status: CHANNEL });
     let view: WorkerAlertView = {
       environmentId: "env-1",
-      label: "mark-01",
+      label: "worker-1",
       claude: "limited",
       codex: "signed-out",
       blocker: "Sign in Codex.",
@@ -689,7 +689,7 @@ describe("worker alerts", () => {
   it("sends nothing for a worker busy with its own step, and asks a worker whose checks never ran", async () => {
     const base: WorkerAlertView = {
       environmentId: "env-1",
-      label: "mark-01",
+      label: "worker-1",
       claude: "signed-in",
       codex: "signed-in",
       blocker: "Sign in.",
@@ -708,7 +708,7 @@ describe("worker alerts", () => {
     expect(workerAlerts([failed])).toEqual([
       {
         key: "worker-env-1-The last deploy failed: x",
-        text: "mark-01: The last deploy failed: x",
+        text: "worker-1: The last deploy failed: x",
         group: "worker-env-1",
         path: "machines?open=env-1",
       },
@@ -756,7 +756,7 @@ describe("alert links", () => {
         ...workerAlerts([
           {
             environmentId: "env-1",
-            label: "mark-01",
+            label: "worker-1",
             claude: "signed-in",
             codex: "signed-out",
             blocker: "Sign in Codex.",
@@ -773,7 +773,7 @@ describe("alert links", () => {
 
     expect(calls.map((call) => call.input)).toEqual([
       "Hephaestus: Config version 29 is proposed and waits for your approval in Settings, on the Versions tab.\nhttp://192.168.1.5:7700/settings/versions/29",
-      "Hephaestus: mark-01: Sign in Codex.\nhttp://192.168.1.5:7700/machines?open=env-1",
+      "Hephaestus: worker-1: Sign in Codex.\nhttp://192.168.1.5:7700/machines?open=env-1",
       "Hephaestus: Something general\nhttp://192.168.1.5:7700/",
     ]);
   });
