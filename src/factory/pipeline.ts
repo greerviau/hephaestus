@@ -828,33 +828,21 @@ export class Pipeline {
     }
     if (task.stage === "Escalated" && task.escalatedTo === "lead") {
       await this.refuseOnUnrecordedMerge(task);
-      const thread = task.workerEnv === null ? null : task.implementThread;
       // A fresh brief replaces the escalation; an open PR stays, and the implementer continues it.
       // The board task moves before the thread resumes, or at once though the thread may wait
       // for a free slot, so the lead's run cannot leave the task where a hand-back cannot reach it.
-      const next = await this.changeStage(
-        taskId,
-        "Implementing",
+      await this.restart(
+        task,
         "the lead restarted the work",
+        `New brief from the lead:\n\n${brief}\n\nContinue the work.\n\n${implementBlock()}`,
         {
           brief,
           ...NOT_ESCALATED,
           waiting: null,
-          ...NO_LIMIT,
           ...freshRounds(task),
           restarts: task.restarts + 1,
-          // A review that was under way is dropped; the restarted work gets a fresh one.
-          reviewThread: null,
-          ...(thread === null
-            ? {}
-            : {
-                pendingMessage: `New brief from the lead:\n\n${brief}\n\nContinue the work.\n\n${implementBlock()}`,
-              }),
         },
-        { thread: thread ?? undefined },
       );
-      if (thread === null) await this.advance(next);
-      else await this.resume(next);
       return this.tasks.get(taskId);
     }
     if (this.restartedWith(task, brief)) {
@@ -1131,26 +1119,12 @@ export class Pipeline {
     };
     if (this.workStarted(task)) {
       await this.refuseOnUnrecordedMerge(task);
-      const thread = task.workerEnv === null ? null : task.implementThread;
-      const next = await this.changeStage(
-        taskId,
-        "Implementing",
+      await this.restart(
+        task,
         UNPARKED_DETAIL,
-        {
-          ...unparked,
-          ...NO_LIMIT,
-          // A review that was under way is dropped; the work that goes on gets a fresh one.
-          reviewThread: null,
-          ...(thread === null
-            ? {}
-            : {
-                pendingMessage: `The owner answered:\n\n${text}\n\nContinue the work.\n\n${implementBlock()}`,
-              }),
-        },
-        { thread: thread ?? undefined },
+        `The owner answered:\n\n${text}\n\nContinue the work.\n\n${implementBlock()}`,
+        unparked,
       );
-      if (thread === null) await this.advance(next);
-      else await this.resume(next);
       return this.tasks.get(taskId);
     }
     if (task.brief !== null) {
@@ -2049,33 +2023,61 @@ export class Pipeline {
   }
 
   /** Marks a thread's result handled, as part of the change it caused. */
-  private handled(
-    task: Task,
-    threadId: string,
-    itemId: string,
-  ): { handled: Record<string, string> } {
+  private handled(task: Task, threadId: string, itemId: string): Handled {
     return { handled: { ...this.tasks.get(task.id).handled, [threadId]: itemId } };
+  }
+
+  /**
+   * The new result of a task's thread, read by `parse`, with the fields that mark it handled. A
+   * thread with no new result is left to `idle`. A question, a run that did not complete, or a
+   * reply `parse` cannot read goes to `fail` with why, unless the run stopped on a usage limit,
+   * which holds the task until the limit resets.
+   */
+  private async readResult<T>(
+    task: Task,
+    thread: string,
+    reader: {
+      job: "implement" | "review";
+      provider: Provider;
+      parse: (text: string) => T | undefined;
+      idle: () => Promise<void>;
+      fail: (why: string, done: Handled) => Promise<void>;
+    },
+  ): Promise<{ value: T; done: Handled } | undefined> {
+    const result = this.newResult(task, thread);
+    if (result === undefined) {
+      await reader.idle();
+      return undefined;
+    }
+    const done = this.handled(task, thread, result.itemId);
+    if (result.status === "waiting") {
+      await reader.fail(`the ${reader.job} thread asked a question`, done);
+      return undefined;
+    }
+    const value = result.status === "completed" ? reader.parse(result.text) : undefined;
+    if (value !== undefined) return { value, done };
+    if (await this.limits.onResult(task, thread, reader.provider, result, done)) return undefined;
+    await reader.fail(
+      result.status === "completed"
+        ? `the ${reader.job} thread gave no valid result block`
+        : `the ${reader.job} thread ended ${result.status}`,
+      done,
+    );
+    return undefined;
   }
 
   private async afterImplement(task: Task): Promise<void> {
     const thread = task.implementThread;
     if (thread === null) return;
-    const result = this.newResult(task, thread);
-    if (result === undefined) return this.checkSent(task, thread, "implement");
-    const done = this.handled(task, thread, result.itemId);
-    if (result.status === "waiting") {
-      return this.escalate(task, "lead", "the implement thread asked a question", done);
-    }
-    const implementer = task.implementer ?? "claude";
-    if (result.status !== "completed") {
-      if (await this.limits.onResult(task, thread, implementer, result, done)) return;
-      return this.escalate(task, "lead", `the implement thread ended ${result.status}`, done);
-    }
-    const parsed = parseImplementResult(result.text);
-    if (parsed === undefined) {
-      if (await this.limits.onResult(task, thread, implementer, result, done)) return;
-      return this.escalate(task, "lead", "the implement thread gave no valid result block", done);
-    }
+    const read = await this.readResult(task, thread, {
+      job: "implement",
+      provider: task.implementer ?? "claude",
+      parse: parseImplementResult,
+      idle: () => this.checkSent(task, thread, "implement"),
+      fail: (why, done) => this.escalate(task, "lead", why, done),
+    });
+    if (read === undefined) return;
+    const { value: parsed, done } = read;
     if (parsed.status === "blocked") {
       return this.escalate(task, "lead", `the engineer is blocked: ${parsed.reason ?? ""}`, done);
     }
@@ -2205,22 +2207,16 @@ export class Pipeline {
   private async afterReview(task: Task): Promise<void> {
     const thread = task.reviewThread;
     if (thread === null || task.headSha === null) return;
-    const result = this.newResult(task, thread);
-    if (result === undefined) return this.checkSent(task, thread, "review");
-    const done = this.handled(task, thread, result.itemId);
-    if (result.status === "waiting") {
-      return this.escalate(task, "lead", "the review thread asked a question", done);
-    }
     const reviewer = this.reviewerOf(task, thread);
-    if (result.status !== "completed") {
-      if (await this.limits.onResult(task, thread, reviewer, result, done)) return;
-      return this.escalate(task, "lead", `the review thread ended ${result.status}`, done);
-    }
-    const review = parseReviewResult(result.text);
-    if (review === undefined) {
-      if (await this.limits.onResult(task, thread, reviewer, result, done)) return;
-      return this.escalate(task, "lead", "the review thread gave no valid result block", done);
-    }
+    const read = await this.readResult(task, thread, {
+      job: "review",
+      provider: reviewer,
+      parse: parseReviewResult,
+      idle: () => this.checkSent(task, thread, "review"),
+      fail: (why, done) => this.escalate(task, "lead", why, done),
+    });
+    if (read === undefined) return;
+    const { value: review, done } = read;
     const author = this.authorOf(task);
     this.tasks.recordReview({
       taskId: task.id,
@@ -2265,19 +2261,10 @@ export class Pipeline {
         { ...done, earlierRounds: task.earlierRounds + 1 },
       );
     }
-    const next = await this.changeStage(
-      task.id,
-      "Implementing",
-      CHANGES_REQUESTED_DETAIL,
-      {
-        ...done,
-        rounds: task.rounds + 1,
-        reviewThread: null,
-        pendingMessage: changesMessage(review),
-      },
-      { thread: task.implementThread ?? undefined },
-    );
-    await this.resume(next);
+    await this.restart(task, CHANGES_REQUESTED_DETAIL, changesMessage(review), {
+      ...done,
+      rounds: task.rounds + 1,
+    });
   }
 
   /** The merge gate, decided in code from the policy, the head commit's checks, and the reviews. */
@@ -2442,18 +2429,39 @@ export class Pipeline {
         { earlierRounds: task.earlierRounds + 1 },
       );
     }
+    await this.restart(
+      task,
+      MERGE_CONFLICT_DETAIL,
+      `GitHub cannot merge PR #${String(pr.number)}: it conflicts with \`${pr.baseBranch}\`, which changed since you started. Fetch origin, then merge \`origin/${pr.baseBranch}\` into the branch or rebase the branch onto it, resolve the conflicts keeping both changes' intent, run the tests, and push the same branch.\n\n${implementBlock()}`,
+      { rounds: task.rounds + 1 },
+    );
+  }
+
+  /**
+   * Sends a started task back to Implementing with a message for its implement thread, and sends
+   * the message, or starts a new implement thread when the task has none on a worker. A review
+   * under way is dropped, so the work that goes on gets a fresh one, and a usage limit with it.
+   */
+  private async restart(
+    task: Task,
+    detail: string,
+    message: string,
+    fields: TaskFields,
+  ): Promise<void> {
+    const thread = task.workerEnv === null ? null : task.implementThread;
     const next = await this.changeStage(
       task.id,
       "Implementing",
-      MERGE_CONFLICT_DETAIL,
+      detail,
       {
-        rounds: task.rounds + 1,
+        ...fields,
+        ...NO_LIMIT,
         reviewThread: null,
-        pendingMessage: `GitHub cannot merge PR #${String(pr.number)}: it conflicts with \`${pr.baseBranch}\`, which changed since you started. Fetch origin, then merge \`origin/${pr.baseBranch}\` into the branch or rebase the branch onto it, resolve the conflicts keeping both changes' intent, run the tests, and push the same branch.\n\n${implementBlock()}`,
+        ...(thread === null ? {} : { pendingMessage: message }),
       },
-      { thread: task.implementThread ?? undefined },
+      { thread: thread ?? undefined },
     );
-    await this.resume(next);
+    await this.advance(next);
   }
 
   private async recordOwnMerge(task: Task, pr: PullRequest, mergeSha: string): Promise<void> {
@@ -2631,38 +2639,38 @@ export class Pipeline {
         await this.limits.onPass(task, task.reviewThread);
         return;
       }
-      const result = this.newResult(task, task.reviewThread);
-      if (result === undefined) {
-        this.wait(task, "the revert PR is in review");
-        return;
-      }
-      const done = this.handled(task, task.reviewThread, result.itemId);
-      const review = result.status === "completed" ? parseReviewResult(result.text) : undefined;
-      const reviewer = this.reviewerOf(task, task.reviewThread);
-      if (
-        review === undefined &&
-        (await this.limits.onResult(task, task.reviewThread, reviewer, result, done))
-      ) {
-        return;
-      }
-      if (review !== undefined) {
-        this.tasks.recordReview({
-          taskId: task.id,
-          headSha: review.headSha,
-          reviewer,
-          author: this.authorOf(task),
-          verdict: review.verdict,
-          threadId: task.reviewThread,
-          advisory: review.advisory,
-        });
-      }
-      if (review?.verdict !== "approve" || review.headSha !== pr.headSha) {
-        return this.escalate(
+      const thread = task.reviewThread;
+      const reviewer = this.reviewerOf(task, thread);
+      const notApproved = (findings: string, done: Handled): Promise<void> =>
+        this.escalate(
           task,
           "owner",
-          `the review of revert PR #${String(pr.number)} did not approve it${review === undefined ? "" : `: ${review.findings}`}`,
+          `the review of revert PR #${String(pr.number)} did not approve it${findings}`,
           { ...done, ownerAction: "revert-merge" },
         );
+      const read = await this.readResult(task, thread, {
+        job: "review",
+        provider: reviewer,
+        parse: parseReviewResult,
+        idle: () => {
+          this.wait(task, "the revert PR is in review");
+          return Promise.resolve();
+        },
+        fail: (_why, done) => notApproved("", done),
+      });
+      if (read === undefined) return;
+      const { value: review, done } = read;
+      this.tasks.recordReview({
+        taskId: task.id,
+        headSha: review.headSha,
+        reviewer,
+        author: this.authorOf(task),
+        verdict: review.verdict,
+        threadId: thread,
+        advisory: review.advisory,
+      });
+      if (review.verdict !== "approve" || review.headSha !== pr.headSha) {
+        return notApproved(`: ${review.findings}`, done);
       }
       task = this.tasks.update(task.id, done);
     }
@@ -3518,6 +3526,9 @@ interface Held {
   finished: number;
   total: number;
 }
+
+/** The fields that mark a thread's result handled. */
+type Handled = { handled: Record<string, string> };
 
 /** What holds thread and task slots, from one read. */
 interface Slots {
