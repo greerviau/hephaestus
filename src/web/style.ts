@@ -468,10 +468,10 @@ td.r, th.r { text-align: right; }
 .dlg-foot .hint { flex: 1 1 100%; text-align: right; }
 
 /* triage: a list of outside issues beside the open one */
-.page:has(.tri) { max-width: 1280px; }
-.tri { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); border-top: 1px solid var(--line); }
+.tri { display: grid; grid-template-columns: 480px minmax(0, 1fr); border-top: 1px solid var(--line); }
 .tri-list { border-right: 1px solid var(--line); min-width: 0; }
-.tri-detail { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; min-width: 0; }
+.tri-detail { min-width: 0; display: flex; flex-direction: column; }
+.tri .dpad { flex: 1 0 auto; }
 .tri .lhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 48px; padding: 8px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink-2); }
 .tri .lhead .grow { flex: 1; }
 .tri .lhead .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -481,25 +481,28 @@ td.r, th.r { text-align: right; }
 .tri ul.qlist { list-style: none; margin: 0; padding: 0; }
 .tri .q { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 0 8px; padding: 0 8px; border-bottom: 1px solid var(--line); }
 .tri .q .cbwrap { margin-top: 12px; }
-.tri .q.cur { background: var(--wash); }
+.tri .q:has(> .pick[aria-current="true"]) { background: var(--wash); box-shadow: inset 3px 0 0 var(--accent); }
 .tri .q[data-depth="1"] { padding-left: 28px; }
 .tri .q[data-depth="2"] { padding-left: 48px; }
 .tri .q[data-depth="3"] { padding-left: 68px; }
 .tri .q.deep { padding-left: 88px; }
 .tri .q .pick.static { cursor: default; }
-.tri .q:not(.cur):hover { background: var(--sunk); }
+.tri .q:not(:has(> .pick[aria-current="true"])):hover { background: var(--sunk); }
 .pick { display: grid; gap: 4px; padding: 12px 0; min-width: 0; color: inherit; text-decoration: none; }
 .pick:focus-visible { outline-offset: -2px; }
 .pick .t { color: var(--ink); font-weight: 500; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .pick .num, .dtop h2 .num { color: var(--muted); font-weight: 400; margin-right: 8px; }
-.q.cur .pick .t::before { content: ">"; color: var(--accent); margin-right: 6px; }
+.pick .tl { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.pick .tl .t { flex: 1; min-width: 0; }
+.pick .age { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .pick .m { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
-.tri .lfoot { padding: 12px 8px; font-size: 13px; color: var(--muted); }
 kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radius: 3px; padding: 0 4px; color: var(--ink-2); }
 .tri .dpad { padding: 0 32px 32px; }
 .tri .dtop { padding: 16px 0; border-bottom: 1px solid var(--line); }
 .tri .dtop h2 { font-size: 18px; overflow-wrap: anywhere; }
-.tri .dmeta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+/* An inline block keeps the link's underline off the dot before it. */
+.tri .dmeta > * + *::before { content: "\\00b7"; display: inline-block; margin-right: 8px; color: var(--muted); }
+.tri .dmeta { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 8px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .tri-detail .back { display: none; }
 .tri .blk { padding: 24px 0; display: grid; gap: 12px; }
 .tri .blk h3 { color: var(--ink-2); font-weight: 500; font-size: 13px; }
@@ -507,9 +510,24 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
 .tri ul.picked { margin: 0; padding-left: 20px; display: grid; gap: 4px; overflow-wrap: anywhere; }
 .issue-body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); max-width: 72ch; }
 .tri .dfail { padding: 0 32px 12px; font-size: 13px; color: var(--ink-2); }
-.tri .dacts { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding: 12px 32px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
-.tri .dacts .grow { flex: 1; }
-.tri .dacts .keys { font-size: 13px; color: var(--muted); }
+.tri .dacts { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding: 12px 32px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; z-index: 2; }
+.tri .dbar { position: sticky; bottom: 0; background: var(--bg); z-index: 2; }
+.tri .dbar .dacts { position: static; }
+.tri .dacts:has(+ .keys) { padding-bottom: 4px; }
+.tri .keys { margin: 0; padding: 0 32px 12px; font-size: 13px; color: var(--muted); max-width: none; }
+.head .acts .tabsel { margin: 0; }
+@media (max-width: 1240px) {
+  .tri { grid-template-columns: 360px minmax(0, 1fr); }
+  .tri .keys { display: none; }
+  .tri .dacts:has(+ .keys) { padding-bottom: 12px; }
+}
+@media (min-width: 1101px) {
+  .page.wide:has(> .tri) { height: 100vh; height: 100dvh; padding-bottom: 0; display: flex; flex-direction: column; }
+  .page.wide:has(> .tri) > * { flex: none; }
+  .page.wide > .tri { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .tri-list, .tri-detail { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .tri .lhead { position: sticky; top: 0; z-index: 2; background: var(--bg); }
+}
 .tri .rejform { display: grid; gap: 12px; padding: 16px 32px; border-top: 1px solid var(--line); background: var(--panel); }
 .tri .rejform textarea { width: 100%; }
 .tri .rejform .row-acts { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
@@ -541,6 +559,18 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
 .login .box { margin: 0; }
 
 @media (max-width: 1100px) {
+  .tri { grid-template-columns: minmax(0, 1fr); border-top: 0; }
+  .tri-list, .tri-detail { min-width: 0; }
+  .tri-list { border-right: 0; }
+  .tri.open .tri-list { display: none; }
+  .tri:not(.open) .tri-detail { display: none; }
+  .tri-detail .back { display: inline-flex; align-self: flex-start; margin-top: 8px; }
+  .tri .dpad { padding: 0 0 24px; }
+  .tri .dfail { padding: 0 0 12px; }
+  .tri .dacts { padding: 12px 16px; margin: 0 -16px; }
+  .tri .dbar { margin: 0 -16px; padding: 0 16px; }
+  .tri .dbar .dacts { margin: 0 -16px; }
+  .tri .rejform { padding: 16px; margin: 0 -16px; }
   ol.track { display: none; }
   .track-m { display: block; font-size: 13px; color: var(--muted); }
   .cols-main { display: flex; flex-direction: column; gap: 0; align-items: stretch; }
@@ -577,18 +607,6 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .chart svg.wide { display: none; }
   .chart svg.narrow { display: block; }
   .minis svg { max-width: 320px; }
-  .tri { grid-template-columns: minmax(0, 1fr); border-top: 0; }
-  .tri-list, .tri-detail { min-width: 0; }
-  .tri-list { border-right: 0; }
-  .tri-detail { position: static; max-height: none; overflow: visible; }
-  .tri.open .tri-list { display: none; }
-  .tri:not(.open) .tri-detail { display: none; }
-  .tri-detail .back { display: inline-flex; margin-top: 8px; }
-  .tri .dpad { padding: 0 0 24px; }
-  .tri .dfail { padding: 0 0 12px; }
-  .tri .dacts { padding: 12px 16px; margin: 0 -16px; }
-  .tri .rejform { padding: 16px; margin: 0 -16px; }
-  .tri .dacts .keys, .tri .lfoot { display: none; }
   .tri .lhead { padding: 8px 0; }
   .tri .q { padding: 0; }
 }
@@ -602,7 +620,7 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .head.scoped:has(> .acts) > .sub { grid-column: 1 / -1; }
   .show-m { display: block; }
   .show-m-i { display: inline; }
-  nav.tabs:has(+ .tabsel) { display: none; }
+  nav.tabs:has(+ .tabsel), .seg:has(+ .tabsel) { display: none; }
   .tabsel { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 16px; font-size: 13px; }
   .tabsel select { flex: 1 1 100%; }
   .tabsel .t-you { margin-left: auto; }

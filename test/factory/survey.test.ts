@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfigValidationError, validateConfig } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { surveySettings } from "../../src/config/survey.js";
-import { waitsOnTriage, type TrackedIssue } from "../../src/factory/intake.js";
+import { isSurveyFinding, waitsOnTriage, type TrackedIssue } from "../../src/factory/intake.js";
 import type { IssueApi } from "../../src/factory/issue-tools.js";
 import { FactoryMcp, ROLE_TOOLS, changeTools } from "../../src/factory/mcp.js";
 import {
@@ -16,7 +16,6 @@ import {
   SurveyRuns,
 } from "../../src/factory/survey.js";
 import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
-import { issueWhy } from "../../src/web/factory.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { harness, type Harness } from "./harness.js";
 
@@ -261,9 +260,7 @@ describe("file_finding", () => {
       taskId: null,
     });
     expect(issue !== undefined && waitsOnTriage(issue)).toBe(true);
-    expect(issue === undefined ? "" : issueWhy(issue)).toBe(
-      "Found by the design survey of its project.",
-    );
+    expect(issue !== undefined && isSurveyFinding(issue)).toBe(true);
     expect(h.tasks.list()).toEqual([]);
     expect(runs.run(id)?.filed).toEqual([number]);
 

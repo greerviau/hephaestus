@@ -450,3 +450,22 @@ describe("Triage suggestions", () => {
     expect(response.headers.get("location")).toBe("/triage?notice=suggestions-off");
   });
 });
+
+describe("Triage filter on a phone", () => {
+  it("offers the verdict filter as a select that keeps the sort", async () => {
+    const d = await start();
+    await outside(d, 1, 5);
+    await outside(d, 2, 4);
+    suggest(d, 1, { verdict: "reject" });
+    suggest(d, 2, { verdict: "admit" });
+
+    const { html } = await d.get("/triage?sort=new&verdict=reject");
+
+    expect(html).toContain(
+      '<form class="tabsel" method="get" action="/triage"><select name="verdict" aria-label="Filter by suggestion" data-submit-on-change><option value="">All (2)</option><option value="admit">Admit (1)</option><option value="reject" selected>Reject (1)</option><option value="ask">Ask (0)</option></select>',
+    );
+    expect(html).toMatch(
+      /<form class="tabsel"[^]*?<input type="hidden" name="sort" value="new">[^]*?<\/form>/,
+    );
+  });
+});

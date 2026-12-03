@@ -14,7 +14,6 @@ import type { SuggestionState } from "../factory/suggestions.js";
 import { ADMIT_WAIT_MS, ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import {
   issueUrl,
-  issueWhy,
   notice,
   noticeFor,
   withNotice,
@@ -31,6 +30,7 @@ import {
   icon,
   type IconName,
   statusText,
+  tabSelect,
 } from "./html.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
 
@@ -39,16 +39,20 @@ export const TRIAGE_SCRIPT_PATH = "/assets/triage.js";
 const TRIAGE_SCRIPT_TAG = `<script src="${TRIAGE_SCRIPT_PATH}" defer></script>`;
 
 /**
- * The Triage page's keys and selection. j and k open the next and previous
- * issue, x selects the open one, a admits it, and r opens its Reject form;
- * no key acts while focus is in a text field or with a modifier held, and a
- * and r do nothing while the open issue is hidden. The
- * selection is kept in the tab's session storage, so it survives opening
- * another issue, which loads a new page, and a live refresh, which swaps the
- * list in again; acting on the selection clears it. The bulk buttons show,
- * with the count, only while something is selected. Without scripts each row
- * is a link, the boxes and bulk buttons post as a form, and only the keys and
- * Select all are missing.
+ * The Triage page's keys, selection, and in-place opening. A click on a row,
+ * or j and k, fetches that issue's page, swaps in only its detail pane, moves
+ * the open mark, and pushes the address, so the list keeps its scroll; j and
+ * k scroll the list only as far as shows the row. Back fetches the address it
+ * returns to the same way, and on a phone puts the page back where the list
+ * was left. x selects the open issue, a admits it, and r opens its Reject
+ * form; no key acts while focus is in a text field or with a modifier held,
+ * and a and r do nothing while the open issue is hidden. The selection is
+ * kept in the tab's session storage, so it survives a page load and a live
+ * refresh, which swaps the list in again; acting on the selection clears it.
+ * The bulk buttons show, with the count, only while something is selected,
+ * and the open issue's own Admit is then secondary. Without scripts, or
+ * without fetch, each row is a plain link, the boxes and bulk buttons post as
+ * a form, and only the keys and Select all are missing.
  */
 export const TRIAGE_SCRIPT = `(function () {
   if (!document.querySelector("[data-triage]")) return;
@@ -85,7 +89,11 @@ export const TRIAGE_SCRIPT = `(function () {
     var picked = boxes.filter(function (box) { return box.checked; });
     var n = picked.length;
     var count = document.querySelector("[data-triage-count]");
-    if (count) count.textContent = n > 0 ? n + " selected" : boxes.length + " shown";
+    if (count) count.textContent = n > 0 ? n + " selected" : count.getAttribute("data-triage-shown");
+    all("[data-triage-solo]").forEach(function (button) {
+      if (n > 0) button.classList.remove("primary");
+      else button.classList.add("primary");
+    });
     all("[data-triage-bulk]").forEach(function (el) { el.hidden = n === 0; });
     all("[data-triage-idle]").forEach(function (el) { el.hidden = n > 0; });
     all("[data-triage-label]").forEach(function (button) {
@@ -116,9 +124,91 @@ export const TRIAGE_SCRIPT = `(function () {
     }
   });
 
+  var swaps = typeof fetch === "function" && typeof DOMParser === "function" &&
+    typeof history === "object" && !!history.pushState;
+  if (swaps) {
+    try {
+      history.scrollRestoration = "manual";
+    } catch (e) {
+      // The browser then restores the scroll itself.
+    }
+  }
+
+  // Opens the page at url in place: its detail pane, its open row, and on a phone its pane.
+  function show(url, push, y) {
+    fetch(url, { credentials: "same-origin" })
+      .then(function (response) {
+        if (!response.ok) throw new Error("status " + response.status);
+        return response.text();
+      })
+      .then(function (html) {
+        var doc = new DOMParser().parseFromString(html, "text/html");
+        var fresh = doc.querySelector("[data-triage-detail]");
+        var old = document.querySelector("[data-triage-detail]");
+        var tri = document.querySelector("[data-triage]");
+        var freshTri = doc.querySelector("[data-triage]");
+        if (!fresh || !old || !tri || !freshTri) {
+          location.assign(url);
+          return;
+        }
+        if (push) {
+          // The entry left behind keeps the page's scroll, which Back restores on a phone.
+          try {
+            history.replaceState({ triageY: window.scrollY }, "");
+          } catch (e) {
+            // Back then leaves the page where it is.
+          }
+          history.pushState({}, "", url);
+        }
+        var wasOpen = tri.classList.contains("open");
+        old.replaceWith(fresh);
+        tri.className = freshTri.className;
+        var mark = doc.querySelector("a[aria-current]");
+        var current = mark ? mark.getAttribute("data-triage-row") : null;
+        all("a[data-triage-row]").forEach(function (row) {
+          if (row.getAttribute("data-triage-row") === current) row.setAttribute("aria-current", "true");
+          else row.removeAttribute("aria-current");
+        });
+        if (doc.title) document.title = doc.title;
+        if (typeof y === "number") window.scrollTo(0, y);
+        else if (!wasOpen && tri.classList.contains("open")) window.scrollTo(0, 0);
+        changed();
+      })
+      .catch(function () {
+        location.assign(url);
+      });
+  }
+
+  function go(row) {
+    if (swaps) show(row.href, true);
+    else location.assign(row.href);
+  }
+
+  window.addEventListener("popstate", function (event) {
+    if (!swaps) return;
+    var state = event.state;
+    show(location.href, false, state && typeof state.triageY === "number" ? state.triageY : undefined);
+  });
+
+  // A live refresh swaps the list in again, so its scroll is kept as it moves.
+  var listTop = 0;
+  document.addEventListener("scroll", function (event) {
+    var target = event.target;
+    if (target && target.hasAttribute && target.hasAttribute("data-triage-list")) listTop = target.scrollTop;
+  }, true);
+
   document.addEventListener("click", function (event) {
     var target = event.target;
-    if (!target || !target.closest || !target.closest("[data-triage-clear]")) return;
+    if (!target || !target.closest) return;
+    var row = target.closest("a[data-triage-row]");
+    if (row) {
+      if (!swaps || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (event.button !== undefined && event.button !== 0) return;
+      event.preventDefault();
+      show(row.href, true);
+      return;
+    }
+    if (!target.closest("[data-triage-clear]")) return;
     event.preventDefault();
     all("input[data-triage-pick]").forEach(function (box) { box.checked = false; });
     changed();
@@ -151,7 +241,8 @@ export const TRIAGE_SCRIPT = `(function () {
       var next = rows[key === "j" ? at + 1 : at - 1];
       if (!next) return;
       event.preventDefault();
-      location.assign(next.href);
+      if (next.scrollIntoView) next.scrollIntoView({ block: "nearest" });
+      go(next);
     } else if (key === "x") {
       if (at < 0) return;
       var value = rows[at].getAttribute("data-triage-row");
@@ -174,7 +265,11 @@ export const TRIAGE_SCRIPT = `(function () {
     }
   });
 
-  document.addEventListener("hephaestus:live-swap", restore);
+  document.addEventListener("hephaestus:live-swap", function () {
+    var list = document.querySelector("section[data-triage-list]");
+    if (list) list.scrollTop = listTop;
+    restore();
+  });
   restore();
 })();
 `;
@@ -332,12 +427,16 @@ function chip(state: SuggestionState): string {
   }
 }
 
+function plural(count: number, noun: string): string {
+  return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
+}
+
 function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): string {
-  const { list, order, current } = view;
+  const { order, current } = view;
   const rows = view.rows
     .map((row) => {
       const key = `${row.repo}#${String(row.number)}`;
-      const open = `<li class="q${row.issue !== undefined && row.issue === current ? " cur" : ""}${row.depth >= MAX_INDENT ? " deep" : ""}" data-depth="${String(row.depth)}" data-key="${escapeHtml(key)}">`;
+      const open = `<li class="q${row.depth >= MAX_INDENT ? " deep" : ""}" data-depth="${String(row.depth)}" data-key="${escapeHtml(key)}">`;
       const issue = row.issue;
       if (issue === undefined) {
         const meta = [
@@ -345,7 +444,7 @@ function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): str
           `<span>${escapeHtml(row.repo)}</span>`,
           externalLink(issueUrl(row.repo, row.number), "GitHub"),
         ].join("");
-        return `${open}<span class="cbwrap"></span><span class="pick static"><span class="t"><span class="num">#${String(row.number)}</span>${escapeHtml(row.title)}</span><span class="m">${meta}</span></span></li>`;
+        return `${open}<span class="cbwrap"></span><span class="pick static"><span class="tl"><span class="t"><span class="num">#${String(row.number)}</span>${escapeHtml(row.title)}</span></span><span class="m">${meta}</span></span></li>`;
       }
       const isCurrent = issue === current;
       const admission = admissions.state(issue.repo, issue.number);
@@ -353,16 +452,18 @@ function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): str
         chip(stateOf(view, issue)),
         ...(admission === "admitting" ? [statusText("run", "Admitting")] : []),
         ...(admission === "failed" ? [statusText("bad", "Admitting failed")] : []),
-        `<span>${escapeHtml(waited(issue.createdAt, view.now))}</span>`,
         `<span>${escapeHtml(isSurveyFinding(issue) ? "Design survey" : issue.author)}</span>`,
         ...(view.manyProjects || row.depth > 0 ? [`<span>${escapeHtml(issue.repo)}</span>`] : []),
       ].join("");
-      return `${open}<span class="cbwrap"><input type="checkbox" class="cb" name="pick" value="${escapeHtml(key)}" form="triage-picks" aria-label="Select #${String(issue.number)}" data-triage-pick></span><a class="pick" data-triage-row="${escapeHtml(key)}"${isCurrent ? ' aria-current="true"' : ""} href="${escapeHtml(triageLink(order, { issue }))}"><span class="t">${title(issue)}</span><span class="m">${meta}</span></a></li>`;
+      return `${open}<span class="cbwrap"><input type="checkbox" class="cb" name="pick" value="${escapeHtml(key)}" form="triage-picks" aria-label="Select #${String(issue.number)}" data-triage-pick></span><a class="pick" data-triage-row="${escapeHtml(key)}"${isCurrent ? ' aria-current="true"' : ""} href="${escapeHtml(triageLink(order, { issue }))}"><span class="tl"><span class="t">${title(issue)}</span><span class="age">${escapeHtml(waited(issue.createdAt, view.now))}</span></span><span class="m">${meta}</span></a></li>`;
     })
     .join("");
   const sortForm = `<form class="inline-field" method="get" action="/triage" data-triage-idle><label><span class="sr-only">Sort</span><select name="sort" data-submit-on-change><option value="old"${order.sort === "old" ? " selected" : ""}>Oldest first</option><option value="new"${order.sort === "new" ? " selected" : ""}>Newest first</option></select></label>${order.verdict === undefined ? "" : hidden("verdict", order.verdict)}<noscript><button type="submit">Apply</button></noscript></form>`;
   const bulk = `<span class="acts" data-triage-bulk><button type="submit" form="triage-picks" class="primary" name="back" value="${escapeHtml(triageLink(order))}" data-triage-label="Admit">Admit selected</button><button type="submit" form="triage-picks" formaction="/triage/reject-selected" data-triage-keep data-triage-label="Reject">Reject selected</button><button type="button" class="link" data-triage-clear data-triage-js hidden>Clear</button></span>`;
-  return `<section class="tri-list" aria-label="Issues"><form id="triage-picks" method="post" action="/triage/admit" data-triage-clears>${order.sort === "new" ? hidden("sort", "new") : ""}${order.verdict === undefined ? "" : hidden("verdict", order.verdict)}</form><div class="lhead"><span class="cbwrap"><input type="checkbox" class="cb" id="triage-all" aria-label="Select all shown" data-triage-js hidden></span><span class="grow" data-triage-count>${String(list.length)} shown</span>${bulk}${sortForm}</div><ul class="qlist">${rows}</ul><p class="lfoot"><kbd>j</kbd> <kbd>k</kbd> move &middot; <kbd>x</kbd> select &middot; <kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</p></section>`;
+  const tops = view.rows.filter((row) => row.depth === 0).length;
+  const nested = view.rows.length - tops;
+  const shown = `${plural(tops, "issue")}${nested === 0 ? "" : `, ${plural(nested, "sub-issue")}`}`;
+  return `<section class="tri-list" aria-label="Issues" data-triage-list><form id="triage-picks" method="post" action="/triage/admit" data-triage-clears>${order.sort === "new" ? hidden("sort", "new") : ""}${order.verdict === undefined ? "" : hidden("verdict", order.verdict)}</form><div class="lhead"><span class="cbwrap"><input type="checkbox" class="cb" id="triage-all" aria-label="Select all shown" data-triage-js hidden></span><span class="grow" data-triage-count data-triage-shown="${shown}">${shown}</span>${bulk}${sortForm}</div><ul class="qlist">${rows}</ul></section>`;
 }
 
 function bodyHtml(issue: TrackedIssue): string {
@@ -492,10 +593,10 @@ function detailHtml(view: View, admissions: ReturnType<typeof admissionsFor>): s
           `<li>${externalLink(issueUrl(issue.repo, issue.number), `#${String(issue.number)} ${issue.title}`)}</li>`,
       )
       .join("");
-    return `<section class="tri-detail" aria-label="Selected issues"><div class="dpad">${back}<div class="dtop"><h2>Reject ${String(view.picks.length)} ${view.picks.length === 1 ? "issue" : "issues"}</h2></div><div class="blk"><ul class="picked">${items}</ul></div></div>${rejectForm(view.picks, triageLink(order), triageLink(order))}</section>`;
+    return `<section class="tri-detail" aria-label="Selected issues" data-triage-detail><div class="dpad">${back}<div class="dtop"><h2>Reject ${String(view.picks.length)} ${view.picks.length === 1 ? "issue" : "issues"}</h2></div><div class="blk"><ul class="picked">${items}</ul></div></div>${rejectForm(view.picks, triageLink(order), triageLink(order))}</section>`;
   }
   if (current === undefined) {
-    return `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${empty("Pick an issue on the left.")}</div></section>`;
+    return `<section class="tri-detail" aria-label="Selected issue" data-triage-detail><div class="dpad">${empty("Pick an issue on the left.")}</div></section>`;
   }
   const at = list.indexOf(current);
   const next = list[at + 1] ?? list[at - 1];
@@ -504,9 +605,9 @@ function detailHtml(view: View, admissions: ReturnType<typeof admissionsFor>): s
   const admission = admissions.state(current.repo, current.number);
   const meta = [
     `<span>${escapeHtml(current.repo)}</span>`,
-    `<span>${escapeHtml(issueWhy(current).replace(/\.$/, ""))}</span>`,
-    `<span>Waiting ${escapeHtml(waited(current.createdAt, view.now))}</span>`,
-    externalLink(issueUrl(current.repo, current.number), "Open on GitHub"),
+    `<span>${escapeHtml(isSurveyFinding(current) ? "found by the design survey" : current.author)}</span>`,
+    `<span>waiting ${escapeHtml(waited(current.createdAt, view.now))}</span>`,
+    externalLink(issueUrl(current.repo, current.number), "GitHub"),
   ].join("");
   let actions: string;
   if (view.rejecting) {
@@ -524,12 +625,13 @@ function detailHtml(view: View, admissions: ReturnType<typeof admissionsFor>): s
         ? ""
         : `<a class="link" href="${escapeHtml(triageLink(order, { issue: following }))}">Skip</a>`;
     const tree = current.container ? " and its tree" : "";
-    actions = `${failed}<div class="dacts"><form class="inline" method="post" action="/triage/admit" data-triage-admit>${hidden("issue", fieldValue(current))}${hidden("back", afterward)}<button type="submit" class="primary">Admit ${label}${tree}</button></form><a class="btn" data-triage-reject href="${escapeHtml(triageLink(order, { issue: current, reject: true }))}">Reject ${label}${tree}</a>${skip}<span class="grow"></span><span class="keys"><kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</span></div>`;
+    // The bar and its key hints stay at the bottom of the pane while a long issue scrolls under them.
+    actions = `${failed}<div class="dbar"><div class="dacts"><form class="inline" method="post" action="/triage/admit" data-triage-admit>${hidden("issue", fieldValue(current))}${hidden("back", afterward)}<button type="submit" class="primary" data-triage-solo>Admit ${label}${tree}</button></form><a class="btn" data-triage-reject href="${escapeHtml(triageLink(order, { issue: current, reject: true }))}">Reject ${label}${tree}</a>${skip}</div><p class="keys"><kbd>j</kbd> <kbd>k</kbd> move &middot; <kbd>x</kbd> select &middot; <kbd>a</kbd> admit &middot; <kbd>r</kbd> reject</p></div>`;
   }
   const treeNote = current.container
     ? `<p class="hint">${escapeHtml(label)} has sub-issues, so it gets no task of its own. Admit admits each issue under it that waits, and each one without sub-issues in a factory project gets a task, now and when one is added later. Reject rejects every issue under it that waits; a comment or close goes on ${escapeHtml(label)} only.</p>`
     : "";
-  return `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${back}<div class="dtop"><h2>${title(current)}</h2><div class="dmeta">${meta}</div></div>${suggestionHtml(view, current)}<div class="blk"><h3>Issue</h3>${bodyHtml(current)}</div>${treeNote}</div>${actions}</section>`;
+  return `<section class="tri-detail" aria-label="Selected issue" data-triage-detail><div class="dpad">${back}<div class="dtop"><h2>${title(current)}</h2><div class="dmeta">${meta}</div></div>${suggestionHtml(view, current)}<div class="blk"><h3>Issue</h3>${bodyHtml(current)}</div>${treeNote}</div>${actions}</section>`;
 }
 
 /** Oldest first by when Hephaestus first saw the issue, then by number; or the reverse. */
@@ -618,12 +720,25 @@ function verdictFilter(
     ["reject", "Reject", count("reject")],
     ["ask", "Ask", count("ask")],
   ];
-  return `<div class="seg" role="group" aria-label="Filter by suggestion">${options
+  const segments = `<div class="seg" role="group" aria-label="Filter by suggestion">${options
     .map(
       ([verdict, label, n]) =>
         `<a href="${escapeHtml(triageLink({ sort: order.sort, verdict }))}"${order.verdict === verdict ? ' aria-current="true"' : ""}>${label}<span class="muted">&nbsp;${String(n)}</span></a>`,
     )
     .join("")}</div>`;
+  // A phone has no room for the segments, so the same choices come as a select.
+  return `${segments}${tabSelect({
+    action: "/triage",
+    name: "verdict",
+    label: "Filter by suggestion",
+    options: options.map(([verdict, label, n]) => ({
+      value: verdict ?? "",
+      label,
+      count: n,
+      selected: order.verdict === verdict,
+    })),
+    after: order.sort === "new" ? hidden("sort", "new") : "",
+  })}`;
 }
 
 /** Counts of each suggested verdict among the issues that wait on Triage, for Home's Triage row. */
@@ -793,7 +908,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
               "Issues opened on GitHub outside Hephaestus, and the findings of a project's design survey, land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
             )
           : ""
-        : `<div class="tri${open ? " open" : ""}" data-triage>${listHtml(view, admissions)}${list.length === 0 && view.current === undefined ? `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${empty("No issue has this suggestion.")}</div></section>` : detailHtml(view, admissions)}</div>${TRIAGE_SCRIPT_TAG}`;
+        : `<div class="tri${open ? " open" : ""}" data-triage>${listHtml(view, admissions)}${list.length === 0 && view.current === undefined ? `<section class="tri-detail" aria-label="Selected issue" data-triage-detail><div class="dpad">${empty("No issue has this suggestion.")}</div></section>` : detailHtml(view, admissions)}</div>${TRIAGE_SCRIPT_TAG}`;
     context.render(
       "Triage",
       notice(url) +

@@ -49,9 +49,11 @@ function postForm(running: Dashboard, path: string, fields: [string, string][]):
 
 /** The issue numbers in the list, in order. */
 function listed(html: string): number[] {
-  return [...html.matchAll(/data-triage-row[^>]*><span class="t"><span class="num">#(\d+)</g)].map(
-    (match) => Number(match[1]),
-  );
+  return [
+    ...html.matchAll(
+      /data-triage-row[^>]*><span class="tl"><span class="t"><span class="num">#(\d+)</g,
+    ),
+  ].map((match) => Number(match[1]));
 }
 
 /** The detail pane's HTML. */
@@ -76,7 +78,7 @@ describe("Triage", () => {
     expect(listed(html)).toEqual([42, finding.number]);
     const row = html.slice(html.indexOf(`#${String(finding.number)}<`));
     expect(row.slice(0, row.indexOf("</a>"))).toContain("<span>Design survey</span>");
-    expect(detail(html)).toContain("<span>Found by the design survey of its project</span>");
+    expect(detail(html)).toContain("<span>found by the design survey</span>");
   });
 
   it("lists only outside issues that wait for the owner, oldest first, with the first one open", async () => {
@@ -110,7 +112,7 @@ describe("Triage", () => {
     const pane = detail(html);
     expect(pane).toContain("#42</span>Crash on &lt;empty&gt; input");
     expect(pane).toContain("Steps:\n1. Type &lt;script&gt;alert(1)&lt;/script&gt;");
-    expect(pane).toContain("Opened by stranger outside Hephaestus");
+    expect(pane).toContain("<span>stranger</span>");
     expect(pane).toContain('href="https://github.com/octo/app/issues/42"');
     expect(html).not.toContain("<script>alert(1)");
     expect(html).toContain(`<script src="${TRIAGE_SCRIPT_PATH}" defer></script>`);
@@ -136,9 +138,6 @@ describe("Triage", () => {
     const { html } = await dashboard.get(`/triage?issue=${key(43)}`);
 
     expect(detail(html)).toContain("The second body");
-    expect(html).toMatch(
-      /<li class="q cur"[^>]*><span class="cbwrap"><input[^>]*value="octo\/app#43"/,
-    );
     expect(html).toContain(`aria-current="true" href="/triage?issue=${key(43)}"`);
     // On a phone the open issue replaces the list, and Back returns to it.
     expect(html).toContain('<div class="tri open"');
@@ -774,7 +773,7 @@ describe("Triage actions", () => {
 });
 
 describe("Triage layout", () => {
-  const phone = STYLESHEET.slice(STYLESHEET.indexOf("@media (max-width: 860px)"));
+  const phone = STYLESHEET.slice(STYLESHEET.indexOf("@media (max-width: 1100px)"));
 
   it("shows the list first on a phone and the open issue in its place", () => {
     expect(phone).toContain(".tri { grid-template-columns: minmax(0, 1fr); border-top: 0; }");
@@ -786,10 +785,116 @@ describe("Triage layout", () => {
   it("lets nothing push the page wider than a phone", () => {
     // Long titles, bodies, and repo names wrap inside their column instead of widening it.
     expect(STYLESHEET).toContain(
-      ".tri { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);",
+      ".tri { display: grid; grid-template-columns: 480px minmax(0, 1fr);",
     );
     expect(STYLESHEET).toContain(".issue-body { white-space: pre-wrap; overflow-wrap: anywhere;");
     expect(STYLESHEET).toContain(".pick .t { color: var(--ink); font-weight: 500;");
     expect(phone).toContain(".tri-list, .tri-detail { min-width: 0; }");
+  });
+});
+
+describe("Triage panes", () => {
+  it("names the repo, author, wait, and GitHub on one line under the title", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5, { author: "mara-k" });
+
+    const pane = detail((await dashboard.get("/triage")).html);
+
+    const meta = /<div class="dmeta">.*?<\/div>/s.exec(pane)?.[0] ?? "";
+    expect(meta).toMatch(
+      /^<div class="dmeta"><span>octo\/app<\/span><span>mara-k<\/span><span>waiting 5 hours<\/span><a href="https:\/\/github.com\/octo\/app\/issues\/42" target="_blank" rel="noopener noreferrer">GitHub/,
+    );
+    expect(pane).not.toContain("Opened by");
+  });
+
+  it("says a design survey finding was found by the design survey", async () => {
+    dashboard = await startDashboard();
+    const finding = await dashboard.h.intake.fileFinding("octo/app", "Branch built twice", FINDING);
+
+    const pane = detail((await dashboard.get(`/triage?issue=${key(finding.number)}`)).html);
+
+    expect(pane).toContain("<span>found by the design survey</span>");
+  });
+
+  it("shows the key hints once, on their own line under the action bar", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    await outside(dashboard.h, 43, 3);
+
+    const { html } = await dashboard.get("/triage");
+
+    expect(html.match(/<kbd>j<\/kbd>/g)).toHaveLength(1);
+    expect(html).not.toContain('class="lfoot"');
+    expect(html).toMatch(
+      /<div class="dacts">.*?<\/div><p class="keys"><kbd>j<\/kbd> <kbd>k<\/kbd> move &middot; <kbd>x<\/kbd> select &middot; <kbd>a<\/kbd> admit &middot; <kbd>r<\/kbd> reject<\/p>/s,
+    );
+  });
+
+  it("puts an issue's age at the right of its title line", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5, { author: "mara-k" });
+
+    const { html } = await dashboard.get("/triage");
+
+    expect(html).toMatch(
+      /data-triage-row="octo\/app#42"[^>]*><span class="tl"><span class="t"><span class="num">#42<\/span>Issue 42<\/span><span class="age">5 hours<\/span><\/span><span class="m">(?:(?!5 hours).)*<\/span><\/a>/s,
+    );
+  });
+
+  it("counts the issues and sub-issues the list shows in its head", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    h.github.add({ number: 3, title: "Step", parent: 2 });
+    h.github.add({ number: 9, title: "Standalone" });
+    await h.intake.poll();
+
+    const { html } = await dashboard.get("/triage");
+
+    expect(html).toContain(
+      'data-triage-shown="2 issues, 2 sub-issues">2 issues, 2 sub-issues</span>',
+    );
+    expect(html).not.toContain(" shown<");
+  });
+
+  it("marks the open row with aria-current alone, so a swapped pane can move the mark", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5);
+    await outside(dashboard.h, 43, 1);
+
+    const { html } = await dashboard.get(`/triage?issue=${key(43)}`);
+
+    expect(html).not.toContain('class="q cur"');
+    expect(html).toContain(`aria-current="true" href="/triage?issue=${key(43)}"`);
+    expect(html).toContain('<section class="tri-list" aria-label="Issues" data-triage-list>');
+    expect(html).toContain(
+      '<section class="tri-detail" aria-label="Selected issue" data-triage-detail>',
+    );
+    expect(STYLESHEET).toContain('.tri .q:has(> .pick[aria-current="true"]) {');
+  });
+});
+
+describe("Triage scrolling", () => {
+  const wide = STYLESHEET.slice(STYLESHEET.indexOf("@media (min-width: 1101px)"));
+  const narrow = STYLESHEET.slice(STYLESHEET.indexOf("@media (max-width: 1100px)"));
+
+  it("fits the page to the window while both panes show, and scrolls each pane on its own", () => {
+    expect(wide).toContain(".page.wide:has(> .tri) { height: 100vh; height: 100dvh;");
+    expect(wide).toContain(
+      ".tri-list, .tri-detail { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }",
+    );
+    expect(wide).toContain(".tri .lhead { position: sticky; top: 0;");
+  });
+
+  it("shows one pane at a time at 1100 px and below, in a page that scrolls", () => {
+    expect(narrow).toContain(".tri.open .tri-list { display: none; }");
+    expect(narrow).toContain(".tri:not(.open) .tri-detail { display: none; }");
+  });
+
+  it("makes the list 480 px wide", () => {
+    expect(STYLESHEET).toContain(
+      ".tri { display: grid; grid-template-columns: 480px minmax(0, 1fr);",
+    );
   });
 });

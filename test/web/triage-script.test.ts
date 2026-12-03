@@ -8,6 +8,8 @@ interface FakeEvent {
   type: string;
   target: El;
   key?: string;
+  button?: number;
+  state?: unknown;
   metaKey?: boolean;
   ctrlKey?: boolean;
   altKey?: boolean;
@@ -28,9 +30,39 @@ class El {
   submitted = 0;
   /** How many boxes the element draws; none when it or a parent is not displayed. */
   rects = 1;
+  className = "";
+  /** The page the element is on, which a replaceWith changes. */
+  page: Page | undefined;
+  /** Each scrollIntoView call's options. */
+  readonly scrolled: unknown[] = [];
   readonly attributes = new Map<string, string>();
 
   constructor(readonly tagName: string) {}
+
+  readonly classList = {
+    contains: (name: string): boolean => this.className.split(" ").includes(name),
+    add: (name: string): void => {
+      if (!this.classList.contains(name)) this.className = `${this.className} ${name}`.trim();
+    },
+    remove: (name: string): void => {
+      this.className = this.className
+        .split(" ")
+        .filter((each) => each !== name)
+        .join(" ");
+    },
+  };
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+  scrollIntoView(options: unknown): void {
+    this.scrolled.push(options);
+  }
+  replaceWith(other: El): void {
+    const elements = this.page?.elements ?? [];
+    elements.splice(elements.indexOf(this), 1, other);
+    other.page = this.page;
+  }
 
   setAttribute(name: string, value: string): void {
     this.attributes.set(name, value);
@@ -60,8 +92,22 @@ function matches(element: El, selector: string): boolean {
   return (tag === "" || element.tagName === tag.toUpperCase()) && element.hasAttribute(attribute);
 }
 
+/** A page the fake fetch serves: its detail pane, its Triage block's classes, and its open row. */
+interface Served {
+  detail: El;
+  className: string;
+  current?: string;
+}
+
 class Page {
   readonly elements: El[] = [];
+  /** Pages the fake fetch serves by address; none means the browser has no fetch. */
+  readonly served = new Map<string, Served>();
+  readonly fetched: string[] = [];
+  readonly pushed: string[] = [];
+  readonly scrolledTo: number[] = [];
+  href = "/triage";
+  title = "";
   readonly listeners: Record<string, Listener[]> = {};
   readonly storage = new Map<string, string>();
   readonly visited: string[] = [];
@@ -69,6 +115,7 @@ class Page {
 
   add(tagName: string, attributes: Record<string, string> = {}, fields: Partial<El> = {}): El {
     const element = new El(tagName.toUpperCase());
+    element.page = this;
     for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
     Object.assign(element, fields);
     this.elements.push(element);
@@ -96,12 +143,65 @@ class Page {
         (this.listeners[type] ??= []).push(listener);
       },
     };
+    const served = this.served;
+    const swapping =
+      this.served.size === 0
+        ? {}
+        : {
+            fetch: (href: string) => {
+              this.fetched.push(href);
+              return Promise.resolve({ ok: true, text: () => Promise.resolve(href) });
+            },
+            DOMParser: class {
+              parseFromString(html: string): unknown {
+                const page = served.get(html);
+                const tri = new El("DIV");
+                tri.className = page?.className ?? "tri";
+                const row = new El("A");
+                if (page?.current !== undefined) row.setAttribute("data-triage-row", page.current);
+                return {
+                  title: `Page ${html}`,
+                  querySelector: (selector: string) =>
+                    selector === "[data-triage-detail]"
+                      ? (page?.detail ?? null)
+                      : selector === "[data-triage]"
+                        ? tri
+                        : selector === "a[aria-current]" && page?.current !== undefined
+                          ? row
+                          : null,
+                };
+              }
+            },
+            history: {
+              scrollRestoration: "auto",
+              pushState: (_state: unknown, _title: string, href: string) => {
+                this.pushed.push(href);
+                this.href = href;
+              },
+              replaceState: () => undefined,
+            },
+          };
+    const location = { assign: (href: string) => this.visited.push(href) };
+    Object.defineProperty(location, "href", { get: () => this.href });
     runInNewContext(TRIAGE_SCRIPT, {
-      document,
+      document: Object.defineProperty(document, "title", {
+        get: () => this.title,
+        set: (value: string) => {
+          this.title = value;
+        },
+      }),
+      window: {
+        scrollY: 0,
+        scrollTo: (_x: number, y: number) => this.scrolledTo.push(y),
+        addEventListener: (type: string, listener: Listener) => {
+          (this.listeners[type] ??= []).push(listener);
+        },
+      },
       sessionStorage: storage,
-      location: { assign: (href: string) => this.visited.push(href) },
+      location,
       JSON,
       Array,
+      ...swapping,
     });
   }
 
@@ -141,7 +241,11 @@ function triagePage(): {
   const page = new Page();
   page.add("div", { "data-triage": "" });
   const everything = page.add("input", {}, { id: "triage-all", type: "checkbox" });
-  const count = page.add("span", { "data-triage-count": "" }, { textContent: "3 shown" });
+  const count = page.add(
+    "span",
+    { "data-triage-count": "", "data-triage-shown": "3 issues" },
+    { textContent: "3 issues" },
+  );
   const bulk = page.add("span", { "data-triage-bulk": "" });
   const idle = page.add("form", { "data-triage-idle": "" });
   const labels = [
@@ -243,7 +347,7 @@ describe("Triage selection", () => {
     const { page, boxes, count, bulk, idle, labels } = triagePage();
     page.run();
     expect(bulk.hidden).toBe(true);
-    expect(count.textContent).toBe("3 shown");
+    expect(count.textContent).toBe("3 issues");
 
     const [first, , third] = boxes as [El, El, El];
     first.checked = true;
@@ -312,5 +416,108 @@ describe("Triage selection", () => {
     page.fire("hephaestus:live-swap", page.body);
 
     expect(boxes[1]?.checked).toBe(true);
+  });
+});
+
+/** Lets the fake fetch's promises settle. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+describe("Triage opening an issue in place", () => {
+  /** A Triage page whose fetch serves each issue's page, with its pane and row marked open. */
+  function pane(): El {
+    const element = new El("SECTION");
+    element.setAttribute("data-triage-detail", "");
+    return element;
+  }
+
+  function swapping(): { page: Page; rows: El[]; detail: El; tri: El } {
+    const { page } = triagePage();
+    const tri = page.elements.find((element) => element.hasAttribute("data-triage")) as El;
+    tri.className = "tri";
+    const detail = page.add("section", { "data-triage-detail": "" });
+    const rows = page.elements.filter((element) => element.hasAttribute("data-triage-row"));
+    for (const row of rows) {
+      const value = row.getAttribute("data-triage-row") ?? "";
+      page.served.set(row.href, {
+        detail: pane(),
+        className: "tri open",
+        current: value,
+      });
+    }
+    page.served.set("/triage", { detail: pane(), className: "tri" });
+    return { page, rows, detail, tri };
+  }
+
+  it("fetches the clicked issue, swaps in only its pane, and moves the mark and the address", async () => {
+    const { page, rows, detail, tri } = swapping();
+    page.run();
+    const [first] = rows as [El];
+
+    const click = page.fire("click", first, { button: 0 });
+    await settle();
+
+    expect(click.defaultPrevented).toBe(true);
+    expect(page.fetched).toEqual([first.href]);
+    expect(page.elements).not.toContain(detail);
+    expect(page.elements).toContain(page.served.get(first.href)?.detail);
+    expect(rows.map((row) => row.getAttribute("aria-current"))).toEqual(["true", null, null]);
+    expect(page.pushed).toEqual([first.href]);
+    expect(tri.className).toBe("tri open");
+    expect(page.visited).toEqual([]);
+  });
+
+  it("leaves a click with a modifier to the browser", () => {
+    const { page, rows } = swapping();
+    page.run();
+
+    const click = page.fire("click", rows[0] as El, { button: 0, metaKey: true });
+
+    expect(click.defaultPrevented).toBe(false);
+    expect(page.fetched).toEqual([]);
+  });
+
+  it("scrolls the list on j and k only by the least distance that shows the next row", async () => {
+    const { page, rows } = swapping();
+    page.run();
+
+    page.key("j");
+    await settle();
+
+    const third = rows[2] as El;
+    expect(third.scrolled).toEqual([{ block: "nearest" }]);
+    expect(page.pushed).toEqual([third.href]);
+    expect(page.visited).toEqual([]);
+  });
+
+  it("goes back to the list on a phone where it was left", async () => {
+    const { page, rows, tri } = swapping();
+    page.run();
+    page.fire("click", rows[0] as El, { button: 0 });
+    await settle();
+
+    page.href = "/triage";
+    page.fire("popstate", page.body, { state: { triageY: 640 } });
+    await settle();
+
+    expect(page.fetched.at(-1)).toBe("/triage");
+    expect(tri.className).toBe("tri");
+    expect(page.scrolledTo.at(-1)).toBe(640);
+  });
+
+  it("makes the open issue's Admit secondary while rows are ticked, so the bulk Admit leads", () => {
+    const { page, boxes } = triagePage();
+    const solo = page.add("button", { "data-triage-solo": "" }, { className: "primary" });
+    page.run();
+
+    const [first] = boxes as [El];
+    first.checked = true;
+    page.fire("change", first);
+    expect(solo.classList.contains("primary")).toBe(false);
+
+    first.checked = false;
+    page.fire("change", first);
+    expect(solo.classList.contains("primary")).toBe(true);
   });
 });

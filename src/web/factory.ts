@@ -9,7 +9,7 @@ import type { Analytics } from "../factory/analytics.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { FactoryMcp } from "../factory/mcp.js";
 import type { PullRequestEvidence } from "../factory/pr-evidence.js";
-import { isSurveyFinding, type Intake, type TrackedIssue } from "../factory/intake.js";
+import type { Intake, TrackedIssue } from "../factory/intake.js";
 import type { Suggestions } from "../factory/suggestions.js";
 import type { DesignSurveys } from "../factory/survey.js";
 import { PAST_CHECKS } from "../factory/gate.js";
@@ -477,16 +477,6 @@ function issueActions(issue: TrackedIssue, back: string, admission?: AdmissionSt
     postButton("/work/issues/admit", "Admit", { fields, variant: "primary" }) +
     postButton("/work/issues/reject", "Reject", { fields })
   );
-}
-
-/** Why an issue waits for the owner, as text. */
-export function issueWhy(issue: TrackedIssue): string {
-  if (isSurveyFinding(issue)) return "Found by the design survey of its project.";
-  // Any other factory-filed issue waits only when its project was removed before it could be admitted.
-  if (issue.provenance === "factory") {
-    return `${issue.filedBy === "owner" ? "You requested it" : "Filed by the factory"}. Its project was removed, so it waits for you.`;
-  }
-  return `Opened by ${issue.author} outside Hephaestus.`;
 }
 
 /** What each running thread of a task is: its job, worker, and provider. */
