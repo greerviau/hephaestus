@@ -86,6 +86,7 @@ type Prepare = (sql: string) => { all(...parameters: string[]): unknown[] };
 
 const NOT_ALIASES = new Set([
   "as",
+  "from",
   "where",
   "on",
   "using",
@@ -115,11 +116,13 @@ export function normalize(sql: string): string {
 /** Maps each name a statement gives a table, its own name or an alias, to the table. */
 function tableNames(sql: string): Map<string, string> {
   const names = new Map<string, string>();
-  const pattern = /\b(?:from|join|update|into)\s+(\w+)(?:\s+(?:as\s+)?(\w+))?/gi;
+  const pattern = /(\bfrom|\bjoin|\bupdate|\binto|,)\s+(\w+)(?:\s+(?:as\s+)?(\w+))?/gi;
   for (const match of sql.matchAll(pattern)) {
-    const table = (match[1] ?? "").toLowerCase();
+    const table = (match[2] ?? "").toLowerCase();
+    // A comma also separates columns, so after one only a large table's name counts as a table.
+    if (match[1] === "," && !LARGE_TABLES.has(table)) continue;
     names.set(table, table);
-    const alias = match[2]?.toLowerCase();
+    const alias = match[3]?.toLowerCase();
     if (alias !== undefined && !NOT_ALIASES.has(alias)) names.set(alias, table);
   }
   return names;
@@ -183,6 +186,25 @@ export function describeViolations(violations: readonly Violation[]): string {
     "These statements scan a large table. Add an index they can use, or add them to ALLOWED_SCANS in test/query-plan-guard.ts with the reason they must scan:",
     ...statements,
   ].join("\n\n");
+}
+
+/** Fails the running test when the guard caught statements since the last check. */
+export function failOnViolations(guard: { violations: Violation[] }): void {
+  const found = guard.violations.splice(0);
+  if (found.length > 0) throw new Error(describeViolations(found));
+}
+
+let suiteGuard: ReturnType<typeof installQueryPlanGuard> | undefined;
+
+/** The guard `test/setup.ts` installs for every test file, once it has. */
+export function installedSuiteGuard(): ReturnType<typeof installQueryPlanGuard> | undefined {
+  return suiteGuard;
+}
+
+/** Installs the guard for the whole test file, for `test/setup.ts`. */
+export function installSuiteGuard(): ReturnType<typeof installQueryPlanGuard> {
+  suiteGuard = installQueryPlanGuard();
+  return suiteGuard;
 }
 
 /**

@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { TaskStore } from "../src/factory/tasks.js";
 import { type Database, openStore } from "../src/store.js";
 import {
   ALLOWED_SCANS,
   describeViolations,
+  failOnViolations,
+  installedSuiteGuard,
   installQueryPlanGuard,
   largeTableScan,
   preparedBySource,
@@ -49,6 +52,44 @@ describe("query plan guard", () => {
       "SELECT c.id FROM tasks AS c JOIN task_events e ON e.task_id = c.id WHERE c.title = ?",
     );
     expect(guard.violations.map((violation) => violation.plan[0])).toEqual(["SCAN c"]);
+  });
+
+  it("finds a large table named after a comma, but not a column", () => {
+    const guard = guarded();
+    db?.prepare(
+      "SELECT t.id FROM issues i, tasks t WHERE i.repo = ? COLLATE NOCASE AND i.number = ? AND t.title = i.title",
+    );
+    db?.prepare("SELECT e.task_id FROM task_events e WHERE e.task_id = ? ORDER BY e.at, e.id");
+    expect(guard.violations.map((violation) => violation.sql)).toEqual([
+      "SELECT t.id FROM issues i, tasks t WHERE i.repo = ? COLLATE NOCASE AND i.number = ? AND t.title = i.title",
+    ]);
+  });
+
+  it("fails the test with the statements it caught, once", () => {
+    const guard = guarded();
+    db?.prepare("SELECT id FROM tasks WHERE title = ?");
+    expect(() => {
+      failOnViolations(guard);
+    }).toThrow(/SELECT id FROM tasks WHERE title = \?\n {2}SCAN tasks/);
+    expect(() => {
+      failOnViolations(guard);
+    }).not.toThrow();
+  });
+
+  it("is installed for the suite and catches a scan prepared by Hephaestus's source", () => {
+    const suite = installedSuiteGuard();
+    expect(suite).toBeDefined();
+    const sql = "SELECT * FROM tasks ORDER BY id DESC";
+    const reason = ALLOWED_SCANS.get(sql) ?? "";
+    ALLOWED_SCANS.delete(sql);
+    const store = openStore(":memory:");
+    try {
+      new TaskStore(store).list();
+      expect(suite?.violations.splice(0).map((violation) => violation.sql)).toEqual([sql]);
+    } finally {
+      ALLOWED_SCANS.set(sql, reason);
+      store.close();
+    }
   });
 
   it("passes lookups through a primary key or an index", () => {
