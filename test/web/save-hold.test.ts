@@ -6,6 +6,7 @@ import { shownVersion } from "../../src/web/config-page.js";
 import { saveHold } from "../../src/web/versions.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
+import { postProject } from "./project-form.js";
 
 const HOLD = "Version 2 is deploying. Saving opens again once the deploy ends.";
 
@@ -189,7 +190,7 @@ describe("a settings page while its save deploys", () => {
     for (const [path, label] of [
       ["/settings/models", "Save as v3 on v2"],
       ["/settings/agents/threads", "Save as v3 on v2"],
-      ["/projects/octo/app", "Save policy"],
+      ["/projects/octo/app", "Save as v3 on v2"],
     ] as const) {
       const html = (await dashboard.get(path)).html;
       expect(html, path).toContain(
@@ -251,12 +252,7 @@ describe("a settings page while its save deploys", () => {
     });
     const before = dashboard.store.count();
 
-    const refused = await dashboard.post("/projects/title", {
-      parentId: "2",
-      repo: "octo/app",
-      t3Title: "App",
-      deploy: "on",
-    });
+    const refused = await postProject(dashboard, { t3Title: "App", deploy: "on" });
 
     expect(await refused.text()).toContain(HOLD);
     expect(dashboard.store.count()).toBe(before);
@@ -268,12 +264,7 @@ describe("the notice a save leads to, once its deploy ends", () => {
   it("says on Projects whether a project's version is deploying, deployed, or failed", async () => {
     for (const ending of ["succeed", "fail"] as const) {
       const run = await held();
-      const saved = await run.dashboard.post("/projects/title", {
-        parentId: "1",
-        repo: "octo/app",
-        t3Title: "App",
-        deploy: "on",
-      });
+      const saved = await postProject(run.dashboard, { t3Title: "App", deploy: "on" });
       const location = saved.headers.get("location") ?? "";
       expect(location).toBe("/projects?change=title&saved=2");
 

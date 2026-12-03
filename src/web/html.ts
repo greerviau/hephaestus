@@ -534,6 +534,11 @@ export function calloutHtml(
   return `<div class="box ${kind}"${kind === "err" ? ' role="alert"' : ""}><div class="box-title">${icon(CALLOUT_ICONS[kind])}<span>${title}</span></div>${html === undefined || html === "" ? "" : `<p>${html}</p>`}${actions === undefined || actions === "" ? "" : `<div class="acts">${actions}</div>`}</div>`;
 }
 
+/** A callout that fits on one line: its text and, at the right, one action. Both must be safe. */
+export function noticeLine(kind: "info" | "warn" | "err", html: string, action = ""): string {
+  return `<div class="box ${kind} line"${kind === "err" ? ' role="alert"' : ""}>${icon(CALLOUT_ICONS[kind])}<span class="grow">${html}</span>${action}</div>`;
+}
+
 /** An empty state. `html` must already be safe. */
 export function empty(html: string): string {
   return `<p class="empty">${html}</p>`;

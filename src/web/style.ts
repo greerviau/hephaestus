@@ -220,6 +220,12 @@ a.grid-row, a.row { color: inherit; }
 .grid-row .c-model { color: var(--muted); font-size: 13px; }
 .agents .note { margin-top: 0; color: var(--muted); }
 .skills .grid-row > :nth-child(2) { font-size: 13px; }
+.projects .c-repo { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.projects .grid-row .c-rule { font-size: 13px; color: var(--ink-2); }
+.projects .grid-row .c-acts { display: flex; gap: 8px; justify-content: flex-end; }
+.box.line { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
+.box.line > .ic { color: var(--accent); flex: none; }
+.box.line .grow { flex: 1 1 auto; min-width: 0; font-size: 13px; }
 .more-link { display: inline-block; padding: 12px 8px 0; font-size: 13px; }
 .empty { color: var(--ink-2); padding: 24px 8px; }
 .calm { display: flex; gap: 8px; align-items: center; color: var(--ink-2); padding: 24px 8px; }
@@ -768,6 +774,13 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .grid-row > :first-child { grid-column: 1 / -1; }
   .grid-row .desc { grid-column: 1 / -1; }
   .grid-row .c-model::before { content: "Model: "; }
+  .projects .grid-row > .c-repo { grid-column: 1; grid-row: 1; }
+  .projects .grid-row > .c-acts { grid-column: 2; grid-row: 1; }
+  .projects .grid-row > .c-preset { grid-column: 1; grid-row: 2; }
+  .projects .grid-row > .c-active { grid-column: 2; grid-row: 2; }
+  .projects .grid-row > .c-active:not(:empty)::after { content: " active"; color: var(--muted); }
+  .projects .grid-row > .c-rule { grid-column: 1 / -1; grid-row: 3; }
+  .box.line { flex-wrap: wrap; align-items: flex-start; }
   details.xrow > summary { grid-template-columns: minmax(0, 1fr) 16px; }
   details.xrow > summary > :nth-child(2), details.xrow > summary > :nth-child(3) { grid-column: 1; }
   button.chip-x { min-height: 44px; min-width: 44px; }
