@@ -33,6 +33,7 @@ The repo needs Node 22.13 or later and npm 11 or later, as `package.json` requir
 - A dashboard route renders its page, reads its form, and reads the store through its request context (`RouteContext` in `src/web/http.ts`, built in `src/web/context.ts`): `render`, `notFound`, `storeDown`, `form`, and `store`. Page modules do not call `layout`, `pageHead`, or `readBody`, and do not unwrap store reads to track a failure banner by hand.
 - Serve a static asset by listing it in `ASSETS` in `src/web/assets.ts`; the server serves every asset there, so adding one needs no change to `src/server.ts`.
 - Start a service loop only with `LoopRunner` in `src/loops.ts`, listed in `serviceLoops` in `src/serve.ts`. Do not call `setInterval` anywhere else: the runner is what keeps a loop to one pass at a time and lets shutdown wait for running passes.
+- Usage-limit recovery lives in `LimitRecovery` in `src/factory/limits.ts`. It alone reads and writes a task's `limitUntil`, `limitRun`, and `limitedModels`, and keeps the per-thread timers for limited threads. The pipeline calls it when a thread result arrives and on each pass, and a stage change that drops the limited thread spreads `NO_LIMIT` instead of setting the fields.
 - The GitHub client in `src/factory/github.ts` is the only code that runs `gh`, besides `src/workers/config-repo.ts`, which creates the config repo and lets git sign in through `gh`. Add a GitHub read or write to the client, which holds the one not-found check, comment post, and paginated list read, and bounds every call.
 
 ## Code and docs
