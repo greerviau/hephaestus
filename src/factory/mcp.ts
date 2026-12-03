@@ -19,7 +19,7 @@ import { totalRounds, type Task, type TaskStore } from "./tasks.js";
 import { CHANGE_TOOLS, redactChangeArgs } from "./chat-change-tools.js";
 import { CONTROL_TOOLS, Confirmations } from "./chat-control-tools.js";
 import { chartData, CHART_METRICS } from "./chart.js";
-import { CHART_DIR, renderChart, renderPlot, writeChart } from "./chart-image.js";
+import { barFigure, CHART_DIR, deliverChart, type DeliveredChart } from "./chart-image.js";
 import {
   plotData,
   PLOT_AGGREGATES,
@@ -589,15 +589,8 @@ const FACTORY_TOOLS = [
           report: `${chart.message} There is nothing to chart, so do not attach an image: tell the person this.`,
         };
       }
-      const png = renderChart(chart);
-      const path = writeChart(chartDir, metric, png);
-      return {
-        path,
-        title: chart.title,
-        caption: chart.caption,
-        bars: chart.bars,
-        report: `${chart.title}. ${chart.caption}\nMEDIA:${path}`,
-      };
+      const { path, report } = deliverChart(chartDir, metric, barFigure(chart));
+      return { path, title: chart.title, caption: chart.caption, bars: chart.bars, report };
     },
   }),
   tool({
@@ -674,9 +667,9 @@ const FACTORY_TOOLS = [
         };
       }
       const { figure } = plot;
-      let path: string;
+      let delivered: DeliveredChart;
       try {
-        path = writeChart(chartDir, `plot-${spec.dataset}`, renderPlot(figure));
+        delivered = deliverChart(chartDir, `plot-${spec.dataset}`, figure);
       } catch (error) {
         throw new Error(
           `The chart could not be drawn, so there is no image: ${error instanceof Error ? error.message : String(error)}`,
@@ -684,13 +677,13 @@ const FACTORY_TOOLS = [
         );
       }
       return {
-        path,
+        path: delivered.path,
         title: figure.title,
         caption: figure.caption,
         rows: plot.rows,
         x: figure.x,
         series: figure.series,
-        report: `${figure.title}. ${figure.caption}\nMEDIA:${path}`,
+        report: delivered.report,
       };
     },
   }),
