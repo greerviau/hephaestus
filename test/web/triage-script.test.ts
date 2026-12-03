@@ -108,6 +108,8 @@ class Page {
   /** Pages the fake fetch serves by address; none means the browser has no fetch. */
   readonly served = new Map<string, Served>();
   readonly fetched: string[] = [];
+  /** While set, each fetch waits until its answer is sent from here, in any order. */
+  held: Map<string, () => void> | undefined;
   readonly pushed: string[] = [];
   readonly scrolledTo: number[] = [];
   href = "/triage";
@@ -154,7 +156,14 @@ class Page {
         : {
             fetch: (href: string) => {
               this.fetched.push(href);
-              return Promise.resolve({ ok: true, text: () => Promise.resolve(href) });
+              const response = { ok: true, text: () => Promise.resolve(href) };
+              const held = this.held;
+              if (held === undefined) return Promise.resolve(response);
+              return new Promise((resolve) => {
+                held.set(href, () => {
+                  resolve(response);
+                });
+              });
             },
             DOMParser: class {
               parseFromString(html: string): unknown {
@@ -489,6 +498,27 @@ describe("Triage opening an issue in place", () => {
     await settle();
     expect(page.fetched).toEqual([first.href, second.href]);
     expect(rows.map((row) => row.getAttribute("aria-current"))).toEqual([null, "true", null]);
+  });
+
+  it("keeps the issue clicked last when an earlier click's page arrives after it", async () => {
+    const { page, rows } = swapping();
+    page.held = new Map();
+    page.run();
+    const [first, , third] = rows as [El, El, El];
+
+    page.fire("click", first, { button: 0 });
+    page.fire("click", third, { button: 0 });
+    page.held.get(third.href)?.();
+    await settle();
+    page.held.get(first.href)?.();
+    await settle();
+
+    expect(page.pushed).toEqual([third.href]);
+    expect(page.href).toBe(third.href);
+    expect(page.elements).toContain(page.served.get(third.href)?.detail);
+    expect(page.elements).not.toContain(page.served.get(first.href)?.detail);
+    expect(rows.map((row) => row.getAttribute("aria-current"))).toEqual([null, null, "true"]);
+    expect(page.visited).toEqual([]);
   });
 
   it("leaves a click with a modifier to the browser", () => {

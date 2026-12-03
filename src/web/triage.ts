@@ -42,7 +42,8 @@ const TRIAGE_SCRIPT_TAG = `<script src="${TRIAGE_SCRIPT_PATH}" defer></script>`;
  * The Triage page's keys, selection, and in-place opening. A click on a row,
  * or j and k, fetches that issue's page, swaps in only its detail pane, moves
  * the open mark, and pushes the address, so the list keeps its scroll; j and
- * k scroll the list only as far as shows the row. Back fetches the address it
+ * k scroll the list only as far as shows the row; a page that arrives after a
+ * later one was asked for is dropped. Back fetches the address it
  * returns to the same way, and on a phone puts the page back where the list
  * was left. x selects the open issue, a admits it, and r opens its Reject
  * form; no key acts while focus is in a text field or with a modifier held,
@@ -134,14 +135,19 @@ export const TRIAGE_SCRIPT = `(function () {
     }
   }
 
+  // Counts the pages asked for, so a page that arrives after a later one was asked for is dropped.
+  var asked = 0;
+
   // Opens the page at url in place: its detail pane, its open row, and on a phone its pane.
   function show(url, push, y) {
+    var ticket = ++asked;
     fetch(url, { credentials: "same-origin" })
       .then(function (response) {
         if (!response.ok) throw new Error("status " + response.status);
         return response.text();
       })
       .then(function (html) {
+        if (ticket !== asked) return;
         var doc = new DOMParser().parseFromString(html, "text/html");
         var fresh = doc.querySelector("[data-triage-detail]");
         var old = document.querySelector("[data-triage-detail]");
@@ -176,7 +182,7 @@ export const TRIAGE_SCRIPT = `(function () {
         changed();
       })
       .catch(function () {
-        location.assign(url);
+        if (ticket === asked) location.assign(url);
       });
   }
 
