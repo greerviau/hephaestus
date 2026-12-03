@@ -11,7 +11,12 @@ import { ThreadFollower } from "../../src/t3/follower.js";
 import { followUntil } from "../t3/follow.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX } from "../../src/workers/manager.js";
 import { PRESETS } from "../../src/config/policy.js";
-import { OWNER_SCOPE } from "../../src/config/shipped.js";
+import {
+  COMPAT_SOURCES,
+  DELETION_CHECK,
+  DELETION_RULES,
+  OWNER_SCOPE,
+} from "../../src/config/shipped.js";
 import { starterSkills } from "../../src/config/starter-skills.js";
 import { CHECKS_POLL_MS } from "../../src/factory/pipeline.js";
 import { changedIssueText, issueTextDigest, totalRounds } from "../../src/factory/tasks.js";
@@ -237,6 +242,25 @@ describe("Pipeline", () => {
     expect(message.indexOf("# Deleting code")).toBeLessThan(message.indexOf("1. Make the change"));
   });
 
+  it("names the same sources that can ask for compatibility code to the engineer and the reviewer", () => {
+    expect(COMPAT_SOURCES).toBe("the issue, the brief, or the repository's rules");
+    expect(DELETION_RULES).toContain(`unless ${COMPAT_SOURCES} ask for one.`);
+    expect(DELETION_CHECK).toContain(`that ${COMPAT_SOURCES} do not ask for.`);
+  });
+
+  it("tells the engineer the deploy hold depends on the project's policy", async () => {
+    // Under yolo the gate ignores the section, so the message must not promise a hold.
+    const h = harness((config) => {
+      config.projects["octo/app"] = { policy: { preset: "yolo", overrides: {} } };
+    });
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    const message = h.t3.launches[0]?.message ?? "";
+    expect(message).not.toContain("or has no section, waits for the owner before it merges.");
+    expect(message).toContain(
+      "A PR whose section lists an item, or has no section, waits for the owner before it merges when the project's merge policy holds PRs on their deploy requirements.",
+    );
+  });
+
   it("has the reviewer never ask for compatibility code the issue did not ask for", async () => {
     const h = harness();
     await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
@@ -245,7 +269,7 @@ describe("Pipeline", () => {
     await h.pipeline.tick();
     const review = h.t3.launches[1]?.message ?? "";
     expect(review).toContain(
-      "Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue or the repository's rules do not ask for.",
+      "Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue, the brief, or the repository's rules do not ask for.",
     );
     expect(review).toContain(
       "Code the change makes dead and leaves in, and compatibility code nobody asked for, are findings",
