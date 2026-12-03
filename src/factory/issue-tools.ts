@@ -3,17 +3,7 @@ import { z } from "zod";
 import { projectKey, type ProjectConfig } from "../config/document.js";
 import type { GitHub, IssueDetail, IssueSummary, LinkedIssue } from "./github.js";
 import { NotAFactoryProjectError, type IssueTreeMember } from "./intake.js";
-
-/** The tools for finding and managing the issues of factory projects from a chat. */
-export const ISSUE_TOOLS = [
-  "list_issues",
-  "read_issue",
-  "edit_issue",
-  "set_issue_state",
-  "label_issue",
-] as const;
-
-export type IssueTool = (typeof ISSUE_TOOLS)[number];
+import { tool } from "./tool.js";
 
 /** The most issues `list_issues` returns, and how many it returns when no limit is given. */
 export const MAX_LISTED_ISSUES = 100;
@@ -32,57 +22,9 @@ const repo = z.string().describe("owner/repo of a factory project");
 const issueNumber = z.number().int().positive();
 const labelList = z.array(z.string().trim().min(1)).max(20);
 
-export const ISSUE_SHAPES = {
-  list_issues: {
-    repo,
-    search: z
-      .string()
-      .optional()
-      .describe("words to look for in the title, body, or comments, in GitHub search syntax"),
-    labels: labelList.optional().describe("labels every listed issue must have"),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(MAX_LISTED_ISSUES)
-      .optional()
-      .describe(
-        `how many issues to return, 1 to ${String(MAX_LISTED_ISSUES)}; default ${String(DEFAULT_LISTED_ISSUES)}`,
-      ),
-  },
-  read_issue: { repo, issue_number: issueNumber },
-  edit_issue: {
-    repo,
-    issue_number: issueNumber,
-    title: z.string().optional().describe("the new title; leave it out to keep the title"),
-    body: z.string().optional().describe("the whole new body; leave it out to keep the body"),
-  },
-  set_issue_state: {
-    repo,
-    issue_number: issueNumber,
-    state: z.enum(["open", "closed"]).describe("closed to close the issue, open to reopen it"),
-    reason: z
-      .enum(["completed", "not_planned"])
-      .optional()
-      .describe("why it is closed; default completed. Only for closing"),
-  },
-  label_issue: {
-    repo,
-    issue_number: issueNumber,
-    add: labelList.optional().describe("labels to add; each must already exist on the repo"),
-    remove: labelList.optional().describe("labels to remove"),
-  },
-} satisfies Record<IssueTool, z.ZodRawShape>;
-
-export type IssueRegister = <T extends IssueTool>(
-  tool: T,
-  description: string,
-  run: (args: z.infer<z.ZodObject<(typeof ISSUE_SHAPES)[T]>>) => unknown,
-) => void;
-
 export type IssueApi = Pick<
   GitHub,
-  "listIssues" | "readIssue" | "issueLinks" | "editIssue" | "setIssueState" | "labelIssue"
+  "listIssues" | "readIssue" | "editIssue" | "setIssueState" | "labelIssue"
 >;
 
 function cut(text: string, limit = MAX_ISSUE_TEXT): string {
@@ -126,7 +68,7 @@ function presentDetail(issue: IssueDetail): Record<string, unknown> {
  * written outside the factory.
  */
 function presentLinks(
-  links: Awaited<ReturnType<IssueApi["issueLinks"]>>,
+  links: Pick<IssueDetail, "parent" | "subIssues">,
   title: (text: string) => string,
 ): Record<string, unknown> {
   const each = (linked: LinkedIssue): Record<string, unknown> => ({
@@ -198,27 +140,7 @@ export class ProjectIssues {
   async read(repo: string, number: number): Promise<Record<string, unknown>> {
     const target = this.target(repo);
     const issue = await target.api.readIssue(target.repo, number);
-    return {
-      ...presentDetail(issue),
-      ...(await this.links(target, number, (text) => text)),
-    };
-  }
-
-  /**
-   * The issue's parent and sub-issues, read after the issue so its refusals come first. A failed
-   * read leaves them out with a note, since the issue itself was read.
-   */
-  private async links(
-    target: { api: IssueApi; repo: string },
-    number: number,
-    title: (text: string) => string,
-  ): Promise<Record<string, unknown>> {
-    try {
-      return presentLinks(await target.api.issueLinks(target.repo, number), title);
-    } catch (error) {
-      console.error(`Reading the links of ${target.repo}#${String(number)} failed`, error);
-      return { links_note: "The issue's parent and sub-issues could not be read." };
-    }
+    return { ...presentDetail(issue), ...presentLinks(issue, (text) => text) };
   }
 
   /**
@@ -252,7 +174,7 @@ export class ProjectIssues {
         url: comment.url,
         body: wrap(cut(comment.body)),
       })),
-      ...(await this.links(target, number, wrap)),
+      ...presentLinks(issue, wrap),
       ...(tree.length === 0
         ? {}
         : {
@@ -337,43 +259,92 @@ const AFTER_ASKED =
 const ISSUES_ONLY =
   "It works on issues of factory projects only: it refuses a repo that is not a factory project, a number that does not exist, and a pull request's number.";
 
+const COMMUNICATOR = ["communicator"] as const;
+
 /**
- * Registers the issue tools. The descriptions say when to use each, because they are all the agent
- * reads. `untrusted` marks the text read_issue gives as written outside the factory, for a role that
- * reads strangers' issues.
+ * The tools for finding and managing the issues of factory projects from a chat. The descriptions
+ * say when to use each, because they are all the agent reads.
  */
-export function registerIssueTools(
-  register: IssueRegister,
-  issues: ProjectIssues,
-  untrusted = false,
-  treeOf?: (repo: string, number: number) => IssueTreeMember[],
-): void {
-  register(
-    "list_issues",
-    `List the open issues of a factory project, newest first, with each one's URL, labels, and number of comments. Pass search for words to look for, without repo, org, user, is, state, or type qualifiers, and labels for labels every issue must have. Use it before filing to find an issue that already covers the request. It reads only. Pull requests are never listed. ${ISSUES_ONLY}`,
-    ({ repo, search, labels, limit }) => issues.list(repo, search, labels, limit),
-  );
-  register(
-    "read_issue",
-    `Read one issue of a factory project: its title, body, state, labels, up to 100 comments, oldest first, its parent issue, and its sub-issues, each with its number, title, and state. It reads only. ${ISSUES_ONLY}`,
-    ({ repo, issue_number }) =>
-      untrusted
-        ? issues.readUntrusted(repo, issue_number, treeOf?.(repo, issue_number))
+export const ISSUE_TOOLS = [
+  tool({
+    name: "list_issues",
+    description: `List the open issues of a factory project, newest first, with each one's URL, labels, and number of comments. Pass search for words to look for, without repo, org, user, is, state, or type qualifiers, and labels for labels every issue must have. Use it before filing to find an issue that already covers the request. It reads only. Pull requests are never listed. ${ISSUES_ONLY}`,
+    shape: {
+      repo,
+      search: z
+        .string()
+        .optional()
+        .describe("words to look for in the title, body, or comments, in GitHub search syntax"),
+      labels: labelList.optional().describe("labels every listed issue must have"),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_LISTED_ISSUES)
+        .optional()
+        .describe(
+          `how many issues to return, 1 to ${String(MAX_LISTED_ISSUES)}; default ${String(DEFAULT_LISTED_ISSUES)}`,
+        ),
+    },
+    roles: ["communicator", "lead"],
+    readOnly: true,
+    run: ({ repo, search, labels, limit }, { issues }) => issues.list(repo, search, labels, limit),
+  }),
+  tool({
+    name: "read_issue",
+    description: `Read one issue of a factory project: its title, body, state, labels, up to 100 comments, oldest first, its parent issue, and its sub-issues, each with its number, title, and state. It reads only. ${ISSUES_ONLY}`,
+    shape: { repo, issue_number: issueNumber },
+    roles: ["communicator", "lead", "screener"],
+    readOnly: true,
+    // The screener reads strangers' issues, so their text comes marked as written outside the factory.
+    run: ({ repo, issue_number }, { role, issues, screener }) =>
+      role === "screener"
+        ? issues.readUntrusted(repo, issue_number, screener.treeOf(repo, issue_number))
         : issues.read(repo, issue_number),
-  );
-  register(
-    "edit_issue",
-    `Replace an issue's title, body, or both, and return the issue's URL. Read the issue first and pass the whole new body, since it replaces the old one. ${AFTER_ASKED} It changes nothing else on the issue. ${ISSUES_ONLY}`,
-    ({ repo, issue_number, title, body }) => issues.edit(repo, issue_number, title, body),
-  );
-  register(
-    "set_issue_state",
-    `Close an issue, as completed or not_planned, or reopen it, and return the issue's URL. Closing an issue the factory admitted abandons its task when no thread has started it. ${AFTER_ASKED} ${ISSUES_ONLY}`,
-    ({ repo, issue_number, state, reason }) => issues.setState(repo, issue_number, state, reason),
-  );
-  register(
-    "label_issue",
-    `Add labels to an issue, remove labels from it, or both, and return the issue's URL and its labels. A label to add must already exist on the repo; it is never created. ${AFTER_ASKED} ${ISSUES_ONLY}`,
-    ({ repo, issue_number, add, remove }) => issues.label(repo, issue_number, add, remove),
-  );
-}
+  }),
+  tool({
+    name: "edit_issue",
+    description: `Replace an issue's title, body, or both, and return the issue's URL. Read the issue first and pass the whole new body, since it replaces the old one. ${AFTER_ASKED} It changes nothing else on the issue. ${ISSUES_ONLY}`,
+    shape: {
+      repo,
+      issue_number: issueNumber,
+      title: z.string().optional().describe("the new title; leave it out to keep the title"),
+      body: z.string().optional().describe("the whole new body; leave it out to keep the body"),
+    },
+    roles: COMMUNICATOR,
+    readOnly: false,
+    run: ({ repo, issue_number, title, body }, { issues }) =>
+      issues.edit(repo, issue_number, title, body),
+  }),
+  tool({
+    name: "set_issue_state",
+    description: `Close an issue, as completed or not_planned, or reopen it, and return the issue's URL. Closing an issue the factory admitted abandons its task when no thread has started it. ${AFTER_ASKED} ${ISSUES_ONLY}`,
+    shape: {
+      repo,
+      issue_number: issueNumber,
+      state: z.enum(["open", "closed"]).describe("closed to close the issue, open to reopen it"),
+      reason: z
+        .enum(["completed", "not_planned"])
+        .optional()
+        .describe("why it is closed; default completed. Only for closing"),
+    },
+    roles: COMMUNICATOR,
+    readOnly: false,
+    run: ({ repo, issue_number, state, reason }, { issues }) =>
+      issues.setState(repo, issue_number, state, reason),
+  }),
+  tool({
+    name: "label_issue",
+    description: `Add labels to an issue, remove labels from it, or both, and return the issue's URL and its labels. A label to add must already exist on the repo; it is never created. ${AFTER_ASKED} ${ISSUES_ONLY}`,
+    shape: {
+      repo,
+      issue_number: issueNumber,
+      add: labelList.optional().describe("labels to add; each must already exist on the repo"),
+      remove: labelList.optional().describe("labels to remove"),
+    },
+    roles: COMMUNICATOR,
+    readOnly: false,
+    run: ({ repo, issue_number, add, remove }, { issues }) =>
+      issues.label(repo, issue_number, add, remove),
+  }),
+];

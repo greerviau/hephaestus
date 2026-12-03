@@ -2,16 +2,7 @@ import { z } from "zod";
 import { projectKey, type ProjectConfig } from "../config/document.js";
 import type { GitHub, PullRequestFile, PullRequestReview } from "./github.js";
 import { NotAFactoryProjectError } from "./intake.js";
-
-/** The tools for reading the pull requests of factory projects from a chat, and commenting on them. */
-export const PR_TOOLS = [
-  "read_pull_request",
-  "read_pull_request_diff",
-  "list_pull_request_comments",
-  "comment_pull_request",
-] as const;
-
-export type PrTool = (typeof PR_TOOLS)[number];
+import { tool } from "./tool.js";
 
 /** A diff longer than this many characters is cut, so one large PR cannot fill the chat agent's context. */
 export const MAX_DIFF_CHARS = 30_000;
@@ -27,30 +18,6 @@ export const MAX_PR_TEXT = 8_000;
 
 const repo = z.string().describe("owner/repo of a factory project");
 const prNumber = z.number().int().positive();
-
-export const PR_SHAPES = {
-  read_pull_request: { repo, pr_number: prNumber },
-  read_pull_request_diff: {
-    repo,
-    pr_number: prNumber,
-    path: z
-      .string()
-      .optional()
-      .describe("one changed file's path, to read only that file's diff; leave it out for all"),
-  },
-  list_pull_request_comments: { repo, pr_number: prNumber },
-  comment_pull_request: {
-    repo,
-    pr_number: prNumber,
-    body: z.string().describe("the comment, in Markdown"),
-  },
-} satisfies Record<PrTool, z.ZodRawShape>;
-
-export type PrRegister = <T extends PrTool>(
-  tool: T,
-  description: string,
-  run: (args: z.infer<z.ZodObject<(typeof PR_SHAPES)[T]>>) => unknown,
-) => void;
 
 export type PrApi = Pick<
   GitHub,
@@ -280,26 +247,54 @@ export class ProjectPulls {
 const PULLS_ONLY =
   "It works on pull requests of factory projects only: it refuses a repo that is not a factory project, a number that does not exist, and an issue's number.";
 
-/** Registers the pull request tools. The descriptions say when to use each, because they are all the agent reads. */
-export function registerPrTools(register: PrRegister, pulls: ProjectPulls): void {
-  register(
-    "read_pull_request",
-    `Read one pull request of a factory project: its state, title, body, branches, head commit, the head commit's CI checks (passed, failed, pending), and whether it is approved at its head commit, by the factory's reviewer or on GitHub. A review given on an older commit does not count as approval of the head. Use it to answer why a PR waits or whether its checks passed. It reads only. ${PULLS_ONLY}`,
-    ({ repo, pr_number }) => pulls.read(repo, pr_number),
-  );
-  register(
-    "read_pull_request_diff",
-    `List the files a pull request of a factory project changes, with their additions and deletions, and give its diff. Pass path to read one file's diff. A diff over ${String(MAX_DIFF_CHARS)} characters is cut: then truncated is true and truncated_note says so and gives the link to the full diff; tell the person the diff was cut. It reads only. ${PULLS_ONLY}`,
-    ({ repo, pr_number, path }) => pulls.diff(repo, pr_number, path),
-  );
-  register(
-    "list_pull_request_comments",
-    `List a pull request's reviews, its comments on lines of the diff, and its conversation comments, oldest first, each with its author and URL. It reads only. ${PULLS_ONLY}`,
-    ({ repo, pr_number }) => pulls.comments(repo, pr_number),
-  );
-  register(
-    "comment_pull_request",
-    `Post a comment on a pull request's conversation and return the comment's URL. Use it only when a person asks in the conversation for a comment on this pull request, and post what they asked for. It does not review, approve, merge, or close the pull request. If the body is empty, nothing is posted. ${PULLS_ONLY}`,
-    ({ repo, pr_number, body }) => pulls.comment(repo, pr_number, body),
-  );
-}
+const COMMUNICATOR = ["communicator"] as const;
+
+/**
+ * The tools for reading the pull requests of factory projects from a chat, and commenting on them.
+ * The descriptions say when to use each, because they are all the agent reads.
+ */
+export const PR_TOOLS = [
+  tool({
+    name: "read_pull_request",
+    description: `Read one pull request of a factory project: its state, title, body, branches, head commit, the head commit's CI checks (passed, failed, pending), and whether it is approved at its head commit, by the factory's reviewer or on GitHub. A review given on an older commit does not count as approval of the head. Use it to answer why a PR waits or whether its checks passed. It reads only. ${PULLS_ONLY}`,
+    shape: { repo, pr_number: prNumber },
+    roles: COMMUNICATOR,
+    readOnly: true,
+    run: ({ repo, pr_number }, { pulls }) => pulls.read(repo, pr_number),
+  }),
+  tool({
+    name: "read_pull_request_diff",
+    description: `List the files a pull request of a factory project changes, with their additions and deletions, and give its diff. Pass path to read one file's diff. A diff over ${String(MAX_DIFF_CHARS)} characters is cut: then truncated is true and truncated_note says so and gives the link to the full diff; tell the person the diff was cut. It reads only. ${PULLS_ONLY}`,
+    shape: {
+      repo,
+      pr_number: prNumber,
+      path: z
+        .string()
+        .optional()
+        .describe("one changed file's path, to read only that file's diff; leave it out for all"),
+    },
+    roles: COMMUNICATOR,
+    readOnly: true,
+    run: ({ repo, pr_number, path }, { pulls }) => pulls.diff(repo, pr_number, path),
+  }),
+  tool({
+    name: "list_pull_request_comments",
+    description: `List a pull request's reviews, its comments on lines of the diff, and its conversation comments, oldest first, each with its author and URL. It reads only. ${PULLS_ONLY}`,
+    shape: { repo, pr_number: prNumber },
+    roles: COMMUNICATOR,
+    readOnly: true,
+    run: ({ repo, pr_number }, { pulls }) => pulls.comments(repo, pr_number),
+  }),
+  tool({
+    name: "comment_pull_request",
+    description: `Post a comment on a pull request's conversation and return the comment's URL. Use it only when a person asks in the conversation for a comment on this pull request, and post what they asked for. It does not review, approve, merge, or close the pull request. If the body is empty, nothing is posted. ${PULLS_ONLY}`,
+    shape: {
+      repo,
+      pr_number: prNumber,
+      body: z.string().describe("the comment, in Markdown"),
+    },
+    roles: COMMUNICATOR,
+    readOnly: false,
+    run: ({ repo, pr_number, body }, { pulls }) => pulls.comment(repo, pr_number, body),
+  }),
+];

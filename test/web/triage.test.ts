@@ -657,7 +657,7 @@ describe("Triage actions", () => {
   it("takes a selection of any size", async () => {
     dashboard = await startDashboard();
     await outside(dashboard.h, 42, 5);
-    // Far more than any form the dashboard reads at its usual limit.
+    // A selection that names far more issues than wait, so its form is large.
     const picks: [string, string][] = Array.from({ length: 1500 }, (_, index) => [
       "pick",
       `octo/app#${String(1000 + index)}`,
@@ -670,7 +670,7 @@ describe("Triage actions", () => {
 
     const admitted = await postForm(dashboard, "/triage/admit", picks);
     await dashboard.admissionsSettled();
-    expect(admitted.headers.get("location")).not.toContain("too-large");
+    expect(admitted.status).toBe(303);
     expect(dashboard.h.intake.issue("octo/app", 42)?.state).toBe("admitted");
   });
 

@@ -3,7 +3,6 @@ import {
   baseOf,
   configTab,
   problems,
-  readForm,
   saveVersion,
   savedNotice,
   shownVersion,
@@ -14,7 +13,7 @@ import { PROVIDERS, type EffortProvider } from "../config/effort.js";
 import { applyCodingModels, codingModelsFields, unavailableProviders } from "./factory-settings.js";
 import { read, type FactoryPages } from "./factory.js";
 import { buttonLink, empty, escapeHtml, section, sentenceList, statusText } from "./html.js";
-import { sendHtml, type Route, type RouteContext } from "./http.js";
+import { HTML, send, type Route, type RouteContext } from "./http.js";
 import { LAZY_SCRIPT_TAG } from "./lazy.js";
 import { PROVIDER_CHOICE_SCRIPT_TAG } from "./provider-choice.js";
 import {
@@ -44,7 +43,7 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
           (factory.now ?? Date.now)(),
           context.url.searchParams.get("refresh") === "1",
         );
-        sendHtml(context.response, 200, planningAside(found));
+        send(context.response, 200, HTML, planningAside(found));
       },
     },
   ];
@@ -73,20 +72,17 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
       current === undefined
         ? empty("No config version yet.")
         : `${problems("Not saved", errors)}<form method="post" action="/config/models"><input type="hidden" name="parentId" value="${String(current.id)}"><input type="hidden" name="unavailable" value="${shown.join(",")}">${codingModelsFields(current.document, submitted, shown)}${versionSaveBar(factory, "Save coding models", current, submitted)}</form>${PROVIDER_CHOICE_SCRIPT_TAG}`;
-    sendHtml(
-      context.response,
+    configTab(
+      factory,
+      context,
+      "models",
+      `${savedNotice(context.url, factory)}${planning(factory)}${coding}${LAZY_SCRIPT_TAG}`,
       errors === undefined ? 200 : 400,
-      configTab(
-        factory,
-        context,
-        "models",
-        `${savedNotice(context.url, factory)}${planning(factory)}${coding}${LAZY_SCRIPT_TAG}`,
-      ),
     );
   }
 
   async function save(context: RouteContext): Promise<void> {
-    const form = await readForm(context);
+    const form = await context.form();
     if (form === undefined) return;
     const base = baseOf(factory, form);
     if (base === undefined) {

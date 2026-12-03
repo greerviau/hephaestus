@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Shell } from "./html.js";
+import { MAX_CONFIG_BYTES } from "../config/document.js";
+import type { LayoutOptions, Shell } from "./html.js";
+import type { Read } from "./factory.js";
 
 export const HTML = "text/html; charset=utf-8";
 
@@ -7,7 +9,7 @@ export function send(
   response: ServerResponse,
   status: number,
   contentType: string,
-  body: string,
+  body: string | Buffer,
 ): void {
   response.writeHead(status, {
     "content-type": contentType,
@@ -43,10 +45,6 @@ export function sendImage(
   response.end(data);
 }
 
-export function sendHtml(response: ServerResponse, status: number, body: string): void {
-  send(response, status, HTML, body);
-}
-
 export function sendJson(response: ServerResponse, status: number, body: unknown): void {
   send(response, status, "application/json", JSON.stringify(body));
 }
@@ -55,6 +53,13 @@ export function redirect(response: ServerResponse, location: string): void {
   response.writeHead(303, { location, "cache-control": "no-store" });
   response.end();
 }
+
+/**
+ * The size every dashboard form is read up to. The config editor's form is the
+ * largest: form encoding at most triples a config's UTF-8 bytes, and the rest
+ * of the form fits in the margin.
+ */
+export const MAX_FORM_BYTES = 3 * MAX_CONFIG_BYTES + 64 * 1024;
 
 /** Reads a request body up to `limit` bytes, or returns undefined when it is larger. */
 export async function readBody(
@@ -83,6 +88,33 @@ export function cookie(
   return undefined;
 }
 
+/** How a page renders: the sidebar options, plus its status and the heading over its body. */
+export interface PageOptions extends Omit<LayoutOptions, "shell"> {
+  /** 200 when absent. */
+  status?: number;
+  /** The h1, when it differs from the title in the browser tab. */
+  heading?: string;
+  /** Safe HTML under the heading. */
+  lede?: string;
+  /** Safe HTML at the right of the heading, such as buttons. */
+  actions?: string;
+}
+
+/**
+ * The store reads one request makes. Each read that fails is logged and
+ * counted, and `banner` then holds the error banner for the page.
+ */
+export interface StoreReads {
+  /** Runs a read; a failure is logged and comes back as not ok. */
+  read: <T>(what: string, run: () => T) => Read<T>;
+  /** Runs a read; a failure is logged and comes back as `fallback`. */
+  value: <T>(what: string, run: () => T, fallback: T) => T;
+  /** Whether any read so far failed. */
+  readonly failed: boolean;
+  /** The store error banner when a read failed, or nothing. */
+  readonly banner: string;
+}
+
 export interface RouteContext {
   request: IncomingMessage;
   response: ServerResponse;
@@ -90,10 +122,23 @@ export interface RouteContext {
   params: string[];
   url: URL;
   /**
-   * What the sidebar shows; pass it to `layout`. It is read from the store
-   * when first asked for. Undefined when the server was given no source.
+   * What the sidebar shows. It is read from the store when first asked for.
+   * Undefined when the server was given no source.
    */
   readonly shell: Shell | undefined;
+  /** The store reads of this request, with the banner for any that failed. */
+  readonly store: StoreReads;
+  /** Sends a page with the sidebar: `body` is safe HTML under the page's heading. */
+  render: (title: string, body: string, options?: PageOptions) => void;
+  /** Sends a 404 page whose body is `message`, safe HTML that says what is missing. */
+  notFound: (title: string, message: string, options?: PageOptions) => void;
+  /** Sends a 503 page that says the store could not be read. */
+  storeDown: (title: string, options?: PageOptions) => void;
+  /**
+   * A posted form's fields, read up to MAX_FORM_BYTES. A larger form gets a
+   * 413 page and undefined, so the caller only returns.
+   */
+  form: () => Promise<URLSearchParams | undefined>;
 }
 
 /** Reads what the sidebar shows for one request. */

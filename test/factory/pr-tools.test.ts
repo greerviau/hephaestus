@@ -107,17 +107,11 @@ class FakeRest {
     }
     if ((match = /^repos\/octo\/app\/commits\/(\w+)\/check-runs$/.exec(path))) {
       const pull = [...this.pulls.values()].find((each) => each.head === match?.[1]);
-      return Promise.resolve(
-        (pull?.checkRuns ?? [])
-          .map((run) => [run.name, run.status, run.conclusion].join("\t"))
-          .join("\n"),
-      );
+      return lines(pull?.checkRuns ?? []);
     }
     if ((match = /^repos\/octo\/app\/commits\/(\w+)\/statuses$/.exec(path))) {
       const pull = [...this.pulls.values()].find((each) => each.head === match?.[1]);
-      return Promise.resolve(
-        (pull?.statuses ?? []).map((status) => `${status.context}\t${status.state}`).join("\n"),
-      );
+      return lines(pull?.statuses ?? []);
     }
     if ((match = /^repos\/octo\/app\/pulls\/(\d+)\/reviews$/.exec(path))) {
       const pull = pullAt(1, match);
@@ -373,6 +367,16 @@ describe("read_pull_request_diff", () => {
       ].join("\n"),
     );
     expect(value).not.toHaveProperty("truncated_note");
+    expect(value).toMatchObject({
+      pr: 220,
+      url: "https://github.com/octo/app/pull/220",
+      head_sha: gh.pulls.get(220)?.head,
+    });
+    // The diff needs the PR's number, URL, and head, not its checks.
+    expect(gh.calls.map((args) => args.find((arg) => arg.startsWith("repos/")))).toEqual([
+      "repos/octo/app/pulls/220",
+      "repos/octo/app/pulls/220/files?per_page=100",
+    ]);
   });
 
   it("gives one file's diff by its path, and refuses a path the PR does not change", async () => {
@@ -593,7 +597,7 @@ describe("the pull request tools' refusals", () => {
       const c = await client(url, token);
       const names = new Set((await c.listTools()).tools.map((tool) => tool.name));
       await c.close();
-      for (const tool of PR_TOOLS) expect(names.has(tool)).toBe(role === "communicator");
+      for (const { name } of PR_TOOLS) expect(names.has(name)).toBe(role === "communicator");
     }
   });
 });

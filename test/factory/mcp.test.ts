@@ -8,7 +8,14 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterEach, describe, expect, it } from "vitest";
 import { ConfigStore, MAX_TITLE_LENGTH } from "../../src/config/store.js";
 import { chatCacheDirs } from "../../src/hermes/cache.js";
-import { FactoryMcp, ROLE_TOOLS, TOOL_NAMES, roleToolsDigest } from "../../src/factory/mcp.js";
+import {
+  FactoryMcp,
+  ROLE_TOOLS,
+  TOOLS,
+  changeTools,
+  roleToolsDigest,
+} from "../../src/factory/mcp.js";
+import { ROLE_NAMES } from "../../src/config/document.js";
 import { shippedInstructions } from "../../src/config/shipped.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { harness, type Harness } from "./harness.js";
@@ -173,6 +180,16 @@ describe("FactoryMcp", () => {
       const c = await client(url, token);
       const names = (await c.listTools()).tools.map((tool) => tool.name).sort();
       expect(names).toEqual([...ROLE_TOOLS[role as keyof typeof TOKENS]].sort());
+      await c.close();
+    }
+  });
+
+  it("offers each role its tools in the order the server lists them", async () => {
+    const { url } = await start();
+    for (const [role, token] of Object.entries(TOKENS)) {
+      const c = await client(url, token);
+      const names = (await c.listTools()).tools.map((tool) => tool.name);
+      expect(names).toEqual(ROLE_TOOLS[role as keyof typeof TOKENS]);
       await c.close();
     }
   });
@@ -1830,7 +1847,7 @@ describe("the tools each role's instructions name", () => {
       await c.close();
       const named = [...shippedInstructions(role as keyof typeof TOKENS).matchAll(/`(\w+)`/g)]
         .map((match) => match[1] ?? "")
-        .filter((name) => (TOOL_NAMES as readonly string[]).includes(name));
+        .filter((name) => TOOLS.some((each) => each.name === name));
       expect(named.length).toBeGreaterThan(0);
       expect(named.filter((name) => !offered.has(name))).toEqual([]);
     }
@@ -1838,6 +1855,26 @@ describe("the tools each role's instructions name", () => {
 
   it("include comment_issue for the communicator", () => {
     expect(shippedInstructions("communicator")).toContain("`comment_issue`");
+  });
+});
+
+describe("the tool definitions", () => {
+  it("give each role the tools that name it, and nothing else does", () => {
+    for (const role of ROLE_NAMES) {
+      expect(ROLE_TOOLS[role]).toEqual(
+        TOOLS.filter((each) => each.roles.includes(role)).map((each) => each.name),
+      );
+      expect(changeTools(role)).toEqual(
+        TOOLS.filter((each) => each.roles.includes(role) && !each.readOnly).map(
+          (each) => each.name,
+        ),
+      );
+    }
+    expect(new Set(TOOLS.map((each) => each.name)).size).toBe(TOOLS.length);
+  });
+
+  it("give the screener, which reads strangers' text, only tools that read and submit_suggestion", () => {
+    expect(changeTools("screener")).toEqual(["submit_suggestion"]);
   });
 });
 

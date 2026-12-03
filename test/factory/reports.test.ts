@@ -141,10 +141,10 @@ const WEEKDAY_STATS = {
 
 describe("schedule_report", () => {
   it("is offered to the chat agent only", () => {
-    for (const tool of REPORT_TOOLS) {
-      expect(ROLE_TOOLS.communicator).toContain(tool);
-      expect(ROLE_TOOLS.lead).not.toContain(tool);
-      expect(ROLE_TOOLS.improver).not.toContain(tool);
+    for (const { name } of REPORT_TOOLS) {
+      expect(ROLE_TOOLS.communicator).toContain(name);
+      expect(ROLE_TOOLS.lead).not.toContain(name);
+      expect(ROLE_TOOLS.improver).not.toContain(name);
     }
   });
 

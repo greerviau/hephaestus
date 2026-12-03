@@ -4,6 +4,7 @@ import { EFFORT, MODELS, MODEL_EFFORT } from "../../src/config/effort.js";
 import { jobChoice, jobProvider, providersInUse } from "../../src/config/jobs.js";
 import type { WorkerView } from "../../src/workers/manager.js";
 import { scheduleSummary } from "../../src/web/factory-settings.js";
+import { MAX_FORM_BYTES } from "../../src/web/http.js";
 import { STYLESHEET } from "../../src/web/style.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { startDashboard, type Dashboard, type DashboardOptions } from "./dashboard.js";
@@ -2145,19 +2146,18 @@ describe("JSON tab", () => {
     expect(dashboard.store.count()).toBe(1);
   });
 
-  it("says a config larger than the form reads is too large, with the limit", async () => {
+  it("says a config larger than the form reads is too large", async () => {
     await start();
 
     const response = await dashboard.post("/config/json", {
-      document: "x".repeat(7 * 1024 * 1024),
+      document: "x".repeat(MAX_FORM_BYTES + 1),
       message: "Huge",
       parentId: "1",
     });
     const html = await response.text();
 
     expect(response.status).toBe(413);
-    expect(html).toContain("A config holds at most 2 MB as JSON");
-    expect(html).toContain('href="/config/json"');
+    expect(html).toContain("The form is too large to read");
     expect(dashboard.store.count()).toBe(1);
   });
 

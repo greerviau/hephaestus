@@ -31,8 +31,19 @@ function backToCardSchema(db: Database): void {
     CREATE INDEX card_events_by_card ON card_events (card_id, id);`);
 }
 
+/** Puts a current database back into the shape it had before the lookup indexes. */
+function backToBeforeLookupIndexes(db: Database): void {
+  db.exec(`DROP INDEX issues_by_repo;
+    DROP INDEX tasks_by_issue;
+    DROP INDEX factory_threads_by_task;
+    DROP INDEX factory_launches_by_status;
+    DROP INDEX factory_launches_by_task;
+    DROP INDEX worker_tasks_by_status;`);
+}
+
 /** Puts a current database back into the shape it had before filings kept their parent. */
 function backToBeforeFilingParents(db: Database): void {
+  backToBeforeLookupIndexes(db);
   db.exec(`ALTER TABLE pending_issues DROP COLUMN parent;
     ALTER TABLE issues DROP COLUMN link_parent;`);
 }
@@ -261,7 +272,7 @@ describe("store migrations", () => {
       INSERT INTO card_events (card_id, at, kind, detail)
       VALUES (1, 'x', 'stage:Implementing', ''), (1, 'x', 'stage:Reverting', ''),
              (2, 'x', 'stage:Reverting', ''), (2, 'x', 'stage:Implementing', '');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 43)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 44)}`);
     db.close();
 
     db = openStore(path);
@@ -299,7 +310,7 @@ describe("store migrations", () => {
         VALUES ('env', 't1', 'Rename', 'p', 'm', 1, '8', 'implement', 'running', 'x', 'x');
       INSERT INTO factory_launches (client_request_id, environment_id, title, provider_instance_id, model, config_version, card_id, kind, status, created_at, updated_at)
         VALUES ('hephaestus-implement-8-0', 'env', 'Rename', 'p', 'm', 1, '8', 'implement', 'pending', 'x', 'x');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 30)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 31)}`);
     db.close();
 
     db = openStore(path);
@@ -340,7 +351,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeScheduledReports(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 21)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 22)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -357,7 +368,7 @@ describe("store migrations", () => {
     db.exec(`INSERT INTO factory_threads (environment_id, thread_id, title, provider_instance_id, model,
         config_version, task_id, kind, status, created_at, updated_at)
       VALUES ('w1', 't1', 'Implement', 'hephaestus-claude', 'm', 1, '1', 'implement', 'completed', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 22)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 23)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -375,7 +386,7 @@ describe("store migrations", () => {
     backToBeforeIssueBody(db);
     db.exec(`INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Crash', 'stranger', 'external', 'awaiting-owner', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 17)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 18)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -391,7 +402,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeResearchRequests(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 18)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 19)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -407,7 +418,7 @@ describe("store migrations", () => {
     backToBeforeRestarts(db);
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, rounds, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Implementing', 2, 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 19)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 20)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -424,7 +435,7 @@ describe("store migrations", () => {
     backToBeforeIssueText(db);
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Queued', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 20)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 21)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -445,7 +456,7 @@ describe("store migrations", () => {
     db.exec(
       "INSERT INTO worker_projects (environment_id, repo, project_id) VALUES ('w1', 'octo/app', 'p1')",
     );
-    db.exec(`PRAGMA user_version = ${String(latest - 23)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 24)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -462,7 +473,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforePendingIssues(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 25)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 26)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -489,7 +500,7 @@ describe("store migrations", () => {
              (3, 'x', 'stage:Escalated', 'to the owner: strict policy'),
              (4, 'x', 'stage:Escalated', 'to the owner: PR #5 comes from another repository'),
              (5, 'x', 'escalated:owner', 'Which format?');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 24)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 25)}`);
     db.close();
 
     db = openStore(path);
@@ -525,7 +536,7 @@ describe("store migrations", () => {
       VALUES ('hephaestus-implement-3-0', 'w1', 'Task 3', 'p', 'm', 1, '3', 'pending', 'x', 'x'),
              ('hephaestus-implement-7-0', 'w1', 'Task 7', 'p', 'm', 1, '7', 'launched', 'x', 'x'),
              ('hephaestus-implement-8-0', 'w1', 'Task 8', 'p', 'm', 1, '8', 'failed', 'x', 'x');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 27)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 28)}`);
     db.close();
 
     db = openStore(path);
@@ -597,7 +608,7 @@ describe("store migrations", () => {
     backToBeforeWorkerFacts(db);
     db.exec(`INSERT INTO workers (environment_id, label, enabled, deployed_version, created_at, updated_at)
       VALUES ('w1', 'mark-01', 1, 3, 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 11)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 12)}`);
     db.close();
 
     db = openStore(path);
@@ -618,7 +629,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeMetricSamples(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 8)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 9)}`);
     db.close();
 
     db = openStore(path);
@@ -637,7 +648,7 @@ describe("store migrations", () => {
       VALUES (4, 'octo/app', 'Before holds', 'Merging', 'a', 'b');
       INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Before holds', 'hephaestus', 'factory', 'awaiting-owner', 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 10)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 11)}`);
     db.close();
 
     db = openStore(path);
@@ -674,7 +685,7 @@ describe("store migrations", () => {
       INSERT INTO worker_tasks (id, environment_id, kind, client_request_id, thread_id, status,
         detail, created_seq, done_seq, created_at, updated_at)
       VALUES (7, 'w1', 'deploy', 'r7', 't7', 'succeeded', '{"instances":"wrote"}', 3, 4, 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 12)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 13)}`);
     db.close();
 
     db = openStore(path);
@@ -710,7 +721,7 @@ describe("store migrations", () => {
     backToUntitledVersions(db);
     db.exec(`INSERT INTO config_versions (state, author, message, created_at, document)
       VALUES ('draft', 'improver', 'Tighten the review skill. It missed two failing tests.', 'x', '{}');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 26)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 27)}`);
     db.close();
 
     db = openStore(path);
@@ -821,5 +832,84 @@ describe("openStore", () => {
     );
     expect(run.status, run.stderr).toBe(0);
     expect(run.stderr).not.toMatch(/SQLite/);
+  });
+});
+
+describe("schema indexes", () => {
+  let directory: string | undefined;
+
+  afterEach(() => {
+    if (directory !== undefined) rmSync(directory, { recursive: true, force: true });
+    directory = undefined;
+  });
+
+  function plan(sql: string): string[] {
+    directory = mkdtempSync(join(tmpdir(), "hephaestus-plan-"));
+    const db = openStore(join(directory, "state.db"));
+    try {
+      const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[];
+      return rows.map((row) => row.detail);
+    } finally {
+      db.close();
+    }
+  }
+
+  it.each([
+    [
+      "an issue by repo, in any case, and number",
+      "SELECT blocked_by FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?",
+      "issues",
+    ],
+    [
+      "a task's unfinished blockers by repo, in any case, and issue",
+      `SELECT id FROM tasks WHERE repo = ? COLLATE NOCASE AND issue_number = ? AND id <> ?
+         AND stage NOT IN ('Done', 'Abandoned') ORDER BY id LIMIT 1`,
+      "tasks",
+    ],
+    [
+      "the tasks whose GitHub text is recorded",
+      `UPDATE tasks SET github_title = ?, github_body = ?
+       WHERE repo = ? COLLATE NOCASE AND issue_number = ? AND stage NOT IN ('Done', 'Abandoned')
+         AND issue_body IS NOT NULL
+         AND (github_title IS NOT ? OR github_body IS NOT ?)`,
+      "tasks",
+    ],
+    [
+      "a task's threads",
+      "SELECT * FROM factory_threads WHERE task_id = ? ORDER BY created_at, thread_id",
+      "factory_threads",
+    ],
+    [
+      "the pending launches",
+      "SELECT * FROM factory_launches WHERE status = 'pending' ORDER BY created_at, client_request_id",
+      "factory_launches",
+    ],
+    [
+      "a task's pending launch",
+      "SELECT 1 FROM factory_launches WHERE task_id = ? AND status = 'pending'",
+      "factory_launches",
+    ],
+    [
+      "the running worker tasks",
+      "SELECT * FROM worker_tasks WHERE status = 'running' ORDER BY id",
+      "worker_tasks",
+    ],
+  ])("looks up %s through an index", (_name, sql, table) => {
+    const details = plan(sql);
+    expect(details.some((detail) => detail.startsWith(`SEARCH ${table} USING `))).toBe(true);
+    expect(details.filter((detail) => detail.startsWith(`SCAN ${table}`))).toEqual([]);
+    expect(details.filter((detail) => detail.includes("TEMP B-TREE"))).toEqual([]);
+  });
+
+  it("finds a finished task's unsettled threads and pending launches through indexes", () => {
+    const details = plan(
+      `SELECT id FROM tasks t
+       WHERE stage IN ('Done', 'Abandoned') AND worker_env = ? AND branch IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM factory_threads f
+         WHERE f.task_id = CAST(t.id AS TEXT) AND f.settled_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM factory_launches l
+         WHERE l.task_id = CAST(t.id AS TEXT) AND l.status = 'pending')`,
+    );
+    expect(details.filter((detail) => /^SCAN (f|l)\b/.test(detail))).toEqual([]);
   });
 });

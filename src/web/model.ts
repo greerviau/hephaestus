@@ -19,18 +19,15 @@ import {
   externalLink,
   field,
   input,
-  layout,
   lookup,
   modelSelect,
-  pageHead,
   section,
   selectControl,
   statusText,
 } from "./html.js";
-import { readBody, redirect, sendHtml, type Route, type RouteContext } from "./http.js";
+import { redirect, type Route, type RouteContext } from "./http.js";
 import { LAZY_SCRIPT_PATH } from "./lazy.js";
 
-const MAX_FORM_BYTES = 16 * 1024;
 /** The page that sets the planning and chat model, a drill-in of the Models tab. */
 export const PLANNING_PATH = "/config/models/planning";
 /** The fragment the Models tab loads after it renders: what the planning and chat row says. */
@@ -185,10 +182,10 @@ export function modelRoutes(factory: FactoryPages): Route[] {
       method: "GET",
       path: /^\/config\/models\/planning$/,
       handle: async (context) => {
-        const { response, url } = context;
+        const { url } = context;
         const notice = url.searchParams.get("notice") ?? "";
         const chosen = url.searchParams.get("provider") ?? "";
-        sendHtml(response, 200, await page(context, chosen, notice, undefined));
+        await page(context, 200, chosen, notice, undefined);
       },
     },
     {
@@ -199,13 +196,13 @@ export function modelRoutes(factory: FactoryPages): Route[] {
   ];
 
   async function act(context: RouteContext): Promise<void> {
-    const { request, response, params } = context;
-    const body = await readBody(request, MAX_FORM_BYTES);
-    if (model === undefined || body === undefined) {
+    const { response, params } = context;
+    const form = await context.form();
+    if (form === undefined) return;
+    if (model === undefined) {
       redirect(response, PLANNING_PATH);
       return;
     }
-    const form = new URLSearchParams(body);
     const provider = form.get("provider") ?? "";
     const back = `${PLANNING_PATH}?provider=${encodeURIComponent(provider)}`;
     const baseUrl = form.get("base_url")?.trim() ?? "";
@@ -237,28 +234,20 @@ export function modelRoutes(factory: FactoryPages): Route[] {
             text: shown(error.message),
             warning: { model: chosen, baseUrl: credentials.length === 0 ? baseUrl : undefined },
           };
-          sendHtml(response, 400, await page(context, provider, "", problem));
+          await page(context, 400, provider, "", problem);
           return;
         }
         redirect(response, `${back}&notice=saved`);
       }
     } catch (error) {
       if (error instanceof RestartError) {
-        sendHtml(
-          response,
-          400,
-          await page(context, provider, "", { text: shown(error.message), saved: true }),
-        );
+        await page(context, 400, provider, "", { text: shown(error.message), saved: true });
         return;
       }
-      sendHtml(
-        response,
-        400,
-        await page(context, provider, "", {
-          text: shown(messageOf(error)),
-          ...(error instanceof ModelPartial ? { partial: true } : {}),
-        }),
-      );
+      await page(context, 400, provider, "", {
+        text: shown(messageOf(error)),
+        ...(error instanceof ModelPartial ? { partial: true } : {}),
+      });
     } finally {
       // Even a refused or partial change may have written part of the model.
       forgetPlanningState(model);
@@ -267,38 +256,50 @@ export function modelRoutes(factory: FactoryPages): Route[] {
 
   async function page(
     context: RouteContext,
+    status: number,
     chosen: string,
     notice: string,
     problem: Problem | undefined,
-  ): Promise<string> {
-    const { shell } = context;
-    const head = pageHead({ title: TITLE });
+  ): Promise<void> {
+    const options = { status, crumbs: CRUMBS };
     if (model === undefined) {
-      return configPage(
-        shell,
+      configPage(
+        context,
         TITLE,
-        `${head}${empty("This install has no factory Hermes, so there is no model to set.")}`,
-        CRUMBS,
+        empty("This install has no factory Hermes, so there is no model to set."),
+        options,
       );
+      return;
     }
     if (!model.ready()) {
-      return configPage(
-        shell,
+      configPage(
+        context,
         TITLE,
-        `${head}${callout("info", "Not ready yet", 'Deploy a config version on <a href="/config/versions">Config</a> first; it sets up the factory\'s Hermes.')}`,
-        CRUMBS,
+        callout(
+          "info",
+          "Not ready yet",
+          'Deploy a config version on <a href="/config/versions">Config</a> first; it sets up the factory\'s Hermes.',
+        ),
+        options,
       );
+      return;
     }
     let catalog: ModelCatalog;
     try {
       catalog = await model.catalog();
     } catch (error) {
-      return configPage(
-        shell,
+      configPage(
+        context,
         TITLE,
-        `${head}${callout("err", "Hermes did not answer", escapeHtml(messageOf(error)), buttonLink(PLANNING_PATH, "Reload"))}`,
-        CRUMBS,
+        callout(
+          "err",
+          "Hermes did not answer",
+          escapeHtml(messageOf(error)),
+          buttonLink(PLANNING_PATH, "Reload"),
+        ),
+        options,
       );
+      return;
     }
     const login = model.deviceLogin();
     const provider =
@@ -309,7 +310,7 @@ export function modelRoutes(factory: FactoryPages): Route[] {
     const waiting = login?.status === "waiting" && login.provider === provider?.slug;
     // An error page is rendered at the POST's address, which has no GET route to refresh to.
     const refresh = waiting && problem === undefined;
-    const body = `${head}${shown === undefined ? "" : callout("info", shown.title, escapeHtml(shown.text))}${
+    const body = `${shown === undefined ? "" : callout("info", shown.title, escapeHtml(shown.text))}${
       problem === undefined ? "" : problemCallout(problem)
     }${inUse(catalog)}${providerSection(catalog, provider)}${
       provider === undefined ? "" : signInSection(catalog, provider, login)
@@ -325,15 +326,10 @@ export function modelRoutes(factory: FactoryPages): Route[] {
           : modelSection(catalog, provider, problem?.warning)
     }`;
     // A page that changes the model drops the Models tab's copy of what it shows.
-    return layout(
+    context.render(
       TITLE,
       `${body}<script src="${LAZY_SCRIPT_PATH}" data-lazy-forget="${PLANNING_SUMMARY_PATH}" defer></script>`,
-      {
-        section: "/config",
-        shell,
-        crumbs: CRUMBS,
-        ...(refresh ? { refreshSeconds: 5 } : {}),
-      },
+      { ...options, section: "/config", ...(refresh ? { refreshSeconds: 5 } : {}) },
     );
   }
 }

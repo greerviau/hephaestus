@@ -3,6 +3,7 @@ import type { TrackedIssue } from "../factory/intake.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
 import { read, workerNeedsOwner, type FactoryPages, type Read } from "./factory.js";
+import type { StoreReads } from "./http.js";
 import { isOutside, waitingTops } from "../factory/intake.js";
 
 type Notification = ReturnType<TaskStore["notifications"]>[number];
@@ -38,18 +39,19 @@ export interface OwnerItems {
 export function ownerSources(
   factory: Pick<FactoryPages, "tasks" | "intake" | "store" | "workers">,
   project: string | undefined,
+  reads: Pick<StoreReads, "read"> = { read },
 ): OwnerSources {
   const inProject = (repo: string): boolean => project === undefined || repo === project;
   return {
-    tasks: read("tasks", () => factory.tasks.list().filter((item) => inProject(item.repo))),
-    issues: read("issues", () =>
+    tasks: reads.read("tasks", () => factory.tasks.list().filter((item) => inProject(item.repo))),
+    issues: reads.read("issues", () =>
       factory.intake.issues(["awaiting-owner"]).filter((issue) => inProject(issue.repo)),
     ),
-    proposals: read("proposals", () =>
+    proposals: reads.read("proposals", () =>
       factory.store.list().filter((version) => isProposal(version) && version.state === "draft"),
     ),
-    notifications: read("notifications", () => factory.tasks.notifications()),
-    workers: read("workers", () => factory.workers?.views() ?? []),
+    notifications: reads.read("notifications", () => factory.tasks.notifications()),
+    workers: reads.read("workers", () => factory.workers?.views() ?? []),
   };
 }
 

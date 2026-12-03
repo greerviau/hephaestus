@@ -10,8 +10,8 @@ import {
 import { HOST_SOURCE } from "../metrics.js";
 import type { FactoryPages } from "./factory.js";
 import { historySection, hostCadence, pagePeriod } from "./history.js";
-import { keyValues, layout, pageHead, section, statusText, type StatusTone } from "./html.js";
-import { sendHtml, type Route } from "./http.js";
+import { keyValues, section, statusText, type StatusTone } from "./html.js";
+import type { Route } from "./http.js";
 
 const HOST_PATH = "/host";
 /** The same pace as the Workers page. */
@@ -94,7 +94,7 @@ export function hostRoutes(
     {
       method: "GET",
       path: new RegExp(`^${HOST_PATH}$`),
-      handle: async ({ response, shell, url }) => {
+      handle: async ({ render, url }) => {
         const states = await services();
         const history = historySection({
           history: factory.metrics,
@@ -105,15 +105,10 @@ export function hostRoutes(
           cadence: hostCadence,
           href: (period) => (period === "24h" ? HOST_PATH : `${HOST_PATH}?period=${period}`),
         });
-        sendHtml(
-          response,
-          200,
-          layout("Host", `${pageHead({ title: "Host" })}${hostBody(read(), states)}${history}`, {
-            section: HOST_PATH,
-            shell,
-            refreshSeconds: RELOAD_SECONDS,
-          }),
-        );
+        render("Host", `${hostBody(read(), states)}${history}`, {
+          section: HOST_PATH,
+          refreshSeconds: RELOAD_SECONDS,
+        });
       },
     },
   ];

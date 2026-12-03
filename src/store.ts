@@ -588,6 +588,14 @@ const MIGRATIONS: string[] = [
   // The parent a filing named, kept until GitHub has the filed issue under it.
   `ALTER TABLE pending_issues ADD COLUMN parent INTEGER;
    ALTER TABLE issues ADD COLUMN link_parent INTEGER;`,
+  // Lookups match a repo in any case, which the BINARY primary key of issues cannot serve; the
+  // rest are lookups every service tick makes.
+  `CREATE INDEX issues_by_repo ON issues (repo COLLATE NOCASE, number);
+   CREATE INDEX tasks_by_issue ON tasks (repo COLLATE NOCASE, issue_number);
+   CREATE INDEX factory_threads_by_task ON factory_threads (task_id, created_at, thread_id);
+   CREATE INDEX factory_launches_by_status ON factory_launches (status, created_at, client_request_id);
+   CREATE INDEX factory_launches_by_task ON factory_launches (task_id, status);
+   CREATE INDEX worker_tasks_by_status ON worker_tasks (status);`,
 ];
 
 const depths = new WeakMap<Database, number>();

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Messaging } from "../../src/messaging.js";
+import { MAX_FORM_BYTES } from "../../src/web/http.js";
 import { ROLE_NAME, startDashboard, type Dashboard } from "./dashboard.js";
 
 const TOKEN = `${"M".repeat(24)}.${"G".repeat(6)}.${"x".repeat(27)}`;
@@ -251,6 +252,21 @@ describe("Chat page", () => {
       reads: "",
     });
     expect((await dashboard.get("/chat")).html).toContain("reads no channel");
+  });
+
+  it("connects nothing from a form larger than it reads, and says the form is too large", async () => {
+    dashboard = await withMessaging();
+
+    const response = await dashboard.post("/chat/discord/connect", {
+      ...DISCORD,
+      users: "x".repeat(MAX_FORM_BYTES + 1),
+    });
+
+    expect(response.status).toBe(413);
+    const html = await response.text();
+    expect(html).toContain("The form is too large to read");
+    expect(html).not.toMatch(ROLE_NAME);
+    expect((await dashboard.get("/chat")).html).toContain('href="/chat/connect/discord"');
   });
 
   it("asks before it disconnects, from a menu", async () => {

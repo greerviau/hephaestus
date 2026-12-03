@@ -13,6 +13,7 @@ import {
   foldChecks,
 } from "../../src/factory/github.js";
 import { blobSha } from "../../src/factory/attachments.js";
+import { issueTextHash } from "../../src/factory/suggestions.js";
 import type { CommandRun } from "../../src/workers/config-repo.js";
 
 describe("foldChecks", () => {
@@ -499,27 +500,33 @@ describe("GitHub", () => {
   });
 
   it("times out the intake reads, and bounds every other call, writes included", async () => {
-    const timeouts: (number | undefined)[] = [];
-    const exec: CommandRun = (_file, args, _cwd, timeoutMs) => {
-      timeouts.push(timeoutMs);
-      if (args[1] === "create") return Promise.resolve("https://github.com/octo/app/issues/42\n");
-      if (args.includes("number=7")) return Promise.resolve(issueAnswer(openNode(7)));
-      if (args[1] === "graphql") return Promise.resolve(openPage([], false));
-      return Promise.resolve("[]");
-    };
-    const github = new GitHub("gh", exec);
-    await github.openIssues("octo/app");
-    await github.issue("octo/app", 7, INTAKE_READ_TIMEOUT_MS);
-    await github.issue("octo/app", 7);
-    await github.createIssue("octo/app", "t", "b");
-    await github.reopenIssue("octo/app", 7, "again");
-    expect(timeouts).toEqual([
-      INTAKE_READ_TIMEOUT_MS,
-      INTAKE_READ_TIMEOUT_MS,
-      GH_TIMEOUT_MS,
-      GH_TIMEOUT_MS,
-      GH_TIMEOUT_MS,
-    ]);
+    // A clock that ticks between the open-issue read's deadline and its check shortens its timeout.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-01-01T00:00:00Z"));
+    try {
+      const timeouts: (number | undefined)[] = [];
+      const exec: CommandRun = (_file, args, _cwd, timeoutMs) => {
+        timeouts.push(timeoutMs);
+        if (args[1] === "create") return Promise.resolve("https://github.com/octo/app/issues/42\n");
+        if (args.includes("number=7")) return Promise.resolve(issueAnswer(openNode(7)));
+        if (args[1] === "graphql") return Promise.resolve(openPage([], false));
+        return Promise.resolve("[]");
+      };
+      const github = new GitHub("gh", exec);
+      await github.openIssues("octo/app");
+      await github.issue("octo/app", 7, INTAKE_READ_TIMEOUT_MS);
+      await github.issue("octo/app", 7);
+      await github.createIssue("octo/app", "t", "b");
+      await github.reopenIssue("octo/app", 7, "again");
+      expect(timeouts).toEqual([
+        INTAKE_READ_TIMEOUT_MS,
+        INTAKE_READ_TIMEOUT_MS,
+        GH_TIMEOUT_MS,
+        GH_TIMEOUT_MS,
+        GH_TIMEOUT_MS,
+      ]);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("bounds the merge, the revert, and the comment calls", async () => {
@@ -838,6 +845,169 @@ describe("GitHub.issue", () => {
   });
 });
 
+describe("GitHub.issueBatch", () => {
+  it("reads 20 issues to a GraphQL call and leaves out one GitHub does not find", async () => {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push(args);
+      const query = args.find((arg) => arg.startsWith("query=")) ?? "";
+      const data: Record<string, unknown> = { rateLimit: { cost: 1 } };
+      for (const [, alias, number] of query.matchAll(
+        /(i\d+): repository\([^)]*\) \{ issue\(number: (\d+)\)/g,
+      )) {
+        data[alias ?? ""] = { issue: number === "13" ? null : openNode(Number(number)) };
+      }
+      const answer = JSON.stringify({
+        data,
+        errors: [{ message: "Could not resolve to an Issue with the number of 13." }],
+      });
+      // gh exits with an error when the answer holds errors, even beside data.
+      return Promise.reject(ghFailure(answer));
+    };
+    const refs = Array.from({ length: 45 }, (_, index) => ({
+      repo: "Octo/App",
+      number: index + 1,
+    }));
+    const found = await new GitHub("gh", exec).issueBatch([
+      ...refs,
+      { repo: "octo/app) { x }", number: 99 },
+    ]);
+    expect(calls).toHaveLength(3);
+    expect(found.size).toBe(44);
+    expect(found.has("octo/app#13")).toBe(false);
+    expect(found.get("octo/app#45")).toEqual({
+      number: 45,
+      title: "Issue 45",
+      body: "Body",
+      author: "someone",
+      state: "OPEN",
+      updatedAt: "2026-12-01T00:00:00Z",
+      parent: null,
+      container: false,
+      blockedBy: [],
+    });
+    expect(calls.flat().join(" ")).not.toContain("number: 99");
+  });
+
+  it("reads nothing for no issues", async () => {
+    const exec = vi.fn<CommandRun>();
+    expect((await new GitHub("gh", exec).issueBatch([])).size).toBe(0);
+    expect(exec).not.toHaveBeenCalled();
+  });
+});
+
+describe("GitHub.readIssue", () => {
+  const node = {
+    __typename: "Issue",
+    number: 7,
+    title: "Crash on merge",
+    body: "Steps:\r\n1. merge\n\n```\nboom\n```",
+    state: "CLOSED",
+    stateReason: "NOT_PLANNED",
+    url: "https://github.com/octo/app/issues/7",
+    updatedAt: "2026-12-01T00:00:00Z",
+    author: { __typename: "User", login: "stranger" },
+    labels: { nodes: [{ name: "bug" }, null] },
+    comments: {
+      totalCount: 2,
+      nodes: [
+        {
+          author: { __typename: "Bot", login: "github-actions" },
+          body: "Thanks for the report! \u{1F389}",
+          url: "https://github.com/octo/app/issues/7#issuecomment-1",
+          createdAt: "2026-12-01T01:00:00Z",
+        },
+        {
+          author: { __typename: "User", login: "someone" },
+          body: 'Same "here".',
+          url: "https://github.com/octo/app/issues/7#issuecomment-2",
+          createdAt: "2026-12-01T02:00:00Z",
+        },
+      ],
+    },
+    parent: { number: 1, title: "Epic", state: "OPEN", repository: { nameWithOwner: "octo/app" } },
+    subIssues: {
+      nodes: [
+        { number: 8, title: "Part", state: "CLOSED", repository: { nameWithOwner: "octo/lib" } },
+      ],
+    },
+  };
+  function answering(found: unknown): { exec: CommandRun; calls: string[][] } {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push(args);
+      return Promise.resolve(
+        JSON.stringify({ data: { repository: { issueOrPullRequest: found } } }),
+      );
+    };
+    return { exec, calls };
+  }
+
+  it("reads the issue, its comments, and its links in one call, spelled as the REST API spells them", async () => {
+    const gh = answering(node);
+    const issue = await new GitHub("gh", gh.exec).readIssue("octo/app", 7);
+    expect(gh.calls).toHaveLength(1);
+    expect(gh.calls[0]).toEqual(expect.arrayContaining(["-F", "number=7"]));
+    expect(issue).toEqual({
+      number: 7,
+      title: "Crash on merge",
+      state: "closed",
+      labels: ["bug"],
+      author: "stranger",
+      url: "https://github.com/octo/app/issues/7",
+      commentCount: 2,
+      updatedAt: "2026-12-01T00:00:00Z",
+      body: "Steps:\r\n1. merge\n\n```\nboom\n```",
+      stateReason: "not_planned",
+      comments: [
+        {
+          author: "github-actions[bot]",
+          body: "Thanks for the report! \u{1F389}",
+          url: "https://github.com/octo/app/issues/7#issuecomment-1",
+          createdAt: "2026-12-01T01:00:00Z",
+        },
+        {
+          author: "someone",
+          body: 'Same "here".',
+          url: "https://github.com/octo/app/issues/7#issuecomment-2",
+          createdAt: "2026-12-01T02:00:00Z",
+        },
+      ],
+      parent: { repo: "octo/app", number: 1, title: "Epic", state: "OPEN" },
+      subIssues: [{ repo: "octo/lib", number: 8, title: "Part", state: "CLOSED" }],
+    });
+  });
+
+  it("gives the text hash the REST read of the same issue gave", async () => {
+    const issue = await new GitHub("gh", answering(node).exec).readIssue("octo/app", 7);
+    // The hash of the REST read, whose comment authors carry an app's [bot] suffix.
+    expect(issueTextHash(issue)).toBe(
+      "3dffe5d576f320b392f3143b1314dcc464d4be655128026e6a50ef6dd8e671f3",
+    );
+  });
+
+  it("refuses a pull request's number and a missing number", async () => {
+    await expect(
+      new GitHub("gh", answering({ __typename: "PullRequest" }).exec).readIssue("octo/app", 7),
+    ).rejects.toThrow("octo/app#7 is a pull request, not an issue.");
+    await expect(new GitHub("gh", answering(null).exec).readIssue("octo/app", 9)).rejects.toThrow(
+      "Issue octo/app#9 does not exist.",
+    );
+  });
+});
+
+describe("GitHub not-found answers", () => {
+  it("takes either way gh words a 404 as a missing file", async () => {
+    for (const message of ["gh api failed: gh: Not Found (HTTP 404)", "gh api failed: Not Found"]) {
+      const exec: CommandRun = () => Promise.reject(new Error(message));
+      const github = new GitHub("gh", exec);
+      expect(await github.readme("octo/app")).toBeUndefined();
+      expect(await github.docs("octo/app")).toEqual([]);
+      expect(await github.evidence("octo/app", "hephaestus/evidence/x", undefined)).toBeUndefined();
+    }
+  });
+});
+
 describe("GitHub.commentOnIssue", () => {
   /** A gh that answers the issue read with `issue`, or a 404, and records every call. */
   function fake(issue: object | undefined): {
@@ -979,6 +1149,40 @@ describe("GitHub revert PRs", () => {
     const gh = fake(false);
     expect(await new GitHub("gh", gh.exec).revertPullRequest("octo/app", 5)).toBe(12);
     expect(gh.mutations).toBe(1);
+  });
+
+  it("takes the revert PR GitHub names beside errors, which gh reports as a failure", async () => {
+    const exec: CommandRun = (_file, args) => {
+      if (args[0] === "pr" && args[1] === "list") return Promise.resolve("[]");
+      if (args[0] === "pr") return Promise.resolve('{"id":"PR_5"}');
+      return Promise.reject(
+        ghFailure(
+          JSON.stringify({
+            data: { revertPullRequest: { revertPullRequest: { number: 12 } } },
+            errors: [{ message: "Resource not accessible by integration" }],
+          }),
+        ),
+      );
+    };
+    expect(await new GitHub("gh", exec).revertPullRequest("octo/app", 5)).toBe(12);
+  });
+
+  it("fails with GitHub's refusal when no revert PR was opened", async () => {
+    const exec: CommandRun = (_file, args) => {
+      if (args[0] === "pr" && args[1] === "list") return Promise.resolve("[]");
+      if (args[0] === "pr") return Promise.resolve('{"id":"PR_5"}');
+      return Promise.reject(
+        ghFailure(
+          JSON.stringify({
+            data: null,
+            errors: [{ message: "Revert is not possible" }],
+          }),
+        ),
+      );
+    };
+    await expect(new GitHub("gh", exec).revertPullRequest("octo/app", 5)).rejects.toThrow(
+      "Revert is not possible",
+    );
   });
 
   it("finds the revert PR GitHub opened when the reply was lost, and opens no second one", async () => {
@@ -1252,35 +1456,6 @@ describe("GitHub sub-issue links", () => {
     await expect(new GitHub("gh", exec).addSubIssue("octo/app", 1, 7)).rejects.toThrow(
       "GitHub did not put octo/app#7 under #1",
     );
-  });
-
-  it("reads an issue's parent and sub-issues with their states", async () => {
-    const { exec } = graphqlExec({
-      repository: {
-        issue: {
-          parent: {
-            number: 1,
-            title: "Epic",
-            state: "OPEN",
-            repository: { nameWithOwner: "octo/app" },
-          },
-          subIssues: {
-            nodes: [
-              {
-                number: 8,
-                title: "Part",
-                state: "CLOSED",
-                repository: { nameWithOwner: "octo/lib" },
-              },
-            ],
-          },
-        },
-      },
-    });
-    expect(await new GitHub("gh", exec).issueLinks("octo/app", 7)).toEqual({
-      parent: { repo: "octo/app", number: 1, title: "Epic", state: "OPEN" },
-      subIssues: [{ repo: "octo/lib", number: 8, title: "Part", state: "CLOSED" }],
-    });
   });
 });
 

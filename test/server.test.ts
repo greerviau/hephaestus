@@ -9,8 +9,6 @@ import {
   createDashboardServer,
 } from "../src/server.js";
 import { type Database, openStore } from "../src/store.js";
-import { layout } from "../src/web/html.js";
-import { sendHtml } from "../src/web/http.js";
 
 const PASSWORD = "correct horse battery";
 
@@ -37,8 +35,8 @@ beforeEach(async () => {
       {
         method: "GET",
         path: /^\/$/,
-        handle: ({ response }) => {
-          sendHtml(response, 200, layout("Home", "<h1>Home</h1>"));
+        handle: ({ render }) => {
+          render("Home", "");
         },
       },
     ],

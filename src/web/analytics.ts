@@ -1,9 +1,9 @@
 import type { Analytics } from "../factory/analytics.js";
 import { columns, legend, line, tableFold, type Series } from "./charts.js";
 import { CHART_TIP_SCRIPT_TAG } from "./chart-tip.js";
-import { STORE_ERROR, read, type FactoryPages } from "./factory.js";
-import { dayLabel, empty, escapeHtml, layout, pageHead, section, segmented } from "./html.js";
-import { sendHtml, type Route } from "./http.js";
+import type { FactoryPages } from "./factory.js";
+import { dayLabel, empty, escapeHtml, section, segmented } from "./html.js";
+import type { Route } from "./http.js";
 
 /** The periods on offer, in the order shown. The first is the default. */
 const SPANS = ["30", "7", "90"] as const;
@@ -134,11 +134,11 @@ export function analyticsRoutes(factory: FactoryPages): Route[] {
     {
       method: "GET",
       path: /^\/analytics$/,
-      handle: ({ response, url, shell }) => {
+      handle: ({ render, store, url, shell }) => {
         const span = SPANS.find((value) => value === url.searchParams.get("days")) ?? SPANS[0];
         const days = Number(span);
         const repo = shell?.project;
-        const data = read("analytics", () =>
+        const data = store.read("analytics", () =>
           factory.analytics(repo === undefined ? { days } : { repo, days }),
         );
         const filters = `<div class="bar"><div class="grp">${segmented(
@@ -166,15 +166,7 @@ export function analyticsRoutes(factory: FactoryPages): Route[] {
             ? empty("Nothing to chart yet.")
             : `${totals(data.value)}${charts(data.value)}${CHART_TIP_SCRIPT_TAG}`;
         }
-        sendHtml(
-          response,
-          200,
-          layout(
-            "Analytics",
-            `${pageHead({ title: "Analytics" })}${data.ok ? "" : STORE_ERROR}${filters}${body}`,
-            { section: "/analytics", shell },
-          ),
-        );
+        render("Analytics", `${store.banner}${filters}${body}`, { section: "/analytics" });
       },
     },
   ];

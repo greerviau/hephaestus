@@ -1,4 +1,4 @@
-import { ConfigValidationError, MAX_CONFIG_BYTES, type FactoryConfig } from "../config/document.js";
+import { ConfigValidationError, type FactoryConfig } from "../config/document.js";
 import { agentsRoutes } from "./agents.js";
 import { codingModelsRoutes } from "./coding-models.js";
 import {
@@ -7,7 +7,6 @@ import {
   configRepoRoutes,
   configTab,
   problems,
-  readForm,
   saveVersion,
   savedNotice,
   shownVersion,
@@ -19,18 +18,12 @@ import { applyResearch, researchFields } from "./research-settings.js";
 import { applyResourceAlerts, resourceAlertFields } from "./resource-alert-settings.js";
 import { read, type FactoryPages } from "./factory.js";
 import { empty, escapeHtml, field, input } from "./html.js";
-import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
+import { MAX_FORM_BYTES, redirect, type Route, type RouteContext } from "./http.js";
 import { modelRoutes } from "./model.js";
 import { versionRoutes } from "./version-pages.js";
 import type { WorkerView } from "../workers/manager.js";
 
 export type { Deploy } from "./versions.js";
-
-/**
- * Form encoding at most triples a config's UTF-8 bytes, so this fits any
- * config up to MAX_CONFIG_BYTES plus the rest of the form.
- */
-const MAX_EDIT_BYTES = 3 * MAX_CONFIG_BYTES + 64 * 1024;
 
 /** What a refused JSON edit comes back with, so the owner can correct it. */
 interface Draft {
@@ -79,15 +72,11 @@ export function configRoutes(factory: FactoryPages): Route[] {
       current === undefined
         ? empty("No config version yet.")
         : `${savedNotice(context.url, factory)}${problems("Not saved", errors)}<form method="post" action="/config/factory"><input type="hidden" name="parentId" value="${String(current.id)}">${limitsAndSchedulesFields(current.document, submitted, workers())}${researchFields(current.document, submitted)}${resourceAlertFields(current.document, submitted)}${versionSaveBar(factory, "Save settings", current, submitted)}</form>`;
-    sendHtml(
-      context.response,
-      errors === undefined ? 200 : 400,
-      configTab(factory, context, "factory", body),
-    );
+    configTab(factory, context, "factory", body, errors === undefined ? 200 : 400);
   }
 
   async function saveFactory(context: RouteContext): Promise<void> {
-    const form = await readForm(context);
+    const form = await context.form();
     if (form === undefined) return;
     const base = baseOf(factory, form);
     if (base === undefined) {
@@ -120,24 +109,17 @@ export function configRoutes(factory: FactoryPages): Route[] {
       "Config",
       `<textarea id="document" class="config" name="document" spellcheck="false">${escapeHtml(text)}</textarea>`,
     );
-    sendHtml(
-      context.response,
+    configTab(
+      factory,
+      context,
+      "json",
+      `${savedNotice(context.url, factory)}${problems("The draft was not saved", draft?.errors)}<form class="form wide" method="post" action="/config/json"><p class="muted">Saves a draft built on v${parentId === "" ? "none" : escapeHtml(parentId)}.</p><input type="hidden" name="parentId" value="${escapeHtml(parentId)}">${input("message", "What changed", { value: draft?.message ?? "" })}${editor}<div><button type="submit" class="primary"${current === undefined || draft !== undefined ? "" : unchangedAttributes(current, undefined)}>Save as a draft</button></div></form>`,
       draft === undefined ? 200 : 400,
-      configTab(
-        factory,
-        context,
-        "json",
-        `${savedNotice(context.url, factory)}${problems("The draft was not saved", draft?.errors)}<form class="form wide" method="post" action="/config/json"><p class="muted">Saves a draft built on v${parentId === "" ? "none" : escapeHtml(parentId)}.</p><input type="hidden" name="parentId" value="${escapeHtml(parentId)}">${input("message", "What changed", { value: draft?.message ?? "" })}${editor}<div><button type="submit" class="primary"${current === undefined || draft !== undefined ? "" : unchangedAttributes(current, undefined)}>Save as a draft</button></div></form>`,
-      ),
     );
   }
 
   async function saveJson(context: RouteContext): Promise<void> {
-    const form = await readForm(context, MAX_EDIT_BYTES, {
-      reason: `A config holds at most ${String(MAX_CONFIG_BYTES / 1024 / 1024)} MB as JSON, and this one is larger.`,
-      back: "/config/json",
-      backLabel: "Back to the JSON tab",
-    });
+    const form = await context.form();
     if (form === undefined) return;
     const text = form.get("document") ?? "";
     const parent = form.get("parentId") ?? "";
@@ -176,7 +158,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
 /** Pretty JSON for the editor, or compact JSON when pretty JSON could exceed the form limit. */
 function editorText(document: unknown): string {
   const pretty = JSON.stringify(document, null, 2);
-  return 3 * Buffer.byteLength(pretty) + 64 * 1024 <= MAX_EDIT_BYTES
+  return 3 * Buffer.byteLength(pretty) + 64 * 1024 <= MAX_FORM_BYTES
     ? pretty
     : JSON.stringify(document);
 }

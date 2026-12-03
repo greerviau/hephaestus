@@ -4,18 +4,14 @@ import {
   icon,
   callout,
   keyValues,
-  layout,
-  pageHead,
   postButton,
   section,
   statusText,
-  empty,
   input,
 } from "./html.js";
-import { readForm } from "./config-page.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import type { FactoryPages } from "./factory.js";
-import { sendHtml, redirect, type Route, type RouteContext } from "./http.js";
+import { redirect, type Route, type RouteContext } from "./http.js";
 
 const PATH = "/update";
 const BRANCH_PATH = "/update/branch";
@@ -32,15 +28,9 @@ export function updateRoutes(factory: FactoryPages): Route[] {
   ): void {
     const { updater } = factory;
     if (updater === undefined) {
-      sendHtml(
-        context.response,
-        404,
-        layout(
-          "Not found",
-          `${pageHead({ title: "No update here" })}${empty("This service cannot update itself.")}`,
-          { shell: context.shell },
-        ),
-      );
+      context.notFound("Not found", "This service cannot update itself.", {
+        heading: "No update here",
+      });
       return;
     }
     const version = factory.version?.();
@@ -142,29 +132,22 @@ export function updateRoutes(factory: FactoryPages): Route[] {
             right: outcome,
             body: `<div class="sec-body"><pre class="block">${escapeHtml(run.log)}</pre></div>`,
           });
-    sendHtml(
-      context.response,
-      status,
-      layout(
-        "Update",
-        `${pageHead({
-          title: "Update",
-          ...(run.running
-            ? {}
-            : {
-                actions: `${
-                  upToDate
-                    ? `<span class="st t-done">${icon("ok")}Up to date at <code>${escapeHtml(version.commit.slice(0, 7))}</code></span>`
-                    : ""
-                }${postButton(PATH, "Update now", { variant: "primary", disabled: upToDate })}`,
-              }),
-        })}${refusal}${missing}${state}${versionSection}${branchSection}${log}`,
-        {
-          shell: context.shell,
-          updateNotice: false,
-          ...(run.running ? { refreshSeconds: RELOAD_SECONDS } : {}),
-        },
-      ),
+    context.render(
+      "Update",
+      `${refusal}${missing}${state}${versionSection}${branchSection}${log}`,
+      {
+        status,
+        ...(run.running
+          ? { refreshSeconds: RELOAD_SECONDS }
+          : {
+              actions: `${
+                upToDate
+                  ? `<span class="st t-done">${icon("ok")}Up to date at <code>${escapeHtml(version.commit.slice(0, 7))}</code></span>`
+                  : ""
+              }${postButton(PATH, "Update now", { variant: "primary", disabled: upToDate })}`,
+            }),
+        updateNotice: false,
+      },
     );
   }
 
@@ -208,11 +191,7 @@ export function updateRoutes(factory: FactoryPages): Route[] {
           show(context, 404);
           return;
         }
-        const form = await readForm(context, 4096, {
-          reason: "The branch name is too long.",
-          back: PATH,
-          backLabel: "Back to Update",
-        });
+        const form = await context.form();
         if (form === undefined) return;
         const value = form.get("branch") ?? "";
         const refused = await setting.save(value);

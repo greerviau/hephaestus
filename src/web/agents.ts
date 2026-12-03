@@ -34,7 +34,6 @@ import {
 } from "../config/document.js";
 import type { ConfigVersion } from "../config/store.js";
 import {
-  MAX_FORM_BYTES,
   STALE,
   baseOf,
   configPage,
@@ -42,7 +41,6 @@ import {
   deployChoice,
   formText,
   problems,
-  readForm,
   saveVersion,
   savedNotice,
   shownVersion,
@@ -60,7 +58,6 @@ import {
   fold,
   input,
   menu,
-  pageHead,
   rowList,
   section,
   segmented,
@@ -68,7 +65,7 @@ import {
   type Crumb,
 } from "./html.js";
 import { PLANNING_PATH } from "./model.js";
-import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
+import { redirect, type Route, type RouteContext } from "./http.js";
 
 const SETS: Record<InstructionSetName, { title: string; does: string }> = {
   ...ROLES,
@@ -94,18 +91,8 @@ const SEP = " &middot; ";
 const AGENTS = "/config/agents";
 const SKILL_NAME = "[A-Za-z0-9][A-Za-z0-9_.-]*";
 const SKILL_FILE = "SKILL.md";
-/** Form encoding at most triples a text's UTF-8 bytes, so this fits the largest file and the rest of the form. */
-const MAX_TEXT_FORM_BYTES = 3 * MAX_SKILL_FILE_BYTES + MAX_FORM_BYTES;
 const TEXT_LIMIT = `${String(MAX_SKILL_FILE_BYTES / 1024)} KB`;
 const TEXT_TOO_LARGE = `The text is larger than ${TEXT_LIMIT}, the most one file holds.`;
-
-function textTooLarge(back: string): { reason: string; back: string; backLabel: string } {
-  return {
-    reason: `One file holds at most ${TEXT_LIMIT} of text, and this form holds more.`,
-    back,
-    backLabel: "Back to the editor",
-  };
-}
 
 function count(n: number, one: string): string {
   return `${String(n)} ${one}${n === 1 ? "" : "s"}`;
@@ -266,16 +253,10 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
 
   function notFound(context: RouteContext, what: string): void {
     const title = `No such ${what}`;
-    sendHtml(
-      context.response,
-      404,
-      configPage(
-        context.shell,
-        title,
-        `${pageHead({ title })}${empty(`<a href="${AGENTS}">Back to agents</a>`)}`,
-        crumbs("Not found"),
-      ),
-    );
+    configPage(context, title, empty(`<a href="${AGENTS}">Back to agents</a>`), {
+      status: 404,
+      crumbs: crumbs("Not found"),
+    });
   }
 
   function crumbs(last: string): Crumb[] {
@@ -285,11 +266,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
   function list(context: RouteContext, refused?: Refused): void {
     const current = shownVersion(factory);
     if (current === undefined) {
-      sendHtml(
-        context.response,
-        200,
-        configTab(factory, context, "agents", empty("No config version yet.")),
-      );
+      configTab(factory, context, "agents", empty("No config version yet."));
       return;
     }
     const config = current.document;
@@ -335,29 +312,26 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
       fields: { parentId: String(current.id) },
       submit: "Create skill",
     });
-    sendHtml(
-      context.response,
+    configTab(
+      factory,
+      context,
+      "agents",
+      `${savedNotice(context.url, factory)}${problems("Not saved", refused?.errors)}${section({
+        title: "Instructions",
+        count: sets.length,
+        body: rowList(sets),
+      })}${section({
+        title: "Skills",
+        count: skills.length,
+        right: dialogButton("new-skill", "New skill"),
+        body:
+          skills.length === 0
+            ? empty(
+                "No skills yet. A skill is a folder of instructions an agent loads when a job calls for it.",
+              )
+            : rowList(skills),
+      })}${newSkill}`,
       refused === undefined ? 200 : 400,
-      configTab(
-        factory,
-        context,
-        "agents",
-        `${savedNotice(context.url, factory)}${problems("Not saved", refused?.errors)}${section({
-          title: "Instructions",
-          count: sets.length,
-          body: rowList(sets),
-        })}${section({
-          title: "Skills",
-          count: skills.length,
-          right: dialogButton("new-skill", "New skill"),
-          body:
-            skills.length === 0
-              ? empty(
-                  "No skills yet. A skill is a folder of instructions an agent loads when a job calls for it.",
-                )
-              : rowList(skills),
-        })}${newSkill}`,
-      ),
     );
   }
 
@@ -383,37 +357,33 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         return `<label class="check"><input type="checkbox" name="skills" value="${escapeHtml(skill)}"${loaded.includes(skill) ? " checked" : ""}><span><strong>${escapeHtml(skill)}</strong>${description === undefined ? "" : ` <span class="muted">${escapeHtml(description)}</span>`}</span></label>`;
       })
       .join("");
-    sendHtml(
-      context.response,
-      refused === undefined ? 200 : 400,
-      configPage(
-        context.shell,
-        `${title} instructions`,
-        `${pageHead({ title: `${title} instructions` })}${savedNotice(context.url, factory)}${stale ? conflict(current, typed, "the instructions and skills") : ""}${problems("Not saved", refused?.errors)}${shippedPart(name, saved.text)}<form class="form wide" method="post" action="${AGENTS}/${name}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, kept))}">${editor(
-          "instructions",
-          "Your instructions",
-          kept === undefined ? saved.text : formText(kept, "text"),
-          name === "threads"
-            ? `${escapeHtml(does)} Written to CLAUDE.md for Claude and AGENTS.md for Codex on each worker. Leave it empty to use the shipped rules alone.`
-            : `${escapeHtml(does)} Your text follows the shipped instructions. Leave it empty to use them alone.`,
-        )}<fieldset class="sec"><legend>Skills it loads</legend><div class="checks">${
-          choices === ""
-            ? `<p class="hint">No skills yet. Add one on <a href="${AGENTS}">Agents</a>.</p>`
-            : choices
-        }</div></fieldset>${input("message", "What changed", {
-          value: typed?.get("message") ?? "",
-        })}${versionSaveBar(factory, "Save instructions", current, typed)}</form>${
-          stale
-            ? typedText(
-                typed,
-                ticked.length === 0
-                  ? "You had ticked no skills."
-                  : `You had ticked: ${escapeHtml(ticked.join(", "))}.`,
-              )
-            : ""
-        }`,
-        crumbs(title),
-      ),
+    configPage(
+      context,
+      `${title} instructions`,
+      `${savedNotice(context.url, factory)}${stale ? conflict(current, typed, "the instructions and skills") : ""}${problems("Not saved", refused?.errors)}${shippedPart(name, saved.text)}<form class="form wide" method="post" action="${AGENTS}/${name}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, kept))}">${editor(
+        "instructions",
+        "Your instructions",
+        kept === undefined ? saved.text : formText(kept, "text"),
+        name === "threads"
+          ? `${escapeHtml(does)} Written to CLAUDE.md for Claude and AGENTS.md for Codex on each worker. Leave it empty to use the shipped rules alone.`
+          : `${escapeHtml(does)} Your text follows the shipped instructions. Leave it empty to use them alone.`,
+      )}<fieldset class="sec"><legend>Skills it loads</legend><div class="checks">${
+        choices === ""
+          ? `<p class="hint">No skills yet. Add one on <a href="${AGENTS}">Agents</a>.</p>`
+          : choices
+      }</div></fieldset>${input("message", "What changed", {
+        value: typed?.get("message") ?? "",
+      })}${versionSaveBar(factory, "Save instructions", current, typed)}</form>${
+        stale
+          ? typedText(
+              typed,
+              ticked.length === 0
+                ? "You had ticked no skills."
+                : `You had ticked: ${escapeHtml(ticked.join(", "))}.`,
+            )
+          : ""
+      }`,
+      { status: refused === undefined ? 200 : 400, crumbs: crumbs(title) },
     );
   }
 
@@ -423,7 +393,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
       notFound(context, "agent");
       return;
     }
-    const form = await readForm(context, MAX_TEXT_FORM_BYTES, textTooLarge(`${AGENTS}/${name}`));
+    const form = await context.form();
     if (form === undefined) return;
     const base = baseOf(factory, form);
     if (base === undefined) {
@@ -538,31 +508,28 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         hold: saveHold(factory.deploys),
       }),
     ].join("");
-    sendHtml(
-      context.response,
-      refused === undefined ? 200 : 400,
-      configPage(
-        context.shell,
-        name,
-        `${pageHead({
-          title: name,
-          lede: `${description === undefined ? "" : `${escapeHtml(description)} `}${users.length === 0 ? "No instruction set loads it yet." : `Used by ${escapeHtml(sentenceList(users))}.`}`,
-          actions: menu(
-            [
-              { label: "Rename", dialog: "rename-skill" },
-              { label: "Delete skill", dialog: "delete-skill", danger: true },
-            ],
-            "Skill actions",
-          ),
-        })}${savedNotice(context.url, factory)}${stale ? conflict(current, sent, `the text of ${file}`) : ""}${problems("Not saved", refused?.errors)}<div class="bar"><div class="files">${picker}</div>${dialogButton("add-file", "Add file")}</div><form class="form wide" method="post" action="${here}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, editing))}"><input type="hidden" name="file" value="${escapeHtml(file)}">${editor(
-          "skill-text",
-          file,
-          editing === undefined ? (isNew ? "" : (files[file] ?? "")) : formText(editing, "text"),
-        )}${input("message", "What changed", {
-          value: sent?.get("message") ?? "",
-        })}${versionSaveBar(factory, "Save skill", current, sent, !isNew)}</form>${stale ? typedText(sent) : ""}${dialogs}`,
-        crumbs(name),
-      ),
+    configPage(
+      context,
+      name,
+      `${savedNotice(context.url, factory)}${stale ? conflict(current, sent, `the text of ${file}`) : ""}${problems("Not saved", refused?.errors)}<div class="bar"><div class="files">${picker}</div>${dialogButton("add-file", "Add file")}</div><form class="form wide" method="post" action="${here}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, editing))}"><input type="hidden" name="file" value="${escapeHtml(file)}">${editor(
+        "skill-text",
+        file,
+        editing === undefined ? (isNew ? "" : (files[file] ?? "")) : formText(editing, "text"),
+      )}${input("message", "What changed", {
+        value: sent?.get("message") ?? "",
+      })}${versionSaveBar(factory, "Save skill", current, sent, !isNew)}</form>${stale ? typedText(sent) : ""}${dialogs}`,
+      {
+        status: refused === undefined ? 200 : 400,
+        crumbs: crumbs(name),
+        lede: `${description === undefined ? "" : `${escapeHtml(description)} `}${users.length === 0 ? "No instruction set loads it yet." : `Used by ${escapeHtml(sentenceList(users))}.`}`,
+        actions: menu(
+          [
+            { label: "Rename", dialog: "rename-skill" },
+            { label: "Delete skill", dialog: "delete-skill", danger: true },
+          ],
+          "Skill actions",
+        ),
+      },
     );
   }
 
@@ -570,7 +537,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
     const found = withSkill(context);
     if (found === undefined) return;
     const { name } = found;
-    const form = await readForm(context, MAX_TEXT_FORM_BYTES, textTooLarge(skillHref(name)));
+    const form = await context.form();
     if (form === undefined) return;
     const file = form.get("file") ?? SKILL_FILE;
     const base = baseOf(factory, form);
@@ -611,7 +578,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
   async function addFile(context: RouteContext): Promise<void> {
     const found = withSkill(context);
     if (found === undefined) return;
-    const form = await readForm(context, 4096);
+    const form = await context.form();
     if (form === undefined) return;
     const path = (form.get("path") ?? "").trim();
     if (!isSafeRelativePath(path)) {
@@ -633,7 +600,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
   }
 
   async function createSkill(context: RouteContext): Promise<void> {
-    const form = await readForm(context);
+    const form = await context.form();
     if (form === undefined) return;
     const base = baseOf(factory, form);
     if (base === undefined) {
@@ -659,7 +626,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
     const found = withSkill(context);
     if (found === undefined) return;
     const { name } = found;
-    const form = await readForm(context);
+    const form = await context.form();
     if (form === undefined) return;
     const base = baseOf(factory, form);
     if (base === undefined) {

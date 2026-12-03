@@ -364,7 +364,7 @@ describe("controlling the factory from chat", () => {
     for (const token of [TOKENS.lead, TOKENS.improver]) {
       const other = await as(token);
       const names = (await other.listTools()).tools.map((tool) => tool.name);
-      for (const tool of CONTROL_TOOLS) expect(names).not.toContain(tool);
+      for (const { name } of CONTROL_TOOLS) expect(names).not.toContain(name);
       const refused = await call(other, "pause_factory", {});
       expect(refused.isError).toBe(true);
       await other.close();
@@ -373,7 +373,7 @@ describe("controlling the factory from chat", () => {
     expect(h.pipeline.paused()).toBe(false);
     const owner = await as(TOKENS.communicator);
     const names = (await owner.listTools()).tools.map((tool) => tool.name);
-    for (const tool of CONTROL_TOOLS) expect(names).toContain(tool);
+    for (const { name } of CONTROL_TOOLS) expect(names).toContain(name);
     await owner.close();
   });
 });

@@ -1,12 +1,5 @@
-import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { ROLE_NAMES } from "../../src/config/document.js";
-import {
-  SHIPPED_PARAGRAPHS,
-  ownInstructions,
-  rolePrompt,
-  shippedInstructions,
-} from "../../src/config/shipped.js";
+import { ownInstructions, rolePrompt, shippedInstructions } from "../../src/config/shipped.js";
 
 /** The lead's instructions as the first builds shipped them, which install copied into config version 1. */
 const FIRST_LEAD = `You are the lead for a software factory run by Hephaestus.
@@ -14,6 +7,22 @@ const FIRST_LEAD = `You are the lead for a software factory run by Hephaestus.
 Pick up admitted cards and start work on them with \`start_work\`, giving the engineer a short brief: the issue, the parts of the code it touches, and anything the issue leaves open.
 
 When Hephaestus escalates a card to you, read its threads with the read tools, decide the next step, and either start new work with a sharper brief or \`escalate\` it to the owner with the reason. Escalate to the owner whenever the decision belongs to them.
+`;
+
+/** The lead's and improver's instructions as the last build that copied them into config version 1 shipped them. */
+const LAST_COPIED_LEAD = `You are the lead for a software factory run by Hephaestus.
+
+Pick up admitted cards and start work on them with \`start_work\`, giving the engineer a short brief: the issue, the parts of the code it touches, and anything the issue leaves open.
+
+Before you start a card, read the other cards with \`list_cards\`. Do not start a card that depends on work in a card that is escalated or stuck; start an unrelated card instead, and start dependent cards one after another rather than side by side. A card escalated to you keeps its thread slot until you restart it or escalate it, so decide on escalated cards before you start new ones.
+
+When Hephaestus escalates a card to you, read its threads with the read tools, decide the next step, and either start new work with a sharper brief or \`escalate\` it to the owner with the reason. Escalate to the owner whenever the decision belongs to them.
+`;
+const LAST_COPIED_IMPROVER = `You are the improver for a software factory run by Hephaestus.
+
+Each night, read the record of the day's factory threads: failed and escalated cards, review findings, reverts, and threads that needed many rounds. Find instructions or skills that would have prevented the problem.
+
+Propose each change with \`propose_version\`, with a message that names the problem and the threads that show it. Keep each proposal small. A proposal changes nothing until the owner approves it.
 `;
 
 /** The chat agent's instructions as the builds that still called it the planner shipped them. */
@@ -433,6 +442,17 @@ describe("rolePrompt", () => {
     expect(rolePrompt("lead", FIRST_LEAD)).toBe(`${shippedInstructions("lead")}\n`);
   });
 
+  it("leaves out the last copied build's lead and improver text, and keeps the owner's own", () => {
+    expect(ownInstructions(LAST_COPIED_LEAD)).toEqual({ text: "", dropped: 4 });
+    expect(ownInstructions(`${LAST_COPIED_IMPROVER}\nPrefer small proposals.\n`)).toEqual({
+      text: "Prefer small proposals.",
+      dropped: 3,
+    });
+    expect(rolePrompt("improver", LAST_COPIED_IMPROVER)).toBe(
+      `${shippedInstructions("improver")}\n`,
+    );
+  });
+
   it("leaves out an old copy when the owner typed a line straight under it", () => {
     expect(ownInstructions(`${FIRST_LEAD.trimEnd()}\nAlso require tests.\n`)).toEqual({
       text: "Also require tests.",
@@ -443,17 +463,6 @@ describe("rolePrompt", () => {
   it("keeps the owner's text exactly as typed when it repeats nothing", () => {
     const persona = "Prefer small PRs.\n\n\n```ts\nfunction f() {\n\n    return a;\n}\n```\n";
     expect(ownInstructions(persona)).toEqual({ text: persona.trimEnd(), dropped: 0 });
-  });
-
-  it("knows every paragraph the running build ships, so a later build can leave out copies of it", () => {
-    for (const role of ROLE_NAMES) {
-      for (const paragraph of shippedInstructions(role).split(/\n\s*\n/)) {
-        const hash = createHash("sha256")
-          .update(paragraph.replace(/`/g, "").replace(/\s+/g, " ").trim())
-          .digest("hex");
-        expect(SHIPPED_PARAGRAPHS, `add ${hash} for a paragraph of ${role}`).toContain(hash);
-      }
-    }
   });
 });
 

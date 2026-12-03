@@ -10,14 +10,10 @@ import {
   escapeHtml,
   icon,
   input,
-  layout,
-  pageHead,
   saveBar,
   tabs,
-  type Crumb,
-  type Shell,
 } from "./html.js";
-import { readBody, redirect, sendHtml, type Route, type RouteContext } from "./http.js";
+import { redirect, type PageOptions, type Route, type RouteContext } from "./http.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
 
@@ -35,9 +31,6 @@ const REPO_DIALOG = "config-repo";
 const REPO_PATH = "/config/repo";
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REPO_HINT = "As owner/name. Created, private, on the first deploy.";
-
-/** What every form that edits the config posts at most, besides a whole config. */
-export const MAX_FORM_BYTES = 64 * 1024;
 
 export const STALE =
   "The config changed since the page was loaded. Check what you changed and save again.";
@@ -74,50 +67,49 @@ function repoRow(factory: FactoryPages, back: string): string {
   return `<div class="row repo-row"><div class="main"><span class="subline">Config repo</span><code>${escapeHtml(slug)}</code></div>${change}</div>`;
 }
 
-/** One Config tab: the page head, the config repo, the tabs, then `body`. */
+/** Sends one Config tab: the page head, the config repo, the tabs, then `body`. */
 export function configTab(
   factory: FactoryPages,
   context: RouteContext,
   tab: ConfigTab,
   body: string,
-): string {
+  status = 200,
+): void {
   const here = TABS.find(([name]) => name === tab)?.[1] ?? "/config";
-  return layout(
+  context.render(
     "Config",
-    `${pageHead({ title: "Config" })}${repoRow(factory, here)}${tabs(
+    `${repoRow(factory, here)}${tabs(
       TABS.map(([name, href, label]) => ({ href, label, current: name === tab })),
       "Config sections",
     )}${body}${UNCHANGED_SCRIPT_TAG}`,
-    { section: "/config", shell: context.shell },
+    { section: "/config", status },
   );
 }
 
-/** A Config page that is not a tab: a drill-in, or an answer to an action that did not work. */
+/** Sends a Config page that is not a tab: a drill-in, or an answer to an action that did not work. */
 export function configPage(
-  shell: Shell | undefined,
+  context: RouteContext,
   title: string,
   body: string,
-  crumbs?: readonly Crumb[],
-): string {
-  return layout(title, `${body}${UNCHANGED_SCRIPT_TAG}`, {
-    section: "/config",
-    shell,
-    ...(crumbs === undefined ? {} : { crumbs }),
-  });
+  options: PageOptions = {},
+): void {
+  context.render(title, `${body}${UNCHANGED_SCRIPT_TAG}`, { section: "/config", ...options });
 }
 
-/** A page that says an action did not happen, with a way back. `backLabel` is escaped. */
+/** Sends a page that says an action did not happen, with a way back. `backLabel` is escaped. */
 export function refusal(
-  shell: Shell | undefined,
+  context: RouteContext,
+  status: number,
   title: string,
   reason: string,
   back: string,
   backLabel: string,
-): string {
-  return configPage(
-    shell,
+): void {
+  configPage(
+    context,
     title,
-    `${pageHead({ title })}${callout("err", title, escapeHtml(reason))}<p><a href="${escapeHtml(back)}">${escapeHtml(backLabel)}</a></p>`,
+    `${callout("err", title, escapeHtml(reason))}<p><a href="${escapeHtml(back)}">${escapeHtml(backLabel)}</a></p>`,
+    { status },
   );
 }
 
@@ -282,46 +274,6 @@ export function versionSaveBar(
   });
 }
 
-/** What the page says when a form is larger than its route reads, and where it leads back to. */
-export interface TooLarge {
-  /** The limit the owner can act on, as a sentence. */
-  reason: string;
-  back: string;
-  backLabel: string;
-}
-
-/**
- * A posted form's fields, or undefined after answering that the form is too
- * large. Nothing of an unread body can be shown again, so the answer says what
- * the limit is and that the browser still has the text.
- */
-export async function readForm(
-  context: RouteContext,
-  limit = MAX_FORM_BYTES,
-  tooLarge: TooLarge = {
-    reason: "The form is too large to save.",
-    back: "/config",
-    backLabel: "Back to Config",
-  },
-): Promise<URLSearchParams | undefined> {
-  const body = await readBody(context.request, limit);
-  if (body === undefined) {
-    sendHtml(
-      context.response,
-      413,
-      refusal(
-        context.shell,
-        "Too large",
-        `${tooLarge.reason} Nothing was saved. Go back in your browser to get what you typed.`,
-        tooLarge.back,
-        tooLarge.backLabel,
-      ),
-    );
-    return undefined;
-  }
-  return new URLSearchParams(body);
-}
-
 /** A form field's text with the line ends a browser sends turned back into plain newlines. */
 export function formText(form: URLSearchParams, name: string): string {
   return (form.get(name) ?? "").replace(/\r\n?/g, "\n");
@@ -395,21 +347,18 @@ export function configRepoRoutes(factory: FactoryPages): Route[] {
       method: "POST",
       path: /^\/config\/repo$/,
       handle: async (context) => {
-        const form = await readForm(context, 4096);
+        const form = await context.form();
         if (form === undefined) return;
         const slug = form.get("slug")?.trim() ?? "";
         const back = backTo(form.get("back"), "/config");
         if (factory.setConfigRepo === undefined || !REPO.test(slug)) {
-          sendHtml(
-            context.response,
+          refusal(
+            context,
             400,
-            refusal(
-              context.shell,
-              "Config repo not saved",
-              "Name the repo as owner/name.",
-              back,
-              "Back to Config",
-            ),
+            "Config repo not saved",
+            "Name the repo as owner/name.",
+            back,
+            "Back to Config",
           );
           return;
         }

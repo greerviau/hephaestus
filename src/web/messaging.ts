@@ -8,7 +8,7 @@ import {
   type PlatformName,
   type PlatformState,
 } from "../messaging.js";
-import { STORE_ERROR, read, type FactoryPages } from "./factory.js";
+import type { FactoryPages } from "./factory.js";
 import {
   buttonLink,
   callout,
@@ -18,10 +18,8 @@ import {
   escapeHtml,
   externalLink,
   input,
-  layout,
   lookup,
   menu,
-  pageHead,
   postButton,
   rowList,
   section,
@@ -29,9 +27,7 @@ import {
   textarea,
   type Row,
 } from "./html.js";
-import { readBody, redirect, sendHtml, type Route, type RouteContext } from "./http.js";
-
-const MAX_FORM_BYTES = 16 * 1024;
+import { redirect, type Route, type RouteContext } from "./http.js";
 
 /** The platform names as a regex group, so each route takes every platform. */
 const NAMES = `(${PLATFORM_NAMES.join("|")})`;
@@ -138,8 +134,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
       method: "GET",
       path: /^\/chat$/,
       handle: (context) => {
-        const { response, url } = context;
-        sendHtml(response, 200, page(context, url.searchParams.get("notice") ?? "", undefined));
+        page(context, 200, context.url.searchParams.get("notice") ?? "", undefined);
       },
     },
     {
@@ -153,7 +148,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
           redirect(response, "/chat");
           return;
         }
-        sendHtml(response, 200, connectPage(context, platform, undefined, undefined));
+        connectPage(context, 200, platform, undefined, undefined);
       },
     },
     {
@@ -173,15 +168,12 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
           redirect(response, "/chat");
           return;
         }
-        sendHtml(
-          response,
+        channelsPage(
+          context,
           200,
-          channelsPage(
-            context,
-            platform,
-            undefined,
-            state === undefined ? undefined : typedOf(state),
-          ),
+          platform,
+          undefined,
+          state === undefined ? undefined : typedOf(state),
         );
       },
     },
@@ -189,14 +181,15 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
       method: "POST",
       path: new RegExp(`^/chat/${NAMES}/channels$`),
       handle: async (context) => {
-        const { request, response, params } = context;
+        const { response, params } = context;
         const platform = params[0] as PlatformName;
-        const body = await readBody(request, MAX_FORM_BYTES);
-        if (messaging === undefined || body === undefined) {
+        const form = await context.form();
+        if (form === undefined) return;
+        if (messaging === undefined) {
           redirect(response, "/chat");
           return;
         }
-        const typed = typedFrom(new URLSearchParams(body));
+        const typed = typedFrom(form);
         try {
           await messaging.setChannels(platform, channelInput(typed));
           redirect(response, "/chat?notice=channels");
@@ -206,13 +199,8 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
             text: messageOf(error),
             restart: error instanceof RestartError,
           };
-          sendHtml(
-            response,
-            400,
-            problem.restart
-              ? page(context, "", problem)
-              : channelsPage(context, platform, problem, typed),
-          );
+          if (problem.restart) page(context, 400, "", problem);
+          else channelsPage(context, 400, platform, problem, typed);
         }
       },
     },
@@ -229,7 +217,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
           await messaging.restart();
           redirect(response, "/chat?notice=restarted");
         } catch (error) {
-          sendHtml(response, 400, page(context, "", { text: messageOf(error), restart: true }));
+          page(context, 400, "", { text: messageOf(error), restart: true });
         }
       },
     },
@@ -253,15 +241,15 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
   }
 
   async function act(context: RouteContext): Promise<void> {
-    const { request, response, params } = context;
+    const { response, params } = context;
     const platform = params[0] as PlatformName;
     const action = params[1];
-    const body = await readBody(request, MAX_FORM_BYTES);
-    if (messaging === undefined || body === undefined) {
+    const form = await context.form();
+    if (form === undefined) return;
+    if (messaging === undefined) {
       redirect(response, "/chat");
       return;
     }
-    const form = new URLSearchParams(body);
     const typed = typedFrom(form);
     try {
       if (action === "connect") {
@@ -297,13 +285,9 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
       };
       // A refused connect leaves the platform unconnected, so the owner goes back to the form; a
       // failed restart saved the settings, and the retry button is on the Chat page.
-      sendHtml(
-        response,
-        400,
-        action === "connect" && !problem.restart
-          ? connectPage(context, platform, problem, typed)
-          : page(context, "", problem),
-      );
+      if (action === "connect" && !problem.restart) {
+        connectPage(context, 400, platform, problem, typed);
+      } else page(context, 400, "", problem);
     }
   }
 
@@ -322,19 +306,27 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
     return undefined;
   }
 
-  function page(context: RouteContext, notice: string, problem: Problem | undefined): string {
-    const { shell } = context;
-    const head = pageHead({ title: "Chat" });
+  function page(
+    context: RouteContext,
+    status: number,
+    notice: string,
+    problem: Problem | undefined,
+  ): void {
+    const options = { status, section: "/chat" } as const;
     const blocked = unavailable();
     if (messaging === undefined || blocked !== undefined) {
-      return layout("Chat", `${head}${blocked ?? ""}`, { section: "/chat", shell });
+      context.render("Chat", blocked ?? "", options);
+      return;
     }
     const shown = lookup(NOTICES, notice);
-    const live = read("the chat connections", () => ({
+    const live = context.store.read("the chat connections", () => ({
       states: messaging.states(),
       alerts: messaging.alertsOn(),
     }));
-    if (!live.ok) return layout("Chat", `${head}${STORE_ERROR}`, { section: "/chat", shell });
+    if (!live.ok) {
+      context.render("Chat", context.store.banner, options);
+      return;
+    }
     const { states, alerts } = live.value;
     const connected = states.filter((state) => state.connected);
     const alertsBody =
@@ -350,7 +342,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
               )}`,
             },
           ]);
-    const body = `${head}${shown === undefined ? "" : callout("info", shown.title, escapeHtml(shown.text))}${
+    const body = `${shown === undefined ? "" : callout("info", shown.title, escapeHtml(shown.text))}${
       problem === undefined
         ? ""
         : callout(
@@ -367,18 +359,18 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
       title: "Alerts",
       body: alertsBody,
     })}${connected.map(disconnectDialog).join("")}`;
-    return layout("Chat", body, { section: "/chat", shell });
+    context.render("Chat", body, options);
   }
 
   function connectPage(
     context: RouteContext,
+    status: number,
     name: PlatformName,
     problem: Problem | undefined,
     typed: Typed | undefined,
-  ): string {
+  ): void {
     const platform = PLATFORMS[name];
     const title = `Connect ${platform.label}`;
-    const head = pageHead({ title });
     const error =
       problem === undefined
         ? ""
@@ -393,27 +385,23 @@ ${channelFields(name, typed)}
       title: "Where to find these",
       body: `<ol class="steps">${STEPS[name].map((step) => `<li>${step}</li>`).join("")}</ol>`,
     });
-    return layout(
-      title,
-      `${head}${unavailable() ?? `${error}<div class="cols">${form}${steps}</div>`}`,
-      {
-        section: "/chat",
-        shell: context.shell,
-        crumbs: [["Chat", "/chat"], [title]],
-      },
-    );
+    context.render(title, unavailable() ?? `${error}<div class="cols">${form}${steps}</div>`, {
+      status,
+      section: "/chat",
+      crumbs: [["Chat", "/chat"], [title]],
+    });
   }
 
   /** The page that changes a connected bot's channels, without its token. */
   function channelsPage(
     context: RouteContext,
+    status: number,
     name: PlatformName,
     problem: Problem | undefined,
     typed: Typed | undefined,
-  ): string {
+  ): void {
     const platform = PLATFORMS[name];
     const title = `${platform.label} channels`;
-    const head = pageHead({ title });
     const error =
       problem === undefined
         ? ""
@@ -422,9 +410,9 @@ ${channelFields(name, typed)}
 ${channelFields(name, typed)}
 <div class="savebar"><button type="submit" class="primary">Save channels</button><a href="/chat">Cancel</a></div>
 </form>`;
-    return layout(title, `${head}${unavailable() ?? `${error}${form}`}`, {
+    context.render(title, unavailable() ?? `${error}${form}`, {
+      status,
       section: "/chat",
-      shell: context.shell,
       crumbs: [["Chat", "/chat"], [title]],
     });
   }

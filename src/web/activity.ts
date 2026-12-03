@@ -1,18 +1,16 @@
 import { ROLE_NAMES } from "../config/document.js";
 import type { RecentEvent } from "../factory/tasks.js";
-import { STORE_ERROR, here, notice, read, type FactoryPages } from "./factory.js";
+import { here, notice, type FactoryPages } from "./factory.js";
 import {
   empty,
   escapeHtml,
-  layout,
-  pageHead,
   postButton,
   segmented,
   selectControl,
   statusText,
   when,
 } from "./html.js";
-import { sendHtml, type Route } from "./http.js";
+import type { Route } from "./http.js";
 import { eventDetail, eventTitle, isBad } from "./work.js";
 
 const LIMIT = 200;
@@ -41,7 +39,7 @@ export function activityRoutes(factory: FactoryPages): Route[] {
     {
       method: "GET",
       path: /^\/activity$/,
-      handle: ({ response, url, shell }) => {
+      handle: ({ render, store, url, shell }) => {
         const show = KINDS.find(([value]) => value === url.searchParams.get("show"))?.[0] ?? "";
         // The role filter belongs to the Agent calls view, the only one that shows its form.
         const role = show === "calls" ? (url.searchParams.get("role") ?? "") : "";
@@ -51,11 +49,10 @@ export function activityRoutes(factory: FactoryPages): Route[] {
         const project = shell?.project;
         const back = here(url);
         const entries: Entry[] = [];
-        let failed = false;
 
         if (show === "" || show === "tasks") {
           // The store narrows each list to the project, so a quiet project still fills the page.
-          const events = read("task events", () =>
+          const events = store.read("task events", () =>
             factory.tasks.recentEvents(
               LIMIT,
               project,
@@ -77,10 +74,10 @@ export function activityRoutes(factory: FactoryPages): Route[] {
                 outcome: isBad(event) ? statusText("you", "Needs a look") : "",
               });
             }
-          } else failed = true;
+          }
         }
         if (show === "" || show === "calls") {
-          const calls = read("MCP calls", () =>
+          const calls = store.read("MCP calls", () =>
             factory.mcp.calls(LIMIT, {
               ...(role === "" ? {} : { role }),
               ...(project === undefined ? {} : { repo: project }),
@@ -100,10 +97,10 @@ export function activityRoutes(factory: FactoryPages): Route[] {
                 outcome: call.ok ? statusText("done", "OK") : statusText("bad", "Failed"),
               });
             }
-          } else failed = true;
+          }
         }
         if (show === "" || show === "notifications") {
-          const notifications = read("notifications", () =>
+          const notifications = store.read("notifications", () =>
             factory.tasks.recentNotifications(LIMIT, project, q === "" ? undefined : q),
           );
           if (notifications.ok) {
@@ -124,7 +121,7 @@ export function activityRoutes(factory: FactoryPages): Route[] {
                     )}`,
               });
             }
-          } else failed = true;
+          }
         }
 
         entries.sort((a, b) => b.at.localeCompare(a.at));
@@ -151,7 +148,7 @@ export function activityRoutes(factory: FactoryPages): Route[] {
         const list =
           shown.length === 0
             ? empty(
-                failed
+                store.failed
                   ? "The log could not be read."
                   : q !== ""
                     ? escapeHtml(`Nothing matches "${q}".`)
@@ -166,14 +163,10 @@ export function activityRoutes(factory: FactoryPages): Route[] {
                   "\n",
                 )}</ul><p class="empty muted">${String(shown.length)} shown, up to ${String(LIMIT)}.</p>`;
 
-        sendHtml(
-          response,
-          200,
-          layout(
-            "Activity",
-            `${pageHead({ title: "Activity" })}${notice(url)}${failed ? STORE_ERROR : ""}<div class="bar"><div class="grp">${kinds}</div>${roles}${search}</div>${list}`,
-            { section: "/activity", shell, refreshSeconds: 10 },
-          ),
+        render(
+          "Activity",
+          `${notice(url)}${store.banner}<div class="bar"><div class="grp">${kinds}</div>${roles}${search}</div>${list}`,
+          { section: "/activity", refreshSeconds: 10 },
         );
       },
     },

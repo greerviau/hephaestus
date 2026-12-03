@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigStore } from "../../src/config/store.js";
 import { type Database, openStore } from "../../src/store.js";
 import type { LaunchOptions, T3Adapter } from "../../src/t3/adapter.js";
@@ -829,6 +829,87 @@ describe("WorkerManager", () => {
     finishThread("t3", "TOKEN-SET length=108");
     await manager.tick();
     expect(t3.launches.at(-1)?.providerInstanceId).toBe(FACTORY_CLAUDE);
+  });
+
+  it("keeps a task's script while it runs, replays it, and clears it once the task settles", async () => {
+    const script = (id: number): string =>
+      (db.prepare("SELECT message FROM worker_tasks WHERE id = ?").get(id) as { message: string })
+        .message;
+    await manager.deployVersion(1);
+    const deploy = manager.latestTask("env-1", "deploy");
+    if (deploy === undefined) throw new Error("no deploy");
+    expect(script(deploy.id)).not.toBe("");
+    finishThread("t1", deployed(1, SHA));
+    await manager.tick();
+    // Succeeded.
+    expect(script(deploy.id)).toBe("");
+
+    // Failed on the thread's reply.
+    const rejected = await manager.startClaudeSignIn("env-1");
+    finishThread(`t${String(t3.launches.length)}`, "TOKEN-FAILED nope");
+    await manager.tick();
+    expect(manager.task(rejected.id)?.status).toBe("failed");
+    expect(script(rejected.id)).toBe("");
+
+    // Refused by T3.
+    t3.refuse = true;
+    const refused = await manager.startCodexSignIn("env-1");
+    expect(refused.status).toBe("failed");
+    expect(script(refused.id)).toBe("");
+    t3.refuse = false;
+
+    // A lost launch is replayed with its script, which then stays until the task times out.
+    t3.hang = true;
+    const lost = await manager.startCodexSignIn("env-1");
+    const sent = script(lost.id);
+    expect(sent).not.toBe("");
+    clock += 3 * 60_000;
+    t3.hang = false;
+    await manager.tick();
+    expect(t3.launches.at(-1)?.message).toBe(sent);
+    expect(script(lost.id)).toBe(sent);
+    clock += 31 * 60_000;
+    await manager.tick();
+    expect(manager.task(lost.id)?.status).toBe("failed");
+    expect(script(lost.id)).toBe("");
+  });
+
+  it("selects a task's script only in the read that launches it", async () => {
+    const reads: string[] = [];
+    const prepare = db.prepare.bind(db);
+    vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+      if (/^\s*SELECT/i.test(sql) && /FROM worker_tasks/.test(sql)) reads.push(sql);
+      return prepare(sql);
+    });
+    await makeReady();
+    await manager.startUsageRead("env-1");
+    manager.usageRead("env-1");
+    manager.views();
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.filter((sql) => /SELECT \*/.test(sql))).toEqual([]);
+    expect(new Set(reads.filter((sql) => /\bmessage\b/.test(sql)))).toEqual(
+      new Set([
+        "SELECT environment_id, kind, client_request_id, message, version FROM worker_tasks WHERE id = ?",
+      ]),
+    );
+  });
+
+  it("rechecks a limited instance without building worker views", async () => {
+    await manager.deployVersion(1);
+    finishThread("t1", deployed(1, SHA));
+    await manager.tick();
+    finishThread("t2", "FACTORY-READY");
+    finishThread("t3", "You've hit your usage limit.");
+    await manager.tick();
+    expect(viewOf("env-1").codex).toBe("limited");
+    const view = vi.spyOn(manager, "view");
+    clock += 31 * 60_000;
+    const launches = t3.launches.length;
+    await manager.tick();
+    expect(view).not.toHaveBeenCalled();
+    expect(t3.launches.slice(launches).map((launch) => launch.providerInstanceId)).toContain(
+      FACTORY_CODEX,
+    );
   });
 
   it("does not start a second task of the same kind while one runs", async () => {
