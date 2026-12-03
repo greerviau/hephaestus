@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { statfsSync } from "node:fs";
 import { cpus, freemem, loadavg, totalmem, uptime } from "node:os";
 import type { Database } from "./store.js";
@@ -7,6 +7,7 @@ import { parseWindow } from "./factory/stats.js";
 import {
   resourceReadings,
   resourcesText,
+  usedPercent,
   type ResourceReadings,
   type WorkerFacts,
 } from "./workers/facts.js";
@@ -23,9 +24,10 @@ export interface HostProbe {
   uptimeSeconds(): number;
   /** Seconds since Hephaestus's own process started. */
   processUptimeSeconds(): number;
-  /** What `systemctl --user is-active` says of a unit, or undefined when systemd cannot be asked. */
-  serviceState(unit: string): string | undefined;
 }
+
+/** What `systemctl --user is-active` says of a unit, or undefined when systemd cannot be asked. */
+export type ServiceProbe = (unit: string) => Promise<string | undefined>;
 
 export const systemProbe: HostProbe = {
   loadAverage: () => loadavg(),
@@ -42,17 +44,48 @@ export const systemProbe: HostProbe = {
   },
   uptimeSeconds: () => uptime(),
   processUptimeSeconds: () => process.uptime(),
-  serviceState(unit) {
-    const result = spawnSync("systemctl", ["--user", "is-active", unit], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5_000,
-    });
-    if (result.error !== undefined) return undefined;
-    const state = result.stdout.trim();
-    return state === "" ? undefined : state;
-  },
 };
+
+export const systemServiceState: ServiceProbe = (unit) =>
+  new Promise((resolve) => {
+    execFile(
+      "systemctl",
+      ["--user", "is-active", unit],
+      { encoding: "utf8", timeout: 5_000 },
+      (error, stdout) => {
+        // is-active exits non-zero for any state but active; only a spawn failure or the timeout
+        // leaves the state unknown.
+        if (error !== null && (typeof error.code !== "number" || error.killed)) {
+          resolve(undefined);
+          return;
+        }
+        const state = stdout.trim();
+        resolve(state === "" ? undefined : state);
+      },
+    );
+  });
+
+/** What systemd says of Hephaestus's service and the Hermes gateway; null where it could not be asked. */
+export interface ServiceStates {
+  service: string | null;
+  hermesGateway: string | null;
+}
+
+/** Apart from readHost, so only a caller that shows service states pays for the systemctl spawns. */
+export async function readServices(
+  probe: ServiceProbe = systemServiceState,
+): Promise<ServiceStates> {
+  const state = (unit: string): Promise<string | null> =>
+    probe(unit).then(
+      (value) => value ?? null,
+      () => null,
+    );
+  const [service, hermesGateway] = await Promise.all([
+    state(SERVICE_NAME),
+    state(GATEWAY_SERVICE_NAME),
+  ]);
+  return { service, hermesGateway };
+}
 
 export interface HostHealth {
   cpu: { cores: number; load: { oneMinute: number; fiveMinutes: number; fifteenMinutes: number } };
@@ -82,10 +115,6 @@ export interface HostHealth {
 
 const GIB = 1024 ** 3;
 
-function percent(used: number, total: number): number {
-  return total <= 0 ? 0 : Math.round((used / total) * 1000) / 10;
-}
-
 /**
  * The host's CPU, memory, disk, and uptime, the state of Hephaestus's
  * services and workers, and the failures recorded in the window. It only
@@ -98,6 +127,7 @@ export function hostHealth(
     window?: string | undefined;
     now?: Date;
     probe?: HostProbe;
+    services: ServiceStates;
     /** Whether T3 reaches each linked machine, by environment id; undefined when T3 did not answer. */
     links?: ReadonlyMap<string, boolean> | undefined;
   },
@@ -167,20 +197,19 @@ export function hostHealth(
       cores: probe.cpuCount(),
       load: { oneMinute: one, fiveMinutes: five, fifteenMinutes: fifteen },
     },
-    memory: { totalBytes: total, freeBytes: free, usedPercent: percent(total - free, total) },
+    memory: { totalBytes: total, freeBytes: free, usedPercent: usedPercent(free, total) },
     disk:
       disk === undefined
         ? null
         : {
             totalBytes: disk.total,
             freeBytes: disk.free,
-            usedPercent: percent(disk.total - disk.free, disk.total),
+            usedPercent: usedPercent(disk.free, disk.total),
           },
     uptimeSeconds: Math.round(probe.uptimeSeconds()),
     hephaestus: {
       processUptimeSeconds: Math.round(probe.processUptimeSeconds()),
-      service: probe.serviceState(SERVICE_NAME) ?? null,
-      hermesGateway: probe.serviceState(GATEWAY_SERVICE_NAME) ?? null,
+      ...options.services,
     },
     workers,
     workerLinks: options.links === undefined ? "unknown" : "checked",
@@ -196,8 +225,6 @@ export interface HostReadings {
   memory: { totalBytes: number; freeBytes: number; usedBytes: number; usedPercent: number } | null;
   disk: { totalBytes: number; freeBytes: number; usedPercent: number } | null;
   uptimeSeconds: number | null;
-  service: string | null;
-  hermesGateway: string | null;
 }
 
 function attempt<T>(read: () => T): T | undefined {
@@ -212,9 +239,9 @@ const positive = (value: number | undefined): value is number =>
   value !== undefined && Number.isFinite(value) && value > 0;
 
 /**
- * The host's numbers for the Host page. Unlike `hostHealth`, which the chat
- * report reads, each one is null when it cannot be read, so the page never
- * shows a zero the system did not report.
+ * The host's numbers for the Host page, the metrics sampler, and resource alerts. Unlike
+ * `hostHealth`, which the chat report reads, each one is null when it cannot be read, so the page
+ * never shows a zero the system did not report.
  */
 export function readHost(options: { path: string; probe?: HostProbe }): HostReadings {
   const probe = options.probe ?? systemProbe;
@@ -246,19 +273,17 @@ export function readHost(options: { path: string; probe?: HostProbe }): HostRead
           totalBytes: total,
           freeBytes: free,
           usedBytes: total - free,
-          usedPercent: percent(total - free, total),
+          usedPercent: usedPercent(free, total),
         }
       : null,
     disk: diskRead
       ? {
           totalBytes: disk.total,
           freeBytes: disk.free,
-          usedPercent: percent(disk.total - disk.free, disk.total),
+          usedPercent: usedPercent(disk.free, disk.total),
         }
       : null,
     uptimeSeconds: positive(uptimeSeconds) ? Math.round(uptimeSeconds) : null,
-    service: attempt(() => probe.serviceState(SERVICE_NAME)) ?? null,
-    hermesGateway: attempt(() => probe.serviceState(GATEWAY_SERVICE_NAME)) ?? null,
   };
 }
 

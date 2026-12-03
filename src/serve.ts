@@ -20,7 +20,7 @@ import { FactoryModel, spawnLogin } from "./hermes/factory-model.js";
 import { hermesModel } from "./hermes/model.js";
 import { PLUGIN_NAME } from "./hermes/plugin.js";
 import { applyShippedInstructions } from "./hermes/setup.js";
-import { readHost, systemProbe } from "./host-health.js";
+import { readHost } from "./host-health.js";
 import { type Loop, LoopRunner } from "./loops.js";
 import { Messaging, proposalAlerts } from "./messaging.js";
 import { getMeta, setMeta } from "./meta.js";
@@ -206,9 +206,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     db,
     tasks: engine.tasks,
     thresholds: () => deployedResourceAlerts(store),
-    // Alerts need no service states, and asking systemd each minute would cost two spawns.
-    host: () =>
-      readHost({ path: homedir(), probe: { ...systemProbe, serviceState: () => undefined } }),
+    host: () => readHost({ path: homedir() }),
   });
   const messaging =
     hermesPath === undefined

@@ -8,12 +8,12 @@ import {
 import type { TaskStore } from "./factory/tasks.js";
 import type { HostReadings } from "./host-health.js";
 import { getMeta, setMeta } from "./meta.js";
-import { resourceReadings, type WorkerFacts } from "./workers/facts.js";
+import { machinesUse, type MachineUse } from "./machine-use.js";
 
 const CROSSED_KEY = "resource_alerts_crossed";
 
 /** A machine's use in percent by metric; undefined where there is no reading to trust. */
-interface MachineUse {
+interface MachinePercents {
   id: string;
   name: string;
   kind: ResourceMachine;
@@ -26,11 +26,19 @@ const METRIC_NAMES: Record<ResourceMetric, string> = {
   cpuPercent: "CPU",
 };
 
-const round = (value: number): number => Math.round(value * 10) / 10;
-
 /** Load per core over five minutes, so a threshold means the same on any number of cores. */
-function cpuPercent(fiveMinutes: number, cores: number | null): number | undefined {
-  return cores === null || cores <= 0 ? undefined : round((fiveMinutes / cores) * 100);
+function cpuPercent({ load, cores }: MachineUse): number | undefined {
+  return load === null || cores === null || cores <= 0
+    ? undefined
+    : Math.round((load.fiveMinutes / cores) * 100 * 10) / 10;
+}
+
+function percents(use: MachineUse): Record<ResourceMetric, number | undefined> {
+  return {
+    diskPercent: use.diskPercent ?? undefined,
+    memoryPercent: use.memoryPercent ?? undefined,
+    cpuPercent: cpuPercent(use),
+  };
 }
 
 function valueText(metric: ResourceMetric, value: number): string {
@@ -104,46 +112,22 @@ export class ResourceAlerts {
     }
   }
 
-  private machines(): MachineUse[] {
-    const host = this.options.host();
-    const now = (this.options.now?.() ?? new Date()).getTime();
-    const workers = (
-      this.options.db
-        .prepare(
-          "SELECT environment_id AS id, label, facts FROM workers WHERE enabled = 1 ORDER BY label",
-        )
-        .all() as { id: string; label: string; facts: string | null }[]
-    ).map(({ id, label, facts }): MachineUse => {
-      const readings = resourceReadings(
-        facts === null ? null : (JSON.parse(facts) as WorkerFacts),
-        now,
-      );
-      return {
-        id,
-        name: label,
-        kind: "workers",
-        use: {
-          diskPercent: readings.disk.available ? readings.disk.value.usedPercent : undefined,
-          memoryPercent: readings.memory.available ? readings.memory.value.usedPercent : undefined,
-          cpuPercent: readings.cpu.available
-            ? cpuPercent(readings.cpu.value.load.fiveMinutes, readings.cpu.value.cores)
-            : undefined,
-        },
-      };
-    });
+  private machines(): MachinePercents[] {
+    const { host, workers } = machinesUse(
+      this.options.db,
+      this.options.host(),
+      this.options.now?.() ?? new Date(),
+    );
     return [
-      {
-        id: "host",
-        name: "the host",
-        kind: "host",
-        use: {
-          diskPercent: host.disk?.usedPercent,
-          memoryPercent: host.memory?.usedPercent,
-          cpuPercent:
-            host.load === null ? undefined : cpuPercent(host.load.fiveMinutes, host.cores),
-        },
-      },
-      ...workers,
+      { id: "host", name: "the host", kind: "host", use: percents(host) },
+      ...workers
+        .filter((worker) => worker.enabled)
+        .map((worker): MachinePercents => ({
+          id: worker.environmentId,
+          name: worker.label,
+          kind: "workers",
+          use: percents(worker),
+        })),
     ];
   }
 }
