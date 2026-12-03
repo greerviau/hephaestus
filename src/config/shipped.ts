@@ -123,7 +123,25 @@ These rules hold for code that runs on a schedule and code that runs on every re
 - Add an index for each new query that looks rows up by a key.`;
 
 /** What a review thread holds a PR's scope to: the rule {@link OWNER_RULES} gives the engineer. */
-export const SCOPE_CHECK = `Ask for changes for a change the issue did not ask for and the change does not need. ${OWNER_SCOPE} Logic the diff adds beside an existing module that already owns it, instead of in that module, is a finding that does not block on its own: put it in advisory.`;
+export const SCOPE_CHECK = `Ask for changes for a change the issue did not ask for and the change does not need. ${OWNER_SCOPE}`;
+
+/**
+ * The design defects a review blocks on, each with the evidence it needs. {@link DESIGN_CHECK}
+ * and the shipped review-pr skill's verdict list both state them word for word.
+ */
+export const DESIGN_FINDINGS: readonly string[] = [
+  "an explicit violation of a repository rule, with the rule quoted",
+  "a second implementation of logic an existing module already owns, with the owner named by file:line",
+  "a documented invariant the diff breaks, with the doc that states it quoted by file:line",
+  "code that runs on a schedule or on every request whose queries or outside calls per pass grow with history instead of with active work, with the count or the query plan shown",
+];
+
+/** What a review thread holds a PR's design to: the repository's own rules, and the owner and performance rules the engineer gets. */
+export const DESIGN_CHECK = `Read the repository's \`AGENTS.md\`, \`CONTRIBUTING.md\`, and \`CODING-STANDARDS.md\` when they exist, and hold the diff to them. Ask for changes for each of these, and give its evidence in the finding:
+
+${DESIGN_FINDINGS.map((finding) => `- ${finding}.`).join("\n")}
+
+A design finding without its evidence, and a preference about design or style, does not block: put it in advisory. When the change makes one module the only owner of a convention and the repository has a place for a check, such as a lint rule or a test, ask for a check that fails when a caller goes around that owner.`;
 
 /**
  * What an implement thread does when its branch is already on origin before it opened a PR, as

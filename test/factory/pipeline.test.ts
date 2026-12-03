@@ -15,6 +15,7 @@ import {
   COMPAT_SOURCES,
   DELETION_CHECK,
   DELETION_RULES,
+  DESIGN_FINDINGS,
   OWNER_SCOPE,
 } from "../../src/config/shipped.js";
 import { starterSkills } from "../../src/config/starter-skills.js";
@@ -334,6 +335,47 @@ describe("Pipeline", () => {
     expect(review).toContain(
       "Ask for changes for a change the issue did not ask for and the change does not need.",
     );
+  });
+
+  it("has the reviewer hold the diff to the repo's rule files and block design defects only with evidence", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    const review = h.t3.launches[1]?.message ?? "";
+    expect(review).toContain(
+      "Read the repository's `AGENTS.md`, `CONTRIBUTING.md`, and `CODING-STANDARDS.md` when they exist, and hold the diff to them.",
+    );
+    expect(review).toContain("an explicit violation of a repository rule, with the rule quoted");
+    expect(review).toContain(
+      "a second implementation of logic an existing module already owns, with the owner named by file:line",
+    );
+    expect(review).toContain(
+      "a documented invariant the diff breaks, with the doc that states it quoted by file:line",
+    );
+    expect(review).toContain(
+      "code that runs on a schedule or on every request whose queries or outside calls per pass grow with history instead of with active work, with the count or the query plan shown",
+    );
+    expect(review).toContain(
+      "A design finding without its evidence, and a preference about design or style, does not block: put it in advisory.",
+    );
+    expect(review).toContain(
+      "When the change makes one module the only owner of a convention and the repository has a place for a check, such as a lint rule or a test, ask for a check that fails when a caller goes around that owner.",
+    );
+    // The scope check must not make an owned-logic copy advisory when the design check blocks it.
+    expect(review).not.toContain("instead of in that module, is a finding that does not block");
+  });
+
+  it("has review-pr's verdict list name every design finding the review message blocks on", () => {
+    const skill = (
+      starterSkills().find((s) => s.name === "review-pr")?.files["SKILL.md"] ?? ""
+    ).replace(/\s+/g, " ");
+    expect(DESIGN_FINDINGS).toHaveLength(4);
+    for (const finding of DESIGN_FINDINGS) expect(skill).toContain(`- ${finding},`);
+    expect(skill).toContain("`AGENTS.md`, `CONTRIBUTING.md`, and `CODING-STANDARDS.md`");
+    expect(skill).toContain("ask for a check that fails when a caller goes around that owner");
+    expect(skill).not.toContain("a design check from step 8 do not block on their own");
   });
 
   it("has the shipped test-first and review-pr skills state the same owner rule as the messages", () => {
