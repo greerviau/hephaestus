@@ -11,6 +11,7 @@ import {
   escalatedTask,
   externalIssue,
   runningTask,
+  setUp,
   startDashboard,
   type Dashboard,
 } from "./dashboard.js";
@@ -324,7 +325,7 @@ describe("Every page", () => {
 
 describe("Stage names", () => {
   it("are the task page's on Work, Home, and Activity", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
     const tasks = await populate(dashboard);
 
     const list = main((await dashboard.get("/work")).html);
@@ -439,6 +440,7 @@ describe("Reloading", () => {
 
   it("reloads faster while T3 has not answered", async () => {
     dashboard = await startDashboard({
+      ...setUp(),
       environments: { environments: () => new Promise(() => undefined) },
       t3WaitMs: 10,
     });

@@ -402,28 +402,28 @@ describe("Triage with issue trees", () => {
       '<a href="/triage"><span class="lbl">Triage</span><span class="count">2<span class="sr-only"> wait</span></span></a>',
     );
     const home = await dashboard.get("/");
-    expect(home.html).toContain('<a class="title" href="/triage">2 issues wait for triage</a>');
+    expect(home.html).toContain('<h2>Triage<span class="n you">2</span></h2>');
   });
 });
 
 describe("Home with outside issues", () => {
-  it("shows one row with the count and a Triage issues button, and no issue rows", async () => {
-    dashboard = await startDashboard();
+  it("shows a Triage section with the count and a Triage issues button, and no issue rows", async () => {
+    dashboard = await startDashboard(setUp());
     await outside(dashboard.h, 42, 5, { title: "Crash on input" });
     await outside(dashboard.h, 43, 1);
 
     const { html } = await dashboard.get("/");
 
-    expect(html).toContain('<span class="kind">triage</span>');
-    expect(html).toContain('<a class="title" href="/triage">2 issues wait for triage</a>');
-    expect(html).toContain('<a class="btn primary" href="/triage">Triage issues</a>');
-    expect(html).toContain('<h2>Needs you<span class="n">1</span></h2>');
+    expect(html).toContain('<h2>Triage<span class="n you">2</span></h2>');
+    expect(html).toContain('<a class="btn" href="/triage">Triage issues</a>');
+    // Outside issues count under Triage only, so Needs you has nothing.
+    expect(html).toContain("<h2>Needs you</h2>");
     expect(html).not.toContain("Crash on input");
     expect(html).not.toContain('action="/work/issues/admit"');
   });
 
   it("keeps a factory-filed issue whose project was removed as a row of its own", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
     await outside(dashboard.h, 42, 5);
     dashboard.h.db
       .prepare(
@@ -436,17 +436,28 @@ describe("Home with outside issues", () => {
     const triage = (await dashboard.get("/triage")).html;
 
     expect(home).toContain("#9 Filed for a removed project");
-    expect(home).toContain('<h2>Needs you<span class="n">2</span></h2>');
+    expect(home).toContain('<div class="grp">Filed issues, project removed</div>');
+    expect(home).toContain('<h2>Needs you<span class="n you">1</span></h2>');
     expect(listed(triage)).toEqual([42]);
   });
 
-  it("names one issue in the singular", async () => {
-    dashboard = await startDashboard();
+  it("names one issue in the singular while suggestions are off", async () => {
+    dashboard = await startDashboard(setUp());
+    const config = sampleConfig();
+    config.factory.suggestions = false;
+    const version = dashboard.store.createVersion({
+      document: config,
+      author: "t",
+      message: "off",
+      parentId: dashboard.store.list()[0]?.id ?? 0,
+    });
+    dashboard.store.approve(version.id);
+    dashboard.store.markDeployed(version.id);
     await outside(dashboard.h, 42, 5);
 
     const { html } = await dashboard.get("/");
 
-    expect(html).toContain('<a class="title" href="/triage">1 issue waits for triage</a>');
+    expect(html).toContain('<span class="sm">1 issue waits for triage.</span>');
   });
 });
 

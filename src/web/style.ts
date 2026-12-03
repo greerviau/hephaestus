@@ -116,6 +116,15 @@ h1 .inum:hover { text-decoration: underline; }
 .sec-head .n.you { color: var(--warn); }
 .sec-head a, .sec-head .muted { font-size: 13px; }
 .sec-head .sec-right { display: flex; flex-wrap: wrap; gap: 4px 16px; justify-content: flex-end; align-items: baseline; font-size: 13px; color: var(--muted); }
+.sec-head .r { font-size: 13px; color: var(--muted); }
+.sec-head h2 { white-space: nowrap; }
+.setup .row.done .title { color: var(--muted); }
+.setup .row.done .st { margin-right: 8px; }
+.setup .rows + p { padding: 12px 8px 0; }
+/* A flex summary drops the space before its time. */
+details.fold.notices > summary { display: block; padding-top: 8px; }
+details.notices .fold-foot { padding: 8px; }
+details.notices .fold-foot button { background: none; border: 0; color: var(--accent); padding: 0; min-height: 0; font-size: 13px; cursor: pointer; }
 .grp { font-size: 12px; color: var(--muted); padding: 16px 8px 4px; border-bottom: 1px solid var(--line); }
 .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 48px; }
 .cols .sec { margin-bottom: 0; }
@@ -165,6 +174,7 @@ ul.rows { list-style: none; margin: 0; padding: 0; }
 a.title:hover, .row a.title:hover, .row .title a:hover, a.row:hover .title, a.grid-row:hover .title { color: var(--accent); }
 a.row:hover .title, a.grid-row:hover .title, a.title:hover { text-decoration: underline; text-underline-offset: 3px; }
 .row .subline, .grid-row .subline { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.row .subline.oneline { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .row .aside { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: flex-end; }
 /* Fixed columns keep the provider, model and effort selectors lined up from row to row whatever each shows. */
 .row[data-provider-row] .aside { display: grid; grid-template-columns: minmax(0, 112px) minmax(0, 216px) minmax(0, 144px); gap: 8px 16px; }
@@ -423,16 +433,6 @@ td.r, th.r { text-align: right; }
 .dlg-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 16px 24px; border-top: 1px solid var(--line); }
 .dlg-foot .hint { flex: 1 1 100%; text-align: right; }
 
-/* setup checklist */
-ol.setup { list-style: none; margin: 0; padding: 0; counter-reset: s; }
-ol.setup li { counter-increment: s; display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 4px 8px; align-items: center; padding: 12px 8px; border-bottom: 1px solid var(--line); }
-ol.setup li::before { content: counter(s); color: var(--muted); }
-ol.setup li.done { color: var(--muted); }
-ol.setup li.done::before { content: "ok"; color: var(--good); }
-ol.setup li.next strong { color: var(--ink); }
-ol.setup li.next::before { content: ">"; color: var(--accent); font-weight: 700; }
-ol.setup .subline { display: block; color: var(--muted); font-size: 13px; }
-
 /* triage: a list of outside issues beside the open one */
 .page:has(.tri) { max-width: 1280px; }
 .tri { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); border-top: 1px solid var(--line); }
@@ -551,6 +551,10 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .tri .q { padding: 0; }
 }
 @media (max-width: 600px) {
+  .hide-p { display: none; }
+  .row .subline.oneline { -webkit-line-clamp: 3; }
+  .sec-head { flex-wrap: wrap; row-gap: 2px; }
+  .sec-head .r, .sec-head .sec-right, .sec-head > a { flex-basis: 100%; justify-content: flex-start; }
   /* Dividers sit on the left of the second column and the top of later rows, so each cell keeps its borders. */
   .bar .grp:has(> .seg-grid) { width: 100%; }
   .seg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
@@ -578,9 +582,7 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   ol.log .what { grid-column: 1 / -1; }
   .setting { grid-template-columns: minmax(0, 1fr); }
   .reserve-line { flex-basis: 100%; }
-  ol.setup li { grid-template-columns: 32px minmax(0, 1fr); align-items: start; }
-  ol.setup li .btn { grid-column: 2; justify-self: start; }
-}
+    }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
 `;

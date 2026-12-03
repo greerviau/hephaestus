@@ -17,6 +17,7 @@ import {
   escalatedTask,
   externalIssue,
   runningTask,
+  setUp,
   startDashboard,
   type Dashboard,
 } from "./dashboard.js";
@@ -730,7 +731,7 @@ describe("Work", () => {
     expect(html).toContain('<span class="kind">task</span>');
     expect(html).not.toContain("approve-merge");
     expect(html).toContain(
-      `<a class="btn primary" href="/work/${String(id)}/lead?back=${back}">Send to lead</a>`,
+      `<a class="btn" href="/work/${String(id)}/lead?back=${back}">Send to lead</a>`,
     );
     expect(html).toMatch(
       new RegExp(
@@ -754,9 +755,8 @@ describe("Work", () => {
     const { html } = await dashboard.get("/work?tab=needs");
 
     expect(html).toContain("#77 Split part");
-    expect(html).toContain(
-      "octo/gone &middot; Filed by the factory. Its project was removed, so it waits for you.",
-    );
+    expect(html).toContain("octo/gone &middot; filed by the factory ");
+    expect(html).toContain('&middot; project removed, <a href="/projects">add it back</a>');
     expect(html).not.toContain("Opened by hephaestus outside Hephaestus.");
     expect(html).not.toContain("communicator");
   });
@@ -2158,7 +2158,7 @@ describe("A slow send to lead", () => {
   }
 
   it("answers within a second and shows the task as sending, with no buttons to press again", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
     const task = boardTask(dashboard.h);
     const board = holdHandBack(dashboard.h);
 
@@ -2192,7 +2192,7 @@ describe("A slow send to lead", () => {
   });
 
   it("sends the note once when Send to lead is pressed twice while it runs", async () => {
-    dashboard = await startDashboard({ sendWaitMs: 0 });
+    dashboard = await startDashboard({ ...setUp(), sendWaitMs: 0 });
     const task = boardTask(dashboard.h);
     const board = holdHandBack(dashboard.h);
 
@@ -2210,7 +2210,7 @@ describe("A slow send to lead", () => {
   });
 
   it("shows a failure on the task and offers Send to lead again, without the board's error text", async () => {
-    dashboard = await startDashboard({ sendWaitMs: 0 });
+    dashboard = await startDashboard({ ...setUp(), sendWaitMs: 0 });
     const task = boardTask(dashboard.h);
     const board = holdHandBack(dashboard.h);
 
@@ -2241,7 +2241,7 @@ describe("A slow send to lead", () => {
   });
 
   it("refuses at once a form from before the task changed, while another step holds the task", async () => {
-    dashboard = await startDashboard({ sendWaitMs: 0 });
+    dashboard = await startDashboard({ ...setUp(), sendWaitMs: 0 });
     const task = boardTask(dashboard.h);
     const board = holdHandBack(dashboard.h);
     const stale = String(dashboard.h.tasks.get(task).version);
@@ -2712,7 +2712,7 @@ describe("Holding a task's merge for the owner", () => {
   });
 
   it("sends a task held only by its hold back to the merge gate when the hold is cleared there", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
     const id = mergingTask(dashboard.h);
     dashboard.h.github.prs.set(6, pr(6, SHA2));
     await dashboard.h.pipeline.setHoldMerge(id, true);

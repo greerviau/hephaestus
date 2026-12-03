@@ -2,16 +2,18 @@ import { PROVIDERS, PROVIDER_LABELS } from "../config/effort.js";
 import { namedProviders } from "../config/jobs.js";
 import type { InstanceState, Provider, WorkerView } from "../workers/manager.js";
 import { read, type FactoryPages } from "./factory.js";
-import { buttonLink, escapeHtml } from "./html.js";
+import { buttonLink, escapeHtml, icon } from "./html.js";
 
 interface Step {
   title: string;
   done: boolean;
   /** What to do next. */
   next: string;
-  /** The page where the step is done, and the text of the link to it. */
+  /** The page where the step is done, and the text of the button to it. */
   href: string;
   link: string;
+  /** Why the step cannot start yet: an earlier step it needs is open. */
+  waits?: string | undefined;
 }
 
 /**
@@ -58,20 +60,21 @@ function setupSteps(factory: FactoryPages, workers: WorkerView[]): Step[] | unde
   // With nothing signed in and no job tied to a provider, either one is enough.
   const either = missing.length > 1 && named.length === 0;
   const model = factory.hermesModel?.();
+  const repoNamed = configRepo !== undefined && configRepo !== "";
   return [
     {
       title: "Name the config repo",
-      done: configRepo !== undefined && configRepo !== "",
+      done: repoNamed,
       next: "A private repo for config versions. Created if missing.",
-      href: "/settings",
-      link: "Open config",
+      href: "/settings/versions",
+      link: "Name the repo",
     },
     {
       title: "Add a worker",
       done: enabled.length > 0,
       next: "Click Use as a worker on a linked machine.",
       href: "/machines",
-      link: "Open workers",
+      link: "Add a worker",
     },
     {
       title: "Sign the worker in",
@@ -84,62 +87,63 @@ function setupSteps(factory: FactoryPages, workers: WorkerView[]): Step[] | unde
             : `Sign in ${missing.map((provider) => PROVIDER_LABELS[provider]).join(either ? " or " : " and ")}.`
           : `${waiting.label}: ${waiting.blocker}`,
       href: "/machines",
-      link: "Open workers",
+      link: "Sign in",
+      waits: enabled.length === 0 ? "Add a worker first" : undefined,
     },
     {
       title: "Add a project",
       done: projects > 0,
       next: "Add a repo for the factory to work on.",
       href: "/projects",
-      link: "Open projects",
+      link: "Add project",
     },
     {
       title: "Deploy the config",
       done: version.value?.state === "deployed",
-      next: "Approve and deploy a version.",
+      next: "Approve and deploy a version, once a project is added.",
       href: "/settings/versions",
-      link: "Open config",
+      link: "Review and deploy",
+      waits: !repoNamed
+        ? "Name the config repo first"
+        : projects === 0
+          ? "Add a project first"
+          : undefined,
     },
     {
       title: "Give the factory a model",
       done: model !== undefined,
       next: "Pick a provider, sign in, and choose a model.",
       href: "/settings/models/planning",
-      link: "Open models",
+      link: "Choose a model",
     },
   ];
 }
 
-export interface SetupChecklist {
-  done: number;
-  total: number;
-  /** Safe HTML: the steps, then the optional one. */
-  html: string;
-}
-
 /**
- * The setup checklist Home shows until every step is done. Undefined once
+ * The setup section Home shows, alone, until every step is done: a check on
+ * each done step, and one button on each open one, primary on the next step
+ * and off, with its reason, on a step that waits for another. Undefined once
  * setup is complete, and when the config could not be read.
  */
-export function setupChecklist(
-  factory: FactoryPages,
-  workers: WorkerView[],
-): SetupChecklist | undefined {
+export function setupChecklist(factory: FactoryPages, workers: WorkerView[]): string | undefined {
   const steps = setupSteps(factory, workers);
   if (steps === undefined || steps.every((step) => step.done)) return undefined;
-  const next = steps.find((step) => !step.done);
+  const next = steps.find((step) => !step.done && step.waits === undefined);
   const items = steps
-    .map((step) =>
-      step.done
-        ? `<li class="done"><div><strong>${escapeHtml(step.title)}</strong></div></li>`
-        : `<li${step === next ? ' class="next"' : ""}><div><strong>${escapeHtml(step.title)}</strong><span class="subline">${escapeHtml(step.next)}</span></div>${buttonLink(step.href, step.link, step === next ? { variant: "primary" } : {})}</li>`,
-    )
+    .map((step, index) => {
+      const title = escapeHtml(step.title);
+      if (step.done) {
+        return `<li class="row done"><div class="main"><span class="title"><span class="st t-done">${icon("ok")}</span>${title}</span></div></li>`;
+      }
+      const button =
+        step.waits !== undefined
+          ? `<button type="button" disabled title="${escapeHtml(step.waits)}">${escapeHtml(step.link)}</button>`
+          : buttonLink(step.href, step.link, step === next ? { variant: "primary" } : {});
+      return `<li class="row"><div class="main"><span class="title${step === next ? "" : " muted"}">${String(index + 1)}. ${title}</span><span class="subline">${escapeHtml(step.next)}</span></div><div class="aside">${button}</div></li>`;
+    })
     .join("");
-  return {
-    done: steps.filter((step) => step.done).length,
-    total: steps.length,
-    html: `<ol class="setup">${items}</ol><p class="empty">${String(steps.filter((step) => step.done).length)} of ${String(steps.length)} steps done. Optional: <a href="/settings/chat">connect a chat</a>.</p>`,
-  };
+  const done = steps.filter((step) => step.done).length;
+  return `<section class="sec setup"><div class="sec-head"><h2>Set up the factory</h2><span class="r">${String(done)} of ${String(steps.length)} done</span></div><ul class="rows">${items}</ul><p class="sm muted">Optional: <a href="/settings/chat">connect a chat</a>.</p></section>`;
 }
 
 /** Whether a setup step is still open, which keeps Home on the checklist and the sidebar quiet. */

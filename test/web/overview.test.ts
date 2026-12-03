@@ -24,6 +24,9 @@ afterEach(async () => {
   dashboard = undefined;
 });
 
+/** The setup row of the sign-in step, done. */
+const SIGNED_IN = /<li class="row done">(?:(?!<\/li>).)*Sign the worker in<\/span><\/div><\/li>/;
+
 /** The page as the owner sees it with the sidebar's project picker set to `repo`. */
 async function getFor(running: Dashboard, repo: string): Promise<string> {
   const response = await fetch(`${running.base}/`, {
@@ -33,7 +36,7 @@ async function getFor(running: Dashboard, repo: string): Promise<string> {
 }
 
 describe("Home", () => {
-  it("counts and lists everything that needs the owner, each with its kind and actions", async () => {
+  it("groups what needs the owner as Work does, with Triage, In progress, and System after it", async () => {
     dashboard = await startDashboard({
       ...setUp(),
       environments: { environments: () => Promise.resolve(linked(3)) },
@@ -55,13 +58,14 @@ describe("Home", () => {
 
     expect(status).toBe(200);
     expect(html).toContain('<h1 id="page-title">Home</h1>');
-    // Escalated task, the outside issues' one row, proposal, expiring link, worker sign-in, notification.
-    expect(html).toContain('<h2>Needs you<span class="n">6</span></h2>');
-    for (const kind of ["merge", "triage", "proposal", "worker", "notice"]) {
-      expect(html).toContain(`<span class="kind">${kind}</span>`);
-    }
+    // The task, the proposal, worker one's expiring link, and worker two's sign-in; the
+    // outside issue is Triage's and the notice is the System section's.
+    expect(html).toContain('<h2>Needs you<span class="n you">4</span></h2>');
+    expect(html).not.toContain('<span class="kind">');
+    const groups = [...html.matchAll(/<div class="grp">([^<]+)<\/div>/g)].map((m) => m[1]);
+    expect(groups).toEqual(["Tasks", "Config", "Machines"]);
     expect(html).toContain("#7 Fix &lt;the&gt; parser");
-    expect(html).toContain("The PR touches .github/workflows/ci.yml");
+    expect(html).toContain(`task ${String(task)} &middot; octo/app &middot; `);
     expect(html).toContain(`action="/work/${String(task)}/approve-merge"`);
     expect(html).toContain(`name="headSha" value="${SHA}"`);
     expect(html).toContain("Merge PR #5 at 1111111");
@@ -69,20 +73,47 @@ describe("Home", () => {
     expect(html).toContain(`href="/work/${String(task)}/lead?back=%2F"`);
     expect(html).toContain(`href="/work/${String(task)}/abandon?back=%2F"`);
     expect(html).not.toContain('type="text"');
-    // Outside issues are decided on Triage: Home sums them up in one row.
-    expect(html).toContain('<a class="title" href="/triage">1 issue waits for triage</a>');
+    // Outside issues are decided on Triage: Home sums them up in a section of their own.
+    expect(html).toContain('<h2>Triage<span class="n you">1</span></h2>');
+    expect(html).toContain('<a class="btn" href="/triage">Triage issues</a>');
     expect(html).not.toContain("Crash on &lt;empty&gt; input");
     expect(html).not.toContain('action="/work/issues/admit"');
-    expect(html).toContain("Proposal v2: Tighten the review skill");
-    expect(html).toContain('href="/proposals/2"');
-    expect(html).toContain("worker one: the T3 link expires in 3 days");
+    expect(html).toContain("v2 Tighten the review skill");
+    expect(html).toContain('<a class="btn" href="/settings/versions/2">Review</a>');
+    expect(html).toContain('<a class="title" href="/machines?open=w1">worker one</a>');
+    expect(html).toContain("The T3 link expires in 3 days.");
+    expect(html).toContain('<a class="title" href="/machines?open=w2">worker two</a>');
     expect(html).toContain("Sign in Claude.");
-    expect(html).toContain('href="/machines"');
-    expect(html).toContain("Reverted PR #9 in octo/app");
-    expect(html).toContain("/dismiss");
-    for (const old of ["/environments", "/improvement", "/pipeline", "/messaging"]) {
+    expect(html).toContain('<a class="btn" href="/machines?open=w2">Open</a>');
+    // The notice is under System, in a fold, and counts toward nothing.
+    const system = /<h2>System<\/h2>[\s\S]*$/.exec(html)?.[0] ?? "";
+    expect(system).toContain("Reverted PR #9 in octo/app");
+    expect(system).toContain("/dismiss");
+    for (const old of ["/environments", "/improvement", "/pipeline", "/messaging", "/proposals"]) {
       expect(html).not.toContain(`href="${old}`);
     }
+  });
+
+  it("leads each task's line with the cause of its escalation", async () => {
+    dashboard = await startDashboard(setUp());
+    const task = escalatedTask(dashboard.h);
+    dashboard.h.tasks.update(task, {
+      reason: "the PR touches an escalation path: .github/workflows/ci.yml",
+    });
+    const asked = dashboard.h.tasks.create({ repo: "octo/app", issueNumber: 9, title: "Pick" }).id;
+    dashboard.h.tasks.transition(asked, "Queued", "the lead queued the work");
+    dashboard.h.tasks.transition(asked, "Escalated", "to the owner: Which cache?", {
+      escalatedTo: "owner",
+      reason: "Which cache should it use?",
+      ownerQuestion: true,
+    });
+
+    const { html } = await dashboard.get("/");
+
+    expect(html).toContain(
+      "Escalation path touched: .github/workflows/ci.yml waits for your approval.",
+    );
+    expect(html).toContain("Question from the lead: Which cache should it use?");
   });
 
   it("lists each deploy requirement a PR declares in its merge entry", async () => {
@@ -110,9 +141,8 @@ describe("Home", () => {
 
     const { html } = await dashboard.get("/");
 
-    expect(html).toContain('<span class="kind">merge</span>');
     expect(html).toContain(
-      "the PR declares deploy requirements: Set the CACHE_URL secret; Start a Redis service",
+      "Deploy requirements to approve: Set the CACHE_URL secret; Start a Redis service.",
     );
     expect(html).toContain(`action="/work/${String(id)}/approve-merge"`);
   });
@@ -130,10 +160,11 @@ describe("Home", () => {
 
     const { html } = await dashboard.get("/");
 
-    expect(html).toContain('<h2>Needs you<span class="n">1</span></h2>');
-    expect(html).toContain('<span class="kind">task</span>');
+    expect(html).toContain('<h2>Needs you<span class="n you">1</span></h2>');
+    expect(html).toContain("Two designs fit.");
     expect(html).not.toContain("approve-merge");
-    expect(html).toContain(`<a class="btn primary" href="/work/${String(id)}/lead?back=%2F">`);
+    // Merge is a list's one primary; sending back to the lead is not the default answer.
+    expect(html).toContain(`<a class="btn" href="/work/${String(id)}/lead?back=%2F">`);
     expect(html).toContain(`href="/work/${String(id)}/abandon?back=%2F"`);
   });
 
@@ -146,7 +177,7 @@ describe("Home", () => {
 
     const { html } = await dashboard.get("/");
 
-    expect(html).toContain('<h2>Needs you<span class="n">0</span></h2>');
+    expect(html).toContain("<h2>Needs you</h2>");
     expect(html).toContain('<span class="muted">1 running, 0 waiting</span>');
     expect(html).not.toContain('<p class="sub">');
     expect(html).not.toContain("the T3 link expires");
@@ -256,7 +287,10 @@ describe("Home", () => {
     const { status, html } = await dashboard.get("/");
 
     expect(status).toBe(200);
-    expect(html).toContain("Nothing needs you. The factory asks here when it does.");
+    expect(html).toContain(
+      "Nothing needs you. Issues to triage, escalations, proposals, and machine problems show here.",
+    );
+    expect(html).not.toContain("<h2>Triage");
     expect(html).toContain("No tasks in progress.");
     expect(html).toContain("Finished tasks appear here");
   });
@@ -284,7 +318,7 @@ describe("Home", () => {
     expect(all).toContain("#3 Elsewhere");
     expect(all).toContain("#4 Dropped");
     expect(all).toContain("#5 Their call");
-    expect(all).toContain('<h2>Needs you<span class="n">3</span></h2>');
+    expect(all).toContain('<h2>Needs you<span class="n you">2</span></h2>');
 
     const filtered = await getFor(dashboard, "octo/app");
     expect(filtered).toContain("#7 Fix &lt;the&gt; parser");
@@ -293,7 +327,7 @@ describe("Home", () => {
     expect(filtered).not.toContain("#4 Dropped");
     expect(filtered).not.toContain("#5 Their call");
     expect(filtered).toContain("Something factory-wide happened");
-    expect(filtered).toContain('<h2>Needs you<span class="n">2</span></h2>');
+    expect(filtered).toContain('<h2>Needs you<span class="n you">1</span></h2>');
     expect(filtered).toContain("Finished tasks appear here");
   });
 
@@ -317,7 +351,7 @@ describe("Home", () => {
     expect(other).not.toContain("need you</span></span>");
 
     const mine = await getFor(dashboard, "octo/app");
-    expect(mine).toContain('<h2>Needs you<span class="n">2</span></h2>');
+    expect(mine).toContain('<h2>Needs you<span class="n you">1</span></h2>');
     // The outside issue is counted on Triage, not on Home.
     expect(mine).toContain('<span class="count">1<span class="sr-only"> need you</span></span>');
     expect(mine).toContain('<span class="count">1<span class="sr-only"> wait</span></span>');
@@ -333,10 +367,10 @@ describe("Home", () => {
 
     const { html } = await dashboard.get("/");
 
-    expect(html).toContain('<a class="title" href="/triage">1 issue waits for triage</a>');
+    expect(html).toContain('<h2>Triage<span class="n you">1</span></h2>');
   });
 
-  it("leaves out a notification about another project's task, on Home and in the sidebar", async () => {
+  it("leaves out a notification about another project's task, and counts notices toward nothing", async () => {
     dashboard = await startDashboard(setUp());
     const { h } = dashboard;
     const mine = runningTask(h);
@@ -349,13 +383,92 @@ describe("Home", () => {
 
     const all = (await dashboard.get("/")).html;
     expect(all).toContain("Reverted PR #4 in octo/other");
-    expect(all).toContain('<h2>Needs you<span class="n">3</span></h2>');
+    expect(all).toContain("3 notices, latest ");
+    expect(all).not.toContain("<h2>Needs you<span");
+    expect(all).not.toContain('class="count"');
 
     const filtered = await getFor(dashboard, "octo/app");
     expect(filtered).not.toContain("Reverted PR #4 in octo/other");
     expect(filtered).toContain("Reverted PR #2 in octo/app");
     expect(filtered).toContain("Something factory-wide happened");
-    expect(filtered).toContain('<h2>Needs you<span class="n">2</span></h2>');
+    expect(filtered).toContain("2 notices, latest ");
+  });
+
+  it("folds the notices under System, each with Dismiss, and dismisses all of them at once", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    h.tasks.notify("First thing");
+    h.tasks.notify("Second thing");
+    const ids = h.tasks.notifications().map((item) => String(item.id));
+
+    const { html } = await dashboard.get("/");
+
+    const fold = /<details class="fold notices">[\s\S]*?<\/details>/.exec(html)?.[0] ?? "";
+    expect(fold).toMatch(/<summary>2 notices, latest <time [^>]*>[^<]*<\/time><\/summary>/);
+    expect(fold).toContain("First thing");
+    expect(fold.split('action="/notifications/').length - 1).toBe(3);
+    expect(fold).toContain('<button type="submit">Dismiss all 2</button>');
+    for (const id of ids) {
+      expect(fold).toContain(`<input type="hidden" name="id" value="${id}">`);
+    }
+
+    const response = await dashboard.post(
+      "/notifications/dismiss-all",
+      Object.fromEntries([["back", "/"]]),
+    );
+    expect(response.status).toBe(303);
+    // A form that names no notice dismisses none.
+    expect(h.tasks.notifications()).toHaveLength(2);
+    const body = new URLSearchParams([["back", "/"], ...ids.map((id) => ["id", id])]);
+    const all = await fetch(`${dashboard.base}/notifications/dismiss-all`, {
+      method: "POST",
+      headers: { cookie: dashboard.cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+      redirect: "manual",
+    });
+    expect(all.headers.get("location")).toBe("/?notice=dismissed-all");
+    expect(h.tasks.notifications()).toEqual([]);
+  });
+
+  it("shows an update under System with Update now and Details", async () => {
+    dashboard = await startDashboard({
+      ...setUp(),
+      version: () => ({ commit: "abcdef1234", behind: 4, command: "hephaestus update" }),
+      updater: { start: () => undefined, status: () => ({ running: false }) },
+    });
+
+    const { html } = await dashboard.get("/");
+
+    const system = /<h2>System<\/h2>[\s\S]*$/.exec(html)?.[0] ?? "";
+    expect(system).toContain("Update available");
+    expect(system).toContain("4 new commits on origin/main. Updating restarts the service.");
+    expect(system).toMatch(
+      /<form class="inline" method="post" action="\/update"><button type="submit">Update now<\/button><\/form>/,
+    );
+    expect(system).toContain('<a href="/update">Details</a>');
+  });
+
+  it("names a failed deploy under System, with Retry and Details", async () => {
+    dashboard = await startDashboard({
+      ...setUp(),
+      deploy: () => Promise.reject(new Error("push failed")),
+    });
+    const version = dashboard.store.createVersion({
+      document: sampleConfig(),
+      author: "t",
+      message: "next",
+      parentId: dashboard.store.list()[0]?.id ?? 1,
+    });
+    dashboard.store.approve(version.id);
+    await dashboard.post(`/settings/versions/${String(version.id)}/deploy`, { back: "/" });
+    await dashboard.deploysSettled();
+
+    const { html } = await dashboard.get("/");
+
+    const system = /<h2>System<\/h2>[\s\S]*$/.exec(html)?.[0] ?? "";
+    expect(system).toContain(`Deploying v${String(version.id)} failed`);
+    expect(system).toContain(`action="/settings/versions/${String(version.id)}/deploy"`);
+    expect(system).toContain(`<a href="/settings/versions/${String(version.id)}">Details</a>`);
   });
 
   it("does not act on a form larger than it reads", async () => {
@@ -391,8 +504,8 @@ describe("Home", () => {
     expect(html).not.toContain("running factory threads is reached");
   });
 
-  it("says the factory is paused and offers to resume it", async () => {
-    dashboard = await startDashboard();
+  it("opens with the paused callout, whose Resume is the one primary", async () => {
+    dashboard = await startDashboard(setUp());
 
     const running = (await dashboard.get("/")).html;
     expect(running).toContain('action="/factory/pause"');
@@ -406,8 +519,9 @@ describe("Home", () => {
       const html = (await dashboard.get(path)).html;
       expect(html.split("The factory is paused").length - 1).toBe(1);
       expect(html).toContain('<div class="box warn">');
-      expect(html).toContain("Resume factory");
-      expect(html).toContain('action="/factory/resume"');
+      expect(html).toMatch(
+        /<form class="inline" method="post" action="\/factory\/resume"><input type="hidden" name="back" value="\/"><button type="submit" class="primary">Resume<\/button><\/form>/,
+      );
     }
 
     await dashboard.post("/factory/resume", { back: "/" });
@@ -436,7 +550,7 @@ describe("Home", () => {
   });
 
   it("sends a task to the lead and abandons one", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
     const task = escalatedTask(dashboard.h);
 
     await dashboard.h.pipeline.escalateToOwner(task, "Decide on the CI change");
@@ -479,38 +593,36 @@ describe("Home", () => {
     expect(dashboard.h.tasks.get(task).stage).toBe("Merging");
   });
 
-  it("shows the setup steps until each is done, then hides them", async () => {
+  it("shows only the setup steps until each is done, then hides them", async () => {
     dashboard = await startDashboard();
+    escalatedTask(dashboard.h);
     const fresh = (await dashboard.get("/")).html;
-    expect(fresh).toContain('<h1 id="page-title">Set up the factory</h1>');
-    expect(fresh).not.toContain('<p class="sub">');
-    expect(fresh).toContain("2 of 6 steps done.");
-    expect(fresh).toContain('<ol class="setup">');
+    expect(fresh).toContain('<h1 id="page-title">Home</h1>');
+    expect(fresh).toContain("<h2>Set up the factory</h2>");
+    expect(fresh).toContain("2 of 6 done");
     // Projects and the deployed config are done; the first step left is the next one.
-    expect(fresh.split('<li class="done">').length - 1).toBe(2);
+    expect(fresh.split('<li class="row done">').length - 1).toBe(2);
     expect(fresh).toContain(
-      '<li class="next"><div><strong>Name the config repo</strong><span class="subline">A private repo for config versions. Created if missing.</span></div><a class="btn primary" href="/settings">Open config</a></li>',
+      '<li class="row"><div class="main"><span class="title">1. Name the config repo</span><span class="subline">A private repo for config versions. Created if missing.</span></div><div class="aside"><a class="btn primary" href="/settings/versions">Name the repo</a></div></li>',
     );
-    expect(fresh).toContain('<a class="btn" href="/machines">Open workers</a>');
-    expect(fresh).toContain('<a class="btn" href="/settings/models/planning">Open models</a>');
+    // Signing in waits for a worker, so its button is off and says why.
+    expect(fresh).toContain(
+      '<button type="button" disabled title="Add a worker first">Sign in</button>',
+    );
+    expect(fresh).toContain('<a class="btn" href="/settings/models/planning">Choose a model</a>');
     expect(fresh).toContain('<a href="/settings/chat">connect a chat</a>');
-    // Nothing waits and no task exists yet, so the checklist is the whole page.
+    // Only the steps show, even with a task waiting.
     expect(fresh).not.toContain("Needs you");
     expect(fresh).not.toContain("In progress");
+    expect(fresh).not.toContain("<h2>System");
     await dashboard.close();
 
     dashboard = await startDashboard({ workers: [signInWorker()] });
     const blocked = (await dashboard.get("/")).html;
     expect(blocked).toContain("worker one: Sign in Claude.");
-    // A step the owner must take shows under the checklist too.
-    expect(blocked).toContain("Needs you");
     await dashboard.close();
 
-    dashboard = await startDashboard({
-      configRepo: "octo/hephaestus-config",
-      hermesModel: "claude-sonnet-5",
-      workers: [readyWorker()],
-    });
+    dashboard = await startDashboard(setUp());
     const ready = (await dashboard.get("/")).html;
     expect(ready).not.toContain("Set up the factory");
     expect(ready).toContain('<h1 id="page-title">Home</h1>');
@@ -518,8 +630,7 @@ describe("Home", () => {
 
     // A routine redeploy leaves a signed-in worker not ready; its sign-in step stays done.
     dashboard = await startDashboard({
-      configRepo: "octo/hephaestus-config",
-      hermesModel: "claude-sonnet-5",
+      ...setUp(),
       workers: [{ ...readyWorker(), ready: false, blocker: "Deploying version 2." }],
     });
     expect((await dashboard.get("/")).html).not.toContain("Set up the factory");
@@ -536,7 +647,7 @@ describe("Home", () => {
     };
     dashboard = await startDashboard({ workers: [limited] });
     const html = (await dashboard.get("/")).html;
-    expect(html).toContain('<li class="done"><div><strong>Sign the worker in</strong>');
+    expect(html).toMatch(SIGNED_IN);
     expect(html).not.toContain("Sign in Claude and Codex.");
     expect(html).toContain("worker one: usage limit reached");
     expect(html).toContain(
@@ -556,7 +667,7 @@ describe("Home", () => {
       workers: [{ ...limited, claude: "signed-out", blocker: "Sign in Claude.", ownerStep: true }],
     });
     const signedOut = (await dashboard.get("/")).html;
-    expect(signedOut).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
+    expect(signedOut).not.toMatch(SIGNED_IN);
     expect(signedOut).toContain("worker one: Sign in Claude.");
     await dashboard.close();
 
@@ -565,7 +676,7 @@ describe("Home", () => {
       workers: [{ ...limited, codex: "unknown", blocker: "Sign in Codex.", ownerStep: true }],
     });
     const unknown = (await dashboard.get("/")).html;
-    expect(unknown).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
+    expect(unknown).not.toMatch(SIGNED_IN);
     expect(unknown).not.toContain("usage limit reached");
   });
 
@@ -583,7 +694,7 @@ describe("Home", () => {
       };
       dashboard = await startDashboard({ workers: [only] });
       const html = (await dashboard.get("/")).html;
-      expect(html).toContain('<li class="done"><div><strong>Sign the worker in</strong>');
+      expect(html).toMatch(SIGNED_IN);
       expect(html).not.toContain(unusedName);
     },
   );
@@ -609,7 +720,7 @@ describe("Home", () => {
     dashboard.store.approve(named.id);
     dashboard.store.markDeployed(named.id);
     const html = (await dashboard.get("/")).html;
-    expect(html).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
+    expect(html).not.toMatch(SIGNED_IN);
     expect(html).toContain("Sign in Codex.");
     expect(html).not.toContain("Sign in Claude");
   });
@@ -641,7 +752,7 @@ describe("Home", () => {
   it("asks for either provider before any is signed in", async () => {
     dashboard = await startDashboard({ workers: [{ ...signInWorker(), blocker: undefined }] });
     const html = (await dashboard.get("/")).html;
-    expect(html).not.toContain('<li class="done"><div><strong>Sign the worker in</strong>');
+    expect(html).not.toMatch(SIGNED_IN);
     expect(html).toContain("Sign in Claude or Codex.");
     expect(html).not.toContain("Sign in Claude and Codex.");
   });
@@ -673,6 +784,7 @@ describe("Home", () => {
 
   it("shows the T3 error banner without upstream text", async () => {
     dashboard = await startDashboard({
+      ...setUp(),
       environments: { environments: () => Promise.reject(new Error("401 Bearer secret-token")) },
     });
 

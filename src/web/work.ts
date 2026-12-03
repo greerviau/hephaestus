@@ -1317,7 +1317,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
           });
           const admissions = admissionsFor(factory.intake);
           const held = waiting.map((issue) =>
-            heldIssueRow(issue, back, admissions.state(issue.repo, issue.number)),
+            heldIssueRow(issue, back, now(), admissions.state(issue.repo, issue.number)),
           );
           const rows = [...owned, ...held];
           body =

@@ -12,6 +12,7 @@ import type { PullRequestEvidence } from "../factory/pr-evidence.js";
 import { isSurveyFinding, type Intake, type TrackedIssue } from "../factory/intake.js";
 import type { Suggestions } from "../factory/suggestions.js";
 import type { DesignSurveys } from "../factory/survey.js";
+import { PAST_CHECKS } from "../factory/gate.js";
 import {
   MergeSettledError,
   checksPassedAtGate,
@@ -32,6 +33,7 @@ import {
   menu,
   postButton,
   statusText,
+  when,
   type MenuItem,
   type Row,
 } from "./html.js";
@@ -338,6 +340,30 @@ export function mergeButton(task: Task, back: string): string {
   );
 }
 
+const CAUSES: readonly [prefix: string, cause: (rest: string) => string][] = [
+  [
+    PAST_CHECKS.escalationPath,
+    (rest) => `Escalation path touched: ${rest} waits for your approval.`,
+  ],
+  [PAST_CHECKS.deployRequirements, (rest) => `Deploy requirements to approve: ${rest}.`],
+  [PAST_CHECKS.deployUnparseable, (rest) => `Deploy requirements unreadable: ${rest}.`],
+];
+
+/**
+ * Why a task waits for the owner, cause first: the fact the owner decides on,
+ * then what it waits for. A reason the gate words otherwise reads as it is.
+ */
+export function causeLine(task: Task): string {
+  const reason = (task.reason ?? "").trim();
+  if (reason === "") return "Escalated to you.";
+  if (task.ownerQuestion) return `Question from the lead: ${reason}`;
+  for (const [prefix, cause] of CAUSES) {
+    if (reason.startsWith(`${prefix}: `)) return cause(reason.slice(prefix.length + 2));
+  }
+  const sentence = `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
+  return /[.?!]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
 /** The line that says a Send to lead the owner pressed failed, for under the task's reason. */
 export function handoffFailedText(handoff: HandoffState | undefined): string {
   return handoff === "failed"
@@ -364,7 +390,8 @@ export function escalationActions(item: Task, back: string, handoff?: HandoffSta
     if (actions.sendToLead) rest.push(lead);
     if (actions.abandon) rest.push(abandon);
   } else if (actions.sendToLead) {
-    primary = buttonLink(lead.href, lead.label, { variant: "primary" });
+    // Merge is the one primary in a list; sending back to the lead is not the default answer.
+    primary = buttonLink(lead.href, lead.label);
     if (actions.abandon) rest.push(abandon);
   } else if (actions.abandon) {
     primary = buttonLink(abandon.href, abandon.label, { variant: "danger" });
@@ -373,20 +400,26 @@ export function escalationActions(item: Task, back: string, handoff?: HandoffSta
 }
 
 /**
- * An issue that waits for the owner, as a list row: its number and title link to GitHub, with its
- * repo and why it waits underneath. `admission` is where an Admit the owner sent stands.
+ * A factory-filed issue whose project was removed, as a list row: its number and title link to
+ * GitHub, with its repo, who filed it and when underneath. Adding the project back does not admit
+ * it, so Admit stays beside Reject. `admission` is where an Admit the owner sent stands.
  */
-export function heldIssueRow(issue: TrackedIssue, back: string, admission?: AdmissionState): Row {
+export function heldIssueRow(
+  issue: TrackedIssue,
+  back: string,
+  now: number,
+  admission?: AdmissionState,
+): Row {
   const label = `#${String(issue.number)} ${issue.title}`;
   const failed =
     admission === "failed"
       ? `<br>${statusText("bad", `Admitting #${String(issue.number)} failed`)} The service log has the error.`
       : "";
+  const filed = issue.filedBy === "owner" ? "requested by you" : "filed by the factory";
   return {
-    kind: "issue",
     title: label,
     titleHtml: externalLink(issueUrl(issue.repo, issue.number), label),
-    sub: `${escapeHtml(issue.repo)} &middot; ${escapeHtml(issueWhy(issue))}${failed}`,
+    sub: `${escapeHtml(issue.repo)} &middot; ${filed} ${when(issue.createdAt, now)} &middot; project removed, <a href="/projects">add it back</a>${failed}`,
     aside: issueActions(issue, back, admission),
   };
 }
@@ -616,7 +649,12 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     title: "Issue filed, and waiting for you",
     text: "The project was removed while the issue was filed, so it was not admitted. Add the project back on Projects to work on it, or reject the issue.",
   },
-  dismissed: { kind: "info", title: "Notification dismissed", text: "It no longer needs you." },
+  dismissed: { kind: "info", title: "Notice dismissed", text: "Activity keeps it as a record." },
+  "dismissed-all": {
+    kind: "info",
+    title: "Notices dismissed",
+    text: "Activity keeps them as a record.",
+  },
   "action-failed": {
     kind: "err",
     title: "That did not work",
@@ -839,6 +877,24 @@ export function factoryActionRoutes(factory: FactoryPages): Route[] {
           "action-failed",
         );
       },
+    },
+    {
+      method: "POST",
+      path: /^\/notifications\/dismiss-all$/,
+      handle: (context) =>
+        act(
+          context,
+          "/",
+          (fields) => {
+            // Only the notices the page showed: one that arrived since stays.
+            for (const id of fields.getAll("id")) {
+              if (/^\d+$/.test(id)) tasks.dismissNotification(Number(id));
+            }
+            return Promise.resolve();
+          },
+          "dismissed-all",
+          "action-failed",
+        ),
     },
   ];
 }

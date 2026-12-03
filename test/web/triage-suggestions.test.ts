@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { SuggestionInput } from "../../src/factory/screener.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { sampleConfig } from "../config/fixtures.js";
-import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
+import { NOW, setUp, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -14,7 +14,7 @@ afterEach(async () => {
 const HOUR = 3_600_000;
 
 async function start(): Promise<Dashboard> {
-  dashboard = await startDashboard();
+  dashboard = await startDashboard(setUp());
   return dashboard;
 }
 
@@ -340,7 +340,7 @@ describe("Triage suggestions", () => {
     await d.post("/triage/ask", { issue: "octo/app#7", question: "Why?", made });
     suggest(d, 7, { verdict: "admit" });
 
-    expect((await d.get("/")).html).toContain("Suggested: admit 0, reject 0, ask for detail 1.");
+    expect((await d.get("/")).html).toContain("Suggested: admit 0, reject 0, ask 1.");
   });
 
   it("refuses an empty question and posts nothing", async () => {
@@ -423,7 +423,7 @@ describe("Triage suggestions", () => {
 
     const { html } = await d.get("/");
 
-    expect(html).toContain("Suggested: admit 1, reject 0, ask for detail 1.");
+    expect(html).toContain("Suggested: admit 1, reject 0, ask 1. Still reading: 1.");
   });
 
   it("shows no suggestion, verdict filter, or verdict counts while suggestions are off", async () => {

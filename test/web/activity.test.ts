@@ -212,7 +212,7 @@ describe("Activity", () => {
     const after = main((await dashboard.get(response.headers.get("location") ?? "")).html);
 
     expect(response.headers.get("location")).toBe("/activity?show=notifications&notice=dismissed");
-    expect(after).toContain("Notification dismissed");
+    expect(after).toContain("Notice dismissed");
     expect(after).toMatch(/<span class="st t-off">.*?Dismissed<\/span>/);
     expect(after).not.toContain(">Dismiss</button>");
   });

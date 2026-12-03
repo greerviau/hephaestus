@@ -632,11 +632,15 @@ export function verdictCounts(
   issues: readonly TrackedIssue[],
 ): string {
   const counts: Record<Verdict, number> = { admit: 0, reject: 0, ask: 0 };
+  let reading = 0;
   for (const issue of issues) {
-    const verdict = verdictOf(suggestions.state(issue.repo, issue.number));
+    const state = suggestions.state(issue.repo, issue.number);
+    const verdict = verdictOf(state);
     if (verdict !== undefined) counts[verdict] += 1;
+    else if (state.kind === "reading") reading += 1;
   }
-  return `Suggested: admit ${String(counts.admit)}, reject ${String(counts.reject)}, ask for detail ${String(counts.ask)}.`;
+  const still = reading === 0 ? "" : ` Still reading: ${String(reading)}.`;
+  return `Suggested: admit ${String(counts.admit)}, reject ${String(counts.reject)}, ask ${String(counts.ask)}.${still}`;
 }
 
 /**

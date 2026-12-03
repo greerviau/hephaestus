@@ -478,6 +478,8 @@ export interface SectionOptions {
   title: string;
   /** Shown muted after the heading. */
   count?: number | undefined;
+  /** Shows the count in the tone of what waits for the owner. */
+  you?: boolean;
   /** Safe HTML at the right of the heading, such as a link. */
   right?: string | undefined;
   /** Safe HTML. */
@@ -486,7 +488,7 @@ export interface SectionOptions {
 
 /** A page section: an h2 over a hairline, with an optional count and right-side content. */
 export function section(options: SectionOptions): string {
-  return `<section class="sec"><div class="sec-head"><h2>${escapeHtml(options.title)}${options.count === undefined ? "" : `<span class="n">${String(options.count)}</span>`}</h2>${options.right ?? ""}</div>${options.body}</section>`;
+  return `<section class="sec"><div class="sec-head"><h2>${escapeHtml(options.title)}${options.count === undefined ? "" : `<span class="n${options.you === true ? " you" : ""}">${String(options.count)}</span>`}</h2>${options.right ?? ""}</div>${options.body}</section>`;
 }
 
 export type StatusTone = "run" | "you" | "wait" | "done" | "off" | "bad" | "back";
@@ -537,6 +539,10 @@ export interface Row {
   href?: string | undefined;
   /** Safe HTML on a muted line under the title. */
   sub?: string | undefined;
+  /** Cuts the line under the title at two lines; the page the row links to has the rest. */
+  clamp?: boolean;
+  /** Hides the row on a phone, for a list that shows fewer rows there. */
+  wide?: boolean;
   /** A muted word in a left column, such as "merge". Escaped. */
   kind?: string | undefined;
   /** Safe HTML at the right: a status, a time, buttons, a menu. */
@@ -562,8 +568,8 @@ export function rowList(rows: readonly Row[]): string {
           : row.href === undefined || whole
             ? `<span class="title">${escapeHtml(row.title)}</span>`
             : `<a class="title" href="${escapeHtml(row.href)}">${escapeHtml(row.title)}</a>`;
-      const inner = `${row.kind === undefined ? "" : `<span class="kind">${escapeHtml(row.kind)}</span>`}<div class="main">${title}${row.sub === undefined || row.sub === "" ? "" : `<span class="subline">${row.sub}</span>`}</div>${row.aside === undefined ? "" : `<div class="aside">${row.aside}</div>`}`;
-      const classes = `row${row.kind === undefined ? "" : " kinded"}`;
+      const inner = `${row.kind === undefined ? "" : `<span class="kind">${escapeHtml(row.kind)}</span>`}<div class="main">${title}${row.sub === undefined || row.sub === "" ? "" : `<span class="subline${row.clamp === true ? " oneline" : ""}">${row.sub}</span>`}</div>${row.aside === undefined ? "" : `<div class="aside">${row.aside}</div>`}`;
+      const classes = `row${row.kind === undefined ? "" : " kinded"}${row.wide === true ? " hide-p" : ""}`;
       return whole
         ? `<li><a class="${classes}" href="${escapeHtml(row.href ?? "")}">${inner}</a></li>`
         : `<li class="${classes}">${inner}</li>`;
