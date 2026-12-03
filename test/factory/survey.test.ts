@@ -582,6 +582,41 @@ describe("DesignSurveys", () => {
     expect(hermes).toHaveBeenCalledTimes(1);
   });
 
+  it("runs each project at most once a pass, though surveys fall due during each other's runs", async () => {
+    const h = harness((config) => {
+      config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+      for (const repo of ["octo/app", "octo/lib"]) {
+        const project = config.projects[repo];
+        if (project !== undefined) project.survey = { enabled: true, schedule: "* * * * *" };
+      }
+    });
+    const clock = { now: new Date("2026-12-07T03:00:00Z") };
+    let launches = 0;
+    const hermes = vi.fn<HermesRun>(() => {
+      clock.now = new Date(clock.now.getTime() + 2 * 60_000);
+      launches += 1;
+      // Turns both surveys off after a few runs, so a pass that is not bounded still ends.
+      if (launches === 6) {
+        for (const repo of ["octo/app", "octo/lib"]) {
+          const project = h.config.projects[repo];
+          if (project !== undefined) project.survey = { enabled: false, schedule: "* * * * *" };
+        }
+      }
+      return Promise.resolve("");
+    });
+    const { surveys: survey } = surveys(h, hermes, clock);
+    await survey.tick();
+    clock.now = new Date("2026-12-07T03:01:00Z");
+    await survey.tick();
+    expect(hermes.mock.calls.map((call) => call[0][4])).toEqual([
+      "Survey octo/app. File at most 3 findings.",
+      "Survey octo/lib. File at most 3 findings.",
+    ]);
+    await survey.tick();
+    expect(hermes).toHaveBeenCalledTimes(4);
+    expect(launches).toBeLessThan(6);
+  });
+
   describe("with a second project queued behind a running survey", () => {
     /** Runs a tick with octo/app and octo/lib both due, applying `change` during octo/app's run. */
     async function queued(

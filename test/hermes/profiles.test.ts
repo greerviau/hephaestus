@@ -139,15 +139,17 @@ describe("FactoryProfiles.sync", () => {
     }
   });
 
-  it("turns memory off for the screener only, so no issue's text reaches another run", async () => {
+  it("turns memory off for the screener and the surveyor only, so no run's text reaches another", async () => {
     await profiles.sync(sampleConfig(), 1, mcp);
 
     const memory = (role: string): string[] =>
       hermes.lines().filter((line) => line.startsWith(`-p ${role} config set memory.`));
-    expect(memory("screener")).toEqual([
-      "-p screener config set memory.memory_enabled false",
-      "-p screener config set memory.user_profile_enabled false",
-    ]);
+    for (const role of ["screener", "surveyor"]) {
+      expect(memory(role)).toEqual([
+        `-p ${role} config set memory.memory_enabled false`,
+        `-p ${role} config set memory.user_profile_enabled false`,
+      ]);
+    }
     for (const role of ["communicator", "lead", "improver"]) expect(memory(role)).toEqual([]);
   });
 

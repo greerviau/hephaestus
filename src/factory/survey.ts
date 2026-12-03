@@ -304,11 +304,15 @@ export class DesignSurveys {
   async tick(): Promise<void> {
     // Settings are read again before each launch, since a run is long and the owner may turn a
     // queued survey off, remove its project, or change its schedule or cap meanwhile.
+    // Each project runs at most once a pass, so surveys that fall due during each other's runs
+    // cannot keep a pass, and shutdown, waiting forever.
+    const launched = new Set<string>();
     for (;;) {
-      const due = this.nextDue();
+      const due = this.nextDue(launched);
       if (due === undefined) return;
       const hermes = this.options.hermes();
       if (hermes === undefined) return;
+      launched.add(due.repo.toLowerCase());
       this.schedule(due.repo, due.schedule, this.now().getTime());
       await this.run(due.repo, due.maxIssues, hermes);
       // A run longer than the schedule's gap would otherwise leave the next one already due.
@@ -318,9 +322,11 @@ export class DesignSurveys {
 
   /**
    * Brings the schedule rows in line with the deployed config and returns the first project whose
-   * survey is due, with its settings as deployed now.
+   * survey is due, other than those in `skip`, with its settings as deployed now.
    */
-  private nextDue(): { repo: string; schedule: string; maxIssues: number } | undefined {
+  private nextDue(
+    skip: ReadonlySet<string>,
+  ): { repo: string; schedule: string; maxIssues: number } | undefined {
     const projects = this.options.config()?.projects ?? {};
     const schedules = this.schedules();
     const on = new Set<string>();
@@ -333,7 +339,11 @@ export class DesignSurveys {
       const row = schedules.get(repo.toLowerCase());
       if (row === undefined || row.schedule !== settings.schedule) {
         this.schedule(repo, settings.schedule, now);
-      } else if (due === undefined && Date.parse(row.next_run_at) <= now) {
+      } else if (
+        due === undefined &&
+        !skip.has(repo.toLowerCase()) &&
+        Date.parse(row.next_run_at) <= now
+      ) {
         due = { repo, schedule: settings.schedule, maxIssues: settings.maxIssues };
       }
     }
