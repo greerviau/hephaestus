@@ -30,6 +30,8 @@ export interface SurveyRun {
   calls: number;
   /** The numbers of the issues the run filed, in the order it filed them. */
   filed: number[];
+  /** Titles whose filing lost its reply, which may have created an issue, so each holds a slot. */
+  held: string[];
   startedAt: string;
   endedAt: string | null;
   durationMs: number | null;
@@ -43,6 +45,7 @@ interface RunRow {
   max_issues: number;
   calls: number;
   filed: string;
+  held: string;
   started_at: string;
   ended_at: string | null;
   duration_ms: number | null;
@@ -51,7 +54,7 @@ interface RunRow {
 }
 
 const RUN_COLUMNS =
-  "id, repo, max_issues, calls, filed, started_at, ended_at, duration_ms, outcome, error";
+  "id, repo, max_issues, calls, filed, held, started_at, ended_at, duration_ms, outcome, error";
 
 function toRun(row: RunRow): SurveyRun {
   return {
@@ -60,6 +63,7 @@ function toRun(row: RunRow): SurveyRun {
     maxIssues: row.max_issues,
     calls: row.calls,
     filed: JSON.parse(row.filed) as number[],
+    held: JSON.parse(row.held) as string[],
     startedAt: row.started_at,
     endedAt: row.ended_at,
     durationMs: row.duration_ms,
@@ -85,12 +89,7 @@ const FINDING = {
 
 export type FindingInput = z.infer<z.ZodObject<typeof FINDING>>;
 
-/**
- * The design survey's runs. Hephaestus opens a run for one project, and the MCP server answers
- * the surveyor only while a run is open, only about that run's project, and only up to
- * {@link SURVEY_CALL_LIMIT} calls. Each run files at most its own cap of issues. Everything is
- * kept in the database, so the MCP server and the process that starts runs share it.
- */
+/** The design survey's runs, kept in the database so the MCP server and the scheduler share them. */
 export class SurveyRuns {
   private readonly db: Database;
   private readonly now: () => Date;
@@ -102,10 +101,7 @@ export class SurveyRuns {
     this.now = options.now ?? (() => new Date());
   }
 
-  /**
-   * Opens a run for one project and returns its id. Runs are one at a time, so a run still open
-   * belongs to a Hephaestus that stopped during it, and it ends as failed.
-   */
+  /** Runs are one at a time, so a run still open belongs to a Hephaestus that stopped during it. */
   open(repo: string, maxIssues: number): number {
     return transaction(this.db, () => {
       this.recover();
@@ -146,19 +142,12 @@ export class SurveyRuns {
     return row === undefined ? undefined : toRun(row);
   }
 
-  /**
-   * Counts one surveyor tool call against the open run. The MCP server counts each call before
-   * anything else checks it, so a call refused for its arguments or its tool counts too.
-   */
+  /** Called before anything checks a call, so a call refused for its arguments counts too. */
   charge(): void {
     this.db.prepare("UPDATE survey_runs SET calls = calls + 1 WHERE ended_at IS NULL").run();
   }
 
-  /**
-   * Returns the arguments to run a surveyor call with. It refuses the call when no run is open,
-   * after the call limit, or when the call names a project other than the run's. A call that
-   * names no project is about the run's.
-   */
+  /** The surveyor reads only within its open run, so a call that names no project gets the run's. */
   scope<T extends Record<string, unknown>>(args: T): T {
     const run = this.current();
     if (run.calls > SURVEY_CALL_LIMIT) {
@@ -173,15 +162,16 @@ export class SurveyRuns {
     return { ...args, repo: run.repo };
   }
 
-  /**
-   * Files one finding of the open run as an issue that waits for the owner on Triage. It refuses
-   * a finding past the run's cap, one whose body has no acceptance criteria, and one whose title
-   * an open issue already has.
-   */
-  file(input: FindingInput, intake: Pick<Intake, "fileFinding">): Promise<Record<string, unknown>> {
+  /** A filing whose reply was lost holds its slot of the cap, since GitHub may have created it. */
+  file(
+    input: FindingInput,
+    intake: Pick<Intake, "fileFinding" | "pendingFiling">,
+  ): Promise<Record<string, unknown>> {
     const next = this.filing.then(async () => {
       const run = this.current();
-      if (run.filed.length >= run.maxIssues) {
+      // A retry of a held title takes back its own slot.
+      const others = run.held.filter((title) => title !== input.title);
+      if (run.filed.length + others.length >= run.maxIssues) {
         throw new Error(
           `This run has filed its limit of ${String(run.maxIssues)} issues, so nothing was filed. Stop now.`,
         );
@@ -191,16 +181,27 @@ export class SurveyRuns {
           "The body needs a ## Acceptance criteria section that lists each check, so nothing was filed.",
         );
       }
-      const issue = await intake.fileFinding(run.repo, input.title, input.body);
+      let issue;
+      try {
+        issue = await intake.fileFinding(run.repo, input.title, input.body);
+      } catch (error) {
+        if (intake.pendingFiling(run.repo, input.title) && !run.held.includes(input.title)) {
+          this.db
+            .prepare("UPDATE survey_runs SET held = ? WHERE id = ?")
+            .run(JSON.stringify([...run.held, input.title]), run.id);
+        }
+        throw error;
+      }
       const filed = run.filed.includes(issue.number) ? run.filed : [...run.filed, issue.number];
+      const held = run.held.filter((title) => title !== input.title);
       this.db
-        .prepare("UPDATE survey_runs SET filed = ? WHERE id = ?")
-        .run(JSON.stringify(filed), run.id);
+        .prepare("UPDATE survey_runs SET filed = ?, held = ? WHERE id = ?")
+        .run(JSON.stringify(filed), JSON.stringify(held), run.id);
       return {
         filed: true,
         issue: issue.number,
         url: `https://github.com/${issue.repo}/issues/${String(issue.number)}`,
-        remaining: run.maxIssues - filed.length,
+        remaining: Math.max(0, run.maxIssues - filed.length - held.length),
       };
     });
     this.filing = next.catch(() => undefined);
@@ -263,11 +264,7 @@ interface ScheduleRow {
   next_run_at: string;
 }
 
-/**
- * Runs each factory project's design survey on its schedule. Each pass reads the projects whose
- * survey is on and runs the ones that are due, one at a time, each a fresh
- * `hermes -p surveyor chat -q` session told only which project to survey and its cap.
- */
+/** Runs the due design surveys one at a time, since each is a long Hermes session. */
 export class DesignSurveys {
   private readonly now: () => Date;
   private readonly timeZone: () => string;
@@ -303,11 +300,7 @@ export class DesignSurveys {
     };
   }
 
-  /**
-   * Schedules each project whose survey is on, and runs the ones that are due. A project's next
-   * run is set when its survey is turned on or its schedule changes, and again before and after
-   * each run, so a run that a restart cuts off is not run again until its next time.
-   */
+  /** The next run is set again before each run, so a run a restart cuts off does not run again. */
   async tick(): Promise<void> {
     const projects = this.options.config()?.projects ?? {};
     const schedules = this.schedules();

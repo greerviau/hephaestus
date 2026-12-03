@@ -604,6 +604,7 @@ const MIGRATIONS: string[] = [
      max_issues INTEGER NOT NULL,
      calls INTEGER NOT NULL DEFAULT 0,
      filed TEXT NOT NULL DEFAULT '[]',
+     held TEXT NOT NULL DEFAULT '[]',
      started_at TEXT NOT NULL,
      ended_at TEXT,
      duration_ms INTEGER,

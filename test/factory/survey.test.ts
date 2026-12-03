@@ -308,6 +308,28 @@ describe("file_finding", () => {
     expect([...h.github.issues.values()].map((issue) => issue.title)).toEqual(["One", "Two"]);
   });
 
+  it("holds a slot of the cap for a filing whose reply was lost, whatever is filed next", async () => {
+    const { call, runs, h } = await start();
+    const id = runs.open("octo/app", 2);
+    h.github.createIssueLostReplies = 1;
+    expect((await call("file_finding", { title: "Lost reply", body: BODY })).error).toBe(true);
+
+    const second = await call("file_finding", { title: "Second", body: BODY });
+    expect(second.error).toBe(false);
+    expect(second.value.remaining).toBe(0);
+    const third = await call("file_finding", { title: "Third", body: BODY });
+    expect(third.value.error).toBe(
+      "This run has filed its limit of 2 issues, so nothing was filed. Stop now.",
+    );
+    expect(h.github.issues.size).toBe(2);
+
+    // The lost filing still holds its slot once a poll has recorded it.
+    await h.intake.poll();
+    expect((await call("file_finding", { title: "Fourth", body: BODY })).error).toBe(true);
+    expect(h.github.issues.size).toBe(2);
+    expect(runs.run(id)?.filed).toEqual([second.value.issue]);
+  });
+
   it("holds to the cap when two findings are filed at once", async () => {
     const h = harness();
     const runs = new SurveyRuns({ db: h.db });
@@ -323,6 +345,7 @@ describe("file_finding", () => {
         filed += 1;
         return { repo, number: 100 + filed } as TrackedIssue;
       }),
+      pendingFiling: () => false,
     };
     const both = Promise.allSettled([
       runs.file({ title: "First", body: BODY }, intake),

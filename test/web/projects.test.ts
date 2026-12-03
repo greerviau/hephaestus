@@ -441,6 +441,7 @@ describe("Projects", () => {
             maxIssues: 3,
             calls: 12,
             filed: [41, 42],
+            held: [],
             startedAt: "2026-11-30T03:00:00.000Z",
             endedAt: "2026-11-30T03:10:00.000Z",
             durationMs: 600_000,

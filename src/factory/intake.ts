@@ -682,6 +682,14 @@ export class Intake {
     }
   }
 
+  /**
+   * Whether a filing of this title waits to be found on GitHub, as one does whose reply was
+   * lost, so GitHub may hold an issue for it.
+   */
+  pendingFiling(repo: string, title: string): boolean {
+    return this.pendingTitle(repo, title);
+  }
+
   private pendingTitle(repo: string, title: string): boolean {
     return (
       this.db

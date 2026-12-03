@@ -771,11 +771,7 @@ function skillControls(
   )}</form>`;
 }
 
-/**
- * The form that turns the project's design survey on or off and sets its schedule and its cap,
- * with when it runs next and how its last run ended. `status` is undefined where nothing runs
- * surveys.
- */
+/** `status` is undefined where nothing runs surveys, so the form shows no run state. */
 function surveyControls(
   repo: string,
   parentId: number | undefined,
@@ -812,7 +808,7 @@ function surveyControls(
   )}</form>`;
 }
 
-/** When the survey runs next and how its last run ended, as one line; empty when there is nothing to say. */
+/** Empty when there is no run to report. */
 function surveyState(
   survey: SurveySettings,
   status: Read<SurveyStatus | undefined> | undefined,
