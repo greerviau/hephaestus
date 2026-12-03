@@ -1479,6 +1479,11 @@ describe("Task page", () => {
   it("shows no findings left open for a task whose reviews gave none", async () => {
     dashboard = await startDashboard();
     const task = doneTask(dashboard.h);
+    // An earlier head listed a defect, and the PR body at the latest head lists none.
+    dashboard.h.db
+      .prepare("INSERT INTO not_fixed (task_id, head_sha, items, at) VALUES (?, ?, ?, ?)")
+      .run(task, SHA, JSON.stringify(["src/old.ts:4 leaks a timer"]), "2026-11-25T11:00:00.000Z");
+    dashboard.h.tasks.recordNotFixed(task, SHA2, []);
 
     const { html } = await dashboard.get(`/work/${String(task)}`);
 

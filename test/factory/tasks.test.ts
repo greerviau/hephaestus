@@ -112,6 +112,18 @@ describe("reviews", () => {
       expect.objectContaining({ taskId: one, title: "one", headSha: "a2" }),
     ]);
     expect(store.recentOpenNotes(10).advisory).toHaveLength(2);
+    expect(store.recentOpenNotes(10).notFixed.map((note) => note.headSha)).toEqual(["a2"]);
+  });
+
+  it("drops a task's found, not fixed list once a later head lists none", () => {
+    let clock = Date.parse("2026-12-01T00:00:00Z");
+    const store = new TaskStore(openStore(":memory:"), () => new Date((clock += 1000)));
+    const id = store.create({ repo: "octo/app", issueNumber: 1, title: "one" }).id;
+    store.recordNotFixed(id, "old", ["src/a.ts:1 leaks"]);
+    store.recordNotFixed(id, "new", []);
+
+    expect(store.openNotes(id).notFixed).toBeUndefined();
+    expect(store.recentOpenNotes(10).notFixed).toEqual([]);
   });
 });
 

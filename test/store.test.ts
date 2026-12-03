@@ -930,8 +930,8 @@ describe("schema indexes", () => {
       "review_results",
     ],
     [
-      "a task's latest found, not fixed list",
-      "SELECT task_id, head_sha, items, at FROM not_fixed WHERE task_id = ? ORDER BY at DESC LIMIT 1",
+      "a task's found, not fixed list",
+      "SELECT task_id, head_sha, items, at FROM not_fixed WHERE task_id = ?",
       "not_fixed",
     ],
   ])("looks up %s through an index", (_name, sql, table) => {
@@ -952,8 +952,9 @@ describe("schema indexes", () => {
     [
       "found, not fixed lists",
       `SELECT n.task_id, t.repo, t.title, n.head_sha, n.items, n.at
-       FROM not_fixed n JOIN tasks t ON t.id = n.task_id ORDER BY n.at DESC LIMIT ?`,
-      "not_fixed_by_at",
+       FROM not_fixed n JOIN tasks t ON t.id = n.task_id
+       WHERE n.items <> '[]' ORDER BY n.at DESC LIMIT ?`,
+      "not_fixed_listed",
     ],
   ])("reads the latest %s across tasks in index order", (_name, sql, index) => {
     const details = plan(sql);

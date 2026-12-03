@@ -597,19 +597,17 @@ const MIGRATIONS: string[] = [
    CREATE INDEX factory_launches_by_task ON factory_launches (task_id, status);
    CREATE INDEX worker_tasks_by_status ON worker_tasks (status);`,
   // Review findings that do not block, kept with their verdict, and the "Found, not fixed" items
-  // a task's PR body listed at each head, for the task page and the lead's and improver's reads.
+  // a task's PR body listed at its latest head, for the task page and the lead's and improver's reads.
   `ALTER TABLE review_results ADD COLUMN advisory TEXT NOT NULL DEFAULT '';
    CREATE INDEX review_results_by_task ON review_results (task_id, at);
    CREATE INDEX review_results_advisory ON review_results (at) WHERE advisory <> '';
    CREATE TABLE not_fixed (
-     task_id INTEGER NOT NULL REFERENCES tasks (id),
+     task_id INTEGER PRIMARY KEY REFERENCES tasks (id),
      head_sha TEXT NOT NULL,
      items TEXT NOT NULL,
-     at TEXT NOT NULL,
-     PRIMARY KEY (task_id, head_sha)
+     at TEXT NOT NULL
    );
-   CREATE INDEX not_fixed_by_task ON not_fixed (task_id, at);
-   CREATE INDEX not_fixed_by_at ON not_fixed (at);`,
+   CREATE INDEX not_fixed_listed ON not_fixed (at) WHERE items <> '[]';`,
 ];
 
 const depths = new WeakMap<Database, number>();

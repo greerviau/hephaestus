@@ -151,7 +151,7 @@ export interface AdvisoryFindings {
   at: string;
 }
 
-/** The "Found, not fixed" items a task's PR body listed at one head. */
+/** The "Found, not fixed" items a task's PR body listed at its latest head. */
 export interface NotFixed {
   taskId: number;
   headSha: string;
@@ -808,9 +808,8 @@ export class TaskStore {
       );
   }
 
-  /** Keeps the "Found, not fixed" items a task's PR body lists at a head; an empty list keeps nothing. */
+  /** Keeps the "Found, not fixed" items a task's PR body lists at a head in place of the list an earlier head gave, even when empty. */
   recordNotFixed(taskId: number, headSha: string, items: string[]): void {
-    if (items.length === 0) return;
     this.db
       .prepare(
         "INSERT OR REPLACE INTO not_fixed (task_id, head_sha, items, at) VALUES (?, ?, ?, ?)",
@@ -818,7 +817,7 @@ export class TaskStore {
       .run(taskId, headSha, JSON.stringify(items), this.now().toISOString());
   }
 
-  /** A task's advisory review findings, newest first, and the latest "Found, not fixed" list its PR body gave. */
+  /** A task's advisory review findings, newest first, and the latest "Found, not fixed" list its PR body gave, unless it is empty. */
   openNotes(taskId: number): { advisory: AdvisoryFindings[]; notFixed: NotFixed | undefined } {
     const advisory = this.db
       .prepare(
@@ -827,17 +826,16 @@ export class TaskStore {
       )
       .all(taskId) as AdvisoryRow[];
     const notFixed = this.db
-      .prepare(
-        "SELECT task_id, head_sha, items, at FROM not_fixed WHERE task_id = ? ORDER BY at DESC LIMIT 1",
-      )
+      .prepare("SELECT task_id, head_sha, items, at FROM not_fixed WHERE task_id = ?")
       .get(taskId) as NotFixedRow | undefined;
     return {
       advisory: advisory.map(advisoryOf),
-      notFixed: notFixed === undefined ? undefined : notFixedOf(notFixed),
+      notFixed:
+        notFixed === undefined || notFixed.items === "[]" ? undefined : notFixedOf(notFixed),
     };
   }
 
-  /** The latest advisory review findings and "Found, not fixed" lists across tasks, at most `limit` of each. */
+  /** The latest advisory review findings and tasks' current "Found, not fixed" lists, at most `limit` of each. */
   recentOpenNotes(limit: number): {
     advisory: OpenNote<AdvisoryFindings>[];
     notFixed: OpenNote<NotFixed>[];
@@ -852,7 +850,8 @@ export class TaskStore {
     const notFixed = this.db
       .prepare(
         `SELECT n.task_id, t.repo, t.title, n.head_sha, n.items, n.at
-         FROM not_fixed n JOIN tasks t ON t.id = n.task_id ORDER BY n.at DESC LIMIT ?`,
+         FROM not_fixed n JOIN tasks t ON t.id = n.task_id
+         WHERE n.items <> '[]' ORDER BY n.at DESC LIMIT ?`,
       )
       .all(limit) as (NotFixedRow & TaskNames)[];
     return {
