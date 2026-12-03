@@ -37,7 +37,7 @@ Each shared concept below has one module that owns it. Before you write logic fo
 - Factory thread records and their activity live in `ThreadEvents` in `src/t3/events.ts`. Starting or continuing a factory thread goes through `FactoryThreads` in `src/t3/threads.ts`, which records each launch before it calls T3.
 - Task rows, their stage, and their event log live in `TaskStore` in `src/factory/tasks.ts`. A stage change goes through `TaskStore.transition`, which refuses any change `TRANSITIONS` does not list. The "stage diagram" tests in `test/factory/tasks.test.ts` walk that table.
 - The database schema and its migrations live in `src/store.ts`, and a write that must be atomic uses its `transaction`.
-- Running `hermes` against the factory's Hermes home goes through the `HermesRun` in `src/hermes/cli.ts`.
+- Running `hermes` against the factory's Hermes home goes through the runner `hermesRunner` in `src/hermes/cli.ts` builds, besides `spawnLogin` in `src/hermes/factory-model.ts`, which spawns `hermes hephaestus login` itself because it streams the login's output line by line, which the runner cannot do.
 - A dashboard route renders its page, reads its form, and reads the store through its request context (`RouteContext` in `src/web/http.ts`, built in `src/web/context.ts`): `render`, `notFound`, `storeDown`, `form`, and `store`. Page modules do not call `layout`, `pageHead`, or `readBody`, and do not unwrap store reads to track a failure banner by hand.
 - Serve a static asset by listing it in `ASSETS` in `src/web/assets.ts`; the server serves every asset there, so adding one needs no change to `src/server.ts`.
 - Add or change a factory MCP tool only through its one definition, made with `tool` in `src/factory/tool.ts` and listed in `TOOLS` in `src/factory/mcp.ts`: its name, argument schema, handler, roles, and read-only flag live there, and the server's registration, `ROLE_TOOLS`, the config pages' tool lists, and the Hermes tools digest all derive from it.
@@ -54,7 +54,7 @@ These rules apply to code that runs on a schedule, such as a service loop's pass
 - Do not run a query or a `gh` or `hermes` call once per row inside a loop when one batched call can do the work. Read the rows together, then work on them in memory.
 - Work per pass scales with active work, not with history. A pass reads unfinished tasks, running threads, and pending launches, not every row ever written.
 - Polling of an outside service, such as GitHub, T3, or Hermes, is throttled while nothing changes, so a quiet factory does not call it on every pass.
-- On a table with large text columns, such as issue bodies or thread items, a read lists the columns it needs instead of `SELECT *`.
+- On a table with large text columns, such as issue bodies or thread items, a read lists the columns it needs instead of `SELECT *`. The test "selects a task's script only in the read that launches it" in `test/workers/manager.test.ts` checks this for `worker_tasks`.
 
 ## Code and docs
 
