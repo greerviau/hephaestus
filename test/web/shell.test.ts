@@ -5,6 +5,8 @@ import { sampleConfig } from "../config/fixtures.js";
 import {
   escalatedTask,
   externalIssue,
+  linked,
+  NOW,
   readyWorker,
   setUp,
   signInWorker,
@@ -95,6 +97,35 @@ describe("the page shell", () => {
     // The outside issue is Triage's alone.
     expect(badge(html, "/triage")).toBe(1);
     expect(badge(html, "/activity")).toBeUndefined();
+  });
+
+  it("counts a machine T3 says needs the owner on Home's heading and in the badges alike", async () => {
+    const reachable = linked(1).environments[0];
+    if (reachable === undefined) throw new Error("no linked machine");
+    const offline = {
+      ...reachable,
+      environmentId: "w2",
+      label: "worker two",
+      reachable: false,
+      status: "unreachable",
+      expiresAt: new Date(NOW + 30 * 86_400_000).toISOString(),
+    } as const;
+    dashboard = await startDashboard({
+      ...setUp(),
+      workers: [readyWorker(), { ...readyWorker(), environmentId: "w2", label: "worker two" }],
+      environments: {
+        environments: () =>
+          Promise.resolve({ localEnvironmentId: "local", environments: [reachable, offline] }),
+      },
+    });
+
+    const home = await page(dashboard, "/");
+
+    // worker one's link expires in a day and worker two is unreachable: two machines, each once.
+    expect(home).toMatch(/<h2>Needs you<span class="n you">2<\/span>/);
+    expect(badge(home, "/")).toBe(2);
+    expect(badge(home, "/machines")).toBe(2);
+    expect(badge(await page(dashboard, "/activity"), "/machines")).toBe(2);
   });
 
   it("lists the eight pages in two groups", async () => {

@@ -55,6 +55,12 @@ import { accountsSection } from "./usage.js";
 
 export interface EnvironmentSource {
   environments(): Promise<Environments>;
+  /**
+   * The last answer T3 gave, without waiting, or undefined when there is none
+   * or the last read failed. The sidebar counts machines from it, since no
+   * page should wait on T3 for its badges.
+   */
+  latest?(): Environments | undefined;
 }
 
 /** What the Machines page needs to set workers up. */
@@ -161,7 +167,7 @@ function actionPath(environmentId: string, name: string): string {
   return `${MACHINES_PATH}/${encodeURIComponent(environmentId)}/${name}`;
 }
 
-export type T3Read =
+type T3Read =
   { state: "ok"; value: Environments } | { state: "loading" } | { state: "error"; reason: string };
 
 /** T3's linked environments, or loading when T3 has not answered within `waitMs`. */

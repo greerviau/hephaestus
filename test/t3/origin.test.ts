@@ -85,6 +85,27 @@ describe("cachedEnvironments", () => {
     await expect(source.environments()).rejects.toThrow();
     expect(calls).toBe(2);
   });
+
+  it("gives the last answer without waiting, and none after a failed read", async () => {
+    let fail = false;
+    const source = cachedEnvironments(
+      {
+        environments: () =>
+          fail
+            ? Promise.reject(new Error("ECONNREFUSED"))
+            : Promise.resolve({ localEnvironmentId: "local", environments: [] }),
+      },
+      0,
+    );
+    expect(source.latest?.()).toBeUndefined();
+
+    await source.environments();
+    expect(source.latest?.()?.localEnvironmentId).toBe("local");
+
+    fail = true;
+    await expect(source.environments()).rejects.toThrow("ECONNREFUSED");
+    expect(source.latest?.()).toBeUndefined();
+  });
 });
 
 describe("findExecutable", () => {

@@ -18,6 +18,7 @@ import { type Database, openStore } from "../../src/store.js";
 import type { Environments } from "../../src/t3/adapter.js";
 import type { WorkerManager, WorkerView } from "../../src/workers/manager.js";
 import { workersRoutes } from "../../src/web/workers.js";
+import { cachedEnvironments } from "../../src/t3/origin.js";
 import { dashboardRoutes } from "../../src/web/dashboard.js";
 import { shellSource } from "../../src/web/shell.js";
 import { BackgroundDeploys } from "../../src/web/deploys.js";
@@ -176,6 +177,8 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     t3WaitMs: 1000,
     ...pages,
   };
+  // As the service does, so the sidebar can count from T3's last answer; each request still asks T3 afresh.
+  factory.environments = cachedEnvironments(factory.environments, 0);
   const server: Server = createDashboardServer({
     db: sessions,
     instanceId: "test",

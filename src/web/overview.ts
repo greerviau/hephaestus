@@ -1,8 +1,7 @@
 import { setupChecklist } from "./setup.js";
-import type { Environment } from "../t3/adapter.js";
 import type { Task } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
-import { expiresIn, expiringSoon, readEnvironments, type T3Read } from "./workers.js";
+import { readEnvironments } from "./workers.js";
 import {
   heldIssueRow,
   ownerTaskOrder,
@@ -32,7 +31,7 @@ import {
 } from "./html.js";
 import type { Route } from "./http.js";
 import { diffBlocks } from "./version-diff.js";
-import { ownerItems, ownerSources, type OwnerItems } from "./needs-owner.js";
+import { ownerItems, ownerSources, type MachineProblem, type OwnerItems } from "./needs-owner.js";
 import { ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import { SENDING_RELOAD_SECONDS, handoffsFor } from "./handoffs.js";
 import { verdictCounts, waitingLine } from "./triage.js";
@@ -48,18 +47,6 @@ const DOT = " &middot; ";
 
 function group(label: string, rows: readonly Row[]): string {
   return rows.length === 0 ? "" : `<div class="ghead">${escapeHtml(label)}</div>${rowList(rows)}`;
-}
-
-function workerStep(view: WorkerView): string {
-  if (view.tasks["claude-sign-in"]?.status === "running") {
-    return `Paste the Claude setup token into the thread "Hephaestus: sign in Claude" on ${view.label} in T3.`;
-  }
-  if (view.tasks["codex-sign-in"]?.status === "running") {
-    return "Approve the Codex sign-in code shown on the Machines page.";
-  }
-  // A missing sign-in reads as the worker's row on Machines names it.
-  const missing = /^Sign in (Claude|Codex)\.$/.exec(view.blocker ?? "");
-  return missing === null ? (view.blocker ?? "") : `${missing[1] ?? ""}: sign in.`;
 }
 
 /**
@@ -79,44 +66,9 @@ function limitNotice(view: WorkerView): string {
   return callout("info", `${view.label}: usage limit reached`, escapeHtml(text));
 }
 
-/**
- * One row per machine that needs the owner, its problems most severe first:
- * unreachable, then a T3 link about to expire, then the worker's own step.
- * Signing in cannot reach an offline worker, so the row offers only Open.
- */
-function machineRows(
-  t3: T3Read,
-  workers: readonly WorkerView[],
-  needing: readonly WorkerView[],
-  now: number,
-): Row[] {
-  const problems = new Map<string, { label: string; lines: string[] }>();
-  const add = (id: string, label: string, line: string): void => {
-    const entry = problems.get(id) ?? { label, lines: [] };
-    entry.lines.push(line);
-    problems.set(id, entry);
-  };
-  const environments: Environment[] = t3.state === "ok" ? t3.value.environments : [];
-  const enabled = new Set(workers.filter((view) => view.enabled).map((view) => view.environmentId));
-  for (const environment of environments) {
-    if (enabled.has(environment.environmentId) && !environment.reachable) {
-      add(environment.environmentId, environment.label, "Unreachable.");
-    }
-  }
-  for (const environment of environments) {
-    if (!expiringSoon(environment, now)) continue;
-    const left = expiresIn(environment, now);
-    add(
-      environment.environmentId,
-      environment.label,
-      left === "expired" ? "The T3 link expired." : `The T3 link ${left}.`,
-    );
-  }
-  for (const view of needing) {
-    const step = workerStep(view);
-    if (step !== "") add(view.environmentId, view.label, step);
-  }
-  return [...problems].map(([id, { label, lines }]) => {
+/** One row per machine that needs the owner. Signing in cannot reach an offline worker, so the row offers only Open. */
+function machineRows(problems: readonly MachineProblem[]): Row[] {
+  return problems.map(({ id, label, lines }) => {
     const href = `/machines?open=${encodeURIComponent(id)}`;
     return {
       title: label,
@@ -202,7 +154,8 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
     {
       method: "GET",
       path: /^\/$/,
-      handle: async ({ render, store, url, shell }) => {
+      handle: async (context) => {
+        const { render, store, url } = context;
         const workersRead = store.read("workers", () => factory.workers?.views() ?? []);
         const setupWorkers = workersRead.ok ? workersRead.value : [];
         const paused = store.read("the pause switch", () => factory.pipeline.paused());
@@ -222,10 +175,18 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         const t3 = await readEnvironments(factory.environments, factory.t3WaitMs ?? 2000);
         const admissions = admissionsFor(factory.intake);
         const handoffs = handoffsFor(factory.pipeline);
+        // Home and the sidebar count T3's machines from one snapshot, so the shell is read after T3.
+        const snapshot =
+          t3.state === "ok"
+            ? t3.value.environments
+            : t3.state === "loading"
+              ? (factory.environments.latest?.()?.environments ?? [])
+              : [];
+        const { shell } = context;
         const project = shell?.project;
-        const sources = ownerSources(factory, project, store);
+        const sources = ownerSources(factory, project, snapshot, store);
         const { issues, proposals, notifications, workers } = sources;
-        const owner = ownerItems(sources);
+        const owner = ownerItems(sources, now());
         const tasks = store.read("tasks", () =>
           factory.tasks.list().filter((item) => project === undefined || item.repo === project),
         );
@@ -271,7 +232,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
             aside: buttonLink(href, "Review"),
           };
         });
-        const machines = machineRows(t3, views, owner.workers, now());
+        const machines = machineRows(owner.machines);
         const needsCount = taskRows.length + issueRows.length + configRows.length + machines.length;
 
         const isWaiting = (item: Task): boolean =>

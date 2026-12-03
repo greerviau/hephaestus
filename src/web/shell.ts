@@ -52,8 +52,12 @@ export function shellSource(factory: FactoryPages): ShellSource {
     const running = read("running threads", () => factory.pipeline.runningThreads());
     const projects = factoryProjects(factory);
     const project = chosen(cookie(request, PROJECT_COOKIE), projects);
-    const sources = ownerSources(factory, project);
-    const needs = ownerItems(sources);
+    const sources = ownerSources(
+      factory,
+      project,
+      factory.environments.latest?.()?.environments ?? [],
+    );
+    const needs = ownerItems(sources, (factory.now ?? Date.now)());
     const version = factory.version?.();
     const { updating: locked } = factory;
     const status =
