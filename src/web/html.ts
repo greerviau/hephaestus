@@ -555,8 +555,6 @@ export interface Row {
   clamp?: boolean;
   /** Hides the row on a phone, for a list that shows fewer rows there. */
   wide?: boolean;
-  /** A muted word in a left column, such as "merge". Escaped. */
-  kind?: string | undefined;
   /** Safe HTML at the right: a status, a time, buttons, a menu. */
   aside?: string | undefined;
   /** Makes the whole row the link. Only for rows whose `aside` holds no control. */
@@ -580,8 +578,8 @@ export function rowList(rows: readonly Row[]): string {
           : row.href === undefined || whole
             ? `<span class="title">${escapeHtml(row.title)}</span>`
             : `<a class="title" href="${escapeHtml(row.href)}">${escapeHtml(row.title)}</a>`;
-      const inner = `${row.kind === undefined ? "" : `<span class="kind">${escapeHtml(row.kind)}</span>`}<div class="main">${title}${row.sub === undefined || row.sub === "" ? "" : `<span class="subline${row.clamp === true ? " oneline" : ""}">${row.sub}</span>`}</div>${row.aside === undefined ? "" : `<div class="aside">${row.aside}</div>`}`;
-      const classes = `row${row.kind === undefined ? "" : " kinded"}${row.wide === true ? " hide-p" : ""}`;
+      const inner = `<div class="main">${title}${row.sub === undefined || row.sub === "" ? "" : `<span class="subline${row.clamp === true ? " oneline" : ""}">${row.sub}</span>`}</div>${row.aside === undefined ? "" : `<div class="aside">${row.aside}</div>`}`;
+      const classes = `row${row.wide === true ? " hide-p" : ""}`;
       return whole
         ? `<li><a class="${classes}" href="${escapeHtml(row.href ?? "")}">${inner}</a></li>`
         : `<li class="${classes}">${inner}</li>`;
@@ -690,16 +688,12 @@ export function tabSelect(select: TabSelect): string {
   return `<form class="tabsel" method="get" action="${escapeHtml(select.action)}"><select name="${escapeHtml(select.name)}" aria-label="${escapeHtml(select.label)}" data-submit-on-change>${options}</select><noscript><button type="submit">Apply</button></noscript>${select.after ?? ""}</form>`;
 }
 
-/**
- * A segmented control of links, for a filter with few choices. `label` names the group.
- * `grid` lays the choices out as an even two-column grid on a phone.
- */
+/** A segmented control of links, for a filter with few choices. `label` names the group. */
 export function segmented(
   label: string,
   items: readonly { href: string; label: string; current?: boolean }[],
-  options: { grid?: boolean } = {},
 ): string {
-  return `<div class="seg${options.grid === true ? " seg-grid" : ""}" role="group" aria-label="${escapeHtml(label)}">${items
+  return `<div class="seg" role="group" aria-label="${escapeHtml(label)}">${items
     .map(
       (item) =>
         `<a href="${escapeHtml(item.href)}"${item.current === true ? ' aria-current="true"' : ""}>${escapeHtml(item.label)}</a>`,
@@ -1015,16 +1009,18 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
  * A time as a `time` element. The server writes it in UTC and says so; the
  * times script rewrites the label in the viewer's zone, so a page without
  * scripts still shows the time, labeled. The label is the time alone for a
- * time from today, else the date too, as "Nov 28 12:00".
+ * time from today, else the date too, as "Nov 28 12:00". `timeOnly` shows the
+ * time alone on any day, for a list that already heads each day.
  */
-export function when(iso: string, now: number): string {
+export function when(iso: string, now: number, timeOnly = false): string {
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return escapeHtml(iso);
   const exact = at.toISOString();
   const hm = exact.slice(11, 16);
   const today = new Date(now).toISOString().slice(0, 10) === exact.slice(0, 10);
-  const label = today ? hm : `${MONTHS[at.getUTCMonth()] ?? ""} ${String(at.getUTCDate())} ${hm}`;
-  return `<time datetime="${exact}" data-local title="${exact.slice(0, 10)} ${exact.slice(11, 19)} UTC">${label} UTC</time>`;
+  const label =
+    today || timeOnly ? hm : `${MONTHS[at.getUTCMonth()] ?? ""} ${String(at.getUTCDate())} ${hm}`;
+  return `<time datetime="${exact}" data-local${timeOnly ? '="hm"' : ""} title="${exact.slice(0, 10)} ${exact.slice(11, 19)} UTC">${label} UTC</time>`;
 }
 
 /** "Nov 20" for a UTC day `YYYY-MM-DD`. */

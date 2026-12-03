@@ -435,7 +435,7 @@ describe("Home with outside issues", () => {
     const triage = (await dashboard.get("/triage")).html;
 
     expect(home).toContain("#9 Filed for a removed project");
-    expect(home).toContain('<div class="grp">Filed issues, project removed</div>');
+    expect(home).toContain('<div class="ghead">Filed issues, project removed</div>');
     expect(home).toContain('<h2>Needs you<span class="n you">1</span></h2>');
     expect(listed(triage)).toEqual([42]);
   });

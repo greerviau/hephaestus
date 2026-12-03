@@ -337,11 +337,11 @@ describe("Stage names", () => {
         expect(page).toContain(`${name}</span>`);
       }
     }
-    expect(activity).toContain("moved to Testing");
-    expect(activity).toContain("moved to Verifying");
+    expect(activity).toContain("to <b>Testing</b>");
+    expect(activity).toContain("to <b>Verifying</b>");
     for (const page of [list, home, activity]) {
       expect(page).not.toContain("Validating");
-      expect(page).not.toContain("moved to Merging");
+      expect(page).not.toContain("to <b>Merging</b>");
     }
 
     for (const [id, name] of [

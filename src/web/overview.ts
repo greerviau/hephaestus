@@ -47,7 +47,7 @@ const PHONE_FINISHED_ROWS = 3;
 const DOT = " &middot; ";
 
 function group(label: string, rows: readonly Row[]): string {
-  return rows.length === 0 ? "" : `<div class="grp">${escapeHtml(label)}</div>${rowList(rows)}`;
+  return rows.length === 0 ? "" : `<div class="ghead">${escapeHtml(label)}</div>${rowList(rows)}`;
 }
 
 function workerStep(view: WorkerView): string {

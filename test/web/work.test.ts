@@ -428,7 +428,6 @@ describe("Work", () => {
 
     const { html } = await dashboard.get("/work?tab=needs");
 
-    expect(html).not.toContain('<span class="kind">');
     expect(html).not.toContain("approve-merge");
     expect(html).toContain(
       `<a class="btn" href="/work/${String(id)}/lead?back=${back}">Send to lead</a>`,
@@ -469,7 +468,7 @@ describe("Work", () => {
 
     const { html } = await dashboard.get(back);
 
-    expect(html).toContain('<div class="grp">Tasks</div>');
+    expect(html).toContain('<div class="ghead">Tasks</div>');
     expect(html).toContain(`<a class="title" href="/work/${String(task)}">`);
     expect(html).toContain(
       `task ${String(task)} &middot; octo/app &middot; Escalation path touched: .github/workflows/ci.yml waits for your approval.`,

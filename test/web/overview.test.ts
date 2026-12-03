@@ -61,8 +61,7 @@ describe("Home", () => {
     // The task, the proposal, worker one's expiring link, and worker two's sign-in; the
     // outside issue is Triage's and the notice is the System section's.
     expect(html).toContain('<h2>Needs you<span class="n you">4</span></h2>');
-    expect(html).not.toContain('<span class="kind">');
-    const groups = [...html.matchAll(/<div class="grp">([^<]+)<\/div>/g)].map((m) => m[1]);
+    const groups = [...html.matchAll(/<div class="ghead">([^<]+)<\/div>/g)].map((m) => m[1]);
     expect(groups).toEqual(["Tasks", "Config", "Machines"]);
     expect(html).toContain("#7 Fix &lt;the&gt; parser");
     expect(html).toContain(`task ${String(task)} &middot; octo/app &middot; `);

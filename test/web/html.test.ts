@@ -427,10 +427,9 @@ describe("page building blocks", () => {
     expect(callout("info", "Saved")).not.toContain("<p>");
   });
 
-  it("lists rows with a title, a line under it, a kind, and content at the right", () => {
+  it("lists rows with a title, a line under it, and content at the right", () => {
     const html = rowList([
       {
-        kind: "merge",
         title: "#7 <Fix>",
         href: "/work/7",
         sub: "octo/app",
@@ -442,7 +441,7 @@ describe("page building blocks", () => {
 
     expect(html).toBe(
       '<ul class="rows">' +
-        '<li class="row kinded"><span class="kind">merge</span><div class="main"><a class="title" href="/work/7">#7 &lt;Fix&gt;</a><span class="subline">octo/app</span></div><div class="aside"><button>Go</button></div></li>' +
+        '<li class="row"><div class="main"><a class="title" href="/work/7">#7 &lt;Fix&gt;</a><span class="subline">octo/app</span></div><div class="aside"><button>Go</button></div></li>' +
         '<li><a class="row" href="/work/8"><div class="main"><span class="title">#8 Cache</span></div><div class="aside"><span>Done</span></div></a></li>' +
         '<li class="row"><div class="main"><span class="title">No link</span></div></li>' +
         "</ul>",
@@ -500,17 +499,6 @@ describe("page building blocks", () => {
     ).toBe(
       '<div class="seg" role="group" aria-label="Range"><a href="/analytics" aria-current="true">7 days</a><a href="/analytics?days=30">30 days</a></div>',
     );
-  });
-
-  it("lays a segmented control out as an even grid on a phone when asked", () => {
-    expect(segmented("Kind", [{ href: "/a", label: "A" }], { grid: true })).toBe(
-      '<div class="seg seg-grid" role="group" aria-label="Kind"><a href="/a">A</a></div>',
-    );
-    const phone = STYLESHEET.slice(STYLESHEET.indexOf("@media (max-width: 600px)"));
-    expect(phone).toContain(
-      ".seg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));",
-    );
-    expect(phone).toContain(".seg-grid a { justify-content: center; white-space: nowrap;");
   });
 
   it("folds content under a summary", () => {

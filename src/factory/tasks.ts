@@ -970,31 +970,27 @@ export class TaskStore {
   }
 
   /**
-   * The newest notifications, dismissed or not, for the Activity page. With
-   * `repo`, only those about one of that project's tasks.
+   * The newest notifications, dismissed or not, for the Activity page. With `repo`, only those
+   * about one of that project's tasks; `text` keeps those whose text contains it, ignoring ASCII
+   * case.
    */
-  /** The newest notifications. `text` keeps those whose text contains it, ignoring ASCII case. */
   recentNotifications(
     limit = 200,
     repo?: string,
     text?: string,
-  ): { id: number; at: string; taskId: number | null; text: string; dismissed: boolean }[] {
-    return (
-      this.db
-        .prepare(
-          `SELECT id, at, task_id AS taskId, text, dismissed FROM notifications
+  ): { at: string; taskId: number | null; text: string }[] {
+    return this.db
+      .prepare(
+        `SELECT at, task_id AS taskId, text FROM notifications
            WHERE (@repo IS NULL OR task_id IN (SELECT id FROM tasks WHERE repo = @repo))
              AND (@text IS NULL OR instr(lower(text), lower(@text)) > 0)
            ORDER BY id DESC LIMIT @limit`,
-        )
-        .all({ limit, repo: repo ?? null, text: text ?? null }) as {
-        id: number;
-        at: string;
-        taskId: number | null;
-        text: string;
-        dismissed: number;
-      }[]
-    ).map((row) => ({ ...row, dismissed: row.dismissed === 1 }));
+      )
+      .all({ limit, repo: repo ?? null, text: text ?? null }) as {
+      at: string;
+      taskId: number | null;
+      text: string;
+    }[];
   }
 
   dismissNotification(id: number): void {

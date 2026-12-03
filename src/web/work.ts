@@ -1546,10 +1546,10 @@ export function workRoutes(factory: FactoryPages): Route[] {
               ? store.failed
                 ? empty("What needs you could not be read.")
                 : `<p class="calm">${icon("ok", "t-done")}No task or issue is waiting for you.</p>`
-              : (owned.length === 0 ? "" : `<div class="grp">Tasks</div>${rowList(owned)}`) +
+              : (owned.length === 0 ? "" : `<div class="ghead">Tasks</div>${rowList(owned)}`) +
                 (held.length === 0
                   ? ""
-                  : `<div class="grp">Filed issues, project removed</div>${rowList(held)}`)) +
+                  : `<div class="ghead">Filed issues, project removed</div>${rowList(held)}`)) +
             rejectedFold;
         } else if (!tasks.ok) {
           body = empty("Tasks could not be read.");
