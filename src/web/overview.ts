@@ -4,10 +4,9 @@ import type { Task } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
 import { expiresIn, expiringSoon, readEnvironments, type T3Read } from "./workers.js";
 import {
-  causeLine,
-  escalationActions,
-  handoffFailedText,
   heldIssueRow,
+  ownerTaskOrder,
+  ownerTaskRow,
   notice,
   read,
   runningThreads,
@@ -244,21 +243,9 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           inProgress.map((item) => runningThreads(factory.events.forTask(item.id), labels)),
         );
 
-        // A merge waiting on the owner holds finished work back, so it leads.
-        const ownerTasks = [...owner.tasks].sort(
-          (a, b) => Number(b.ownerAction !== null) - Number(a.ownerAction !== null),
+        const taskRows = ownerTaskOrder(owner.tasks).map((item) =>
+          ownerTaskRow(item, "/", handoffs.state(item)),
         );
-        const taskRows: Row[] = ownerTasks.map((item) => {
-          const handoff = handoffs.state(item);
-          const failed = handoffFailedText(handoff);
-          return {
-            title: taskLabel(item),
-            href: `/work/${String(item.id)}`,
-            sub: `task ${String(item.id)}${DOT}${escapeHtml(item.repo)}${DOT}${escapeHtml(causeLine(item))}${failed === "" ? "" : `<br>${failed}`}`,
-            clamp: true,
-            aside: escalationActions(item, "/", handoff),
-          };
-        });
         const issueRows = owner.issues.map((issue) =>
           heldIssueRow(issue, "/", now(), admissions.state(issue.repo, issue.number)),
         );

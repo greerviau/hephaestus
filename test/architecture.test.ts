@@ -203,7 +203,7 @@ const RULES: Rule[] = [
       "src/factory/chat-search.ts": 4,
       "src/factory/gate.ts": 3,
       "src/factory/github.ts": 4,
-      "src/factory/intake.ts": 9,
+      "src/factory/intake.ts": 8,
       "src/factory/issue-tools.ts": 2,
       "src/factory/limits.ts": 3,
       "src/factory/mcp.ts": 1,

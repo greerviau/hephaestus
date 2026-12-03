@@ -179,7 +179,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     routes: [
       ...dashboardRoutes(factory),
       // Without worker setup, which needs a real manager; the Workers tests cover that.
-      ...workersRoutes(factory.environments, () => NOW, undefined, factory.t3WaitMs),
+      ...workersRoutes(factory.environments, () => NOW, undefined, factory.t3WaitMs, factory.usage),
     ],
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

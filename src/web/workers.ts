@@ -39,6 +39,8 @@ import {
   type StatusTone,
 } from "./html.js";
 import { redirect, sendJson, type Route, type RouteContext } from "./http.js";
+import type { FactoryPages } from "./factory.js";
+import { accountsSection } from "./usage.js";
 
 export interface EnvironmentSource {
   environments(): Promise<Environments>;
@@ -176,6 +178,7 @@ export function workersRoutes(
   now: () => number = Date.now,
   workers?: WorkerControls,
   t3WaitMs = 2000,
+  usage?: FactoryPages["usage"],
 ): Route[] {
   /** The linked machine with this id, or undefined after the response says why there is none. */
   async function linked(
@@ -338,7 +341,7 @@ export function workersRoutes(
         workersPage(
           context,
           200,
-          `<div class="grid-head" style="grid-template-columns:minmax(0,1fr) 160px 200px 16px" aria-hidden="true"><span>Machine</span><span>T3 link</span><span>${workers === undefined ? "" : "Worker"}</span><span></span></div>${rows.join("")}`,
+          `<div class="grid-head" style="grid-template-columns:minmax(0,1fr) 160px 200px 16px" aria-hidden="true"><span>Machine</span><span>T3 link</span><span>${workers === undefined ? "" : "Worker"}</span><span></span></div>${rows.join("")}${usage === undefined ? "" : accountsSection(usage)}`,
           RELOAD_SECONDS,
         );
       },

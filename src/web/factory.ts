@@ -353,7 +353,7 @@ const CAUSES: readonly [prefix: string, cause: (rest: string) => string][] = [
  * Why a task waits for the owner, cause first: the fact the owner decides on,
  * then what it waits for. A reason the gate words otherwise reads as it is.
  */
-export function causeLine(task: Task): string {
+function causeLine(task: Task): string {
   const reason = (task.reason ?? "").trim();
   if (reason === "") return "Escalated to you.";
   if (task.ownerQuestion) return `Question from the lead: ${reason}`;
@@ -362,6 +362,26 @@ export function causeLine(task: Task): string {
   }
   const sentence = `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
   return /[.?!]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
+/**
+ * A task that waits for the owner, as Home and Work's Needs you list it: its
+ * id, repo, and cause on one clamped line, and its owner actions.
+ */
+export function ownerTaskRow(item: Task, back: string, handoff?: HandoffState): Row {
+  const failed = handoffFailedText(handoff);
+  return {
+    title: taskLabel(item),
+    href: `/work/${String(item.id)}`,
+    sub: `task ${String(item.id)} &middot; ${escapeHtml(item.repo)} &middot; ${escapeHtml(causeLine(item))}${failed === "" ? "" : `<br>${failed}`}`,
+    clamp: true,
+    aside: escalationActions(item, back, handoff),
+  };
+}
+
+/** Tasks that wait for the owner in the order lists show them: a merge holds finished work back, so it leads. */
+export function ownerTaskOrder(tasks: readonly Task[]): Task[] {
+  return [...tasks].sort((a, b) => Number(b.ownerAction !== null) - Number(a.ownerAction !== null));
 }
 
 /** The line that says a Send to lead the owner pressed failed, for under the task's reason. */
@@ -425,11 +445,7 @@ export function heldIssueRow(
 }
 
 /** The buttons that admit or reject an issue that waits for the owner; none while an admission runs. */
-export function issueActions(
-  issue: TrackedIssue,
-  back: string,
-  admission?: AdmissionState,
-): string {
+function issueActions(issue: TrackedIssue, back: string, admission?: AdmissionState): string {
   if (admission === "admitting") return statusText("run", `Admitting #${String(issue.number)}`);
   const fields = { repo: issue.repo, number: String(issue.number), back };
   return (

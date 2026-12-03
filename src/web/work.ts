@@ -6,11 +6,9 @@ import {
   type AdvisoryFindings,
   type NotFixed,
   type Task,
-  type Provider,
   type TaskEvent,
 } from "../factory/tasks.js";
-import { treeTops, type TrackedIssue } from "../factory/intake.js";
-import { reserveName, type UsageHold, type UsageRead } from "../factory/usage.js";
+import { treeTops, waitsOnTriage, type TrackedIssue, type TreeLeaf } from "../factory/intake.js";
 import {
   DEFAULT_PARK_HOURS,
   VALIDATION_FAILED,
@@ -26,7 +24,6 @@ import {
   STORE_ERROR,
   taskActions,
   taskLabel,
-  escalationActions,
   failureNotice,
   handoffFailedText,
   formHref,
@@ -36,6 +33,8 @@ import {
   issueUrl,
   mergeButton,
   notice,
+  ownerTaskOrder,
+  ownerTaskRow,
   prUrl,
   providerName,
   read,
@@ -81,13 +80,15 @@ import {
   section,
   select,
   statusText,
+  tabSelect,
   tabs,
   textarea,
   when,
   type Crumb,
+  type GridColumn,
   type Row,
 } from "./html.js";
-import { groupWorkerNotices, nameList } from "./notice-groups.js";
+import { holdStrips } from "./usage.js";
 import { evidenceRoutes, evidenceRow, evidenceScript } from "./evidence.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
 
@@ -98,118 +99,6 @@ const MAX_DETAILS = 10_000;
 /** The longest note for the lead, and the longest reason to abandon. */
 const MAX_NOTE = 2000;
 const DOT = ' <span aria-hidden="true">&middot;</span> ';
-
-const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
-
-/**
- * A read's windows with their percent used and reset time, or why the usage is unknown. Unknown
- * usage holds no thread, so the row says the reserve is not enforced.
- */
-function readText(read: UsageRead | undefined): string {
-  if (read === undefined) return "Not read yet, so its reserve is not enforced.";
-  if (read.error !== undefined) {
-    return escapeHtml(
-      `Usage unknown: ${read.error}. Its reserve is not enforced until a read succeeds.`,
-    );
-  }
-  if (read.windows.length === 0) return "No usage windows reported.";
-  return read.windows
-    .map((window) =>
-      escapeHtml(
-        `${window.name}: ${String(Math.round(window.usedPercent))}% used${window.resetsAt === null ? "" : `, resets ${utcMinute(Date.parse(window.resetsAt))}`}`,
-      ),
-    )
-    .join(DOT);
-}
-
-const WAITING_START = "start on their own once the window resets.";
-
-/** One account's or worker's hold, as a box. */
-function holdCallout({ subject, why }: UsageHold): string {
-  return callout(
-    "warn",
-    `New threads wait on ${subject}`,
-    `${escapeHtml(why)} Its waiting tasks ${WAITING_START}`,
-  );
-}
-
-/** One box for each set of workers whose own sign-ins of a provider are below the same window's reserve. */
-function workerHoldCallouts(holds: UsageHold[]): string[] {
-  // Keyed by what the box says of the reserve, so reserves from levels it names alike group together.
-  const key = (hold: UsageHold) =>
-    `${hold.provider}:${hold.window}:${reserveName(hold, hold.provider, "their")}`;
-  // Every hold of a key shares its provider, window, and reserve, so the first one stands for all.
-  const byKey = new Map<string, UsageHold>();
-  for (const hold of holds) if (!byKey.has(key(hold))) byKey.set(key(hold), hold);
-  const groups = groupWorkerNotices(
-    holds.map((hold) => ({
-      key: key(hold),
-      worker: hold.worker ?? "",
-      details: {
-        used: String(hold.usedPercent),
-        resets: hold.resetsAt === null ? "" : utcMinute(Date.parse(hold.resetsAt)),
-      },
-    })),
-  );
-  return groups.map(({ key: groupKey, workers, shared, perWorker }) => {
-    const first = byKey.get(groupKey) as UsageHold;
-    if (workers.length === 1) return holdCallout(first);
-    const subject = `${PROVIDER_NAMES[first.provider]} on ${nameList(workers)}`;
-    const reserve = `less than ${reserveName(first, first.provider, "their")}`;
-    const used =
-      shared.used === undefined
-        ? `have used so much of their ${first.window} window that it leaves ${reserve}`
-        : `have used ${shared.used}% of their ${first.window} window, which leaves ${reserve}`;
-    const resets =
-      shared.resets === undefined || shared.resets === ""
-        ? ""
-        : `, and it resets at ${shared.resets}`;
-    const lines = perWorker.map(({ worker, details }) => {
-      const parts = [
-        ...(details.used === undefined ? [] : [`${details.used}% used`]),
-        ...(details.resets === undefined
-          ? []
-          : [details.resets === "" ? "no reset time" : `resets ${details.resets}`]),
-      ];
-      return `${worker}: ${parts.join(", ")}`;
-    });
-    const body = [`${subject} ${used}${resets}.`, ...lines].map(escapeHtml).join("<br>");
-    return callout(
-      "warn",
-      `New threads wait on ${subject}`,
-      `${body}${lines.length === 0 ? " " : "<br>"}Their waiting tasks ${WAITING_START}`,
-    );
-  });
-}
-
-/**
- * Why each held account or set of workers keeps new threads waiting, then every shared
- * account's latest windows, and each worker instance no shared account maps with the read of
- * its own sign-in.
- */
-function usagePanel(usage: NonNullable<FactoryPages["usage"]>): { holds: string; section: string } {
-  const all = usage.holds();
-  const holds = [
-    ...all.filter((hold) => hold.worker === undefined).map(holdCallout),
-    ...workerHoldCallouts(all.filter((hold) => hold.worker !== undefined)),
-  ];
-  const accounts: Row[] = usage.usage().map(({ name, provider, read }) => ({
-    title: `${PROVIDER_NAMES[provider]} account ${name}`,
-    sub: readText(read),
-  }));
-  const own: Row[] = usage
-    .instances()
-    .filter((instance) => instance.account === undefined)
-    .map(({ label, provider, read }) => ({
-      title: `${PROVIDER_NAMES[provider]} on ${label}`,
-      sub: readText(read),
-    }));
-  const rows = [...accounts, ...own];
-  return {
-    holds: holds.join(""),
-    section: rows.length === 0 ? "" : section({ title: "Provider usage", body: rowList(rows) }),
-  };
-}
 
 /** Factory projects in the config, plus any repo a task or issue names. */
 export function projects(factory: FactoryPages, tasks: Task[], issues: TrackedIssue[]): string[] {
@@ -332,6 +221,15 @@ function parkText(item: Task): string {
   return item.reason === null ? until : `${until}: ${item.reason}`;
 }
 
+/** When a parked task comes back to the owner, in the viewer's zone, and why it waits on them. */
+function parkHtml(item: Task, now: number): string {
+  const until =
+    item.deferUntil === null
+      ? "comes back to you on the next pass"
+      : `comes back to you ${when(item.deferUntil, now)}`;
+  return item.reason === null ? until : `${until}. ${escapeHtml(item.reason)}`;
+}
+
 /** The re-alert times the park form offers, in hours, with a day first chosen. */
 const PARK_HOURS: readonly (readonly [string, string])[] = [
   ["1", "In 1 hour"],
@@ -371,23 +269,195 @@ function times(count: number): string {
   return `${String(count)} ${count === 1 ? "time" : "times"}`;
 }
 
-type TabName = "needs" | "parked" | "queue" | "active" | "finished" | "all";
+type TabName = "needs" | "queue" | "active" | "parked" | "finished" | "all";
+
+const TAB_NAMES: readonly TabName[] = ["needs", "queue", "active", "parked", "finished", "all"];
+
+const TAB_LABELS: Record<TabName, string> = {
+  needs: "Needs you",
+  queue: "Queue",
+  active: "In progress",
+  parked: "Parked",
+  finished: "Finished",
+  all: "All",
+};
 
 function tabHref(tab: TabName): string {
   return tab === "active" ? "/work" : `/work?tab=${tab}`;
 }
 
-/** The task list as rows in columns, each row a link to its task. */
-function taskRows(items: Task[], lines: Map<number, string>, now: number, none: string): string {
+/** Finished and All show this many rows, and this many more each time the owner asks. */
+const PAGE_ROWS = 25;
+
+/** Parts of a row's second line, as safe HTML, without the empty ones. */
+function subline(...parts: string[]): string {
+  return parts.filter((part) => part !== "").join(DOT);
+}
+
+/** The task id briefs and deferral notes call "task N"; a task with no issue already shows it in its title. */
+function taskId(item: Task): string {
+  return item.issueNumber === null ? "" : `task ${String(item.id)}`;
+}
+
+/** What a phone adds to a row's second line, since it has no PR or time column. */
+function phoneExtras(item: Task, now: number): string {
+  const pr = item.prNumber === null ? "" : `PR #${String(item.prNumber)}`;
+  return `<span class="show-m-i">${DOT}${subline(pr, when(item.updatedAt, now))}</span>`;
+}
+
+interface TaskGrid {
+  /** The headers after Task, which is first, and their template. */
+  stage: string;
+  time: string;
+  /** Safe HTML after "Task" in its header. */
+  taskHead?: string;
+  /** Safe HTML of what a row says after its id and repo. */
+  why: (item: Task) => string;
+  /** The stage cell; the task's stage when absent. */
+  pill?: (item: Task) => string;
+}
+
+/** Tasks in columns, each row a link to its task: Task, its stage or outcome, PR, and a time. */
+function taskGrid(items: readonly Task[], grid: TaskGrid, now: number): string {
+  return gridRowList(
+    [
+      {
+        label: "Task",
+        ...(grid.taskHead === undefined
+          ? {}
+          : { labelHtml: `Task <span class="muted">&middot; ${grid.taskHead}</span>` }),
+      },
+      { label: grid.stage },
+      { label: "PR", className: "c-pr muted" },
+      { label: grid.time, right: true, className: "muted" },
+    ],
+    items.map((item) => ({
+      href: `/work/${String(item.id)}`,
+      cells: [
+        rowTitle(
+          taskLabel(item),
+          subline(escapeHtml(taskId(item)), escapeHtml(item.repo), grid.why(item)) +
+            phoneExtras(item, now),
+        ),
+        (grid.pill ?? stagePill)(item),
+        item.prNumber === null ? "-" : `#${String(item.prNumber)}`,
+        when(item.updatedAt, now),
+      ],
+    })),
+  );
+}
+
+/** How a finished task ended, for the line under its title. */
+function outcome(item: Task): string {
+  if (item.revertPr !== null) return "merged, then reverted";
+  if (item.stage === "Done") {
+    return item.mergeSha === null ? "merged" : `merged as ${shortSha(item.mergeSha)}`;
+  }
+  return item.reason ?? "";
+}
+
+/** Finished or All: newest first, `shown` rows of them, with a link to more past that. */
+function pagedGrid(
+  items: readonly Task[],
+  tab: "finished" | "all",
+  shown: number,
+  now: number,
+  none: string,
+): string {
   if (items.length === 0) return empty(none);
-  return gridRows(items, (item) => item.waiting ?? lines.get(item.id) ?? "", now);
+  const sorted = [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id - a.id);
+  const rest = sorted.length - shown;
+  const grid = taskGrid(
+    sorted.slice(0, shown),
+    tab === "finished"
+      ? {
+          stage: "Outcome",
+          time: "Finished",
+          why: (item) => escapeHtml(outcome(item)),
+          // A merge that was reverted ended badly, whatever stage closed the task.
+          pill: (item) =>
+            item.revertPr === null ? stagePill(item) : statusText("bad", "Reverted"),
+        }
+      : { stage: "Stage", time: "Updated", why: () => "" },
+    now,
+  );
+  const more =
+    rest <= 0
+      ? ""
+      : `<p><a class="more-link" href="${escapeHtml(`/work?tab=${tab}&rows=${String(shown + PAGE_ROWS)}`)}">Show ${String(Math.min(rest, PAGE_ROWS))} more</a></p>`;
+  return grid + more;
+}
+
+/** Why a deferred task waits, with the task it waits on linked. */
+function deferHtml(item: Task, byId: ReadonlyMap<number, Task>): string {
+  const after = item.deferAfter === null ? undefined : byId.get(item.deferAfter);
+  const issue =
+    after?.issueNumber === undefined || after.issueNumber === null
+      ? ""
+      : ` (#${String(after.issueNumber)})`;
+  const until =
+    item.deferAfter === null
+      ? "until a task finishes"
+      : `until <a href="/work/${String(item.deferAfter)}">task ${String(item.deferAfter)}</a>${issue} is finished`;
+  return item.deferReason === null ? until : `${until}: ${escapeHtml(item.deferReason)}`;
+}
+
+/** One group of the Queue tab, with a Why it waits column when `why` is given. */
+function queueGroup(
+  title: string,
+  note: string | undefined,
+  items: readonly Task[],
+  label: (item: Task) => string,
+  why: ((item: Task) => string) | undefined,
+  now: number,
+  phoneCause?: (item: Task) => string,
+): string {
+  if (items.length === 0) return "";
+  const columns: GridColumn[] = [
+    { label: "Task" },
+    ...(why === undefined ? [] : [{ label: "Why it waits", className: "hide-m" }]),
+    { label: "Updated", right: true, className: "hide-m muted" },
+  ];
+  const template =
+    why === undefined ? "minmax(0, 1fr) 120px" : "minmax(0, 1fr) minmax(0, 1fr) 120px";
+  const rows = items.map((item) => {
+    const cause = why?.(item) ?? "";
+    const href = `/work/${String(item.id)}`;
+    const sub =
+      subline(escapeHtml(taskId(item)), escapeHtml(item.repo)) +
+      (cause === "" ? "" : `<span class="show-m">${phoneCause?.(item) ?? cause}</span>`);
+    // A row whose cause links another task cannot be one link itself, so its title is the link.
+    const linked = cause.includes("<a ");
+    return {
+      ...(linked ? {} : { href }),
+      cells: [
+        linked
+          ? `<div class="main"><a class="title" href="${href}">${escapeHtml(label(item))}</a><span class="subline">${sub}</span></div>`
+          : rowTitle(label(item), sub),
+        ...(why === undefined ? [] : [`<span class="sm muted">${cause}</span>`]),
+        when(item.updatedAt, now),
+      ],
+    };
+  });
+  return section({
+    title,
+    count: items.length,
+    ...(note === undefined ? {} : { right: `<span class="r">${escapeHtml(note)}</span>` }),
+    body: gridRowList(columns, rows, template),
+  });
 }
 
 /**
- * The tasks waiting to start: the queue in the lead's order, then the
- * admitted tasks the lead has not queued or deferred, then the deferred ones.
+ * The tasks waiting to start: the queue in the lead's order, then the admitted tasks the lead
+ * has not queued or deferred, then the deferred ones. A queued task says why it waits only
+ * where that differs from the row above, since every row waits behind the ones above it.
  */
-function queueSections(items: Task[], places: Map<number, number>, now: number): string {
+function queueSections(
+  items: Task[],
+  places: Map<number, number>,
+  byId: ReadonlyMap<number, Task>,
+  now: number,
+): string {
   const queued = items
     .filter((item) => item.stage === "Queued")
     .sort((a, b) => (places.get(a.id) ?? 0) - (places.get(b.id) ?? 0));
@@ -395,25 +465,71 @@ function queueSections(items: Task[], places: Map<number, number>, now: number):
   const untriaged = admitted.filter((item) => item.deferReason === null);
   const deferred = admitted.filter((item) => item.deferReason !== null);
   if (queued.length + admitted.length === 0) return empty("No task is waiting to start.");
-  const part = (title: string, list: Task[], why: (item: Task) => string): string =>
-    list.length === 0 ? "" : section({ title, count: list.length, body: gridRows(list, why, now) });
+  const above = new Map(queued.map((item, index) => [item.id, queued[index - 1]?.waiting ?? null]));
   return (
-    part("Queued", queued, (item) => {
-      const place = places.get(item.id);
-      const where = place === undefined ? "" : `${ordinal(place)} in the queue`;
-      return [where, item.waiting ?? ""].filter((text) => text !== "").join(". ");
-    }) +
-    part("Planning", untriaged, () => "Not queued or deferred yet") +
-    part("Deferred", deferred, deferText)
+    queueGroup(
+      "Queued",
+      "in the lead's order",
+      queued,
+      (item) => `${String(places.get(item.id) ?? "")}. ${taskLabel(item)}`,
+      (item) =>
+        item.waiting === null || item.waiting === above.get(item.id)
+          ? ""
+          : escapeHtml(item.waiting),
+      now,
+    ) +
+    queueGroup("Planning", "admitted, not yet ordered", untriaged, taskLabel, undefined, now) +
+    queueGroup(
+      "Deferred",
+      undefined,
+      deferred,
+      taskLabel,
+      (item) => deferHtml(item, byId),
+      now,
+      // A phone has room for when the wait ends; the task page has the lead's reason.
+      (item) => deferHtml({ ...item, deferReason: null }, byId),
+    )
   );
 }
 
+/** Which Work tab a task is listed on now, for an issue tree's line. */
+function tabOf(item: Task): TabName {
+  if (needsOwner(item)) return "needs";
+  if (waitingToStart(item)) return "queue";
+  if (isParked(item)) return "parked";
+  if (isFinished(item)) return "finished";
+  return "active";
+}
+
+/** Where a tree's unfinished leaf issues are: "all 3 in Queue", or each place with its count. */
+function whereLeft(leaves: readonly TreeLeaf[], byId: ReadonlyMap<number, Task>): string {
+  const counts = new Map<string, number>();
+  for (const leaf of leaves) {
+    const task = leaf.taskId === null ? undefined : byId.get(leaf.taskId);
+    const tab = task === undefined ? undefined : tabOf(task);
+    const place =
+      tab === undefined
+        ? "with no task"
+        : `in <a href="${tabHref(tab)}">${escapeHtml(TAB_LABELS[tab])}</a>`;
+    counts.set(place, (counts.get(place) ?? 0) + 1);
+  }
+  const places = [...counts];
+  if (places.length === 1 && places[0] !== undefined && leaves.length > 1) {
+    return `all ${String(leaves.length)} ${places[0][0]}`;
+  }
+  return places.map(([place, count]) => `${String(count)} ${place}`).join(", ");
+}
+
 /**
- * Each admitted, open container issue that heads its tree among those in the picked project, with how many of its leaf issues at
- * every depth are closed and a row for each leaf issue: linked to its task when it has one, and
- * to GitHub otherwise, as for one in a repo that is not a factory project.
+ * Each admitted, open container issue that heads its tree among those in the picked project:
+ * how many of its leaf issues at every depth are done, where the unfinished ones are, and a
+ * fold of the leaf issues, each linked to its task with its stage, or to GitHub without one.
  */
-function issueTrees(factory: FactoryPages, inProject: (item: { repo: string }) => boolean): string {
+function issueTrees(
+  factory: FactoryPages,
+  inProject: (item: { repo: string }) => boolean,
+  byId: ReadonlyMap<number, Task>,
+): string {
   const admitted = factory.intake
     .issues(["admitted"])
     .filter((issue) => issue.container && !issue.closed);
@@ -424,68 +540,47 @@ function issueTrees(factory: FactoryPages, inProject: (item: { repo: string }) =
   const body = tops
     .map((top) => {
       const leaves = factory.intake.leaves(top.repo, top.number);
-      const done = leaves.filter((leaf) => leaf.closed).length;
+      const open = leaves.filter((leaf) => !leaf.closed);
+      const done = leaves.length - open.length;
       const label = `#${String(top.number)} ${top.title}`;
       const head = rowList([
         {
           title: label,
           titleHtml: externalLink(issueUrl(top.repo, top.number), label),
-          sub: `${escapeHtml(top.repo)}${DOT}${String(done)} of ${String(leaves.length)} done`,
+          sub: subline(
+            escapeHtml(top.repo),
+            `${String(done)} of ${String(leaves.length)} done${open.length === 0 ? "" : `, ${whereLeft(open, byId)}`}`,
+            "closes when all its sub-issues close",
+          ),
         },
       ]);
       const rows = leaves.map((leaf): Row => {
         const name = `${leaf.repo}#${String(leaf.number)} ${leaf.title}`;
+        const task = leaf.taskId === null ? undefined : byId.get(leaf.taskId);
+        if (leaf.taskId === null) {
+          return {
+            title: name,
+            titleHtml: externalLink(issueUrl(leaf.repo, leaf.number), name),
+            aside: leaf.closed ? statusText("done", "Done") : statusText("off", "No task"),
+          };
+        }
         return {
-          title: name,
-          ...(leaf.taskId === null
-            ? { titleHtml: externalLink(issueUrl(leaf.repo, leaf.number), name) }
-            : { href: `/work/${String(leaf.taskId)}` }),
-          aside: leaf.closed ? statusText("done", "Done") : statusText("run", "Open"),
+          title: leaf.repo === top.repo ? `#${String(leaf.number)} ${leaf.title}` : name,
+          href: `/work/${String(leaf.taskId)}`,
+          wholeRow: true,
+          sub: `task ${String(leaf.taskId)}`,
+          aside:
+            task === undefined
+              ? leaf.closed
+                ? statusText("done", "Done")
+                : statusText("run", "Open")
+              : stagePill(task),
         };
       });
-      return `${head}${rows.length === 0 ? "" : fold(`Leaf issues of #${String(top.number)}`, rowList(rows))}`;
+      return `${head}${rows.length === 0 ? "" : `<details class="fold"><summary>Sub-issues of #${String(top.number)}</summary><div class="fold-body sub-issues">${rowList(rows)}</div></details>`}`;
     })
     .join("");
   return `<div class="trees">${section({ title: "Issue trees", count: tops.length, body })}</div>`;
-}
-
-/**
- * The task ID briefs and deferral notes call "task N", for a task titled by
- * its issue number. A task with no issue already shows it in its title.
- */
-function taskId(item: Task): string {
-  return item.issueNumber === null ? "" : `Task ${String(item.id)}`;
-}
-
-/** Parts of a row's second line, as safe HTML, without the empty ones. */
-function subline(...parts: string[]): string {
-  return parts.filter((part) => part !== "").join(DOT);
-}
-
-function gridRows(items: Task[], why: (item: Task) => string, now: number): string {
-  return gridRowList(
-    [
-      { label: "Task" },
-      { label: "Stage" },
-      { label: "PR", className: "c-pr muted" },
-      { label: "Updated", right: true, className: "muted" },
-    ],
-    items.map((item) => {
-      const reason = why(item);
-      return {
-        href: `/work/${String(item.id)}`,
-        cells: [
-          rowTitle(
-            taskLabel(item),
-            subline(escapeHtml(taskId(item)), escapeHtml(item.repo), escapeHtml(reason)),
-          ),
-          stagePill(item),
-          item.prNumber === null ? "-" : `#${String(item.prNumber)}`,
-          when(item.updatedAt, now),
-        ],
-      };
-    }),
-  );
 }
 
 /** The steps the task page shows. Testing and Merging are both the internal Merging stage. */
@@ -1265,14 +1360,12 @@ export function workRoutes(factory: FactoryPages): Route[] {
         const { url, store } = context;
         const project = context.shell?.project;
         const requested = url.searchParams.get("tab");
-        const tab: TabName =
-          requested === "needs" ||
-          requested === "parked" ||
-          requested === "queue" ||
-          requested === "finished" ||
-          requested === "all"
-            ? requested
-            : "active";
+        const tab: TabName = TAB_NAMES.find((name) => name === requested) ?? "active";
+        const asked = Number(url.searchParams.get("rows"));
+        const shown =
+          Number.isInteger(asked) && asked > PAGE_ROWS
+            ? Math.ceil(asked / PAGE_ROWS) * PAGE_ROWS
+            : PAGE_ROWS;
         const back = here(url);
         const inProject = (item: { repo: string }): boolean =>
           project === undefined || item.repo === project;
@@ -1280,74 +1373,80 @@ export function workRoutes(factory: FactoryPages): Route[] {
         const tasks = store.read("tasks", () => factory.tasks.list().filter(inProject));
         const issues = store.value("issues", () => factory.intake.issues().filter(inProject), []);
         const all = tasks.ok ? tasks.value : [];
-        const mine = all.filter(needsOwner);
+        const byId = new Map(all.map((item) => [item.id, item]));
+        const mine = ownerTaskOrder(all.filter(needsOwner));
         const upcoming = all.filter(waitingToStart);
         const parked = all.filter(isParked);
         const active = all.filter(underWay);
         const finished = all.filter(isFinished);
-        const waiting = issues.filter((issue) => !issue.closed && issue.state === "awaiting-owner");
+        const filed = issues.filter(
+          (issue) => !issue.closed && issue.state === "awaiting-owner" && !waitsOnTriage(issue),
+        );
+        const outside = treeTops(issues.filter(waitsOnTriage)).length;
         const rejected = issues.filter((issue) => issue.state === "rejected");
+        const needsCount = mine.length + filed.length;
 
-        // Only a task in progress can have a running thread, so only those are looked up.
-        const lines = new Map<number, string>();
-        if (tab === "active" || tab === "all") {
-          const workers = store.value("workers", () => factory.workers?.views() ?? [], []);
-          const labels = new Map(workers.map((view) => [view.environmentId, view.label]));
-          store.read("threads", () => {
-            for (const item of active) {
-              const line = runningThreads(factory.events.forTask(item.id), labels).join("; ");
-              if (line !== "") lines.set(item.id, line);
-            }
-          });
-        }
+        const running = store.read("running threads", () => factory.pipeline.runningThreads());
+        const limits = store.read(
+          "the deployed config",
+          () => factory.store.deployed()?.document.factory.limits,
+        );
+        const capacity = !running.ok
+          ? undefined
+          : limits.ok && limits.value !== undefined
+            ? `${String(running.value)} of ${String(limits.value.threads)} threads running`
+            : `${String(running.value)} ${running.value === 1 ? "thread" : "threads"} running`;
 
         let body: string;
         if (tab === "needs") {
           const handoffs = handoffsFor(factory.pipeline);
-          const owned = mine.map((item): Row => {
-            const handoff = handoffs.state(item);
-            const failed = handoffFailedText(handoff);
-            return {
-              kind: item.ownerAction === null ? "task" : "merge",
-              title: taskLabel(item),
-              href: `/work/${String(item.id)}`,
-              sub: `${escapeHtml(item.reason ?? "")}${failed === "" ? "" : `<br>${failed}`}`,
-              aside: escalationActions(item, back, handoff),
-            };
-          });
           const admissions = admissionsFor(factory.intake);
-          const held = waiting.map((issue) =>
+          const owned = mine.map((item) => ownerTaskRow(item, back, handoffs.state(item)));
+          const held = filed.map((issue) =>
             heldIssueRow(issue, back, now(), admissions.state(issue.repo, issue.number)),
           );
-          const rows = [...owned, ...held];
+          const triage =
+            outside === 0
+              ? ""
+              : `<div class="strip info">${icon("info")}<span class="grow">${outside === 1 ? "1 issue waits" : `${String(outside)} issues wait`} in Triage.</span><a href="/triage">Triage</a></div>`;
+          const rejectedFold =
+            rejected.length === 0
+              ? ""
+              : fold(
+                  `Rejected ${String(rejected.length)}`,
+                  rowList(
+                    rejected.map((issue) => {
+                      const label = `#${String(issue.number)} ${issue.title}`;
+                      return {
+                        title: label,
+                        titleHtml: externalLink(issueUrl(issue.repo, issue.number), label),
+                        sub: escapeHtml(issue.repo),
+                      };
+                    }),
+                  ),
+                );
           body =
-            (rows.length === 0
+            triage +
+            (owned.length + held.length === 0
               ? store.failed
                 ? empty("What needs you could not be read.")
                 : `<p class="calm">${icon("ok", "t-done")}No task or issue is waiting for you.</p>`
-              : rowList(rows)) +
-            (rejected.length === 0
-              ? ""
-              : fold(
-                  `Rejected issues (${String(rejected.length)})`,
-                  `<ul class="rows">${rejected
-                    .map(
-                      (issue) =>
-                        `<li class="row"><div class="main"><span class="title">${externalLink(issueUrl(issue.repo, issue.number), `#${String(issue.number)} ${issue.title}`)}</span><span class="subline">${escapeHtml(issue.repo)}</span></div><div class="aside">${statusText("off", "Rejected")}</div></li>`,
-                    )
-                    .join("")}</ul>`,
-                ));
+              : (owned.length === 0 ? "" : `<div class="grp">Tasks</div>${rowList(owned)}`) +
+                (held.length === 0
+                  ? ""
+                  : `<div class="grp">Filed issues, project removed</div>${rowList(held)}`)) +
+            rejectedFold;
         } else if (!tasks.ok) {
           body = empty("Tasks could not be read.");
         } else if (tab === "parked") {
           body =
             parked.length === 0
               ? empty("No parked tasks.")
-              : gridRows(
+              : taskGrid(
                   [...parked].sort((a, b) =>
                     (a.deferUntil ?? "").localeCompare(b.deferUntil ?? ""),
                   ),
-                  parkText,
+                  { stage: "Stage", time: "Updated", why: (item) => parkHtml(item, now()) },
                   now(),
                 );
         } else if (tab === "queue") {
@@ -1356,46 +1455,52 @@ export function workRoutes(factory: FactoryPages): Route[] {
             () => queuePlaces(factory),
             new Map<number, number>(),
           );
-          body = queueSections(upcoming, places, now());
+          body = queueSections(upcoming, places, byId, now());
         } else if (tab === "active") {
-          const running = store.read("running threads", () => factory.pipeline.runningThreads());
+          const lines = new Map<number, string>();
+          const workers = store.value("workers", () => factory.workers?.views() ?? [], []);
+          const labels = new Map(workers.map((view) => [view.environmentId, view.label]));
+          // Only a task in progress can have a running thread, so only those are looked up.
+          store.read("threads", () => {
+            for (const item of active) {
+              const line = runningThreads(factory.events.forTask(item.id), labels).join("; ");
+              if (line !== "") lines.set(item.id, line);
+            }
+          });
           const blocked = store.read("the pause and start limits", () =>
             factory.pipeline.startsHaltedBecause(),
           );
-          const limits = store.read(
-            "the deployed config",
-            () => factory.store.deployed()?.document.factory.limits,
-          );
-          const capacity: string[] = [];
-          if (running.ok) {
-            capacity.push(
-              limits.ok && limits.value !== undefined
-                ? `${String(running.value)} of ${String(limits.value.threads)} threads running`
-                : `${String(running.value)} ${running.value === 1 ? "thread" : "threads"} running`,
-            );
-          }
-          const why =
+          const halted =
             blocked.ok && blocked.value !== undefined
-              ? callout("warn", "No thread starts now", escapeHtml(blocked.value))
+              ? `<div class="strip">${icon("warn")}<span class="grow">No thread starts now. ${escapeHtml(blocked.value)}</span></div>`
               : "";
           const shared = factory.usage;
-          const usage =
-            shared === undefined
-              ? undefined
-              : store.read("provider usage", () => usagePanel(shared));
-          const trees = store.value("issue trees", () => issueTrees(factory, inProject), "");
-          body = `<div class="bar"><p class="muted">${capacity.join(DOT)}</p></div>${why}${usage?.ok === true ? usage.value.holds : ""}<div class="sec">${taskRows(
-            active,
-            lines,
-            now(),
-            all.length === 0
-              ? "No tasks yet. Request work to file the first one."
-              : "No task is in progress.",
-          )}</div>${trees}${usage?.ok === true ? usage.value.section : ""}`;
+          const holds =
+            shared === undefined ? "" : store.value("usage holds", () => holdStrips(shared), "");
+          const trees = store.value("issue trees", () => issueTrees(factory, inProject, byId), "");
+          const list =
+            active.length === 0
+              ? empty(
+                  all.length === 0
+                    ? "No tasks yet. Request work to file the first one."
+                    : "No task is in progress.",
+                )
+              : taskGrid(
+                  active,
+                  {
+                    stage: "Stage",
+                    time: "Updated",
+                    ...(capacity === undefined ? {} : { taskHead: escapeHtml(capacity) }),
+                    why: (item) => escapeHtml(item.waiting ?? lines.get(item.id) ?? ""),
+                  },
+                  now(),
+                );
+          body = `${halted}${holds}<div class="sec">${list}</div>${trees}`;
         } else {
-          body = taskRows(
+          body = pagedGrid(
             tab === "finished" ? finished : all,
-            lines,
+            tab,
+            shown,
             now(),
             all.length === 0
               ? "No tasks yet. Request work to file the first one."
@@ -1403,41 +1508,44 @@ export function workRoutes(factory: FactoryPages): Route[] {
           );
         }
 
+        const counts: Record<TabName, number> = {
+          needs: needsCount,
+          queue: upcoming.length,
+          active: active.length,
+          parked: parked.length,
+          finished: finished.length,
+          all: all.length,
+        };
+        const phoneLine = [
+          tab === "active" && capacity !== undefined
+            ? `<span class="sm muted nowrap">${escapeHtml(capacity)}</span>`
+            : "",
+          tab === "needs"
+            ? ""
+            : `<a class="t-you" href="${tabHref("needs")}">Needs you (${String(needsCount)})</a>`,
+        ].join("");
         context.render(
           "Work",
-          `${notice(url)}${store.banner}${tabs([
-            {
-              href: tabHref("needs"),
-              label: "Needs you",
-              count: mine.length + waiting.length,
-              current: tab === "needs",
-            },
-            {
-              href: tabHref("parked"),
-              label: "Parked",
-              count: parked.length,
-              current: tab === "parked",
-            },
-            {
-              href: tabHref("queue"),
-              label: "Queue",
-              count: upcoming.length,
-              current: tab === "queue",
-            },
-            {
-              href: tabHref("active"),
-              label: "In progress",
-              count: active.length,
-              current: tab === "active",
-            },
-            {
-              href: tabHref("finished"),
-              label: "Finished",
-              count: finished.length,
-              current: tab === "finished",
-            },
-            { href: tabHref("all"), label: "All", current: tab === "all" },
-          ])}${body}`,
+          `${notice(url)}${store.banner}${tabs(
+            TAB_NAMES.map((name) => ({
+              href: tabHref(name),
+              label: TAB_LABELS[name],
+              count: counts[name],
+              you: name === "needs" && needsCount > 0,
+              current: tab === name,
+            })),
+          )}${tabSelect({
+            action: "/work",
+            name: "tab",
+            label: "Show",
+            options: TAB_NAMES.map((name) => ({
+              value: name,
+              label: TAB_LABELS[name],
+              count: counts[name],
+              selected: tab === name,
+            })),
+            after: phoneLine,
+          })}${body}`,
           {
             actions: buttonLink(formHref("/work/new", back), "Request work", {
               variant: "primary",

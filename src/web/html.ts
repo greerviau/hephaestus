@@ -580,6 +580,8 @@ export function rowList(rows: readonly Row[]): string {
 export interface GridColumn {
   /** The header text, escaped. */
   label: string;
+  /** Safe HTML shown as the header in place of `label`. */
+  labelHtml?: string;
   right?: boolean;
   /** Classes for the column's cells, such as `c-pr` to drop it on a phone. */
   className?: string;
@@ -613,7 +615,10 @@ export function gridRowList(
     return classes === "" ? "" : ` class="${classes}"`;
   };
   const head = columns
-    .map((column) => `<span${cellClass(column)}>${escapeHtml(column.label)}</span>`)
+    .map(
+      (column) =>
+        `<span${cellClass(column)}>${column.labelHtml ?? escapeHtml(column.label)}</span>`,
+    )
     .join("");
   const body = rows
     .map((row) => {
@@ -633,6 +638,8 @@ export interface Tab {
   /** Escaped. */
   label: string;
   count?: number | undefined;
+  /** Shows the count in the tone of what waits for the owner. */
+  you?: boolean;
   current?: boolean;
 }
 
@@ -641,9 +648,34 @@ export function tabs(items: readonly Tab[], label = "Views"): string {
   return `<nav class="tabs" aria-label="${escapeHtml(label)}">${items
     .map(
       (item) =>
-        `<a href="${escapeHtml(item.href)}"${item.current === true ? ' aria-current="page"' : ""}>${escapeHtml(item.label)}${item.count === undefined ? "" : `<span class="n">${String(item.count)}</span>`}</a>`,
+        `<a href="${escapeHtml(item.href)}"${item.current === true ? ' aria-current="page"' : ""}>${escapeHtml(item.label)}${item.count === undefined ? "" : `<span class="n${item.you === true ? " you" : ""}">${String(item.count)}</span>`}</a>`,
     )
     .join("")}</nav>`;
+}
+
+export interface TabSelect {
+  /** The page the form loads, with the choice in `name`. */
+  action: string;
+  name: string;
+  /** Names the select for screen readers. */
+  label: string;
+  options: readonly { value: string; label: string; count?: number; selected?: boolean }[];
+  /** Safe HTML after the select, on the line under it. */
+  after?: string;
+}
+
+/**
+ * The tabs as one select, which takes their place on a phone. It loads the
+ * page it names as soon as the choice changes, and has Apply without scripts.
+ */
+export function tabSelect(select: TabSelect): string {
+  const options = select.options
+    .map(
+      (option) =>
+        `<option value="${escapeHtml(option.value)}"${option.selected === true ? " selected" : ""}>${escapeHtml(option.label)}${option.count === undefined ? "" : ` (${String(option.count)})`}</option>`,
+    )
+    .join("");
+  return `<form class="tabsel" method="get" action="${escapeHtml(select.action)}"><select name="${escapeHtml(select.name)}" aria-label="${escapeHtml(select.label)}" data-submit-on-change>${options}</select><noscript><button type="submit">Apply</button></noscript>${select.after ?? ""}</form>`;
 }
 
 /**

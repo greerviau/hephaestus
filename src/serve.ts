@@ -337,7 +337,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     shell: shellSource(pages),
     routes: [
       ...dashboardRoutes(pages),
-      ...workersRoutes(environments, Date.now, { manager: workers }),
+      ...workersRoutes(environments, Date.now, { manager: workers }, undefined, pages.usage),
     ],
   });
   server.listen(config.port, config.host, () => {

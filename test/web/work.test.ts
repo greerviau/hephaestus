@@ -7,13 +7,10 @@ import { STYLESHEET } from "../../src/web/style.js";
 import { MAX_FORM_BYTES } from "../../src/web/http.js";
 import { MERGE_STEP_REASONS, checksPassedAtGate } from "../../src/factory/pipeline.js";
 import type { WorkerView } from "../../src/workers/manager.js";
-import type { FactoryConfig } from "../../src/config/document.js";
-import { UsageMonitor } from "../../src/factory/usage.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { SHA, only, pr, type Harness } from "../factory/harness.js";
 import {
   atOneThreadLimit,
-  NOW,
   escalatedTask,
   externalIssue,
   runningTask,
@@ -150,7 +147,7 @@ function steps(html: string): string[] {
 }
 
 describe("Work", () => {
-  it("opens on the tasks in progress, with tabs that count each group", async () => {
+  it("opens on the tasks in progress, with tabs in pipeline order that count each group", async () => {
     dashboard = await startDashboard();
     const running = runningTask(dashboard.h);
     const escalated = escalatedTask(dashboard.h);
@@ -161,19 +158,77 @@ describe("Work", () => {
 
     expect(status).toBe(200);
     expect(html).toContain("<h1");
-    expect(html).toContain('<a href="/work?tab=needs">Needs you<span class="n">2</span></a>');
+    const nav = /<nav class="tabs[^"]*"[^>]*>(.*?)<\/nav>/s.exec(html)?.[1] ?? "";
+    expect([...nav.matchAll(/">([^<]+)<span/g)].map((m) => m[1])).toEqual([
+      "Needs you",
+      "Queue",
+      "In progress",
+      "Parked",
+      "Finished",
+      "All",
+    ]);
+    // The outside issue waits on Triage, so only the escalated task counts here.
+    expect(html).toContain('<a href="/work?tab=needs">Needs you<span class="n you">1</span></a>');
     expect(html).toContain(
       '<a href="/work" aria-current="page">In progress<span class="n">1</span></a>',
     );
     expect(html).toContain('<a href="/work?tab=finished">Finished<span class="n">1</span></a>');
-    expect(html).toContain('<a href="/work?tab=all">All</a>');
+    expect(html).toContain('<a href="/work?tab=all">All<span class="n">3</span></a>');
     expect(html).toContain(`href="/work/${String(running)}"`);
     expect(html).toContain("#8 Add a cache");
-    expect(html).toContain("octo/app");
-    expect(html).toContain("Implement on w1, Codex");
+    expect(html).toContain(`task ${String(running)}${DOT}octo/app${DOT}Implement on w1, Codex`);
     expect(html).not.toContain(`href="/work/${String(escalated)}"`);
     expect(html).not.toContain("Under test");
     expect(html).not.toContain("sent back");
+  });
+
+  it("offers the tabs as one select on a phone, with what needs you on the line under it", async () => {
+    dashboard = await startDashboard();
+    escalatedTask(dashboard.h);
+    runningTask(dashboard.h);
+
+    const active = (await dashboard.get("/work")).html;
+    const form = /<form class="tabsel"[^]*?<\/form>/.exec(active)?.[0] ?? "";
+    expect(form).toContain('method="get" action="/work"');
+    expect(form).toContain('<select name="tab" aria-label="Show" data-submit-on-change>');
+    expect(form).toContain('<option value="active" selected>In progress (1)</option>');
+    expect(form).toContain('<option value="needs">Needs you (1)</option>');
+    expect(form).toContain("1 of 4 threads running");
+    expect(form).toContain('<a class="t-you" href="/work?tab=needs">Needs you (1)</a>');
+    expect(form).toContain("<noscript>");
+
+    const needs = (await dashboard.get("/work?tab=needs")).html;
+    const there = /<form class="tabsel"[^]*?<\/form>/.exec(needs)?.[0] ?? "";
+    expect(there).toContain('<option value="needs" selected>Needs you (1)</option>');
+    expect(there).not.toContain('class="t-you"');
+  });
+
+  it("says in one line why new threads wait on a usage reserve, linked to Accounts", async () => {
+    dashboard = await startDashboard({
+      usage: {
+        usage: () => [],
+        instances: () => [],
+        holds: () => [
+          {
+            provider: "claude",
+            subject: "Claude account team",
+            why: "Claude account team has used 81% of its weekly Opus window.",
+            window: "weekly Opus",
+            usedPercent: 81,
+            resetsAt: "2026-11-28T12:00:00Z",
+            reserve: 20,
+          } as never,
+        ],
+      },
+    });
+
+    const { html } = await dashboard.get("/work");
+
+    expect(html).toMatch(
+      /<div class="strip"><svg [^]*?<\/svg><span class="grow">New threads wait on Claude account team\.<a href="\/machines#accounts">Accounts<\/a><\/span><\/div>/,
+    );
+    expect(html).not.toContain("Provider usage");
+    expect(html).not.toContain("81%");
   });
 
   it("links Request work to a page of its own that returns here", async () => {
@@ -202,7 +257,10 @@ describe("Work", () => {
 
     const { html } = await dashboard.get("/work");
 
-    expect(html).toContain("1 of 4 threads running");
+    // The count sits in the head of the column of the rows it counts.
+    expect(html).toMatch(
+      /<div class="grid-head"[^>]*><span>Task <span class="muted">&middot; 1 of 4 threads running<\/span><\/span>/,
+    );
     expect(html).not.toContain("No thread starts now");
   });
 
@@ -224,394 +282,6 @@ describe("Work", () => {
     const { html } = await dashboard.get("/work");
     expect(html).toContain("No thread starts now");
     expect(html).toContain("The factory is paused.");
-  });
-
-  it("names each shared account's usage, each worker's own usage, and why new threads wait", async () => {
-    const config = sampleConfig();
-    config.factory.accounts = {
-      work: { provider: "claude", home: "/accounts/work", workers: ["worker one"] },
-      openai: { provider: "codex", home: "/accounts/openai", workers: ["w1"] },
-    };
-    const usage = new UsageMonitor({
-      config: () => config,
-      readers: {
-        claude: () =>
-          Promise.resolve([
-            {
-              kind: "five-hour",
-              name: "5-hour",
-              usedPercent: 61,
-              resetsAt: "2026-11-25T15:00:00Z",
-            },
-            { kind: "weekly", name: "weekly Opus", usedPercent: 12, resetsAt: null },
-          ]),
-        codex: () => Promise.reject(new Error("codex account authentication required")),
-      },
-      workers: () => [
-        { environmentId: "w1", label: "worker one" },
-        { environmentId: "w2", label: "worker two" },
-      ],
-      workerReads: {
-        read: (environmentId) =>
-          environmentId === "w2"
-            ? {
-                claude: {
-                  at: "2026-11-25T11:50:00Z",
-                  windows: [
-                    {
-                      kind: "weekly",
-                      name: "weekly",
-                      usedPercent: 80,
-                      resetsAt: "2026-11-28T00:00:00Z",
-                    },
-                  ],
-                },
-                codex: {
-                  at: "2026-11-25T11:50:00Z",
-                  error: "Codex is not signed in on this worker",
-                },
-              }
-            : undefined,
-        start: () => Promise.resolve(),
-      },
-      now: () => new Date(NOW),
-    });
-    await usage.poll();
-    dashboard = await startDashboard({ usage });
-
-    const { html } = await dashboard.get("/work");
-
-    expect(html).toContain("New threads wait on Claude account work");
-    expect(html).toContain(
-      "Claude account work has used 61% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC.",
-    );
-    expect(html).toContain("5-hour: 61% used, resets 2026-11-25 15:00 UTC");
-    expect(html).toContain("weekly Opus: 12% used");
-    expect(html).toContain(
-      "Usage unknown: codex account authentication required. Its reserve is not enforced until a read succeeds.",
-    );
-    // Worker two has no shared account, so its own sign-ins report its usage and hold its threads.
-    expect(html).toContain("Claude on worker two");
-    expect(html).toContain("weekly: 80% used, resets 2026-11-28 00:00 UTC");
-    expect(html).toContain("New threads wait on Claude on worker two");
-    expect(html).toContain(
-      "Claude on worker two has used 80% of its weekly window, which leaves less than its 25% reserve, and it resets at 2026-11-28 00:00 UTC.",
-    );
-    expect(html).toContain("Codex on worker two");
-    expect(html).toContain(
-      "Usage unknown: Codex is not signed in on this worker. Its reserve is not enforced until a read succeeds.",
-    );
-    expect(html).not.toContain("factory.accounts");
-  });
-
-  describe("the space above Provider usage", () => {
-    const usage = {
-      usage: () => [
-        {
-          name: "work",
-          provider: "claude" as const,
-          read: { at: "2026-11-25T11:50:00Z", windows: [] },
-        },
-      ],
-      instances: () => [],
-      holds: () => [],
-    };
-    /** The block just before the Provider usage section: a section with its bottom margin. */
-    const listBlock =
-      /<div class="sec">(?:(?!<div class="sec">).)*<\/div><section class="sec"><div class="sec-head"><h2>Provider usage/s;
-
-    it("follows a list of tasks", async () => {
-      dashboard = await startDashboard({ usage });
-      runningTask(dashboard.h);
-      escalatedTask(dashboard.h);
-      const { html } = await dashboard.get("/work");
-      expect(html).toMatch(listBlock);
-      expect(html).toContain('<div class="grid-head"');
-    });
-
-    it("follows the empty list", async () => {
-      dashboard = await startDashboard({ usage });
-      const { html } = await dashboard.get("/work");
-      expect(html).toContain("No tasks yet.");
-      expect(html).toMatch(listBlock);
-    });
-  });
-
-  describe("usage holds on several workers", () => {
-    const AT = "2026-11-25T11:50:00Z";
-    const RESET = "2026-11-25T15:00:00Z";
-    type Read = { usedPercent: number; resetsAt: string | null };
-
-    /** A dashboard whose workers have no shared account, with each worker's own 5-hour reads. */
-    async function holdsOn(
-      reads: Map<string, Read>,
-      claudeReads = new Map<string, Read>(),
-      configure: (config: FactoryConfig) => void = () => undefined,
-    ): Promise<UsageMonitor> {
-      const config = sampleConfig();
-      config.factory.accounts = {};
-      configure(config);
-      const usage = new UsageMonitor({
-        config: () => config,
-        readers: { claude: () => Promise.resolve([]), codex: () => Promise.resolve([]) },
-        workers: () => [
-          { environmentId: "w1", label: "worker one" },
-          { environmentId: "w2", label: "worker two" },
-          { environmentId: "w3", label: "worker three" },
-        ],
-        workerReads: {
-          read: (environmentId) => {
-            const windows = (read: Read | undefined) => ({
-              at: AT,
-              windows:
-                read === undefined ? [] : [{ kind: "five-hour" as const, name: "5-hour", ...read }],
-            });
-            return {
-              claude: windows(claudeReads.get(environmentId)),
-              codex: windows(reads.get(environmentId)),
-            };
-          },
-          start: () => Promise.resolve(),
-        },
-        now: () => new Date(NOW),
-      });
-      await usage.poll();
-      return usage;
-    }
-
-    function cards(html: string): string[] {
-      return html.match(/New threads wait on [^<]*/g) ?? [];
-    }
-
-    it("shows one card that names every worker, with the shared details once", async () => {
-      const usage = await holdsOn(
-        new Map([
-          ["w1", { usedPercent: 97, resetsAt: RESET }],
-          ["w2", { usedPercent: 97, resetsAt: RESET }],
-        ]),
-      );
-      dashboard = await startDashboard({ usage });
-
-      const { html } = await dashboard.get("/work");
-
-      expect(cards(html)).toEqual(["New threads wait on Codex on worker one and worker two"]);
-      expect(html).toContain(
-        "Codex on worker one and worker two have used 97% of their 5-hour window, which leaves less than their 40% reserve, and it resets at 2026-11-25 15:00 UTC. Their waiting tasks start on their own once the window resets.",
-      );
-      expect(html.match(/97%/g)).toHaveLength(1 + 2);
-    });
-
-    it("keeps a short line per worker for a detail that differs", async () => {
-      const usage = await holdsOn(
-        new Map([
-          ["w1", { usedPercent: 97, resetsAt: RESET }],
-          ["w2", { usedPercent: 97, resetsAt: "2026-11-25T16:30:00Z" }],
-          ["w3", { usedPercent: 99, resetsAt: RESET }],
-        ]),
-      );
-      dashboard = await startDashboard({ usage });
-
-      const { html } = await dashboard.get("/work");
-
-      expect(cards(html)).toEqual([
-        "New threads wait on Codex on worker one, worker two, and worker three",
-      ]);
-      expect(html).toContain(
-        "Codex on worker one, worker two, and worker three have used so much of their 5-hour window that it leaves less than their 40% reserve.<br>worker one: 97% used, resets 2026-11-25 15:00 UTC<br>worker two: 97% used, resets 2026-11-25 16:30 UTC<br>worker three: 99% used, resets 2026-11-25 15:00 UTC<br>Their waiting tasks start on their own once the window resets.",
-      );
-    });
-
-    it("names only the detail that differs on each worker's line", async () => {
-      const usage = await holdsOn(
-        new Map([
-          ["w1", { usedPercent: 97, resetsAt: RESET }],
-          ["w2", { usedPercent: 97, resetsAt: "2026-11-25T16:30:00Z" }],
-        ]),
-      );
-      dashboard = await startDashboard({ usage });
-
-      const { html } = await dashboard.get("/work");
-
-      expect(html).toContain(
-        "Codex on worker one and worker two have used 97% of their 5-hour window, which leaves less than their 40% reserve.<br>worker one: resets 2026-11-25 15:00 UTC<br>worker two: resets 2026-11-25 16:30 UTC<br>Their waiting tasks",
-      );
-    });
-
-    it("keeps each provider's hold on a worker held on both in its own card", async () => {
-      const usage = await holdsOn(
-        new Map([["w1", { usedPercent: 97, resetsAt: RESET }]]),
-        new Map([
-          ["w1", { usedPercent: 97, resetsAt: RESET }],
-          ["w2", { usedPercent: 97, resetsAt: RESET }],
-        ]),
-      );
-      dashboard = await startDashboard({ usage });
-
-      const { html } = await dashboard.get("/work");
-
-      expect(cards(html)).toEqual([
-        "New threads wait on Claude on worker one and worker two",
-        "New threads wait on Codex on worker one",
-      ]);
-      expect(html).toContain(
-        "Codex on worker one has used 97% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC.",
-      );
-    });
-
-    it("says a worker's window has no reset time when only the reset time differs", async () => {
-      const usage = await holdsOn(
-        new Map([
-          ["w1", { usedPercent: 97, resetsAt: null }],
-          ["w2", { usedPercent: 97, resetsAt: RESET }],
-        ]),
-      );
-      dashboard = await startDashboard({ usage });
-
-      const { html } = await dashboard.get("/work");
-
-      expect(html).toContain(
-        "which leaves less than their 40% reserve.<br>worker one: no reset time<br>worker two: resets 2026-11-25 15:00 UTC<br>",
-      );
-    });
-
-    it("shows a single worker's hold as its own card, and drops a worker that leaves the hold", async () => {
-      const reads = new Map([
-        ["w1", { usedPercent: 97, resetsAt: RESET }],
-        ["w2", { usedPercent: 97, resetsAt: RESET }],
-      ]);
-      const usage = await holdsOn(reads);
-      dashboard = await startDashboard({ usage });
-      expect(cards((await dashboard.get("/work")).html)).toEqual([
-        "New threads wait on Codex on worker one and worker two",
-      ]);
-
-      reads.set("w2", { usedPercent: 10, resetsAt: RESET });
-      await usage.poll();
-      const { html } = await dashboard.get("/work");
-      expect(cards(html)).toEqual(["New threads wait on Codex on worker one"]);
-      expect(html).toContain(
-        "Codex on worker one has used 97% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC. Its waiting tasks start on their own once the window resets.",
-      );
-
-      reads.delete("w1");
-      await usage.poll();
-      expect(cards((await dashboard.get("/work")).html)).toEqual([]);
-    });
-
-    it("groups workers whose holds read the same, wherever each reserve comes from", async () => {
-      const usage = await holdsOn(
-        new Map([
-          ["w1", { usedPercent: 70, resetsAt: RESET }],
-          ["w2", { usedPercent: 70, resetsAt: RESET }],
-        ]),
-        new Map(),
-        (config) => {
-          config.factory.limits.reserveFiveHourPercent = 40;
-          config.factory.workers = { w1: { reserveFiveHourPercent: 40 } };
-        },
-      );
-      dashboard = await startDashboard({ usage });
-
-      expect(cards((await dashboard.get("/work")).html)).toEqual([
-        "New threads wait on Codex on worker one and worker two",
-      ]);
-    });
-
-    it("names the provider reserve that holds each set of workers", async () => {
-      // 70% used leaves 30%: below the 35% Codex default, and below worker three's own 35% Codex
-      // reserve, which reads differently, so worker three gets a box of its own.
-      // Claude keeps the 40% in limits, which 55% used does not reach.
-      const usage = await holdsOn(
-        new Map([
-          ["w1", { usedPercent: 70, resetsAt: RESET }],
-          ["w2", { usedPercent: 70, resetsAt: RESET }],
-          ["w3", { usedPercent: 70, resetsAt: RESET }],
-        ]),
-        new Map([["w1", { usedPercent: 55, resetsAt: RESET }]]),
-        (config) => {
-          config.factory.providerReserves = { codex: { reserveFiveHourPercent: 35 } };
-          config.factory.workers = { w3: { codex: { reserveFiveHourPercent: 35 } } };
-        },
-      );
-      dashboard = await startDashboard({ usage });
-
-      const { html } = await dashboard.get("/work");
-
-      expect(cards(html)).toEqual([
-        "New threads wait on Codex on worker one and worker two",
-        "New threads wait on Codex on worker three",
-      ]);
-      expect(html).toContain(
-        "Codex on worker one and worker two have used 70% of their 5-hour window, which leaves less than the 35% default Codex reserve, and it resets at 2026-11-25 15:00 UTC.",
-      );
-      expect(html).toContain(
-        "Codex on worker three has used 70% of its 5-hour window, which leaves less than its 35% Codex reserve, and it resets at 2026-11-25 15:00 UTC.",
-      );
-    });
-  });
-
-  it("names a worker with its own reserve on a shared account apart from the account", async () => {
-    const config = sampleConfig();
-    config.factory.accounts = {
-      team: {
-        provider: "claude",
-        home: "/accounts/team",
-        workers: ["worker one", "worker two"],
-        reserveFiveHourPercent: 30,
-      },
-    };
-    config.factory.workers = { w2: { reserveFiveHourPercent: 50 } };
-    const usage = new UsageMonitor({
-      config: () => config,
-      readers: {
-        claude: () =>
-          Promise.resolve([
-            {
-              kind: "five-hour",
-              name: "5-hour",
-              usedPercent: 75,
-              resetsAt: "2026-11-25T15:00:00Z",
-            },
-          ]),
-        codex: () => Promise.resolve([]),
-      },
-      workers: () => [
-        { environmentId: "w1", label: "worker one" },
-        { environmentId: "w2", label: "worker two" },
-      ],
-      now: () => new Date(NOW),
-    });
-    await usage.poll();
-    dashboard = await startDashboard({ usage });
-
-    const { html } = await dashboard.get("/work");
-
-    // 75% used leaves 25%: below the account's 30% for worker one and worker two's own 50%.
-    expect(html).toContain("New threads wait on Claude account team<");
-    expect(html).toContain(
-      "Claude account team has used 75% of its 5-hour window, which leaves less than its 30% reserve, and it resets at 2026-11-25 15:00 UTC.",
-    );
-    expect(html).toContain("New threads wait on Claude account team on worker two");
-    expect(html).toContain(
-      "Claude account team on worker two has used 75% of its 5-hour window, which leaves less than its 50% reserve, and it resets at 2026-11-25 15:00 UTC.",
-    );
-  });
-
-  it("says a worker's usage is not read yet before its first read", async () => {
-    const usage = new UsageMonitor({
-      config: () => sampleConfig(),
-      readers: { claude: () => Promise.resolve([]), codex: () => Promise.resolve([]) },
-      workers: () => [{ environmentId: "w1", label: "worker one" }],
-      workerReads: { read: () => undefined, start: () => Promise.resolve() },
-      now: () => new Date(NOW),
-    });
-    dashboard = await startDashboard({ usage });
-
-    const { html } = await dashboard.get("/work");
-
-    expect(html).toContain("Claude on worker one");
-    expect(html).toContain("Not read yet, so its reserve is not enforced.");
-    expect(html).not.toContain("factory.accounts");
   });
 
   it("shows the tasks in progress only as a list, with no layout toggle", async () => {
@@ -658,19 +328,47 @@ describe("Work", () => {
     );
     expect(html).toContain('<a href="/work">In progress<span class="n">1</span></a>');
     const page = main(html);
-    const order = ["#21 Queued first", "#20 Queued later", "#22 Untriaged", "#23 Deferred"].map(
-      (text) => page.indexOf(text),
-    );
+    const order = [
+      "1. #21 Queued first",
+      "2. #20 Queued later",
+      "#22 Untriaged",
+      "#23 Deferred",
+    ].map((text) => page.indexOf(text));
     expect(order.every((index) => index >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(page).toContain('<h2>Queued<span class="n">2</span></h2>');
-    expect(page).toContain('<h2>Planning<span class="n">1</span></h2>');
+    expect(page).toContain(
+      '<h2>Queued<span class="n">2</span></h2><span class="r">in the lead&#39;s order</span>',
+    );
+    expect(page).toContain(
+      '<h2>Planning<span class="n">1</span></h2><span class="r">admitted, not yet ordered</span>',
+    );
     expect(page).toContain('<h2>Deferred<span class="n">1</span></h2>');
-    expect(page).toContain("1st in the queue");
-    expect(page).toContain("2nd in the queue");
-    expect(page).toContain(`Until task ${String(later)} is finished: needs &lt;the&gt; parser`);
+    // Queued and Deferred say why each waits; Planning has nothing to say.
+    expect(page.match(/<span class="hide-m">Why it waits<\/span>/g)).toHaveLength(2);
+    expect(page).toContain(
+      `until <a href="/work/${String(later)}">task ${String(later)}</a> (#20) is finished: needs &lt;the&gt; parser`,
+    );
     expect(page).not.toContain("#8 Add a cache");
     expect(page).not.toContain(`href="/work/${String(untriaged)}/abandon`);
+  });
+
+  it("says why a queued task waits only where it differs from the row above", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    h.pipeline.setPaused(true);
+    const ids = [30, 31, 32].map(
+      (n) => h.tasks.create({ repo: "octo/app", issueNumber: n, title: `Q${String(n)}` }).id,
+    );
+    for (const id of ids) await h.pipeline.queue(id, "brief");
+    h.tasks.update(ids[0] ?? 0, { waiting: "every worker is at its task limit" });
+    h.tasks.update(ids[1] ?? 0, { waiting: "every worker is at its task limit" });
+    h.tasks.update(ids[2] ?? 0, { waiting: "no worker signs in Claude" });
+
+    const page = main((await dashboard.get("/work?tab=queue")).html);
+
+    // Once in the column and once in the phone's line under the title, for each cause shown.
+    expect(page.match(/every worker is at its task limit/g)).toHaveLength(2);
+    expect(page.match(/no worker signs in Claude/g)).toHaveLength(2);
   });
 
   it("says when nothing waits to start", async () => {
@@ -728,7 +426,7 @@ describe("Work", () => {
 
     const { html } = await dashboard.get("/work?tab=needs");
 
-    expect(html).toContain('<span class="kind">task</span>');
+    expect(html).not.toContain('<span class="kind">');
     expect(html).not.toContain("approve-merge");
     expect(html).toContain(
       `<a class="btn" href="/work/${String(id)}/lead?back=${back}">Send to lead</a>`,
@@ -761,7 +459,7 @@ describe("Work", () => {
     expect(html).not.toContain("communicator");
   });
 
-  it("lists what needs you: escalated tasks with their actions, and issues to admit", async () => {
+  it("lists the tasks that wait for you as Home does, and links Triage for outside issues", async () => {
     dashboard = await startDashboard();
     const task = escalatedTask(dashboard.h);
     await externalIssue(dashboard.h);
@@ -769,7 +467,9 @@ describe("Work", () => {
 
     const { html } = await dashboard.get(back);
 
+    expect(html).toContain('<div class="grp">Tasks</div>');
     expect(html).toContain(`<a class="title" href="/work/${String(task)}">`);
+    expect(html).toContain(`task ${String(task)} &middot; octo/app &middot; The PR touches`);
     expect(html).toContain("The PR touches .github/workflows/ci.yml");
     expect(html).toContain(`action="/work/${String(task)}/approve-merge"`);
     expect(html).toContain(`Merge PR #5 at ${SHA.slice(0, 7)}`);
@@ -779,9 +479,12 @@ describe("Work", () => {
     expect(html).toContain(
       `href="/work/${String(task)}/abandon?back=${encodeURIComponent(back)}">Abandon</a>`,
     );
-    expect(html).toContain("#42 Crash on &lt;empty&gt; input");
-    expect(html).toContain('action="/work/issues/admit"');
-    expect(html).toContain('action="/work/issues/reject"');
+    // Outside issues are decided on Triage, so Needs you names them in one line.
+    expect(html).toContain(
+      '<span class="grow">1 issue waits in Triage.</span><a href="/triage">Triage</a></div>',
+    );
+    expect(html).not.toContain("#42 Crash on &lt;empty&gt; input");
+    expect(html).not.toContain('action="/work/issues/admit"');
     expect(html).toContain(`name="back" value="${back}"`);
     expect(html).not.toContain("Add a cache");
   });
@@ -793,7 +496,7 @@ describe("Work", () => {
 
     const { html } = await dashboard.get("/work?tab=needs");
 
-    expect(html).toContain("<summary>Rejected issues (1)</summary>");
+    expect(html).toContain("<summary>Rejected 1</summary>");
     expect(html).toContain("No task or issue is waiting for you.");
     expect(html).not.toContain('action="/work/issues/admit"');
   });
@@ -811,18 +514,67 @@ describe("Work", () => {
     expect(html).toContain("No task or issue is waiting for you.");
   });
 
-  it("lists finished tasks, and every task under All", async () => {
+  it("lists finished tasks with their outcome, and every task under All", async () => {
     dashboard = await startDashboard();
     runningTask(dashboard.h);
     const done = doneTask(dashboard.h);
+    const dropped = dashboard.h.tasks.create({
+      repo: "octo/app",
+      issueNumber: 30,
+      title: "Drop",
+    }).id;
+    dashboard.h.tasks.transition(dropped, "Abandoned", "the design changed", {
+      reason: "the design changed",
+    });
 
     const finished = (await dashboard.get("/work?tab=finished")).html;
     expect(finished).toContain(`href="/work/${String(done)}"`);
     expect(finished).not.toContain("Add a cache");
+    expect(main(finished)).toMatch(
+      /<div class="grid-head"[^>]*><span>Task<\/span><span>Outcome<\/span><span[^>]*>PR<\/span><span[^>]*>Finished<\/span>/,
+    );
+    expect(finished).toContain(
+      `task ${String(done)}${DOT}octo/app${DOT}merged as ${MERGE.slice(0, 7)}`,
+    );
+    expect(finished).toContain(`task ${String(dropped)}${DOT}octo/app${DOT}the design changed`);
+    // A phone has no PR or time column, so the line under the title carries them.
+    expect(finished).toMatch(/<span class="show-m-i">[^]*?#\d+[^]*?<time /);
 
     const all = (await dashboard.get("/work?tab=all")).html;
     expect(all).toContain("Under test");
     expect(all).toContain("Add a cache");
+  });
+
+  it("shows 25 finished tasks a page, newest first, with Show more past that", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    const ids = Array.from({ length: 30 }, (_, n) => {
+      const id = h.tasks.create({
+        repo: "octo/app",
+        issueNumber: 200 + n,
+        title: `Old ${String(n)}`,
+      }).id;
+      h.tasks.transition(id, "Abandoned", "not needed");
+      return id;
+    });
+    // The last one finished last, so it leads.
+    const rows = (html: string): string[] =>
+      [...main(html).matchAll(/<a class="grid-row" href="\/work\/(\d+)"/g)].map((m) => m[1] ?? "");
+
+    const first = (await dashboard.get("/work?tab=finished")).html;
+    expect(rows(first)).toHaveLength(25);
+    expect(rows(first)[0]).toBe(String(ids.at(-1)));
+    expect(first).toContain(
+      '<a class="more-link" href="/work?tab=finished&amp;rows=50">Show 5 more</a>',
+    );
+
+    const more = (await dashboard.get("/work?tab=finished&rows=50")).html;
+    expect(rows(more)).toHaveLength(30);
+    expect(more).not.toContain("Show ");
+
+    const all = (await dashboard.get("/work?tab=all")).html;
+    expect(rows(all)).toHaveLength(25);
+    expect(all).toContain('href="/work?tab=all&amp;rows=50">Show 5 more</a>');
   });
 
   it("shows each task's ID on its row, apart from its issue and PR numbers", async () => {
@@ -844,28 +596,27 @@ describe("Work", () => {
     h.tasks.transition(parked, "Parked", "the owner parked it");
     const noIssue = h.tasks.create({ repo: "octo/app", issueNumber: null, title: "No issue" }).id;
 
-    const all = main((await dashboard.get("/work?tab=all")).html);
+    const all = main((await dashboard.get("/work?tab=all&rows=100")).html);
     const rows = [...all.matchAll(/<a class="grid-row" href="\/work\/(\d+)">(.*?)<\/a>/gs)];
     expect(rows.length).toBe(h.tasks.list().length);
     for (const [, id, row] of rows) {
       // Exactly one task ID per row, and it is the row's own.
-      expect([...(row ?? "").matchAll(/\bTask (\d+)\b/g)].map((m) => m[1])).toEqual([id]);
+      expect([...(row ?? "").matchAll(/\b[Tt]ask (\d+)\b/g)].map((m) => m[1])).toEqual([id]);
     }
     const row = (id: number): string =>
       rows.find((match) => match[1] === String(id))?.[2] ?? "missing";
     expect(row(update)).toContain('<span class="title">#176 Update page</span>');
-    expect(row(update)).toContain(`<span class="subline">Task 60${DOT}octo/app</span>`);
-    expect(row(deferred)).toContain(`Task ${String(deferred)}${DOT}octo/app`);
+    expect(row(update)).toContain(`<span class="subline">task 60${DOT}octo/app`);
+    expect(row(deferred)).toContain(`task ${String(deferred)}${DOT}octo/app`);
     expect(row(escalated)).toContain("#7 Fix &lt;the&gt; parser");
-    expect(row(escalated)).toContain(`Task ${String(escalated)}${DOT}octo/app`);
+    expect(row(escalated)).toContain(`task ${String(escalated)}${DOT}octo/app`);
     expect(row(escalated)).toContain(">#5<");
-    expect(row(parked)).toContain(`Task ${String(parked)}${DOT}octo/app`);
+    expect(row(parked)).toContain(`task ${String(parked)}${DOT}octo/app`);
     expect(row(noIssue)).toContain(`Task ${String(noIssue)} No issue`);
 
-    // A deferral note's "task N" names the task ID on exactly one row of the queue.
+    // A deferral note's "task N" links the task it waits on.
     const queue = main((await dashboard.get("/work?tab=queue")).html);
-    expect(queue).toContain("Until task 60 is finished");
-    expect(queue.match(/\bTask 60\b/g)).toHaveLength(1);
+    expect(queue).toContain('until <a href="/work/60">task 60</a> (#176) is finished');
   });
 
   it("shows only the project the sidebar picker is set to", async () => {
@@ -987,17 +738,17 @@ describe("A slow admission", () => {
     });
 
     expect(response.headers.get("location")).toBe("/work?tab=needs&notice=admitting");
-    const { html } = await dashboard.get("/work?tab=needs&notice=admitting");
+    // Outside issues show on Triage, which follows the admission.
+    const { html } = await dashboard.get("/triage?notice=admitting");
     expect(html).toContain("Admitting the issue");
     expect(html).toContain("Admitting #42");
-    expect(html).not.toContain('action="/work/issues/admit"');
-    expect(html).not.toContain('action="/work/issues/reject"');
+    expect(html).not.toContain('<button type="submit" class="primary">Admit #42');
     expect(dashboard.h.intake.issue("octo/app", 42)?.state).toBe("awaiting-owner");
 
     github.open();
     await dashboard.admissionsSettled();
     expect(dashboard.h.intake.issue("octo/app", 42)?.state).toBe("admitted");
-    expect((await dashboard.get("/work?tab=needs")).html).not.toContain("Admitting #42");
+    expect((await dashboard.get("/triage")).html).not.toContain("Admitting #42");
   });
 
   it("makes one task when Admit is sent twice while it runs", async () => {
@@ -1023,10 +774,10 @@ describe("A slow admission", () => {
     await dashboard.post("/work/issues/admit", { repo: "octo/app", number: "42", back: "/" });
     github.fail();
     await dashboard.admissionsSettled();
-    const { html } = await dashboard.get("/work?tab=needs");
+    const { html } = await dashboard.get("/triage");
 
     expect(html).toContain("Admitting #42 failed");
-    expect(html).toContain('action="/work/issues/admit"');
+    expect(html).toContain('action="/triage/admit"');
     expect(html).not.toMatch(/<button type="submit"[^>]*disabled[^>]*>Admit</);
     expect(html).not.toContain("ghp_secret");
   });
@@ -2500,7 +2251,7 @@ describe("Park", () => {
     expect(main(active.html)).not.toContain(`href="/work/${id}"`);
     const parked = await dashboard.get("/work?tab=parked");
     expect(main(parked.html)).toContain(`href="/work/${id}"`);
-    expect(parked.html).toContain("Comes back to you at 2026-11-25 16:00 UTC: Which format?");
+    expect(parked.html).toMatch(/comes back to you <time [^>]*>[^<]*<\/time>\. Which format\?/);
   });
 
   it("refuses a re-alert time it does not offer, and keeps the note", async () => {
@@ -2779,6 +2530,25 @@ describe("Work with issue trees", () => {
     expect(section).toContain("#1 Epic");
     expect(section).toContain("1 of 4 done");
     expect(section).not.toContain('#2 Part</a></span><span class="subline">');
+  });
+
+  it("says where the unfinished leaf issues are, and folds them with their task and stage", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    await admittedTree(h);
+
+    const section = trees((await dashboard.get("/work")).html);
+
+    expect(section).toContain(
+      `0 of 4 done, 3 in <a href="/work?tab=queue">Queue</a>, 1 with no task${DOT}closes when all its sub-issues close`,
+    );
+    expect(section).toContain("<summary>Sub-issues of #1</summary>");
+    const step = h.tasks.list().find((task) => task.issueNumber === 3)?.id ?? 0;
+    expect(section).toMatch(
+      new RegExp(
+        `<a class="row" href="/work/${String(step)}">[^]*?task ${String(step)}[^]*?<span class="st `,
+      ),
+    );
   });
 
   it("links each leaf issue with a task to its task, and lists one in another repo without a link", async () => {
