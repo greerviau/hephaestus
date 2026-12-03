@@ -361,17 +361,23 @@ export class Intake {
   }
 
   /**
-   * Files a survey finding, which waits for the owner on Triage instead of being admitted. It
+   * Files a survey finding, which waits for the owner on Triage instead of being admitted. A
+   * retry of a filing whose reply was lost returns the issue that filing created. Otherwise it
    * refuses a title that an open issue of the project already has, in any case or spacing.
    */
   fileFinding(repo: string, title: string, body: string): Promise<TrackedIssue> {
     return this.serial(async () => {
       repo = projectKey(this.options.config()?.projects, repo) ?? repo;
       this.policy(repo);
+      const issues = await this.options.github.openIssues(repo);
+      // Before the title check, which would refuse the issue the lost filing created.
+      if (this.pendingTitle(repo, title)) {
+        const found = await this.settlePending(repo, issues, title);
+        const earlier = found === undefined ? undefined : this.issue(repo, found);
+        if (earlier !== undefined) return earlier;
+      }
       const key = titleKey(title);
-      const open = (await this.options.github.openIssues(repo)).find(
-        (issue) => titleKey(issue.title) === key,
-      );
+      const open = issues.find((issue) => titleKey(issue.title) === key);
       if (open !== undefined) {
         throw new Error(
           `Open issue #${String(open.number)} already has this title, so nothing was filed.`,

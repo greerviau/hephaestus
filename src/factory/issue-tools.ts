@@ -296,11 +296,14 @@ export const ISSUE_TOOLS = [
     shape: { repo, issue_number: issueNumber },
     roles: ["communicator", "lead", "screener", "surveyor"],
     readOnly: true,
-    // The screener reads strangers' issues, so their text comes marked as written outside the factory.
+    // The screener and the surveyor read strangers' issues, so their text comes marked as written
+    // outside the factory.
     run: ({ repo, issue_number }, { role, issues, screener }) =>
       role === "screener"
         ? issues.readUntrusted(repo, issue_number, screener.treeOf(repo, issue_number))
-        : issues.read(repo, issue_number),
+        : role === "surveyor"
+          ? issues.readUntrusted(repo, issue_number)
+          : issues.read(repo, issue_number),
   }),
   tool({
     name: "edit_issue",

@@ -192,7 +192,7 @@ export class SurveyRuns {
         );
       }
       const issue = await intake.fileFinding(run.repo, input.title, input.body);
-      const filed = [...run.filed, issue.number];
+      const filed = run.filed.includes(issue.number) ? run.filed : [...run.filed, issue.number];
       this.db
         .prepare("UPDATE survey_runs SET filed = ? WHERE id = ?")
         .run(JSON.stringify(filed), run.id);
