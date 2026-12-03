@@ -1527,9 +1527,17 @@ describe("GitHub.evidence", () => {
 });
 
 describe("GitHub rate limits and concurrency", () => {
+  /** A failure shaped as the command runner gives it: its message holds every argument, and gh's stderr is on its cause. */
+  const ghFailure = (args: string[], stderr: string): Error =>
+    new Error(`gh ${args.join(" ")} failed: ${stderr || "Command failed"}`, {
+      cause: Object.assign(new Error(`Command failed: gh ${args.join(" ")}`), {
+        stderr,
+        stdout: "",
+      }),
+    });
   const limited = () =>
     Promise.reject(
-      new Error("gh api search/code failed: gh: API rate limit exceeded for user ID 1. (HTTP 403)"),
+      ghFailure(["api", "search/code"], "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n"),
     );
 
   it("runs at most GH_CONCURRENCY gh calls at once, and starts each waiting call as one ends", async () => {
@@ -1611,7 +1619,7 @@ describe("GitHub rate limits and concurrency", () => {
       const exec: CommandRun = () => {
         attempts += 1;
         return attempts === 1
-          ? Promise.reject(new Error(`gh api failed: ${message}`))
+          ? Promise.reject(ghFailure(["api"], message))
           : Promise.resolve("https://github.com/octo/app/issues/3\n");
       };
       const github = new GitHub("gh", exec, { sleep: () => Promise.resolve() });
@@ -1620,12 +1628,45 @@ describe("GitHub rate limits and concurrency", () => {
     let attempts = 0;
     const exec: CommandRun = () => {
       attempts += 1;
-      return Promise.reject(new Error("gh api failed: gh: Not Found (HTTP 404)"));
+      return Promise.reject(ghFailure(["api"], "gh: Not Found (HTTP 404)"));
     };
     const github = new GitHub("gh", exec, { sleep: () => Promise.resolve() });
     await expect(github.createIssue("octo/app", "t", "b")).rejects.toThrow(/Not Found/);
     expect(attempts).toBe(1);
     expect(github.rateLimitedAt()).toBeUndefined();
+  });
+
+  it("judges a failure by gh's stderr alone, so arguments that name a rate limit retry nothing", async () => {
+    const waits: number[] = [];
+    let attempts = 0;
+    const exec: CommandRun = (_file, args) => {
+      attempts += 1;
+      return Promise.reject(ghFailure(args, "gh: Server Error (HTTP 502)"));
+    };
+    const github = new GitHub("gh", exec, {
+      sleep: (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      },
+    });
+
+    await expect(
+      github.createIssue("octo/app", "GitHub API rate limits cause failed tasks", "body"),
+    ).rejects.toThrow(/HTTP 502/);
+    expect(attempts).toBe(1);
+    expect(waits).toEqual([]);
+    expect(github.rateLimitedAt()).toBeUndefined();
+  });
+
+  it("fails a GraphQL read refused for the rate limit after every retry with an error that names it", async () => {
+    const exec: CommandRun = (_file, args) =>
+      Promise.reject(ghFailure(args, "gh: API rate limit exceeded for user ID 1. (HTTP 403)"));
+    const github = new GitHub("gh", exec, { sleep: () => Promise.resolve() });
+
+    const failed = await github.readIssue("octo/app", 1).catch((error: unknown) => error);
+
+    expect(isRateLimited(failed)).toBe(true);
+    expect(String(failed)).toMatch(/GitHub's API rate limit was reached.*API rate limit exceeded/);
   });
 
   it("does not hold a call slot while it waits to retry", async () => {

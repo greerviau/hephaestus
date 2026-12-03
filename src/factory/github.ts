@@ -71,10 +71,13 @@ export function isRateLimited(error: unknown): boolean {
   return false;
 }
 
-/** gh's message from the command runner's error text, on one line. */
-function ghMessage(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  const message = (/\sfailed:\s([\s\S]*)$/.exec(text)?.[1] ?? text).replace(/\s+/g, " ").trim();
+/**
+ * gh's own stderr from a command runner failure, on one line. The runner's message also holds
+ * every argument, which can be any text, such as an issue title that names a rate limit.
+ */
+function ghStderr(error: unknown): string {
+  const stderr = (error as { cause?: { stderr?: unknown } } | undefined)?.cause?.stderr;
+  const message = typeof stderr === "string" ? stderr.replace(/\s+/g, " ").trim() : "";
   return message.length > MESSAGE_LIMIT ? `${message.slice(0, MESSAGE_LIMIT - 3)}...` : message;
 }
 
@@ -653,12 +656,11 @@ export class GitHub {
           this.exec(this.ghPath, args, undefined, timeoutMs, input),
         );
       } catch (error) {
-        if (!RATE_LIMIT_TEXT.test(error instanceof Error ? error.message : String(error))) {
-          throw error;
-        }
+        const stderr = ghStderr(error);
+        if (!RATE_LIMIT_TEXT.test(stderr)) throw error;
         this.lastRateLimit = this.now();
         const wait = RATE_LIMIT_BACKOFF_MS[attempt];
-        if (wait === undefined) throw new GitHubRateLimitError(ghMessage(error), { cause: error });
+        if (wait === undefined) throw new GitHubRateLimitError(stderr, { cause: error });
         console.error(
           `GitHub's API rate limit refused a gh call; trying again in ${String(wait / 1000)}s`,
         );
@@ -928,6 +930,8 @@ export class GitHub {
     try {
       output = await this.gh(args, timeoutMs);
     } catch (error) {
+      // GitHub answered nothing to read, and the error already says why.
+      if (isRateLimited(error)) throw error;
       failure = error;
       output = (error as { cause?: { stdout?: unknown } }).cause?.stdout as string;
     }
