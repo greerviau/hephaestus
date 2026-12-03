@@ -51,7 +51,7 @@ Each shared concept below has one module that owns it. Before you write logic fo
 
 These rules apply to code that runs on a schedule, such as a service loop's pass, or once per request, such as a dashboard route or an MCP tool.
 
-- A new query that looks rows up by a key uses an index. Add the query to the "schema indexes" test in `test/store.test.ts`, which fails when SQLite plans a table scan or a temporary sort for it.
+- A new query that looks rows up by a key uses an index. Add the query to the "schema indexes" test in `test/store.test.ts`, which fails when SQLite plans a table scan or a temporary sort for it. The query plan guard in `test/query-plan-guard.ts` also fails any test that runs a statement from `src/` that scans a table on its `LARGE_TABLES` list. A statement that must scan, such as a report over every task, goes on its `ALLOWED_SCANS` list with the reason.
 - Do not run a query or a `gh` or `hermes` call once per row inside a loop when one batched call can do the work. Read the rows together, then work on them in memory.
 - Work per pass scales with active work, not with history. A pass reads unfinished tasks, running threads, and pending launches, not every row ever written.
 - Polling of an outside service, such as GitHub, T3, or Hermes, is throttled while nothing changes, so a quiet factory does not call it on every pass.

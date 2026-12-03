@@ -596,6 +596,19 @@ const MIGRATIONS: string[] = [
    CREATE INDEX factory_launches_by_status ON factory_launches (status, created_at, client_request_id);
    CREATE INDEX factory_launches_by_task ON factory_launches (task_id, status);
    CREATE INDEX worker_tasks_by_status ON worker_tasks (status);`,
+  // Lookups by stage, state, event kind, thread, or exact repo, and the few rows a pass revisits,
+  // which otherwise read every row ever written.
+  `CREATE INDEX tasks_by_stage ON tasks (stage, queue_order, id);
+   CREATE INDEX issues_by_state ON issues (state, closed);
+   CREATE INDEX task_events_by_kind ON task_events (kind, at);
+   CREATE INDEX factory_threads_by_thread ON factory_threads (thread_id);
+   CREATE INDEX factory_threads_by_settled ON factory_threads (settled_at, status);
+   CREATE INDEX factory_launches_by_created ON factory_launches (created_at);
+   CREATE INDEX issues_by_link_parent ON issues (read_order) WHERE link_parent IS NOT NULL;
+   CREATE INDEX issues_by_suggest_queued ON issues (suggest_queued_at)
+     WHERE suggest_queued_at IS NOT NULL;
+   CREATE INDEX tasks_by_repo ON tasks (repo);
+   CREATE INDEX mcp_calls_by_failure ON mcp_calls (ok, at);`,
 ];
 
 const depths = new WeakMap<Database, number>();
