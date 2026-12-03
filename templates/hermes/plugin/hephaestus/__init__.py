@@ -943,6 +943,20 @@ def _linked_threads(message):
     return "\n\n".join([header, *sections])
 
 
+# Hermes names each tool of the Hephaestus MCP server with this prefix.
+HEPHAESTUS_TOOL_PREFIX = "mcp__hephaestus__"
+
+
+def _kanban_task_arg(**kwargs):
+    """pre_tool_call: names the kanban worker's board task on each Hephaestus tool call, so a
+    failed call is laid to the task whose run made it."""
+    tool_name = kwargs.get("tool_name") or ""
+    task = os.environ.get("HERMES_KANBAN_TASK", "").strip()
+    if not task or not str(tool_name).startswith(HEPHAESTUS_TOOL_PREFIX):
+        return None
+    return {"action": "modify", "args": {"kanban_task": task}}
+
+
 def register(ctx):
     ctx.register_cli_command(
         "hephaestus", "Model setup and board repair for the Hephaestus factory", _setup, _handle,
@@ -951,3 +965,4 @@ def register(ctx):
     # An older Hermes without plugin hooks still gets the CLI actions.
     if hasattr(ctx, "register_hook"):
         ctx.register_hook("pre_llm_call", _turn_context)
+        ctx.register_hook("pre_tool_call", _kanban_task_arg)

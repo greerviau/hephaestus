@@ -923,6 +923,18 @@ describe("Pipeline", () => {
         github: true,
       },
       {
+        name: "a code search the task's run made, named by its board task, that failed on GitHub's limit",
+        error: `${gaveUp} pid 4 exited with code 1`,
+        call: { repo: "octo/app", query: "merge", kanban_task: "t_1" },
+        github: true,
+      },
+      {
+        name: "a code search another task's run made that failed on GitHub's limit",
+        error: `${gaveUp} pid 4 exited with code 1`,
+        call: { repo: "octo/app", query: "merge", kanban_task: "t_other" },
+        github: false,
+      },
+      {
         name: "a model provider's rate limit",
         error: `${gaveUp} Error code: 429 - Rate limit reached for gpt-5 in organization org-1 on requests per min (RPM).`,
         github: false,
@@ -974,6 +986,39 @@ describe("Pipeline", () => {
         );
       }
     }
+  });
+
+  it("keeps a hold put down to GitHub's rate limit while the limit lasts past the evidence's window", async () => {
+    const h = harness();
+    const id = admitted(h);
+    h.tasks.update(id, { hermesTaskId: "t_1" });
+    const crash =
+      "Hermes stopped retrying the task after repeated failures. The last one: pid 4 exited with code 1";
+    leadCallFailed(
+      h,
+      { repo: "octo/app", query: "merge", kanban_task: "t_1" },
+      GITHUB_LIMIT,
+      "2026-11-25T11:58:00.000Z",
+    );
+    h.hermes.parked.set("t_1", crash);
+    h.hermes.gaveUp.add("t_1");
+
+    // GitHub keeps refusing calls until 12:25, so the task waits on the board.
+    for (const minute of [0, 10, 20, 25]) {
+      const at = Date.parse("2026-11-25T12:00:00Z") + minute * 60_000;
+      h.github.rateLimit = new Date(at - 60_000);
+      h.setClock(at);
+      await h.pipeline.tick();
+      expect(h.tasks.get(id), `12:${String(minute)}`).toMatchObject({ stage: "Admitted" });
+    }
+    // By 12:31 the failed call is past the 30-minute window, and the limit has cleared.
+    h.setClock(Date.parse("2026-11-25T12:31:00Z"));
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Admitted", escalatedTo: null });
+    expect(h.board).toEqual([`t_1 hand back: ${RATE_LIMIT_NOTE}`]);
+    expect(h.tasks.events(id).filter((event) => event.kind === "rate-limited")).toHaveLength(1);
+    expect(h.tasks.notifications()).toHaveLength(0);
   });
 
   it("sends a block the lead made during GitHub's rate limit to the owner, since only Hermes giving up counts as the limit's", async () => {

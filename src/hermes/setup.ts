@@ -103,6 +103,8 @@ export async function syncFactoryHermes(options: SyncOptions): Promise<void> {
   }));
   // After the profile sync, which can replace the profile's files.
   await installModelPlugin(hermes, CHAT_ROLE);
+  // Kanban workers load plugins from the lead's home; the plugin names each call's board task.
+  await installModelPlugin(hermes, "lead");
 
   if (!existsSync(options.gatewayUnitPath)) {
     options.service.install(gatewayUnitFile(options.hermesPath, paths.hermes));

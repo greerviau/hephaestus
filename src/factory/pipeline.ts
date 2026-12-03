@@ -48,6 +48,7 @@ import {
   NOT_PARKED,
   type Blocker,
   type Task,
+  type TaskEvent,
   type TaskStore,
   type EscalationTarget,
   type Provider,
@@ -183,8 +184,11 @@ const HELD_REASON =
 const RATE_LIMIT_WINDOW_MS = 30 * 60_000;
 /** A task stopped by GitHub's rate limit goes back for planning once the limit has not been hit for this long. */
 const RATE_LIMIT_COOLDOWN_MS = 5 * 60_000;
-/** The task event of a task handed back after GitHub's rate limit stopped its planning. */
+/** The task event of a task Hermes gave up on because GitHub's rate limit stopped its planning. */
 const RATE_LIMITED_EVENT = "rate-limited";
+/** The task event of a task handed back for planning once GitHub's rate limit cleared. */
+const RATE_LIMIT_RETRIED_EVENT = "rate-limit:retried";
+const RATE_LIMIT_RETRIED = "Handed back for planning once GitHub's rate limit cleared.";
 /** The board note on a task handed back after GitHub's rate limit stopped its planning. */
 export const RATE_LIMIT_NOTE =
   "GitHub's API rate limit stopped the last run on this task, so Hephaestus put it back in the queue once the limit cleared. Plan it again.";
@@ -1086,7 +1090,11 @@ export class Pipeline {
         const task = this.tasks.get(id);
         // A task that changed since the read, such as one sent back to the lead, may be unparked.
         if (task.version !== version) return;
-        if (hold.gaveUp && this.rateLimited(task, hold.reason)) {
+        if (
+          hold.gaveUp &&
+          (pendingRateLimit(this.tasks.events(task.id), hold.reason) ||
+            this.rateLimited(task, hold.reason))
+        ) {
           await this.retryRateLimited(task, hold);
         } else {
           await this.hold(task, hold.reason);
@@ -1096,11 +1104,8 @@ export class Pipeline {
   }
 
   /**
-   * Whether a task Hermes gave up on was stopped by GitHub's rate limit, by evidence of this task
-   * alone: Hermes's last error for it carries GitHub's rate-limit text, or one of the lead's tool
-   * calls for this task or its issue in the last {@link RATE_LIMIT_WINDOW_MS} failed on GitHub's
-   * rate limit after every retry. Hermes gives up on every task at its first failure when several
-   * runs fail alike in one dispatch, as runs stopped by one limit do.
+   * Whether this task's own runs hit GitHub's rate limit; a recent limit hit by other work in the
+   * factory says nothing about why Hermes gave up on this one.
    */
   private rateLimited(task: Task, reason: string): boolean {
     if (GITHUB_RATE_LIMIT_TEXT.test(reason)) return true;
@@ -1109,11 +1114,14 @@ export class Pipeline {
       .prepare(
         `SELECT result FROM mcp_calls
          WHERE role = 'lead' AND ok = 0 AND at >= ? AND json_valid(arguments) AND (
-           json_extract(arguments, '$.task_id') = ?
+           json_extract(arguments, '$.kanban_task') = ?
+           OR json_extract(arguments, '$.task_id') = ?
            OR (json_extract(arguments, '$.repo') = ? COLLATE NOCASE
                AND json_extract(arguments, '$.issue_number') = ?))`,
       )
-      .all(since, task.id, task.repo, task.issueNumber) as { result: string }[];
+      .all(since, task.hermesTaskId ?? "", task.id, task.repo, task.issueNumber) as {
+      result: string;
+    }[];
     return failed.some((call) => /GitHub's API rate limit was reached/.test(call.result));
   }
 
@@ -1122,11 +1130,15 @@ export class Pipeline {
    * a while, and sends it to the owner, saying why, the second time it is stopped.
    */
   private async retryRateLimited(task: Task, hold: BoardHold): Promise<void> {
-    if (this.tasks.events(task.id).some((event) => event.kind === RATE_LIMITED_EVENT)) {
+    const events = this.tasks.events(task.id);
+    const pending = pendingRateLimit(events, hold.reason);
+    if (!pending && events.some((event) => event.kind === RATE_LIMIT_RETRIED_EVENT)) {
       this.tasks.event(task.id, "held", hold.reason);
       await this.toOwner(task, RATE_LIMIT_HELD_REASON);
       return;
     }
+    // Kept before any wait, so the hold keeps its cause after the evidence ages out.
+    if (!pending) this.tasks.event(task.id, RATE_LIMITED_EVENT, hold.reason);
     const last = this.options.github.rateLimitedAt();
     if (last !== undefined && this.now().getTime() - last.getTime() < RATE_LIMIT_COOLDOWN_MS) {
       return;
@@ -1139,7 +1151,7 @@ export class Pipeline {
       console.error(`Handing task ${String(task.id)} back after GitHub's rate limit failed`, error);
       return;
     }
-    this.tasks.event(task.id, RATE_LIMITED_EVENT, hold.reason);
+    this.tasks.event(task.id, RATE_LIMIT_RETRIED_EVENT, RATE_LIMIT_RETRIED);
   }
 
   /**
@@ -3272,6 +3284,13 @@ export class Pipeline {
       console.error(`Handing task ${String(task.id)} back to the lead failed`, error);
     }
   }
+}
+
+/** Whether this hold was already put down to GitHub's rate limit and not handed back since. */
+function pendingRateLimit(events: readonly TaskEvent[], reason: string): boolean {
+  const limited = events.findLast((event) => event.kind === RATE_LIMITED_EVENT);
+  if (limited === undefined || limited.detail !== reason) return false;
+  return !events.some((event) => event.kind === RATE_LIMIT_RETRIED_EVENT && event.id > limited.id);
 }
 
 /** A task the lead has to act on: admitted and not yet started, or escalated to the lead. */

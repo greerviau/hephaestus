@@ -47,6 +47,38 @@ async function loadedSoul(bin: string, profileDir: string): Promise<string> {
   });
   return stdout;
 }
+/**
+ * The arguments Hermes's own pre_tool_call dispatch gives a Hephaestus tool call and another
+ * tool's call in a profile, as a kanban worker on `task` or outside one; null when unchanged.
+ */
+async function toolCallArgs(
+  bin: string,
+  profileDir: string,
+  task: string | undefined,
+): Promise<{ hephaestus: unknown; other: unknown }> {
+  const python = join(dirname(bin), "python");
+  const script = [
+    "import json, sys",
+    "from hermes_cli import plugins",
+    "plugins.discover_plugins()",
+    "out = {}",
+    "for key, name in (('hephaestus', 'mcp__hephaestus__get_status'), ('other', 'kanban_show')):",
+    "    out[key] = plugins._dispatch_pre_tool_call_hooks(name, {})[1]",
+    "sys.stdout.write(json.dumps(out))",
+  ].join("\n");
+  const env: NodeJS.ProcessEnv = { ...process.env, HERMES_HOME: profileDir };
+  delete env.HERMES_KANBAN_TASK;
+  if (task !== undefined) env.HERMES_KANBAN_TASK = task;
+  const { stdout } = await promisify(execFile)(python, ["-c", script], {
+    cwd: profileDir,
+    env,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}") as {
+    hephaestus: unknown;
+    other: unknown;
+  };
+}
 /** Hermes's tool-prewarm thread can deadlock with its main thread's imports before any model call. */
 async function chat(run: HermesRun, args: string[]): Promise<string> {
   try {
@@ -182,6 +214,19 @@ describe.runIf(enabled)("Hermes integration", () => {
         expect(replies[0]).toMatch(/Tool 'read_file' does not exist in this session/);
         expect(replies[2]).toMatch(/'read_file' is not available/);
       }
+
+      // Hermes runs a kanban worker's turn in the lead's home with its board task in
+      // HERMES_KANBAN_TASK; the Hephaestus plugin there names that task on each Hephaestus call.
+      await installModelPlugin({ root: factoryRoot, run }, "lead");
+      const leadHome = join(factoryRoot, "profiles", "lead");
+      expect(await toolCallArgs(bin ?? "", leadHome, "t_hook")).toEqual({
+        hephaestus: { kanban_task: "t_hook" },
+        other: null,
+      });
+      expect(await toolCallArgs(bin ?? "", leadHome, undefined)).toEqual({
+        hephaestus: null,
+        other: null,
+      });
 
       for (const role of ROLES) {
         expect(readFileSync(join(factoryRoot, "profiles", role, "SOUL.md"), "utf8")).toBe(

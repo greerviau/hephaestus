@@ -652,10 +652,8 @@ export class GitHub {
   }
 
   /**
-   * Every call is bounded, by {@link GH_TIMEOUT_MS} unless the caller passes a shorter limit, and
-   * at most {@link GH_CONCURRENCY} run at once. A call GitHub refuses for its rate limit is tried
-   * again after each wait in {@link RATE_LIMIT_BACKOFF_MS}, writes included, since GitHub refuses
-   * such a call before acting on it; the waits hold no slot.
+   * A rate-limited call is retried, writes too, since GitHub refuses it before acting on it; the
+   * waits release their slot, so a limit on one call never stalls the others.
    */
   private async gh(args: string[], timeoutMs = GH_TIMEOUT_MS, input?: string): Promise<string> {
     for (let attempt = 0; ; attempt++) {

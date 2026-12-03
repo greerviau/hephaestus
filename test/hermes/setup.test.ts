@@ -111,6 +111,8 @@ describe("syncFactoryHermes", () => {
     );
     // Chat turns load plugins from the chat profile's own home, so the channel metadata hook goes there too.
     expect(hermes.lines()).toContain("-p communicator plugins enable hephaestus");
+    // Kanban workers run in the lead's home, and the plugin names each of their calls' board task.
+    expect(hermes.lines()).toContain("-p lead plugins enable hephaestus");
     const chatPlugin = join(paths.hermes, "profiles", "communicator", "plugins", "hephaestus");
     expect(readFileSync(join(chatPlugin, "__init__.py"), "utf8")).toContain(
       'register_hook("pre_llm_call"',
