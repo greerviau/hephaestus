@@ -11,7 +11,10 @@ export interface ImplementResult {
 export interface ReviewResult {
   verdict: "approve" | "changes";
   headSha: string;
+  /** The findings that block, which the engineer must fix. */
   findings: string;
+  /** Findings that do not block, given with either verdict. */
+  advisory: string;
 }
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -53,8 +56,13 @@ export function parseReviewResult(text: string): ReviewResult | undefined {
   if (block === undefined) return undefined;
   if (block.verdict !== "approve" && block.verdict !== "changes") return undefined;
   if (typeof block.headSha !== "string" || !SHA.test(block.headSha)) return undefined;
-  const findings = typeof block.findings === "string" ? block.findings : "";
-  return { verdict: block.verdict, headSha: block.headSha, findings };
+  const field = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+  return {
+    verdict: block.verdict,
+    headSha: block.headSha,
+    findings: field(block.findings),
+    advisory: field(block.advisory),
+  };
 }
 
 /**
@@ -89,40 +97,53 @@ export type DeployRequirements =
   | { kind: "missing" }
   | { kind: "unparseable"; why: string };
 
-/** A heading that opens the section, such as `## Deploy requirements`. */
-const SECTION_HEADING =
-  /^ {0,3}#{1,6}[ \t]+(?:\*\*|__)?deploy requirements:?(?:\*\*|__)?:?[ \t]*#*[ \t]*$/i;
-/** A label that opens it, with the content after it or on the lines below: `**Deploy requirements:** none`. */
-const SECTION_LABEL =
-  /^ {0,3}(?:(?:\*\*|__)deploy requirements:?(?:\*\*|__)|deploy requirements)[ \t]*:?[ \t]*(.*)$/i;
 const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const FENCE = /^ {0,3}(?:```|~~~)/;
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/;
+
+interface SectionPatterns {
+  /** A heading that opens the section, such as `## Deploy requirements`. */
+  heading: RegExp;
+  /** A label that opens it, with the content after it or on the lines below: `**Deploy requirements:** none`. */
+  label: RegExp;
+  /** A plain label, which needs its colon. */
+  plain: RegExp;
+}
+
+function sectionPatterns(name: string): SectionPatterns {
+  const words = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return {
+    heading: new RegExp(
+      `^ {0,3}#{1,6}[ \\t]+(?:\\*\\*|__)?${words}:?(?:\\*\\*|__)?:?[ \\t]*#*[ \\t]*$`,
+      "i",
+    ),
+    label: new RegExp(
+      `^ {0,3}(?:(?:\\*\\*|__)${words}:?(?:\\*\\*|__)|${words})[ \\t]*:?[ \\t]*(.*)$`,
+      "i",
+    ),
+    plain: new RegExp(`^ {0,3}${words}[ \\t]*:`, "i"),
+  };
+}
 
 /**
  * The text after the line that opens the section, or undefined when the line
  * does not open it. A plain label needs its colon, so a sentence that starts
  * with the words does not open the section.
  */
-function sectionStart(line: string): string | undefined {
-  if (SECTION_HEADING.test(line)) return "";
-  const label = SECTION_LABEL.exec(line);
+function sectionStart(line: string, patterns: SectionPatterns): string | undefined {
+  if (patterns.heading.test(line)) return "";
+  const label = patterns.label.exec(line);
   if (label === null) return undefined;
-  const marked = /^ {0,3}(?:\*\*|__)/.test(line) || /^ {0,3}deploy requirements[ \t]*:/i.test(line);
+  const marked = /^ {0,3}(?:\*\*|__)/.test(line) || patterns.plain.test(line);
   return marked ? (label[1] ?? "").trim() : undefined;
 }
 
-/** True for `none` as a PR body may write it: `None.`, `` `none` ``, `**none**`. */
-function saysNone(text: string): boolean {
-  return /^[`*_\s]*none[`*_\s]*\.?[`*_\s]*$/i.test(text);
-}
-
 /**
- * The "Deploy requirements" section of a PR body: `none`, or a list of what
- * the change needs outside the code. The section may sit anywhere in the body,
- * outside code blocks, and runs to the next heading.
+ * The non-blank lines of each section of a PR body with this name. A section
+ * may sit anywhere in the body, outside code blocks, and runs to the next heading.
  */
-export function parseDeployRequirements(body: string): DeployRequirements {
+function bodySections(body: string, name: string): string[][] {
+  const patterns = sectionPatterns(name);
   const lines = body.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/);
   const sections: string[][] = [];
   let current: string[] | undefined;
@@ -134,7 +155,7 @@ export function parseDeployRequirements(body: string): DeployRequirements {
       continue;
     }
     if (!fenced) {
-      const rest = sectionStart(line);
+      const rest = sectionStart(line, patterns);
       if (rest !== undefined) {
         current = rest === "" ? [] : [rest];
         sections.push(current);
@@ -147,21 +168,52 @@ export function parseDeployRequirements(body: string): DeployRequirements {
     }
     current?.push(line);
   }
-  if (sections.length === 0) return { kind: "missing" };
-  if (sections.length > 1) return { kind: "unparseable", why: "the body has more than one" };
-  const content = (sections[0] ?? []).filter((line) => line.trim() !== "");
-  if (content.length === 0) return { kind: "unparseable", why: "it is empty" };
-  if (content.length === 1 && saysNone(content[0] ?? "")) return { kind: "none" };
+  return sections.map((section) => section.filter((line) => line.trim() !== ""));
+}
+
+/**
+ * A section's list items; a line that is not an item continues the one before it.
+ * Undefined when a line before the first item is not one.
+ */
+function sectionItems(content: string[]): string[] | undefined {
   const items: string[] = [];
   for (const line of content) {
     const item = LIST_ITEM.exec(line);
     if (item !== null) items.push((item[1] ?? "").trim());
-    // A line that is not an item continues the one before it.
     else if (items.length > 0) items[items.length - 1] = `${items.at(-1) ?? ""} ${line.trim()}`;
-    else return { kind: "unparseable", why: "it is neither none nor a list" };
+    else return undefined;
   }
+  return items;
+}
+
+/** True for `none` as a PR body may write it: `None.`, `` `none` ``, `**none**`. */
+function saysNone(text: string): boolean {
+  return /^[`*_\s]*none[`*_\s]*\.?[`*_\s]*$/i.test(text);
+}
+
+/** The "Deploy requirements" section of a PR body: `none`, or a list of what the change needs outside the code. */
+export function parseDeployRequirements(body: string): DeployRequirements {
+  const sections = bodySections(body, "deploy requirements");
+  if (sections.length === 0) return { kind: "missing" };
+  if (sections.length > 1) return { kind: "unparseable", why: "the body has more than one" };
+  const content = sections[0] ?? [];
+  if (content.length === 0) return { kind: "unparseable", why: "it is empty" };
+  if (content.length === 1 && saysNone(content[0] ?? "")) return { kind: "none" };
+  const items = sectionItems(content);
+  if (items === undefined) return { kind: "unparseable", why: "it is neither none nor a list" };
   const declared = items.filter((item) => item !== "" && !saysNone(item));
   return declared.length === 0 ? { kind: "none" } : { kind: "items", items: declared };
+}
+
+/**
+ * The items of a PR body's "Found, not fixed" sections: defects the engineer saw
+ * and left. Text that is not a list counts as one item.
+ */
+export function parseFoundNotFixed(body: string): string[] {
+  return bodySections(body, "found, not fixed").flatMap((content) => {
+    const items = sectionItems(content) ?? [content.map((line) => line.trim()).join(" ")];
+    return items.filter((item) => item !== "" && !saysNone(item));
+  });
 }
 
 export interface GateInput {

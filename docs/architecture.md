@@ -86,14 +86,14 @@ Everything Hephaestus keeps on the Hephaestus host lives in `~/.hephaestus/` (mo
 
 The main groups of tables in `state.db`:
 
-| Group            | Tables                                                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Config           | `config_versions`, `version_evidence`, `chat_changes`, `hermes_skills`, `hermes_cron_jobs`                                                              |
-| Issues and tasks | `issues`, `sub_issues`, `pending_issues`, `issue_attachments`, `issue_suggestions`, `screener_runs`, `tasks`, `task_events`, `review_results`, `merges` |
-| Threads          | `factory_launches`, `factory_threads`, `thread_items`                                                                                                   |
-| Workers          | `workers`, `worker_tasks`, `worker_projects`, `metric_samples`                                                                                          |
-| Chat and alerts  | `notifications`, `chat_threads`, `scheduled_reports`, `research_requests`, `mcp_calls`                                                                  |
-| Service          | `meta`, `sessions`                                                                                                                                      |
+| Group            | Tables                                                                                                                                                               |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Config           | `config_versions`, `version_evidence`, `chat_changes`, `hermes_skills`, `hermes_cron_jobs`                                                                           |
+| Issues and tasks | `issues`, `sub_issues`, `pending_issues`, `issue_attachments`, `issue_suggestions`, `screener_runs`, `tasks`, `task_events`, `review_results`, `not_fixed`, `merges` |
+| Threads          | `factory_launches`, `factory_threads`, `thread_items`                                                                                                                |
+| Workers          | `workers`, `worker_tasks`, `worker_projects`, `metric_samples`                                                                                                       |
+| Chat and alerts  | `notifications`, `chat_threads`, `scheduled_reports`, `research_requests`, `mcp_calls`                                                                               |
+| Service          | `meta`, `sessions`                                                                                                                                                   |
 
 `state.db` is the source of truth. The Hermes board mirrors each task's stage so the lead sees its work, and T3 holds the live threads, but Hephaestus decides from its own records and keeps every thread's history after T3 settles the thread.
 

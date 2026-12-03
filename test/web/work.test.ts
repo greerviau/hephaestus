@@ -71,6 +71,7 @@ function doneTask(h: Harness): number {
     author: "claude",
     verdict: "approve",
     threadId: "t-rev",
+    advisory: "",
   });
   h.tasks.transition(id, "Validating", `merged PR #6 as ${MERGE}`, {
     mergeSha: MERGE,
@@ -1446,6 +1447,47 @@ describe("Task page", () => {
     expect(proof).toContain("Claude reviews what Claude wrote.");
     expect(proof).not.toContain("other provider");
     expect(proof).toContain("Approved");
+  });
+
+  it("shows the review findings that did not block and the PR's found, not fixed items", async () => {
+    dashboard = await startDashboard();
+    const task = mergingTask(dashboard.h);
+    dashboard.h.tasks.recordReview({
+      taskId: task,
+      headSha: SHA2,
+      reviewer: "codex",
+      author: "claude",
+      verdict: "approve",
+      threadId: "t-rev",
+      advisory: "1. src/app.ts:9 <the comment> restates the code",
+    });
+    dashboard.h.tasks.recordNotFixed(task, SHA2, [
+      "src/old.ts:4 leaks a timer",
+      "docs/a.md is stale",
+    ]);
+
+    const { html } = await dashboard.get(`/work/${String(task)}`);
+
+    const open = /<h2>Findings left open.*?<\/section>/s.exec(html)?.[0] ?? "";
+    expect(open).toContain('<span class="n">3</span>');
+    expect(open).toContain("Review findings that did not block, at head");
+    expect(open).toContain("1. src/app.ts:9 &lt;the comment&gt; restates the code");
+    expect(open).toContain("Found, not fixed, as the PR body lists it at head");
+    expect(open).toContain("<li>src/old.ts:4 leaks a timer</li><li>docs/a.md is stale</li>");
+  });
+
+  it("shows no findings left open for a task whose reviews gave none", async () => {
+    dashboard = await startDashboard();
+    const task = doneTask(dashboard.h);
+    // An earlier head listed a defect, and the PR body at the latest head lists none.
+    dashboard.h.db
+      .prepare("INSERT INTO not_fixed (task_id, head_sha, items, at) VALUES (?, ?, ?, ?)")
+      .run(task, SHA, JSON.stringify(["src/old.ts:4 leaks a timer"]), "2026-11-25T11:00:00.000Z");
+    dashboard.h.tasks.recordNotFixed(task, SHA2, []);
+
+    const { html } = await dashboard.get(`/work/${String(task)}`);
+
+    expect(html).not.toContain("Findings left open");
   });
 
   it("shows a done task with every step checked and the proof Hephaestus stores", async () => {

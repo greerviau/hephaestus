@@ -103,6 +103,11 @@ export interface FactoryMcpOptions {
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT = 60_000;
+const DEFAULT_OPEN_FINDINGS = 20;
+const MAX_OPEN_FINDINGS = 50;
+// Each review's or item's text, so the whole reply stays within what one tool result carries.
+const MAX_FINDINGS_TEXT = 2000;
+const MAX_NOT_FIXED_ITEMS = 20;
 
 function taskSummary(
   task: Task,
@@ -437,6 +442,48 @@ const FACTORY_TOOLS = [
            FROM factory_threads WHERE kind IN ('implement', 'review') AND created_at >= ? ORDER BY created_at`,
         )
         .all(since),
+  }),
+  tool({
+    name: "list_open_findings",
+    description:
+      'Recent review findings that did not block a merge, and the "Found, not fixed" items engineers listed in their PR bodies, newest first, with the task each belongs to. Each list gives its first 20 items and counts the rest in more_items.',
+    shape: {
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_OPEN_FINDINGS)
+        .optional()
+        .describe(
+          `how many of each to return, at most ${String(MAX_OPEN_FINDINGS)}; ${String(DEFAULT_OPEN_FINDINGS)} when left out`,
+        ),
+    },
+    roles: ["lead", "improver"],
+    readOnly: true,
+    run: ({ limit }, { tasks }) => {
+      const notes = tasks.recentOpenNotes(limit ?? DEFAULT_OPEN_FINDINGS);
+      return {
+        advisory_findings: notes.advisory.map((note) => ({
+          task_id: note.taskId,
+          repo: note.repo,
+          title: note.title,
+          head_sha: note.headSha,
+          findings: note.findings.slice(0, MAX_FINDINGS_TEXT),
+          at: note.at,
+        })),
+        found_not_fixed: notes.notFixed.map((note) => ({
+          task_id: note.taskId,
+          repo: note.repo,
+          title: note.title,
+          head_sha: note.headSha,
+          items: note.items
+            .slice(0, MAX_NOT_FIXED_ITEMS)
+            .map((item) => item.slice(0, MAX_FINDINGS_TEXT)),
+          more_items: Math.max(0, note.items.length - MAX_NOT_FIXED_ITEMS),
+          at: note.at,
+        })),
+      };
+    },
   }),
   tool({
     name: "read_thread",

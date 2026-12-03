@@ -520,6 +520,61 @@ describe("Pipeline", () => {
     expect(h.events.thread("w1", "t1")?.effort).toBeNull();
   });
 
+  it("keeps the advisory findings of an approval and the PR body's found, not fixed items", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "Add the flag to the CLI.");
+    h.github.prs.set(
+      5,
+      pr(5, SHA, {
+        body: "Closes #5.\n\n## Found, not fixed\n\n- src/old.ts:4 leaks a timer\n\n## Deploy requirements\n\nnone\n",
+      }),
+    );
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+
+    h.finish(
+      "t2",
+      reviewResult("approve", SHA, "", "1. src/app.ts:9 the comment restates the code"),
+    );
+    await h.pipeline.tick();
+
+    expect(h.tasks.approvedAt(id, SHA)).toBe(true);
+    expect(h.tasks.openNotes(id)).toMatchObject({
+      advisory: [{ headSha: SHA, findings: "1. src/app.ts:9 the comment restates the code" }],
+      notFixed: { headSha: SHA, items: ["src/old.ts:4 leaks a timer"] },
+    });
+  });
+
+  it("sends the engineer the blocking findings as required and the advisory ones as optional", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+
+    h.finish(
+      "t2",
+      reviewResult(
+        "changes",
+        SHA,
+        "1. src/app.ts:3 crashes on empty input",
+        "1. src/app.ts:7 dead branch",
+      ),
+    );
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(id).stage).toBe("Implementing");
+    const message = h.t3.sends.at(-1)?.message ?? "";
+    const [required, optional] = message.split("do not block the merge");
+    expect(required).toContain("1. src/app.ts:3 crashes on empty input");
+    expect(required).toContain("Fix them on the same branch and push.");
+    expect(required).not.toContain("dead branch");
+    expect(optional).toMatch(/optional/);
+    expect(optional).toContain("1. src/app.ts:7 dead branch");
+    expect(h.tasks.openNotes(id).advisory).toMatchObject([
+      { findings: "1. src/app.ts:7 dead branch" },
+    ]);
+  });
+
   it("sends review findings to the implement thread while rounds remain, then escalates to the lead", async () => {
     const h = harness();
     const id = admitted(h);
@@ -1170,6 +1225,29 @@ describe("Pipeline", () => {
     });
   });
 
+  it("keeps the advisory findings of a revert review that asks for changes", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("failure", ["ci"], ["ci"]));
+    await h.pipeline.tick();
+    await h.pipeline.tick();
+
+    h.finish(
+      `t${String(h.t3.launches.length)}`,
+      reviewResult("changes", SHA2, "1. reverts too much", "1. src/app.ts:2 stale comment"),
+    );
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "owner" });
+    expect(h.tasks.openNotes(id).advisory).toMatchObject([
+      { headSha: SHA2, findings: "1. src/app.ts:2 stale comment" },
+    ]);
+    expect(h.tasks.approvedAt(id, SHA2)).toBe(false);
+  });
+
   it("sends a revert PR that touches an escalation path to the owner", async () => {
     const h = harness((config) => {
       config.projects["octo/app"] = {
@@ -1750,6 +1828,28 @@ describe("Pipeline", () => {
     expect(h.github.merged).toEqual([]);
     expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", rounds: 1 });
     expect(h.t3.sends.at(-1)?.message).toContain("conflicts with `main`");
+  });
+
+  it("collects found not fixed items from an implement result whose PR is already merged", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "Add the flag to the CLI.");
+    h.github.prs.set(
+      5,
+      pr(5, SHA, {
+        state: "MERGED",
+        mergeSha: MERGE,
+        body: "Closes #5.\n\n## Found, not fixed\n\n- src/old.ts:4 leaks a timer\n",
+      }),
+    );
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(id).prNumber).toBe(5);
+    expect(h.tasks.openNotes(id).notFixed).toMatchObject({
+      headSha: SHA,
+      items: ["src/old.ts:4 leaks a timer"],
+    });
   });
 
   it("takes a merged PR with its marker for its own merge, and sends an unknown outcome to the owner", async () => {
