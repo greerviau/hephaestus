@@ -1669,6 +1669,28 @@ describe("GitHub rate limits and concurrency", () => {
     expect(String(failed)).toMatch(/GitHub's API rate limit was reached.*API rate limit exceeded/);
   });
 
+  it("makes no more gh calls in retry() once the rate limit's own retries are spent", async () => {
+    let viewerReads = 0;
+    const exec: CommandRun = (_file, args) => {
+      if (args.includes("user")) {
+        viewerReads += 1;
+        return Promise.reject(
+          ghFailure(args, "gh: API rate limit exceeded for user ID 1. (HTTP 403)"),
+        );
+      }
+      if (args.some((arg) => arg.includes("/commits/"))) {
+        return Promise.resolve("Merged by Hephaestus for task 1.\n");
+      }
+      return Promise.resolve("someone\n");
+    };
+    const github = new GitHub("gh", exec, { sleep: () => Promise.resolve() });
+
+    expect(
+      await github.mergedWith("octo/app", "abc", "Merged by Hephaestus for task 1.", 7),
+    ).toBeUndefined();
+    expect(viewerReads).toBe(RATE_LIMIT_BACKOFF_MS.length + 1);
+  });
+
   it("does not hold a call slot while it waits to retry", async () => {
     let release: () => void = () => undefined;
     const waiting = new Promise<void>((resolve) => {

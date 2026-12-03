@@ -22,6 +22,8 @@ import {
 } from "../../src/hermes/setup.js";
 import { setMeta } from "../../src/meta.js";
 import { roleToolsDigest } from "../../src/factory/mcp.js";
+import { pluginDigest } from "../../src/hermes/plugin.js";
+import { createHash } from "node:crypto";
 import { resolvePaths, type Paths } from "../../src/paths.js";
 import type { ServiceManager } from "../../src/service.js";
 import { openStore } from "../../src/store.js";
@@ -188,6 +190,22 @@ describe("syncFactoryHermes when the factory's MCP tools change", () => {
     await syncFactoryHermes(options);
     // A build from before the plugin counted recorded only the tools, so its gateway lacks the plugin's hooks.
     setMeta(options.db, "hermes_gateway_tools", roleToolsDigest());
+
+    await syncFactoryHermes(options);
+    await syncFactoryHermes(options);
+    expect(gateway.restarts).toBe(1);
+    close();
+  });
+
+  it("restarts a running gateway that read older dispatcher settings, once", async () => {
+    const { options, gateway, close } = setup(false);
+    await syncFactoryHermes(options);
+    // A gateway started before the lead-run cap loaded these tools and this plugin, with no cap.
+    setMeta(
+      options.db,
+      "hermes_gateway_tools",
+      createHash("sha256").update(`${roleToolsDigest()}\0${pluginDigest()}`).digest("hex"),
+    );
 
     await syncFactoryHermes(options);
     await syncFactoryHermes(options);
