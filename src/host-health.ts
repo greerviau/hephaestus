@@ -71,7 +71,7 @@ export interface ServiceStates {
   hermesGateway: string | null;
 }
 
-/** Kept apart from readHost because asking systemd spawns processes, which only the pages need. */
+/** Apart from readHost, so only a caller that shows service states pays for the systemctl spawns. */
 export async function readServices(
   probe: ServiceProbe = systemServiceState,
 ): Promise<ServiceStates> {
