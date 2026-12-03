@@ -516,6 +516,25 @@ describe("Activity rows", () => {
     expect(page).toContain('<span class="cnt">3 events</span>');
   });
 
+  it("folds a task's events within five minutes though another task's event falls between", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    h.setClock(Date.parse("2026-11-25T12:00:00.000Z"));
+    const a = h.tasks.create({ repo: "octo/app", issueNumber: 21, title: "First" }).id;
+    h.setClock(Date.parse("2026-11-25T12:01:00.000Z"));
+    const b = h.tasks.create({ repo: "octo/app", issueNumber: 22, title: "Second" }).id;
+    h.setClock(Date.parse("2026-11-25T12:02:00.000Z"));
+    h.tasks.transition(a, "Queued", "the lead queued the work");
+
+    const page = main((await dashboard.get("/activity?show=tasks")).html);
+
+    expect(page.match(/<li class="act">/g)).toHaveLength(2);
+    expect(page.indexOf(`href="/work/${String(a)}"`)).toBeLessThan(
+      page.indexOf(`href="/work/${String(b)}"`),
+    );
+    expect(page).toContain('<span class="cnt">2 events</span>');
+  });
+
   it("puts the rows under a heading for each day", async () => {
     dashboard = await startDashboard();
     recordCall(dashboard, "lead", "start_work", true, "2026-11-25T10:00:00.000Z");

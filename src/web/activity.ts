@@ -182,26 +182,25 @@ export function activityRoutes(factory: FactoryPages): Route[] {
 }
 
 /**
- * Folds each run of one task's events, newest first, that fall within five
- * minutes of the run's newest into one row. Only neighbors fold, so the rows
- * keep the order things happened in.
+ * Folds a task's events, newest first, that fall within five minutes of the
+ * newest one in its row into that row, though other rows fall between them.
+ * A row sits where its newest event does.
  */
 function fold(entries: readonly Entry[]): Row[] {
   const rows: Row[] = [];
+  const open = new Map<number, Extract<Row, { type: "task" }>>();
   for (const entry of entries) {
     if (entry.type !== "task") {
       rows.push(entry);
       continue;
     }
-    const last = rows.at(-1);
-    if (
-      last?.type === "task" &&
-      last.events[0]?.taskId === entry.event.taskId &&
-      Date.parse(last.at) - Date.parse(entry.at) <= BURST_MS
-    ) {
-      last.events.push(entry.event);
+    const row = open.get(entry.event.taskId);
+    if (row !== undefined && Date.parse(row.at) - Date.parse(entry.at) <= BURST_MS) {
+      row.events.push(entry.event);
     } else {
-      rows.push({ type: "task", at: entry.at, events: [entry.event] });
+      const next = { type: "task" as const, at: entry.at, events: [entry.event] };
+      rows.push(next);
+      open.set(entry.event.taskId, next);
     }
   }
   return rows;
