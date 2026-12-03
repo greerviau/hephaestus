@@ -708,8 +708,12 @@ export function fold(summary: string, body: string, open = false, className?: st
   return `<details class="fold${className === undefined ? "" : ` ${className}`}"${open ? " open" : ""}><summary>${escapeHtml(summary)}</summary><div class="fold-body">${body}</div></details>`;
 }
 
-/** A menu entry: a link, a button that POSTs, or a button that opens a `dialog`. Labels are escaped. */
+/**
+ * A menu entry: a link, a button that POSTs, a button that opens a `dialog`, or a line of
+ * detail too long for the row, such as a full ID. Labels and details are escaped.
+ */
 export type MenuItem =
+  | { label: string; info: string }
   | { label: string; href: string; danger?: boolean }
   | { label: string; action: string; fields?: Record<string, string>; danger?: boolean }
   | { label: string; dialog: string; danger?: boolean };
@@ -719,6 +723,9 @@ export function menu(items: readonly MenuItem[], label = "More actions"): string
   if (items.length === 0) return "";
   const entries = items
     .map((item) => {
+      if ("info" in item) {
+        return `<span class="menu-info"><span class="k">${escapeHtml(item.label)}</span> ${escapeHtml(item.info)}</span>`;
+      }
       if ("href" in item) {
         return `<a${item.danger === true ? ' class="danger"' : ""} href="${escapeHtml(item.href)}">${escapeHtml(item.label)}</a>`;
       }

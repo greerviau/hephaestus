@@ -47,6 +47,11 @@ async function withMessaging(
   return holder.dashboard;
 }
 
+/** A line of a platform menu that shows one of its full IDs. */
+function info(label: string, value: string): string {
+  return `<span class="menu-info"><span class="k">${label}</span> ${value}</span>`;
+}
+
 const DISCORD = {
   token: TOKEN,
   users: "284102345871466496",
@@ -64,7 +69,7 @@ describe("Chat page", () => {
     expect(html).toContain('href="/settings/chat/connect/discord"');
     expect(html).toContain('href="/settings/chat/connect/telegram"');
     expect(html).toContain('href="/settings/chat/connect/slack"');
-    expect(html).toContain("Not connected");
+    expect(html).toContain("not connected");
     expect(html).toContain("Connect a platform first.");
     expect(html).not.toContain('<form method="post" action="/settings/chat/discord/connect"');
     expect(html).not.toContain('http-equiv="refresh"');
@@ -166,11 +171,12 @@ describe("Chat page", () => {
     expect(connected.headers.get("location")).toBe("/settings/chat?notice=connected");
     const page = (await dashboard.get("/settings/chat?notice=connected")).html;
     expect(page).toContain("Connected");
-    expect(page).toContain(`Bot token ending <code>${TOKEN.slice(-4)}</code>`);
-    expect(page).toContain("answers 284102345871466496");
-    expect(page).toContain("reads channel 2234567890123456789 when mentioned");
-    expect(page).toContain("status goes to channel 1234567890123456789");
-    expect(page).toContain("alerts go to channel 1234567890123456789");
+    expect(page).toContain(`bot ...${TOKEN.slice(-4)}`);
+    expect(page).toContain(info("answers", "284102345871466496"));
+    expect(page).toContain("reads 1 channel when mentioned");
+    expect(page).toContain(info("reads", "2234567890123456789"));
+    expect(page).toContain(info("status", "1234567890123456789"));
+    expect(page).toContain(info("alerts", "1234567890123456789"));
     expect(page).not.toContain(TOKEN);
     expect(page).toContain('action="/settings/chat/discord/test"');
     expect(page).toContain("Send test message");
@@ -199,11 +205,11 @@ describe("Chat page", () => {
       alerts: "4234567890123456789",
     });
     const page = (await dashboard.get("/settings/chat")).html;
-    expect(page).toContain(
-      "reads channels 2234567890123456789, 5234567890123456789 when mentioned",
-    );
-    expect(page).toContain("status goes to channel 3234567890123456789");
-    expect(page).toContain("alerts go to channel 4234567890123456789");
+    expect(page).toContain(info("reads", "2234567890123456789, 5234567890123456789"));
+    expect(page).toContain("reads 2 channels when mentioned");
+    expect(page).toContain("status to ...6789 &middot; alerts to ...6789");
+    expect(page).toContain(info("status", "3234567890123456789"));
+    expect(page).toContain(info("alerts", "4234567890123456789"));
     expect(page).toContain('href="/settings/chat/discord/channels"');
   });
 
@@ -377,12 +383,13 @@ describe("Chat page, Slack", () => {
     });
     expect(connected.headers.get("location")).toBe("/settings/chat?notice=connected");
     const page = (await dashboard.get("/settings/chat")).html;
-    expect(page).toContain(`Bot token ending <code>${SLACK_BOT.slice(-4)}</code>`);
-    expect(page).toContain("answers U0123ABCDEF");
-    expect(page).toContain("reads channel C0456GHIJKL when mentioned");
-    expect(page).toContain("answers in channel C0123ABCDEF without a mention");
-    expect(page).toContain("status goes to channel C0123ABCDEF");
-    expect(page).toContain("alerts go to channel G0789MNOPQR");
+    expect(page).toContain(`bot ...${SLACK_BOT.slice(-4)}`);
+    expect(page).toContain(info("answers", "U0123ABCDEF"));
+    expect(page).toContain(info("reads", "C0456GHIJKL"));
+    expect(page).toContain("answers in ...CDEF without a mention");
+    expect(page).toContain(info("no mention", "C0123ABCDEF"));
+    expect(page).toContain(info("status", "C0123ABCDEF"));
+    expect(page).toContain(info("alerts", "G0789MNOPQR"));
     expect(page).toContain("Discord and Slack");
     expect(page).not.toContain(SLACK_BOT);
     expect(page).not.toContain(SLACK_APP);
@@ -420,10 +427,10 @@ describe("Chat page, Slack", () => {
     });
     expect(connected.headers.get("location")).toBe("/settings/chat?notice=connected");
     const page = (await dashboard.get("/settings/chat")).html;
-    expect(page).toContain("reads channel C0456GHIJKL when mentioned");
+    expect(page).toContain("reads 1 channel when mentioned &middot; status and alerts to ...CDEF");
     expect(page).not.toContain("without a mention");
-    expect(page).toContain("status goes to channel C0123ABCDEF");
-    expect(page).toContain("alerts go to channel C0123ABCDEF");
+    expect(page).toContain(info("status", "C0123ABCDEF"));
+    expect(page).toContain(info("alerts", "C0123ABCDEF"));
 
     await dashboard.post("/settings/chat/slack/test");
     expect(sent).toEqual(["Hephaestus is connected. Mention the bot to ask for work."]);
@@ -443,7 +450,7 @@ describe("Chat page, Slack", () => {
     expect(saved.headers.get("location")).toBe("/settings/chat?notice=channels");
     const after = (await dashboard.get("/settings/chat")).html;
     expect(after).toContain("reads every channel it can see when mentioned");
-    expect(after).toContain("alerts go to channel G0789MNOPQR");
+    expect(after).toContain(info("alerts", "G0789MNOPQR"));
 
     const refused = await dashboard.post("/settings/chat/slack/channels", {
       channel: "",
@@ -469,5 +476,96 @@ describe("Chat page, Slack", () => {
     expect(html).toContain("does not look like a Slack app-level token");
     expect(html).toContain('name="users" value="U0123ABCDEF"');
     expect(html).not.toContain(SLACK_BOT);
+  });
+});
+
+/** The Chat tab's row for one platform. */
+function platformRowOf(html: string, label: string): string {
+  return (
+    new RegExp(
+      `<li class="row"><div class="main"><span class="title">${label}</span>.*?</li>`,
+      "s",
+    ).exec(html)?.[0] ?? ""
+  );
+}
+
+describe("Chat tab layout", () => {
+  it("opens with the note that a change applies at once", async () => {
+    dashboard = await withMessaging();
+    const { html } = await dashboard.get("/settings/chat");
+    expect(html).toMatch(
+      /<p class="tab-note">Applies at once, outside config versions\.<\/p><section/,
+    );
+    expect(platformRowOf(html, "Telegram")).toContain('<span class="subline">not connected</span>');
+  });
+
+  it("shortens a connected bot's line and keeps the full IDs in its menu", async () => {
+    dashboard = await withMessaging();
+    await dashboard.post("/settings/chat/discord/connect", DISCORD);
+    const row = platformRowOf((await dashboard.get("/settings/chat")).html, "Discord");
+    expect(row).toContain(
+      `<span class="subline">bot ...${TOKEN.slice(-4)} &middot; answers 1 user &middot; reads 1 channel when mentioned &middot; status and alerts to ...6789</span>`,
+    );
+    const pop = row.slice(row.indexOf('<div class="pop">'));
+    expect(pop).toContain(
+      '<span class="menu-info"><span class="k">answers</span> 284102345871466496</span>',
+    );
+    expect(pop).toContain(
+      '<span class="menu-info"><span class="k">reads</span> 2234567890123456789</span>',
+    );
+    expect(pop).toContain(
+      '<span class="menu-info"><span class="k">status</span> 1234567890123456789</span>',
+    );
+    expect(pop).toContain(
+      '<span class="menu-info"><span class="k">alerts</span> 1234567890123456789</span>',
+    );
+    expect(pop.indexOf("menu-info")).toBeLessThan(pop.indexOf("Change channels"));
+  });
+
+  it("names status and alerts apart when they go to different places, and a direct chat in words", async () => {
+    dashboard = await withMessaging();
+    await dashboard.post("/settings/chat/telegram/connect", {
+      token: "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi",
+      users: "111222333",
+      alerts: "-100444555666",
+    });
+    const row = platformRowOf((await dashboard.get("/settings/chat")).html, "Telegram");
+    expect(row).toContain(
+      "answers 1 user &middot; reads your direct chat &middot; status to your direct chat &middot; alerts to ...5666</span>",
+    );
+  });
+
+  it("says where alerts go and what they are", async () => {
+    dashboard = await withMessaging();
+    await dashboard.post("/settings/chat/discord/connect", DISCORD);
+    const html = (await dashboard.get("/settings/chat")).html;
+    expect(html).toContain(
+      '<span class="title">Post what needs you to the alerts channel on Discord</span><span class="subline">Escalations, reverts, proposals, worker sign-ins, and resource alerts.</span>',
+    );
+  });
+
+  it("folds Telegram's four optional chat fields under one line", async () => {
+    dashboard = await withMessaging();
+    const { html } = await dashboard.get("/settings/chat/connect/telegram");
+    const folded =
+      /<details class="fold"><summary>Chats \(optional\): request, read, status, alerts<\/summary>.*?<\/details>/s.exec(
+        html,
+      )?.[0];
+    expect(folded).toBeDefined();
+    for (const name of ["channel", "reads", "read_all", "status", "alerts"]) {
+      expect(folded).toContain(`name="${name}"`);
+    }
+    expect(html.slice(0, html.indexOf('<details class="fold">'))).toContain('name="users"');
+  });
+
+  it("opens Telegram's chat fold when a refused form had something in it", async () => {
+    dashboard = await withMessaging();
+    const refused = await dashboard.post("/settings/chat/telegram/connect", {
+      token: "bad",
+      users: "111222333",
+      status: "-100444555666",
+    });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain('<details class="fold" open><summary>Chats (optional)');
   });
 });

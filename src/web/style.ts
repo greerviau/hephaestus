@@ -383,6 +383,10 @@ details.menu .pop { position: absolute; right: 0; top: calc(100% + 4px); z-index
 details.menu .pop form { display: grid; margin: 0; }
 details.menu .pop button, details.menu .pop a { border: 0; border-radius: var(--r); display: flex; align-items: center; justify-content: flex-start; min-height: 32px; padding: 4px 12px; font-size: 13px; font-weight: 400; color: var(--ink); white-space: nowrap; }
 details.menu .pop .danger { color: var(--crit); }
+details.menu .pop .menu-info { padding: 4px 12px; font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow-wrap: anywhere; }
+details.menu .pop .menu-info .k { color: var(--muted); }
+details.menu .pop .menu-info + :not(.menu-info) { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 4px; }
+.tab-note { font-size: 13px; color: var(--muted); margin: -4px 0 16px; }
 details.menu .pop button:hover, details.menu .pop a:hover { background: var(--sunk); }
 
 dl.kv { display: grid; grid-template-columns: 136px minmax(0, 1fr); gap: 8px 16px; margin: 0; }
