@@ -5,6 +5,7 @@ import {
   HOST_SOURCE,
   MetricsSampler,
   bucketSamples,
+  fixedEdges,
   readSamples,
   readSamplesFor,
   recordSample,
@@ -217,9 +218,7 @@ describe("bucketSamples", () => {
         { at: "2026-11-25T10:40:00.000Z", cpuLoad: 3, memoryPercent: 60, diskPercent: null },
         { at: "2026-11-25T12:00:00.000Z", cpuLoad: 2, memoryPercent: 50, diskPercent: 10 },
       ],
-      new Date("2026-11-25T09:30:00Z"),
-      new Date("2026-11-25T12:00:00Z"),
-      hour,
+      fixedEdges(new Date("2026-11-25T09:30:00Z"), new Date("2026-11-25T12:00:00Z"), hour),
     );
     expect(points.map((point) => point.start.toISOString())).toEqual([
       "2026-11-25T09:00:00.000Z",
@@ -272,10 +271,7 @@ describe("points in the viewer's zone", () => {
     const until = new Date("2026-11-22T00:00:00Z");
     const points = bucketSamples(
       [{ at: "2026-11-20T20:00:00.000Z", cpuLoad: 1, memoryPercent: null, diskPercent: null }],
-      since,
-      until,
-      86_400_000,
-      5.5 * 3_600_000,
+      fixedEdges(since, until, 86_400_000, 5.5 * 3_600_000),
     );
 
     // 20:00 UTC on Nov 20 is 01:30 on Nov 21 at UTC+5:30, so it falls in the day that starts then.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { zoneLabel, zoneOffsetMs } from "../src/time.js";
+import { zoneDayStarts, zoneLabel, zoneOffsetMs } from "../src/time.js";
 
 describe("chart labels in a zone", () => {
   it("writes a time as the zone's clock shows it, with or without the time of day", () => {
@@ -31,5 +31,33 @@ describe("chart labels in a zone", () => {
       -5 * 3_600_000,
     );
     expect(zoneOffsetMs(Date.parse("2026-12-01T12:00:00Z"), "Asia/Kolkata")).toBe(5.5 * 3_600_000);
+  });
+
+  it("starts each day at midnight in the zone, through 23- and 25-hour days", () => {
+    const iso = (starts: number[]): string[] => starts.map((ms) => new Date(ms).toISOString());
+
+    expect(
+      iso(
+        zoneDayStarts(
+          Date.parse("2026-03-07T12:00:00Z"),
+          Date.parse("2026-03-09T12:00:00Z"),
+          "America/New_York",
+        ),
+      ),
+    ).toEqual([
+      "2026-03-07T05:00:00.000Z",
+      "2026-03-08T05:00:00.000Z",
+      "2026-03-09T04:00:00.000Z",
+      "2026-03-10T04:00:00.000Z",
+    ]);
+    expect(
+      iso(
+        zoneDayStarts(
+          Date.parse("2026-11-01T12:00:00Z"),
+          Date.parse("2026-11-02T12:00:00Z"),
+          "America/New_York",
+        ),
+      ),
+    ).toEqual(["2026-11-01T04:00:00.000Z", "2026-11-02T05:00:00.000Z", "2026-11-03T05:00:00.000Z"]);
   });
 });

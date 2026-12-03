@@ -3,13 +3,14 @@ import {
   HOST_SOURCE,
   PERIODS,
   bucketSamples,
+  fixedEdges,
   isPeriod,
   workerSource,
   type MetricPoint,
   type MetricSample,
   type Period,
 } from "../metrics.js";
-import { zoneLabel, zoneOffsetMs } from "../time.js";
+import { zoneDayStarts, zoneLabel, zoneOffsetMs } from "../time.js";
 import { WORKER_USAGE_MS } from "../workers/manager.js";
 import { line, tableFold } from "./charts.js";
 import { CHART_TIP_SCRIPT_TAG } from "./chart-tip.js";
@@ -128,14 +129,12 @@ export function chartSeries(options: {
   const until = new Date(options.now);
   const since = new Date(options.now - period.ms);
   const bucketMs = Math.max(period.bucketMs, options.settings.intervalMinutes * 60_000);
-  const points = bucketSamples(
-    options.samples,
-    since,
-    until,
-    bucketMs,
-    zoneOffsetMs(options.now, options.zone),
-  );
   const days = bucketMs % 86_400_000 === 0;
+  // A day-long point is a day on the viewer's calendar, which a daylight saving change makes 23 or 25 hours long.
+  const edges = days
+    ? zoneDayStarts(since.getTime(), until.getTime(), options.zone, bucketMs / 86_400_000)
+    : fixedEdges(since, until, bucketMs, zoneOffsetMs(options.now, options.zone));
+  const points = bucketSamples(options.samples, edges);
   return {
     points,
     labels: points.map((point) => zoneLabel(point.start.getTime(), options.zone, days)),

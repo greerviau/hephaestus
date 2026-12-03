@@ -7,6 +7,8 @@ import {
   workerSource,
 } from "../../src/metrics.js";
 import type { WorkerView } from "../../src/workers/manager.js";
+import { DEFAULT_METRICS } from "../../src/config/metrics.js";
+import { chartSeries } from "../../src/web/history.js";
 import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
 
 const HOUR = 3_600_000;
@@ -247,5 +249,42 @@ describe("metrics API", () => {
     const bad = await get("/api/metrics/host?period=1y");
     expect(bad.status).toBe(400);
     expect(await bad.json()).toEqual({ error: "period must be one of 24h, 7d, 30d" });
+  });
+});
+
+describe("day-long points across a daylight saving change", () => {
+  it("puts each sample on its day in the zone, through the 25-hour day the clocks go back", () => {
+    const reading = (at: string, cpuLoad: number) => ({
+      at,
+      cpuLoad,
+      memoryPercent: null,
+      diskPercent: null,
+    });
+    const series = chartSeries({
+      samples: [
+        // 00:30 on Nov 1 in New York, still on daylight time.
+        reading("2026-11-01T04:30:00.000Z", 1),
+        // 23:30 on Nov 1 in New York, after the clocks went back.
+        reading("2026-11-02T04:30:00.000Z", 3),
+        // 00:30 on Nov 2.
+        reading("2026-11-02T05:30:00.000Z", 7),
+      ],
+      period: "30d",
+      now: Date.parse("2026-11-25T12:00:00Z"),
+      zone: "America/New_York",
+      settings: DEFAULT_METRICS,
+    });
+
+    const day = (label: string) => {
+      const index = series.labels.indexOf(label);
+      return {
+        start: series.points[index]?.start.toISOString(),
+        cpu: series.points[index]?.cpuLoad,
+      };
+    };
+    expect(day("Oct 31")).toEqual({ start: "2026-10-31T04:00:00.000Z", cpu: null });
+    expect(day("Nov 1")).toEqual({ start: "2026-11-01T04:00:00.000Z", cpu: 2 });
+    expect(day("Nov 2")).toEqual({ start: "2026-11-02T05:00:00.000Z", cpu: 7 });
+    expect(new Set(series.labels).size).toBe(series.labels.length);
   });
 });

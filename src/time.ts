@@ -95,6 +95,28 @@ export function zoneLabel(ms: number, zone: string, dayOnly = false): string {
   return repeatedTime(ms, zone) ? `${time} ${zoneName(ms, zone)}` : time;
 }
 
+/** The moment the clock in `zone` shows `wall`, a time written as if it were UTC. */
+function fromWall(wall: number, zone: string): number {
+  const guess = wall - zoneOffsetMs(wall, zone);
+  return wall - zoneOffsetMs(guess, zone);
+}
+
+/**
+ * The starts of the days in `zone` from the one `since` falls on through the
+ * one `until` falls on, stepping `days` at a time, then the end of the last.
+ * Days follow the zone's calendar, so one can be 23 or 25 hours long.
+ */
+export function zoneDayStarts(since: number, until: number, zone: string, days = 1): number[] {
+  const { year = 1970, month = 1, day = 1 } = clockParts(since, zone);
+  const starts: number[] = [];
+  for (let index = 0; ; index += days) {
+    const start = fromWall(Date.UTC(year, month - 1, day + index), zone);
+    starts.push(start);
+    if (start > until) break;
+  }
+  return starts;
+}
+
 /** How far the clock in `zone` is ahead of UTC at `ms`. */
 export function zoneOffsetMs(ms: number, zone: string): number {
   const {
