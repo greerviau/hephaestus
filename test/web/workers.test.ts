@@ -100,7 +100,12 @@ async function start(
   server = createDashboardServer({
     db,
     instanceId: "test",
-    routes: workersRoutes(source, () => NOW, withWorkers ? controls : undefined, options.t3WaitMs),
+    routes: workersRoutes({
+      source,
+      now: () => NOW,
+      workers: withWorkers ? controls : undefined,
+      t3WaitMs: options.t3WaitMs,
+    }),
   });
   const running = server;
   await new Promise<void>((resolve) => running.listen(0, "127.0.0.1", resolve));
@@ -126,12 +131,13 @@ describe("Workers page", () => {
 
     const html = await page(base, cookie);
 
-    expect(html).toContain("worker &lt;one&gt;");
-    expect(html.match(/<details class="xrow"/g)).toHaveLength(2);
+    expect(html).toContain('<span class="title">worker &lt;one&gt;</span>');
+    expect(html.match(/<details class="xrow mrow"/g)).toHaveLength(2);
     expect(html).toContain("Unreachable");
-    expect(html).toContain("full-access");
+    expect(html).toContain("full access");
     expect(html).toContain(new Date(NOW + 5 * DAY).toISOString());
-    expect(html).toContain("Expires in 5 days");
+    expect(html).toContain('<span class="t-you">5 d</span>');
+    expect(html).toContain(">30 d<");
     expect(html.match(/<h1/g)).toHaveLength(1);
   });
 
@@ -147,17 +153,19 @@ describe("Workers page", () => {
     expect((await fetch(`${base}/environments`, { headers: { cookie } })).status).toBe(404);
   });
 
-  it("opens the rows that need attention and the one the address names", async () => {
+  it("opens only the row the address names, so a reload keeps it open", async () => {
     const { base, cookie } = await start(source);
 
     const plain = await page(base, cookie);
     const named = await page(base, cookie, "/machines?open=w1");
 
-    // w2's link expires within the week, so its row is open without being asked.
-    expect(plain.match(/<details class="xrow" open>/g)).toHaveLength(1);
-    expect(plain).toContain('<a class="title" href="/machines?open=w1">worker &lt;one&gt;</a>');
-    expect(named.match(/<details class="xrow" open>/g)).toHaveLength(2);
-    expect(named).toContain('<a class="title" href="/machines">worker &lt;one&gt;</a>');
+    // w2's link expires within the week, which its row says without opening.
+    expect(plain).not.toContain('<details class="xrow mrow" open>');
+    expect(named.match(/<details class="xrow mrow" open>/g)).toHaveLength(1);
+    expect(named.indexOf('<details class="xrow mrow" open>')).toBeLessThan(
+      named.indexOf("worker &lt;one&gt;"),
+    );
+    expect(named.indexOf("worker &lt;one&gt;")).toBeLessThan(named.indexOf("worker two"));
   });
 
   it("warns in the row when the T3 link expires soon", async () => {
@@ -272,10 +280,10 @@ describe("worker setup", () => {
 
     const html = await page(base, cookie);
 
-    expect(html.match(/<details class="xrow" open>/g)).toHaveLength(2);
-    expect(html).toContain("Not a worker");
+    expect(html.match(/<details class="xrow mrow" open>/g)).toHaveLength(2);
+    expect(html).toContain("Reachable, not a worker");
     expect(html).toMatch(
-      /<form class="inline" method="post" action="\/machines\/w1\/enable"><button type="submit" class="primary">Use as a worker<\/button>/,
+      /<form class="inline" method="post" action="\/machines\/w1\/enable"><button type="submit" class="primary">Make worker<\/button>/,
     );
   });
 
@@ -288,8 +296,8 @@ describe("worker setup", () => {
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("/machines?open=w1");
     expect(manager?.worker("w1")).toMatchObject({ label: "worker <one>", enabled: true });
-    expect(html).toContain("No config version is deployed yet.");
-    expect(html).toContain("Use as a worker");
+    expect(html).toContain("<dt>Next step</dt><dd>No config version is deployed yet.</dd>");
+    expect(html).toContain('action="/machines/w2/enable"');
     expect(html).toContain('action="/machines/w1/deploy"');
     expect(html).toContain('action="/machines/w1/check"');
   });
@@ -418,23 +426,13 @@ describe("worker setup", () => {
       .run(JSON.stringify(facts));
     const html = await page(base, cookie);
 
-    expect(html).toContain('<span class="sys">macOS 15.1 (arm64)</span>');
-    expect(html).toMatch(
-      /<dt>System<\/dt><dd>macOS 15\.1 \(arm64\)<span class="kv-sub">Reported <time[^>]*>Nov 24 09:30 UTC<\/time><\/span>/,
-    );
+    expect(html).toContain('<span class="subline">worker &middot; macOS 15.1</span>');
+    expect(html).toContain("<dt>System</dt><dd>macOS 15.1 (arm64)</dd>");
     expect(html).toContain(
-      '<dt>Tools</dt><dd>Xcode 16.1, Docker, Node.js 22.11.0, git 2.39.5<span class="kv-sub">Not found: MSVC</span><span class="kv-sub">Not reported: Python</span></dd>',
+      '<dt>Tools</dt><dd>Xcode 16.1, Docker, Node.js 22.11.0, git 2.39.5 <span class="muted">(no MSVC)</span> <span class="muted">(not reported: Python)</span></dd>',
     );
-  });
-
-  it("links a worker's row to its resource history", async () => {
-    const { base, cookie } = await start(source, true);
-    expect(await page(base, cookie)).not.toContain("/history");
-    await post(base, cookie, "/machines/w1/enable");
-
-    expect(await page(base, cookie)).toContain(
-      '<dt>History</dt><dd><a href="/machines/w1/history">CPU, memory, and disk over time</a></dd>',
-    );
+    // The report carried no readings, so the row says it has none instead of the report's time.
+    expect(html).toContain('<dt>Readings</dt><dd><span class="muted">not reported yet</span></dd>');
   });
 
   it("shows a worker's CPU, memory, and disk with when each was reported", async () => {
@@ -457,15 +455,14 @@ describe("worker setup", () => {
       .run(JSON.stringify(facts));
     const html = await page(base, cookie);
 
-    expect(html).toContain('<span class="sys">Load 0.50, memory 75%, disk unavailable</span>');
+    // A 5-minute load of 0.75 on 8 cores is 9%; the disk the worker could not read is a dash.
+    expect(html).toContain('style="width:9%"></span></span>9%</span>');
+    expect(html).toContain('style="width:75%"></span></span>75%</span>');
+    expect(html).toContain('<span class="cell"><span class="muted">-</span></span>');
+    expect(html).toContain("<dt>CPU</dt><dd>load 0.50, 0.75, 1.00 (1, 5, 15 min)</dd>");
+    expect(html).toContain("<dt>Free</dt><dd>4.0 GiB memory</dd>");
     expect(html).toMatch(
-      /<dt>CPU<\/dt><dd>Load 0\.50 \(1 min\), 0\.75 \(5 min\), 1\.00 \(15 min\) on 8 cores<span class="kv-sub">Reported <time[^>]*>/,
-    );
-    expect(html).toMatch(
-      /<dt>Memory<\/dt><dd>75% used, 4\.0 GiB available of 16\.0 GiB<span class="kv-sub">Reported <time/,
-    );
-    expect(html).toMatch(
-      /<dt>Disk<\/dt><dd><span class="t-bad">Unavailable<\/span><span class="kv-sub">The worker could not read it in its report at <time/,
+      /<dt>Readings<\/dt><dd><span class="muted"><time[^>]*>23:50 UTC<\/time>, about every 30 minutes/,
     );
   });
 
@@ -473,9 +470,9 @@ describe("worker setup", () => {
     const { base, cookie } = await start(source, true);
     await post(base, cookie, "/machines/w1/enable");
     await post(base, cookie, "/machines/w2/enable");
-    expect(await page(base, cookie)).toMatch(
-      /<dt>Disk<\/dt><dd><span class="t-bad">Unavailable<\/span><span class="kv-sub">Not reported yet<\/span>/,
-    );
+    const unreported = await page(base, cookie);
+    expect(unreported).toContain('<span class="span3 muted">not reported yet</span>');
+    expect(unreported).toContain('<span class="span3 muted">no readings</span>');
 
     const facts = (at: string): string =>
       JSON.stringify({
@@ -496,11 +493,13 @@ describe("worker setup", () => {
     update.run(facts(new Date(NOW - 5 * 60 * 1000).toISOString()), "w2");
     const html = await page(base, cookie);
 
-    expect(html).not.toContain("95% used");
-    expect(html).not.toContain("87.5%");
-    expect(html).toMatch(/<span class="kv-sub">No report since <time/);
-    expect(html).toContain('<span class="kv-sub">The worker is offline</span>');
-    expect(html.match(/Load unavailable, memory unavailable, disk unavailable/g)).toHaveLength(2);
+    expect(html).not.toContain('class="meter');
+    expect(html).not.toContain("95%");
+    expect(html).not.toContain("88%");
+    expect(html).toMatch(/<span class="span3 muted">no report since <time/);
+    expect(html).toMatch(/<span class="span3 muted">since <time[^>]*>[^<]*<\/time>, no readings/);
+    expect(html).toContain('<dt>CPU</dt><dd><span class="muted">No report since <time');
+    expect(html).not.toContain("The worker is offline");
   });
 
   it("adds and removes the owner's labels on a worker", async () => {

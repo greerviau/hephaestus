@@ -208,6 +208,7 @@ describe("Work", () => {
       usage: {
         usage: () => [],
         instances: () => [],
+        reserves: () => undefined,
         holds: () => [
           {
             provider: "claude",

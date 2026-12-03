@@ -57,7 +57,9 @@ function workerStep(view: WorkerView): string {
   if (view.tasks["codex-sign-in"]?.status === "running") {
     return "Approve the Codex sign-in code shown on the Machines page.";
   }
-  return view.blocker ?? "";
+  // A missing sign-in reads as the worker's row on Machines names it.
+  const missing = /^Sign in (Claude|Codex)\.$/.exec(view.blocker ?? "");
+  return missing === null ? (view.blocker ?? "") : `${missing[1] ?? ""}: sign in.`;
 }
 
 /**

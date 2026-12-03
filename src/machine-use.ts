@@ -24,6 +24,19 @@ export interface MachinesUse {
   workers: WorkerUse[];
 }
 
+/**
+ * The 5-minute load per core in percent, to one decimal, so a threshold means the same on any
+ * number of cores; undefined without a load or a core count.
+ */
+export function cpuPercent(
+  load: { fiveMinutes: number } | null,
+  cores: number | null,
+): number | undefined {
+  return load === null || cores === null || cores <= 0
+    ? undefined
+    : Math.round((load.fiveMinutes / cores) * 100 * 10) / 10;
+}
+
 /** The host's readings and each worker's last fresh report, as the metrics sampler and resource alerts read them. */
 export function machinesUse(db: Database, host: HostReadings, now: Date): MachinesUse {
   const rows = db

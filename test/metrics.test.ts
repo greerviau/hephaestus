@@ -6,6 +6,7 @@ import {
   MetricsSampler,
   bucketSamples,
   readSamples,
+  readSamplesFor,
   recordSample,
   workerSource,
 } from "../src/metrics.js";
@@ -16,6 +17,8 @@ const START = Date.parse("2026-11-25T12:00:00Z");
 const MINUTE = 60_000;
 
 const HOST: HostReadings = {
+  name: "anvil",
+  os: "Ubuntu 26.04",
   cores: 8,
   load: { oneMinute: 0.5, fiveMinutes: 1, fifteenMinutes: 1.5 },
   memory: { totalBytes: 16 * GIB, freeBytes: 4 * GIB, usedBytes: 12 * GIB, usedPercent: 75 },
@@ -230,5 +233,55 @@ describe("bucketSamples", () => {
       [null, null, null],
       [2, 50, 10],
     ]);
+  });
+});
+
+describe("several machines' samples", () => {
+  it("reads every source's samples in one call, each oldest first, with none for a quiet source", () => {
+    const db = openStore(":memory:");
+    const at = (minutes: number): string =>
+      new Date(Date.UTC(2026, 10, 25, 12, minutes)).toISOString();
+    const sample = (minutes: number, cpu: number) => ({
+      at: at(minutes),
+      cpuLoad: cpu,
+      memoryPercent: 50,
+      diskPercent: 60,
+    });
+    recordSample(db, "worker:b", sample(10, 2));
+    recordSample(db, HOST_SOURCE, sample(20, 1));
+    recordSample(db, HOST_SOURCE, sample(5, 3));
+    recordSample(db, "worker:c", sample(0, 9));
+
+    const read = readSamplesFor(
+      db,
+      [HOST_SOURCE, "worker:b", "worker:quiet"],
+      new Date(at(0)),
+      new Date(at(30)),
+    );
+
+    expect(read.get(HOST_SOURCE)?.map((row) => row.cpuLoad)).toEqual([3, 1]);
+    expect(read.get("worker:b")?.map((row) => row.at)).toEqual([at(10)]);
+    expect(read.get("worker:quiet")).toEqual([]);
+    expect(read.has("worker:c")).toBe(false);
+  });
+});
+
+describe("points in the viewer's zone", () => {
+  it("aligns day-long points to midnight in a zone ahead of UTC", () => {
+    const since = new Date("2026-11-20T00:00:00Z");
+    const until = new Date("2026-11-22T00:00:00Z");
+    const points = bucketSamples(
+      [{ at: "2026-11-20T20:00:00.000Z", cpuLoad: 1, memoryPercent: null, diskPercent: null }],
+      since,
+      until,
+      86_400_000,
+      5.5 * 3_600_000,
+    );
+
+    // 20:00 UTC on Nov 20 is 01:30 on Nov 21 at UTC+5:30, so it falls in the day that starts then.
+    expect(points[0]?.start.toISOString()).toBe("2026-11-19T18:30:00.000Z");
+    expect(points[1]?.start.toISOString()).toBe("2026-11-20T18:30:00.000Z");
+    expect(points[1]?.cpuLoad).toBe(1);
+    expect(points[0]?.cpuLoad).toBeNull();
   });
 });

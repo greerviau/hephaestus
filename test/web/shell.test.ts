@@ -274,6 +274,7 @@ describe("the page shell", () => {
       usage: {
         usage: () => [],
         instances: () => [],
+        reserves: () => undefined,
         holds: () => [
           {
             subject: "Claude account work",

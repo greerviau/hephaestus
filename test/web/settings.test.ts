@@ -440,7 +440,8 @@ describe("Factory tab", () => {
     const id = deployVersion(config);
 
     const { html } = await dashboard.get("/settings");
-    expect(html).toContain("<legend>Usage reserves</legend>");
+    // Accounts on Machines links here.
+    expect(html).toContain('<fieldset class="sec" id="reserves"><legend>Usage reserves</legend>');
     expect(html).toMatch(
       /<input type="number" id="f-reserve-accounts-work-5h" name="accounts\.work\.reserveFiveHourPercent" min="0" max="100" step="1" value="30" placeholder="40" aria-label="Claude account work 5-hour reserve \(%\)">/,
     );

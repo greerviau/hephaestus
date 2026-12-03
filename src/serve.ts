@@ -21,11 +21,11 @@ import { FactoryModel, spawnLogin } from "./hermes/factory-model.js";
 import { hermesModel } from "./hermes/model.js";
 import { PLUGIN_NAME } from "./hermes/plugin.js";
 import { applyShippedInstructions } from "./hermes/setup.js";
-import { readHost } from "./host-health.js";
+import { readHost, readServices } from "./host-health.js";
 import { type Loop, LoopRunner } from "./loops.js";
 import { Messaging, proposalAlerts } from "./messaging.js";
 import { getMeta, setMeta } from "./meta.js";
-import { MetricsSampler, SAMPLER_TICK_MS, readSamples } from "./metrics.js";
+import { MetricsSampler, SAMPLER_TICK_MS, readSamples, readSamplesFor } from "./metrics.js";
 import { GATEWAY_SERVICE_NAME, type Paths } from "./paths.js";
 import { RequestThreads } from "./request-threads.js";
 import { ResourceAlerts } from "./resource-alerts.js";
@@ -317,7 +317,10 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     metrics: {
       settings: metricSettings,
       samples: (source, since, until) => readSamples(db, source, since, until),
+      samplesFor: (sources, since, until) => readSamplesFor(db, sources, since, until),
     },
+    host: () => readHost({ path: homedir() }),
+    services: () => readServices(),
     workers,
     environments,
     deploys: new BackgroundDeploys((id) => workers.deployVersion(id)),
@@ -337,7 +340,15 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     shell: shellSource(pages),
     routes: [
       ...dashboardRoutes(pages),
-      ...workersRoutes(environments, Date.now, { manager: workers }, undefined, pages.usage),
+      ...workersRoutes({
+        source: environments,
+        workers: { manager: workers },
+        usage: pages.usage,
+        host: pages.host,
+        services: pages.services,
+        metrics: pages.metrics,
+        thresholds: () => deployedResourceAlerts(store),
+      }),
     ],
   });
   server.listen(config.port, config.host, () => {

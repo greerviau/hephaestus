@@ -82,7 +82,9 @@ describe("Home", () => {
     expect(html).toContain('<a class="title" href="/machines?open=w1">worker one</a>');
     expect(html).toContain("The T3 link expires in 3 days.");
     expect(html).toContain('<a class="title" href="/machines?open=w2">worker two</a>');
-    expect(html).toContain("Sign in Claude.");
+    // The same words as the worker's row on Machines.
+    expect(html).toContain("Claude: sign in.");
+    expect(html).not.toContain("Sign in Claude.");
     expect(html).toContain('<a class="btn" href="/machines?open=w2">Open</a>');
     // The notice is under System, in a fold, and counts toward nothing.
     const system = /<h2>System<\/h2>[\s\S]*$/.exec(html)?.[0] ?? "";

@@ -283,7 +283,7 @@ export function limitsAndSchedulesFields(
         : ""
     }>`,
   );
-  const reserves = `<fieldset class="sec"><legend>Usage reserves</legend><p class="note">A worker's reserve for one provider comes first, then its reserve for both, then its shared account's, then the provider's default, then the one in Limits. A blank field uses the next one, which its placeholder shows; where Claude's and Codex's differ, a worker's Both line shows Claude's, then Codex's.</p>${reserveRows(
+  const reserves = `<fieldset class="sec" id="reserves"><legend>Usage reserves</legend><p class="note">A worker's reserve for one provider comes first, then its reserve for both, then its shared account's, then the provider's default, then the one in Limits. A blank field uses the next one, which its placeholder shows; where Claude's and Codex's differ, a worker's Both line shows Claude's, then Codex's.</p>${reserveRows(
     config,
     workers,
   )

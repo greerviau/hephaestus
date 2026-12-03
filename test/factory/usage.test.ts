@@ -354,6 +354,26 @@ describe("UsageMonitor reserves per account and per worker", () => {
   });
 });
 
+describe("UsageMonitor.reserves", () => {
+  it("gives each window's reserve for an account and for a worker's own sign-in, as the holds use them", () => {
+    const { usage } = monitor({}, (config) => {
+      config.factory.accounts.work = {
+        provider: "claude",
+        home: "/accounts/work",
+        workers: ["w1"],
+        reserveFiveHourPercent: 50,
+      };
+      config.factory.workers = { "env-2": { reserveWeeklyPercent: 31 } };
+    });
+    expect(usage.reserves({ account: "work" })).toEqual({ "five-hour": 50, weekly: 25 });
+    expect(usage.reserves({ environmentId: "env-2", provider: "claude" })).toEqual({
+      "five-hour": 40,
+      weekly: 31,
+    });
+    expect(usage.reserves({ account: "none" })).toBeUndefined();
+  });
+});
+
 describe("UsageMonitor reserves per provider", () => {
   const AT = "2026-11-25T11:50:00.000Z";
   // 55% used leaves 45% of the 5-hour window, and 70% weekly leaves 30%; neither is below

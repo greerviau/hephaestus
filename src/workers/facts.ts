@@ -163,7 +163,7 @@ export function factsSummary(
 }
 
 /** The CPU, memory, and disk use in one report; a null reading is one the worker could not take. */
-export interface ResourceFacts {
+interface ResourceFacts {
   cpu: {
     load: { oneMinute: number; fiveMinutes: number; fifteenMinutes: number };
     cores: number | null;
@@ -217,24 +217,24 @@ function resourcesOf(value: unknown): ResourceFacts {
 export const RESOURCES_STALE_MS = 90 * 60 * 1000;
 
 /** Why a reading is unavailable: the worker is offline, never reported it, stopped reporting, or could not read it. */
-export type Unavailable = "offline" | "never" | "stale" | "failed";
+type Unavailable = "offline" | "never" | "stale" | "failed";
 
 export type Reading<T> =
   | { available: true; at: string; value: T }
   | { available: false; reason: Unavailable; lastReportAt: string | null };
 
-export interface CpuReading {
+interface CpuReading {
   load: { oneMinute: number; fiveMinutes: number; fifteenMinutes: number };
   cores: number | null;
 }
 
-export interface MemoryReading {
+interface MemoryReading {
   usedPercent: number;
   totalBytes: number;
   availableBytes: number;
 }
 
-export interface DiskReading {
+interface DiskReading {
   usedPercent: number;
   totalBytes: number;
   freeBytes: number;
@@ -296,18 +296,18 @@ export function gibText(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 }
 
-export function cpuText(cpu: CpuReading): string {
+function cpuText(cpu: CpuReading): string {
   const { load } = cpu;
   const cores =
     cpu.cores === null ? "" : ` on ${String(cpu.cores)} ${cpu.cores === 1 ? "core" : "cores"}`;
   return `load ${load.oneMinute.toFixed(2)} (1 min), ${load.fiveMinutes.toFixed(2)} (5 min), ${load.fifteenMinutes.toFixed(2)} (15 min)${cores}`;
 }
 
-export function memoryText(memory: MemoryReading): string {
+function memoryText(memory: MemoryReading): string {
   return `${String(memory.usedPercent)}% used, ${gibText(memory.availableBytes)} available of ${gibText(memory.totalBytes)}`;
 }
 
-export function diskText(disk: DiskReading): string {
+function diskText(disk: DiskReading): string {
   return `${String(disk.usedPercent)}% used, ${gibText(disk.freeBytes)} free of ${gibText(disk.totalBytes)}`;
 }
 

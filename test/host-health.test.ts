@@ -22,6 +22,8 @@ const probe: HostProbe = {
   disk: () => ({ total: 100 * GIB, free: 40 * GIB }),
   uptimeSeconds: () => 90_000,
   processUptimeSeconds: () => 3_700,
+  hostname: () => "anvil",
+  osRelease: () => 'NAME="Ubuntu"\nVERSION_ID="26.04"\n',
 };
 
 const SERVICES = { service: "active", hermesGateway: null };
@@ -221,6 +223,28 @@ describe("host probes", () => {
     expect(host.disk?.totalBytes).toBeGreaterThan(0);
     expect(host.uptimeSeconds).toBeGreaterThan(0);
     expect(existsSync(join(bin, "called"))).toBe(false);
+  });
+
+  it("names the host and its OS from os-release, or gives null for either it cannot read", () => {
+    expect(readHost({ path: "/", probe })).toMatchObject({ name: "anvil", os: "Ubuntu 26.04" });
+    expect(
+      readHost({
+        path: "/",
+        probe: { ...probe, hostname: () => " ", osRelease: () => "NAME=Arch Linux\n" },
+      }),
+    ).toMatchObject({ name: null, os: "Arch Linux" });
+    expect(
+      readHost({
+        path: "/",
+        probe: {
+          ...probe,
+          hostname: () => {
+            throw new Error("no name");
+          },
+          osRelease: () => undefined,
+        },
+      }),
+    ).toMatchObject({ name: null, os: null });
   });
 
   it("asks systemd for the service states without blocking the event loop", async () => {

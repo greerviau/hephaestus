@@ -206,6 +206,8 @@ export interface LineOptions {
   name: string;
   /** How the hover tip prints a reading; whole counts and tenths by default. */
   format?: (value: number) => string;
+  /** The least the axis reaches, such as 100 for a percent read against its whole range. */
+  floor?: number;
 }
 
 /** A small trend line with the first and last labels under it. */
@@ -219,7 +221,7 @@ export function line(options: LineOptions): string {
   const plotWidth = width - left - 8;
   const count = options.values.length;
   const readings = options.values.filter((value): value is number => value !== null);
-  let max = axis(Math.max(0, ...readings), options.integer === true).max;
+  let max = axis(Math.max(options.floor ?? 0, ...readings), options.integer === true).max;
   // The middle tick is half the maximum, so a count's maximum must be even.
   if (options.integer === true && max % 2 === 1) max += 1;
   const x = (index: number): number =>

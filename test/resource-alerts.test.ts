@@ -33,6 +33,8 @@ let thresholds: ResourceAlertSettings;
 
 function hostWith(use: { disk?: number; memory?: number; load?: number }): HostReadings {
   return {
+    name: "anvil",
+    os: "Ubuntu 26.04",
     cores: 4,
     load: { oneMinute: 0, fiveMinutes: use.load ?? 0.4, fifteenMinutes: 0 },
     memory: {

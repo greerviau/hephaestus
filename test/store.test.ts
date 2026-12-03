@@ -1041,6 +1041,12 @@ describe("schema indexes", () => {
              AND json_extract(arguments, '$.issue_number') = ?))`,
       "mcp_calls",
     ],
+    [
+      "several machines' samples in a time range",
+      `SELECT source, at, cpu_load, memory_percent, disk_percent FROM metric_samples
+       WHERE source IN (?, ?) AND at >= ? AND at <= ? ORDER BY source, at`,
+      "metric_samples",
+    ],
   ])("looks up %s through an index", (_name, sql, table) => {
     const details = plan(sql);
     expect(details.some((detail) => detail.startsWith(`SEARCH ${table} USING `))).toBe(true);

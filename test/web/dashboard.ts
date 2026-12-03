@@ -11,11 +11,12 @@ import { Screener } from "../../src/factory/screener.js";
 import { Suggestions } from "../../src/factory/suggestions.js";
 import type { HermesRun } from "../../src/hermes/cli.js";
 import { DEFAULT_METRICS } from "../../src/config/metrics.js";
-import { readSamples } from "../../src/metrics.js";
+import { readSamples, readSamplesFor } from "../../src/metrics.js";
+import { DEFAULT_RESOURCE_ALERTS } from "../../src/config/resource-alerts.js";
 import { SESSION_COOKIE, createDashboardServer } from "../../src/server.js";
 import { type Database, openStore } from "../../src/store.js";
 import type { Environments } from "../../src/t3/adapter.js";
-import type { WorkerView } from "../../src/workers/manager.js";
+import type { WorkerManager, WorkerView } from "../../src/workers/manager.js";
 import { workersRoutes } from "../../src/web/workers.js";
 import { dashboardRoutes } from "../../src/web/dashboard.js";
 import { shellSource } from "../../src/web/shell.js";
@@ -33,6 +34,8 @@ const GIB = 1024 ** 3;
 
 /** What the test dashboard's Host page shows unless a test gives its own reading. */
 export const HOST: HostReadings = {
+  name: "anvil",
+  os: "Ubuntu 26.04",
   cores: 8,
   load: { oneMinute: 0.5, fiveMinutes: 1, fifteenMinutes: 1.5 },
   memory: { totalBytes: 16 * GIB, freeBytes: 4 * GIB, usedBytes: 12 * GIB, usedPercent: 75 },
@@ -156,6 +159,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     metrics: {
       settings: () => DEFAULT_METRICS,
       samples: (source, since, until) => readSamples(h.db, source, since, until),
+      samplesFor: (sources, since, until) => readSamplesFor(h.db, sources, since, until),
     },
     ...(workers === undefined ? {} : { workers: { views: () => workers } }),
     environments: { environments: () => Promise.resolve(linked()) },
@@ -178,8 +182,20 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     shell: shellSource(factory),
     routes: [
       ...dashboardRoutes(factory),
-      // Without worker setup, which needs a real manager; the Workers tests cover that.
-      ...workersRoutes(factory.environments, () => NOW, undefined, factory.t3WaitMs, factory.usage),
+      // Worker actions need a real manager, which the Workers tests cover; here the rows only read views.
+      ...workersRoutes({
+        source: factory.environments,
+        now: () => NOW,
+        ...(workers === undefined
+          ? {}
+          : { workers: { manager: { views: () => workers } as unknown as WorkerManager } }),
+        t3WaitMs: factory.t3WaitMs,
+        usage: factory.usage,
+        host: factory.host,
+        services: factory.services,
+        metrics: factory.metrics,
+        thresholds: () => DEFAULT_RESOURCE_ALERTS,
+      }),
     ],
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

@@ -8,7 +8,7 @@ import {
 import type { TaskStore } from "./factory/tasks.js";
 import type { HostReadings } from "./host-health.js";
 import { getMeta, setMeta } from "./meta.js";
-import { machinesUse, type MachineUse } from "./machine-use.js";
+import { cpuPercent, machinesUse, type MachineUse } from "./machine-use.js";
 
 const CROSSED_KEY = "resource_alerts_crossed";
 
@@ -26,18 +26,11 @@ const METRIC_NAMES: Record<ResourceMetric, string> = {
   cpuPercent: "CPU",
 };
 
-/** Load per core over five minutes, so a threshold means the same on any number of cores. */
-function cpuPercent({ load, cores }: MachineUse): number | undefined {
-  return load === null || cores === null || cores <= 0
-    ? undefined
-    : Math.round((load.fiveMinutes / cores) * 100 * 10) / 10;
-}
-
 function percents(use: MachineUse): Record<ResourceMetric, number | undefined> {
   return {
     diskPercent: use.diskPercent ?? undefined,
     memoryPercent: use.memoryPercent ?? undefined,
-    cpuPercent: cpuPercent(use),
+    cpuPercent: cpuPercent(use.load, use.cores),
   };
 }
 

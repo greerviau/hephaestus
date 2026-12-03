@@ -42,6 +42,28 @@ export function readSamples(
     .all(source, since.toISOString(), until.toISOString()) as MetricSample[];
 }
 
+/** Each source's samples taken from `since` up to and including `until`, oldest first, in one read. */
+export function readSamplesFor(
+  db: Database,
+  sources: readonly string[],
+  since: Date,
+  until: Date,
+): Map<string, MetricSample[]> {
+  const bySource = new Map<string, MetricSample[]>(sources.map((source) => [source, []]));
+  if (sources.length === 0) return bySource;
+  const rows = db
+    .prepare(
+      `SELECT source, at, cpu_load AS cpuLoad, memory_percent AS memoryPercent, disk_percent AS diskPercent
+       FROM metric_samples WHERE source IN (${sources.map(() => "?").join(", ")}) AND at >= ? AND at <= ?
+       ORDER BY source, at`,
+    )
+    .all(...sources, since.toISOString(), until.toISOString()) as (MetricSample & {
+    source: string;
+  })[];
+  for (const { source, ...sample } of rows) bySource.get(source)?.push(sample);
+  return bySource;
+}
+
 /** Deletes every sample taken before `before`, and returns how many it deleted. */
 export function pruneSamples(db: Database, before: Date): number {
   return db.prepare("DELETE FROM metric_samples WHERE at < ?").run(before.toISOString()).changes;
@@ -138,15 +160,17 @@ export interface MetricPoint {
 
 /**
  * The samples from `since` to `until` averaged over spans of `bucketMs`, aligned to whole spans
- * since the epoch so the points fall on round hours and days in UTC.
+ * of a clock `offsetMs` ahead of UTC, so the points fall on round hours and days in the viewer's
+ * zone.
  */
 export function bucketSamples(
   samples: readonly MetricSample[],
   since: Date,
   until: Date,
   bucketMs: number,
+  offsetMs = 0,
 ): MetricPoint[] {
-  const first = Math.floor(since.getTime() / bucketMs) * bucketMs;
+  const first = Math.floor((since.getTime() + offsetMs) / bucketMs) * bucketMs - offsetMs;
   const count = Math.floor((until.getTime() - first) / bucketMs) + 1;
   const sums = Array.from({ length: count }, () => ({
     cpuLoad: [0, 0],

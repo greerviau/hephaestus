@@ -479,6 +479,45 @@ ul.acts-list { list-style: none; margin: 0; padding: 0; }
 .acts-list.calls .act .ag { display: none; }
 pre.args { margin: 6px 0 0; padding: 8px; background: var(--sunk); border-radius: var(--r); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* machines: one row per machine whose readings line up in fixed columns; + before the name opens it */
+.mhead, details.mrow > summary { display: grid; grid-template-columns: minmax(0, 26fr) minmax(0, 12fr) minmax(0, 11fr) minmax(0, 11fr) minmax(0, 11fr) minmax(0, 19fr) minmax(0, 10fr); gap: 4px 16px; align-items: center; }
+.mhead { font-size: 13px; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.mhead .r, details.mrow .r { text-align: right; justify-self: end; }
+details.mrow > summary { padding: 10px 8px; }
+details.mrow > summary::after, details.mrow[open] > summary::after { content: none; }
+details.mrow[open] > summary { background: var(--wash); }
+details.mrow .who .subline { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.mhead span { white-space: nowrap; }
+details.mrow > summary .title::before { content: "+ "; color: var(--accent); }
+details.mrow[open] > summary .title::before { content: "- "; }
+details.mrow > summary .span3 { grid-column: span 3; font-size: 13px; }
+details.mrow > summary .span2 { grid-column: span 2; }
+details.mrow .signs { display: grid; justify-items: start; gap: 2px; }
+details.mrow .subline.narrow, details.mrow .narrow-link { display: none; }
+details.mrow .xbody { padding: 16px 8px 20px 24px; background: var(--panel); }
+.meter { display: inline-grid; grid-template-columns: 48px 36px; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
+.meter .tr, .ubar .tr { display: block; height: 6px; background: var(--sunk); border-radius: 3px; border: 1px solid var(--line); position: relative; }
+.meter .fl, .ubar .fl { display: block; height: 100%; background: var(--series-1); border-radius: 3px; }
+.meter.warn, .ubar.warn { color: var(--warn); }
+.meter.warn .fl, .ubar.warn .fl { background: var(--warn); }
+details.edit { display: inline-block; }
+details.edit > summary { list-style: none; cursor: pointer; color: var(--accent); }
+details.edit > summary::-webkit-details-marker { display: none; }
+details.edit[open] { display: block; flex-basis: 100%; }
+.macts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mcharts { display: grid; gap: 8px; }
+.mcharts .minis { padding-top: 0; }
+dl.kv.two { grid-template-columns: 96px minmax(0, 1fr) 96px minmax(0, 1fr); }
+p.foot { font-size: 12px; padding: 8px; max-width: none; }
+#accounts { margin-top: 24px; }
+/* Accounts: each window's use, with a tick where new threads stop */
+.ubar { display: grid; grid-template-columns: 40px minmax(56px, 160px); gap: 8px; align-items: center; font-size: 12px; color: var(--ink-2); }
+.ubar .rs { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink-2); }
+table.accts td { vertical-align: top; }
+table.accts .title { display: block; }
+table.accts .subline { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+table.accts .subline.t-you { color: var(--warn); }
+
 /* dialog: a popover, which the browser centres and puts above a backdrop */
 .dlg { background: var(--panel); color: var(--ink); border: 1px solid var(--ctl); border-radius: 6px; padding: 0; width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; box-shadow: var(--shadow); }
 .dlg::backdrop { background: rgba(0,0,0,0.6); }
@@ -539,6 +578,14 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
 .tri .keys { margin: 0; padding: 0 32px 12px; font-size: 13px; color: var(--muted); max-width: none; }
 .head .acts .tabsel { margin: 0; }
 @media (max-width: 1240px) {
+  /* Readings as numbers, and a link near its end moves to the subline. */
+  .mhead, details.mrow > summary { grid-template-columns: minmax(0, 27fr) minmax(0, 19fr) minmax(0, 9fr) minmax(0, 9fr) minmax(0, 9fr) minmax(0, 27fr); }
+  .mhead .wide-only, details.mrow .wide-only { display: none; }
+  details.mrow > summary .span2 { grid-column: span 1; }
+  details.mrow .narrow-link { display: inline; }
+  .meter { grid-template-columns: auto; }
+  .meter .tr { display: none; }
+  dl.kv.two { grid-template-columns: 96px minmax(0, 1fr); }
   .totals { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .totals span + span { white-space: normal; }
   .tri { grid-template-columns: 360px minmax(0, 1fr); }
@@ -691,6 +738,25 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .setting { grid-template-columns: minmax(0, 1fr); }
   .reserve-line { flex-basis: 100%; }
     }
+/* After the phone rules for rows that open, so a machine row keeps its status beside its name. */
+@media (max-width: 860px) {
+  .mhead { display: none; }
+  details.mrow > summary { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+  details.mrow > summary > .cell, details.mrow > summary > .span3, details.mrow > summary > .span2 { display: none; }
+  details.mrow > summary > .state { grid-column: 2; grid-row: 1; }
+  details.mrow .subline.narrow { display: block; }
+  details.mrow .narrow-link { display: none; }
+  details.mrow > summary .who { gap: 0; }
+  details.mrow .xbody { padding: 12px 8px 16px 16px; }
+  table.accts, table.accts tbody, table.accts tr, table.accts td { display: block; }
+  table.accts thead { display: none; }
+  table.accts tr { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  table.accts td { border: 0; padding: 2px 0; }
+  table.accts td.muted { display: none; }
+  table.accts td[data-l] { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 0 8px; align-items: center; }
+  table.accts td[data-l]::before { content: attr(data-l); color: var(--muted); font-size: 12px; }
+  table.accts td[data-l] .subline { grid-column: 2; }
+}
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
 `;

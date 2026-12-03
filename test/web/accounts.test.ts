@@ -6,6 +6,15 @@ import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
 
+/** A time as the page writes it before the browser shows it in the viewer's zone. */
+function local(iso: string, label: string): string {
+  const exact = new Date(iso).toISOString();
+  return `<time datetime="${exact}" data-local title="${exact.slice(0, 10)} ${exact.slice(11, 19)} UTC">${label} UTC</time>`;
+}
+
+const AT_15 = local("2026-11-25T15:00:00Z", "15:00");
+const AT_1630 = local("2026-11-25T16:30:00Z", "16:30");
+
 afterEach(async () => {
   await dashboard?.close();
   dashboard = undefined;
@@ -69,24 +78,40 @@ describe("Accounts on Machines", () => {
 
     expect(html).toContain("New threads wait on Claude account work");
     expect(html).toContain(
-      "Claude account work has used 61% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC.",
+      `Claude account work has used 61% of its 5-hour window, which leaves less than its 40% reserve, and it resets at ${AT_15}.`,
     );
-    expect(html).toContain("5-hour: 61% used, resets 2026-11-25 15:00 UTC");
-    expect(html).toContain("weekly Opus: 12% used");
+    expect(html).toContain("<th>Account</th><th>5-hour</th><th>Weekly</th><th>Weekly Opus</th>");
     expect(html).toContain(
-      "Usage unknown: codex account authentication required. Its reserve is not enforced until a read succeeds.",
+      '<span class="title">Claude account work</span><span class="subline">worker one</span>',
+    );
+    // 61% used is past the tick at 60%, where the 40% reserve starts.
+    expect(html).toContain(
+      `<div class="ubar warn"><span>61%</span><span class="tr"><span class="fl" style="width:61%"></span><span class="rs" style="left:60%"></span></span></div><span class="subline t-you">new threads wait; resets ${AT_15}</span>`,
+    );
+    expect(html).toContain(
+      '<div class="ubar"><span>12%</span><span class="tr"><span class="fl" style="width:12%"></span><span class="rs" style="left:75%"></span></span></div>',
+    );
+    expect(html).toContain("Usage unknown");
+    expect(html).toContain(
+      "codex account authentication required. Its reserve is not enforced until a read succeeds.",
     );
     // Worker two has no shared account, so its own sign-ins report its usage and hold its threads.
     expect(html).toContain("Claude on worker two");
-    expect(html).toContain("weekly: 80% used, resets 2026-11-28 00:00 UTC");
+    expect(html).toContain(
+      `<div class="ubar warn"><span>80%</span><span class="tr"><span class="fl" style="width:80%"></span><span class="rs" style="left:75%"></span></span></div><span class="subline t-you">new threads wait; resets ${local("2026-11-28T00:00:00Z", "Nov 28 00:00")}</span>`,
+    );
     expect(html).toContain("New threads wait on Claude on worker two");
     expect(html).toContain(
-      "Claude on worker two has used 80% of its weekly window, which leaves less than its 25% reserve, and it resets at 2026-11-28 00:00 UTC.",
+      `Claude on worker two has used 80% of its weekly window, which leaves less than its 25% reserve, and it resets at ${local("2026-11-28T00:00:00Z", "Nov 28 00:00")}.`,
     );
     expect(html).toContain("Codex on worker two");
     expect(html).toContain(
-      "Usage unknown: Codex is not signed in on this worker. Its reserve is not enforced until a read succeeds.",
+      "Codex is not signed in on this worker. Its reserve is not enforced until a read succeeds.",
     );
+    expect(html).toContain(
+      '% used; the tick is where new threads stop &middot; <a href="/settings#reserves">Reserves</a>',
+    );
+    expect(html).not.toContain("UTC</time>,");
     expect(html).not.toContain("factory.accounts");
   });
 
@@ -149,9 +174,10 @@ describe("Accounts on Machines", () => {
 
       expect(cards(html)).toEqual(["New threads wait on Codex on worker one and worker two"]);
       expect(html).toContain(
-        "Codex on worker one and worker two have used 97% of their 5-hour window, which leaves less than their 40% reserve, and it resets at 2026-11-25 15:00 UTC. Their waiting tasks start on their own once the window resets.",
+        `Codex on worker one and worker two have used 97% of their 5-hour window, which leaves less than their 40% reserve, and it resets at ${AT_15}. Their waiting tasks start on their own once the window resets.`,
       );
-      expect(html.match(/97%/g)).toHaveLength(1 + 2);
+      // Once in the card, then each worker's bar gives it as its label and its width.
+      expect(html.match(/97%/g)).toHaveLength(1 + 2 * 2);
     });
 
     it("keeps a short line per worker for a detail that differs", async () => {
@@ -170,7 +196,7 @@ describe("Accounts on Machines", () => {
         "New threads wait on Codex on worker one, worker two, and worker three",
       ]);
       expect(html).toContain(
-        "Codex on worker one, worker two, and worker three have used so much of their 5-hour window that it leaves less than their 40% reserve.<br>worker one: 97% used, resets 2026-11-25 15:00 UTC<br>worker two: 97% used, resets 2026-11-25 16:30 UTC<br>worker three: 99% used, resets 2026-11-25 15:00 UTC<br>Their waiting tasks start on their own once the window resets.",
+        `Codex on worker one, worker two, and worker three have used so much of their 5-hour window that it leaves less than their 40% reserve.<br>worker one: 97% used, resets ${AT_15}<br>worker two: 97% used, resets ${AT_1630}<br>worker three: 99% used, resets ${AT_15}<br>Their waiting tasks start on their own once the window resets.`,
       );
     });
 
@@ -186,7 +212,7 @@ describe("Accounts on Machines", () => {
       const { html } = await dashboard.get("/machines");
 
       expect(html).toContain(
-        "Codex on worker one and worker two have used 97% of their 5-hour window, which leaves less than their 40% reserve.<br>worker one: resets 2026-11-25 15:00 UTC<br>worker two: resets 2026-11-25 16:30 UTC<br>Their waiting tasks",
+        `Codex on worker one and worker two have used 97% of their 5-hour window, which leaves less than their 40% reserve.<br>worker one: resets ${AT_15}<br>worker two: resets ${AT_1630}<br>Their waiting tasks`,
       );
     });
 
@@ -207,7 +233,7 @@ describe("Accounts on Machines", () => {
         "New threads wait on Codex on worker one",
       ]);
       expect(html).toContain(
-        "Codex on worker one has used 97% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC.",
+        `Codex on worker one has used 97% of its 5-hour window, which leaves less than its 40% reserve, and it resets at ${AT_15}.`,
       );
     });
 
@@ -223,7 +249,7 @@ describe("Accounts on Machines", () => {
       const { html } = await dashboard.get("/machines");
 
       expect(html).toContain(
-        "which leaves less than their 40% reserve.<br>worker one: no reset time<br>worker two: resets 2026-11-25 15:00 UTC<br>",
+        `which leaves less than their 40% reserve.<br>worker one: no reset time<br>worker two: resets ${AT_15}<br>`,
       );
     });
 
@@ -243,7 +269,7 @@ describe("Accounts on Machines", () => {
       const { html } = await dashboard.get("/machines");
       expect(cards(html)).toEqual(["New threads wait on Codex on worker one"]);
       expect(html).toContain(
-        "Codex on worker one has used 97% of its 5-hour window, which leaves less than its 40% reserve, and it resets at 2026-11-25 15:00 UTC. Its waiting tasks start on their own once the window resets.",
+        `Codex on worker one has used 97% of its 5-hour window, which leaves less than its 40% reserve, and it resets at ${AT_15}. Its waiting tasks start on their own once the window resets.`,
       );
 
       reads.delete("w1");
@@ -295,10 +321,10 @@ describe("Accounts on Machines", () => {
         "New threads wait on Codex on worker three",
       ]);
       expect(html).toContain(
-        "Codex on worker one and worker two have used 70% of their 5-hour window, which leaves less than the 35% default Codex reserve, and it resets at 2026-11-25 15:00 UTC.",
+        `Codex on worker one and worker two have used 70% of their 5-hour window, which leaves less than the 35% default Codex reserve, and it resets at ${AT_15}.`,
       );
       expect(html).toContain(
-        "Codex on worker three has used 70% of its 5-hour window, which leaves less than its 35% Codex reserve, and it resets at 2026-11-25 15:00 UTC.",
+        `Codex on worker three has used 70% of its 5-hour window, which leaves less than its 35% Codex reserve, and it resets at ${AT_15}.`,
       );
     });
   });
@@ -342,11 +368,11 @@ describe("Accounts on Machines", () => {
     // 75% used leaves 25%: below the account's 30% for worker one and worker two's own 50%.
     expect(html).toContain("New threads wait on Claude account team<");
     expect(html).toContain(
-      "Claude account team has used 75% of its 5-hour window, which leaves less than its 30% reserve, and it resets at 2026-11-25 15:00 UTC.",
+      `Claude account team has used 75% of its 5-hour window, which leaves less than its 30% reserve, and it resets at ${AT_15}.`,
     );
     expect(html).toContain("New threads wait on Claude account team on worker two");
     expect(html).toContain(
-      "Claude account team on worker two has used 75% of its 5-hour window, which leaves less than its 50% reserve, and it resets at 2026-11-25 15:00 UTC.",
+      `Claude account team on worker two has used 75% of its 5-hour window, which leaves less than its 50% reserve, and it resets at ${AT_15}.`,
     );
   });
 

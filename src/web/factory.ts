@@ -95,7 +95,7 @@ export interface FactoryPages {
     | "runningThreads"
   >;
   /** The shared accounts' latest usage reads and the reserve holds they put on new threads. */
-  usage?: Pick<UsageMonitor, "usage" | "instances" | "holds">;
+  usage?: Pick<UsageMonitor, "usage" | "instances" | "holds" | "reserves">;
   events: ThreadEvents;
   mcp: Pick<FactoryMcp, "calls" | "evidence">;
   store: ConfigStore;
@@ -132,11 +132,11 @@ export interface FactoryPages {
   github?: { repos(): Promise<string[]>; canonicalName(repo: string): Promise<string> };
   /** The screenshots and evidence links on a task's PR, for the Proof section; absent in tests that leave it out. */
   evidence?: Pick<PullRequestEvidence, "list" | "image">;
-  /** The host's numbers for the Host page; absent, it reads the system. */
+  /** The host's numbers, for its row on Machines and its history page; absent, the host is not listed. */
   host?: () => HostReadings;
-  /** What systemd says of Hephaestus's services, for the Host page; absent, it asks systemd. */
+  /** What systemd says of Hephaestus's services, for the host's row. */
   services?: () => Promise<ServiceStates>;
-  /** The host's and workers' resource samples, for the charts on Host and a worker's history page. */
+  /** The host's and workers' resource samples, for the charts on Machines and the history pages. */
   metrics: MetricHistory;
   now?: () => number;
   /** How long a page waits for T3 before it shows that section as loading. */
