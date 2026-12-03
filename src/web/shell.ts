@@ -99,6 +99,7 @@ const MOVED: readonly [RegExp, string][] = [
   [/^\/config(\/.*)?$/, "/settings"],
   [/^\/chat(\/.*)?$/, "/settings/chat"],
   [/^\/workers(\/.*)?$/, "/machines"],
+  [/^\/proposals(\/.*)?$/, "/settings/versions"],
 ];
 
 export function movedRoutes(): Route[] {

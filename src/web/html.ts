@@ -768,7 +768,7 @@ export function dialog(options: DialogOptions): string {
 export function dialogButton(
   id: string,
   label: string,
-  options: { variant?: "primary" | "danger"; disabled?: boolean; title?: string } = {},
+  options: { variant?: "primary" | "danger" | "link"; disabled?: boolean; title?: string } = {},
 ): string {
   return `<button type="button"${options.variant === undefined ? "" : ` class="${options.variant}"`} popovertarget="${escapeHtml(id)}"${options.disabled === true ? " disabled" : ""}${options.title === undefined ? "" : ` title="${escapeHtml(options.title)}"`}>${escapeHtml(label)}</button>`;
 }

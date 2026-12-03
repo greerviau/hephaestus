@@ -319,6 +319,7 @@ ol.steps { margin: 0; padding: 12px 0 0 24px; display: grid; gap: 8px; color: va
 
 /* details */
 details.fold { margin-top: 16px; }
+details.fold + .sec { margin-top: 32px; }
 details.fold > summary, details.xrow > summary { cursor: pointer; list-style: none; }
 details.fold > summary::-webkit-details-marker, details.xrow > summary::-webkit-details-marker, details.menu > summary::-webkit-details-marker { display: none; }
 details.fold > summary { color: var(--ink-2); font-size: 13px; min-height: 24px; display: inline-flex; align-items: center; }

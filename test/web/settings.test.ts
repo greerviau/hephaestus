@@ -106,16 +106,14 @@ function deployVersion(document = sampleConfig(), parentId = 1): number {
 }
 
 describe("Config page", () => {
-  it.each(TABS)("shows the config repo above the tabs on %s", async (path) => {
+  it.each(TABS)("shows %s under the tabs, with the config repo only on Versions", async (path) => {
     await start();
 
     const { status, html } = await dashboard.get(path);
 
     expect(status).toBe(200);
-    expect(html).toContain("<code>octo/hephaestus-config</code>");
-    expect(html).toContain('action="/settings/repo"');
-    expect(html.indexOf("octo/hephaestus-config")).toBeLessThan(
-      html.indexOf('aria-label="Settings sections"'),
+    expect(html.includes("<code>octo/hephaestus-config</code>")).toBe(
+      path === "/settings/versions",
     );
     expect(html).toContain(`<a href="${path}" aria-current="page">`);
     expect(html).not.toContain('http-equiv="refresh"');
@@ -142,7 +140,7 @@ describe("Config page", () => {
 
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("/settings/models");
-    expect((await dashboard.get("/settings")).html).toContain("<code>octo/config</code>");
+    expect((await dashboard.get("/settings/versions")).html).toContain("<code>octo/config</code>");
   });
 
   it("refuses a config repo that is not owner/name", async () => {
@@ -152,7 +150,7 @@ describe("Config page", () => {
 
     expect(response.status).toBe(400);
     expect(await response.text()).toContain("Name the repo as owner/name.");
-    expect((await dashboard.get("/settings")).html).toContain("octo/hephaestus-config");
+    expect((await dashboard.get("/settings/versions")).html).toContain("octo/hephaestus-config");
   });
 
   it("serves nothing at the old paths", async () => {
@@ -2224,7 +2222,7 @@ describe("Versions tab", () => {
     expect(html).toContain("Deployed");
     expect(html).toContain("v2 Tune &lt;the&gt; lead");
     expect(html).toContain("Waiting for you");
-    expect(html).toContain("improver");
+    expect(html).toContain("nightly proposal");
   });
 
   it("shows the newest versions first and the rest on request", async () => {
@@ -2267,7 +2265,7 @@ describe("Version page", () => {
     expect(html).not.toContain('http-equiv="refresh"');
   });
 
-  it("offers Deploy again and Revert for a deployed version, and no Revert for the first", async () => {
+  it("offers Deploy again and Revert to its parent for a deployed version, and no Revert for the first", async () => {
     await start({}, true);
     const changed = sampleConfig();
     changed.roles.lead.persona = "Lead carefully.";
@@ -2275,7 +2273,7 @@ describe("Version page", () => {
 
     const second = (await dashboard.get("/settings/versions/2")).html;
     expect(second).toContain('popovertarget="deploy-version">Deploy again</button>');
-    expect(second).toContain('popovertarget="revert-version">Revert</button>');
+    expect(second).toContain('popovertarget="revert-version">Revert to v1</button>');
     expect(second).toContain('action="/settings/versions/2/revert"');
 
     const first = (await dashboard.get("/settings/versions/1")).html;
@@ -2582,34 +2580,34 @@ describe("Version page buttons that would do nothing", () => {
     return changed;
   }
 
-  it("turns Revert off, and says why, for a version that changed nothing", async () => {
+  it("leaves Revert out for a version that changed nothing", async () => {
     await start({}, true);
     const id = deployVersion();
 
     const { html } = await dashboard.get(`/settings/versions/${String(id)}`);
 
-    expect(html).toContain(
-      '<button type="button" popovertarget="revert-version" disabled title="Nothing to revert: reverting this version would change nothing.">Revert</button>',
-    );
+    expect(html).not.toContain("revert-version");
   });
 
-  it("turns Revert off for a version whose changes were already undone", async () => {
+  it("leaves Revert out for a version whose changes were already undone", async () => {
     await start();
     const second = deployVersion(changedConfig());
     deployVersion(sampleConfig(), second);
 
     const { html } = await dashboard.get(`/settings/versions/${String(second)}`);
 
-    expect(html).toMatch(/popovertarget="revert-version" disabled title="Nothing to revert/);
+    expect(html).not.toContain("revert-version");
   });
 
-  it("keeps Revert on for a version whose revert would change the config", async () => {
+  it("offers Revert in the menu for a version whose revert would change the config", async () => {
     await start();
     const second = deployVersion(changedConfig());
 
     const { html } = await dashboard.get(`/settings/versions/${String(second)}`);
 
-    expect(html).toContain('<button type="button" popovertarget="revert-version">Revert</button>');
+    expect(html).toContain(
+      '<button type="button" class="danger" popovertarget="revert-version">Revert to v1</button>',
+    );
   });
 
   it("refuses a revert posted for a version whose revert would change nothing, and creates no draft", async () => {

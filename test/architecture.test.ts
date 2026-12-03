@@ -262,7 +262,7 @@ const RULES: Rule[] = [
       "src/web/notice-groups.ts": 2,
       "src/web/research-settings.ts": 2,
       "src/web/schedule-time.ts": 3,
-      "src/web/versions.ts": 2,
+      "src/web/versions.ts": 1,
       "src/web/work.ts": 1,
       "src/workers/config-repo.ts": 2,
       "src/workers/manager.ts": 6,

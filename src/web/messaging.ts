@@ -9,6 +9,7 @@ import {
   type PlatformState,
 } from "../messaging.js";
 import type { FactoryPages } from "./factory.js";
+import { configTab } from "./config-page.js";
 import {
   buttonLink,
   callout,
@@ -312,10 +313,12 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
     notice: string,
     problem: Problem | undefined,
   ): void {
-    const options = { status, section: "/settings" } as const;
+    const tab = (body: string): void => {
+      configTab(factory, context, "chat", body, status);
+    };
     const blocked = unavailable();
     if (messaging === undefined || blocked !== undefined) {
-      context.render("Chat", blocked ?? "", options);
+      tab(blocked ?? "");
       return;
     }
     const shown = lookup(NOTICES, notice);
@@ -324,7 +327,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
       alerts: messaging.alertsOn(),
     }));
     if (!live.ok) {
-      context.render("Chat", context.store.banner, options);
+      tab(context.store.banner);
       return;
     }
     const { states, alerts } = live.value;
@@ -359,7 +362,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
       title: "Alerts",
       body: alertsBody,
     })}${connected.map(disconnectDialog).join("")}`;
-    context.render("Chat", body, options);
+    tab(body);
   }
 
   function connectPage(
@@ -388,7 +391,7 @@ ${channelFields(name, typed)}
     context.render(title, unavailable() ?? `${error}<div class="cols">${form}${steps}</div>`, {
       status,
       section: "/settings",
-      crumbs: [["Chat", "/settings/chat"], [title]],
+      crumbs: [["Settings", "/settings"], ["Chat", "/settings/chat"], [title]],
     });
   }
 
@@ -413,7 +416,7 @@ ${channelFields(name, typed)}
     context.render(title, unavailable() ?? `${error}${form}`, {
       status,
       section: "/settings",
-      crumbs: [["Chat", "/settings/chat"], [title]],
+      crumbs: [["Settings", "/settings"], ["Chat", "/settings/chat"], [title]],
     });
   }
 }

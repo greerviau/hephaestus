@@ -691,31 +691,6 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     title: "That did not work",
     text: "Hephaestus could not record the change. The service log has the error.",
   },
-  approved: {
-    kind: "info",
-    title: "Proposal approved",
-    text: "It deploys in the background; the sidebar shows how that ends. Workers pick the version up once their running factory threads finish.",
-  },
-  "already-deployed": {
-    kind: "info",
-    title: "Already approved and deployed",
-    text: "Nothing changed.",
-  },
-  "not-deployed": {
-    kind: "err",
-    title: "Approved, but not deployed",
-    text: "The version is approved, but nothing here can deploy it. Deploy it from its page in Settings, on the Versions tab.",
-  },
-  "proposal-rejected": {
-    kind: "info",
-    title: "Proposal rejected",
-    text: "It will never deploy.",
-  },
-  "proposal-refused": {
-    kind: "err",
-    title: "The proposal was not changed",
-    text: "It is no longer a draft. The page shows its current state.",
-  },
 };
 
 /** The banner for `?notice=` after an action, or nothing. */

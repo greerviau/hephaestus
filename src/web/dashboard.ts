@@ -6,7 +6,6 @@ import { triageRoutes } from "./triage.js";
 import { workRoutes } from "./work.js";
 import { activityRoutes } from "./activity.js";
 import { analyticsRoutes } from "./analytics.js";
-import { improvementRoutes } from "./improvement.js";
 import { projectsRoutes } from "./projects.js";
 import { messagingRoutes } from "./messaging.js";
 import { configRoutes } from "./settings.js";
@@ -21,7 +20,6 @@ export function dashboardRoutes(factory: FactoryPages): Route[] {
     ...workRoutes(factory),
     ...activityRoutes(factory),
     ...analyticsRoutes(factory),
-    ...improvementRoutes(factory),
     ...projectsRoutes(factory),
     ...historyRoutes(factory),
     ...messagingRoutes(factory),

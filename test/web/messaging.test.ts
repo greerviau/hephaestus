@@ -60,7 +60,7 @@ describe("Chat page", () => {
     dashboard = await withMessaging();
     const { status, html } = await dashboard.get("/settings/chat");
     expect(status).toBe(200);
-    expect(html).toContain('<h1 id="page-title">Chat</h1>');
+    expect(html).toContain('<h1 id="page-title">Settings</h1>');
     expect(html).toContain('href="/settings/chat/connect/discord"');
     expect(html).toContain('href="/settings/chat/connect/telegram"');
     expect(html).toContain('href="/settings/chat/connect/slack"');
@@ -344,7 +344,7 @@ describe("Chat page", () => {
     const response = await dashboard.post("/settings/chat/discord/connect", DISCORD);
     const html = await response.text();
     expect(response.status).toBe(400);
-    expect(html).toContain('<h1 id="page-title">Chat</h1>');
+    expect(html).toContain('<h1 id="page-title">Settings</h1>');
     expect(html).toContain("Saved, but not reconnected");
     expect(html).not.toContain("not changed");
     expect(html).toContain('action="/settings/chat/restart"');

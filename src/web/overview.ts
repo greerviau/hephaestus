@@ -31,7 +31,7 @@ import {
   type Shell,
 } from "./html.js";
 import type { Route } from "./http.js";
-import { diffBlocks } from "./improvement.js";
+import { diffBlocks } from "./version-diff.js";
 import { ownerItems, ownerSources, type OwnerItems } from "./needs-owner.js";
 import { ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import { SENDING_RELOAD_SECONDS, handoffsFor } from "./handoffs.js";

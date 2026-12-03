@@ -780,7 +780,7 @@ describe("alert links", () => {
 });
 
 describe("proposalAlerts", () => {
-  it("asks for approval of each waiting proposal on the Self-improvement page, without naming a role", () => {
+  it("asks for approval of each waiting proposal on the Versions tab, without naming a role", () => {
     const alerts = proposalAlerts([{ id: 4 }, { id: 7 }]);
 
     expect(alerts).toEqual([

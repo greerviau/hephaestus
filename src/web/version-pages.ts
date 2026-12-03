@@ -1,22 +1,23 @@
-import { VersionNotFoundError, type ConfigVersion } from "../config/store.js";
-import { configPage, configTab, refusal } from "./config-page.js";
+import { VersionNotFoundError, isProposal, type ConfigVersion } from "../config/store.js";
+import { configPage, configTab, refusal, repoFact } from "./config-page.js";
 import { ownerReason } from "./workers.js";
 import { approveVersion, deployVersion } from "./versions.js";
-import type { FactoryPages } from "./factory.js";
+import { threadHref, type FactoryPages } from "./factory.js";
 import {
-  callout,
+  calloutHtml,
   dialog,
   dialogButton,
   empty,
   escapeHtml,
   fold,
+  menu,
   rowList,
   section,
   statusText,
   when,
   type StatusTone,
 } from "./html.js";
-import { changeDiffs, description, diffBlocks } from "./improvement.js";
+import { changeDiffs, description, diffBlocks } from "./version-diff.js";
 import { redirect, sendJson, type Route, type RouteContext } from "./http.js";
 
 const STATES: Record<ConfigVersion["state"], readonly [StatusTone, string]> = {
@@ -24,16 +25,45 @@ const STATES: Record<ConfigVersion["state"], readonly [StatusTone, string]> = {
   approved: ["wait", "Approved"],
   deployed: ["done", "Deployed"],
   superseded: ["off", "Superseded"],
-  rejected: ["bad", "Rejected"],
+  rejected: ["off", "Rejected"],
+};
+
+/** Where a version came from, in words: its author, unless the author is a job or the owner. */
+const ORIGINS: Readonly<Record<string, string>> = {
+  improver: "nightly proposal",
+  hephaestus: "starter skill from an update",
+  owner: "you",
+  install: "the install",
 };
 
 const SEP = " &middot; ";
-/** How many versions the tab lists before it asks. */
+/** How many versions History lists before it asks. */
 const SHOWN = 20;
 const PICKED_UP = "Workers pick it up once their running threads finish.";
 
 function href(id: number): string {
   return `/settings/versions/${String(id)}`;
+}
+
+function origin(version: ConfigVersion): string {
+  return escapeHtml(ORIGINS[version.author] ?? version.author);
+}
+
+/** Whether a version is the improver's proposal, the one kind that cites threads as evidence. */
+function citesThreads(version: ConfigVersion): boolean {
+  return version.author === "improver";
+}
+
+function count(n: number, one: string): string {
+  return `${String(n)} ${one}${n === 1 ? "" : "s"}`;
+}
+
+function facts(parts: readonly string[]): string {
+  return `<div class="facts">${parts.filter((part) => part !== "").join("")}</div>`;
+}
+
+function fact(key: string, html: string): string {
+  return `<span><span class="k">${key}</span>${html}</span>`;
 }
 
 /** The Versions tab, each version's page, and the actions that move a version between states. */
@@ -101,43 +131,123 @@ export function versionRoutes(factory: FactoryPages): Route[] {
   }
 
   function list(context: RouteContext): void {
-    const versions = store.list();
+    const now = factory.now ?? Date.now;
+    const read = context.store.read("versions", () => {
+      const versions = store.list();
+      return {
+        versions,
+        deployed: store.deployed(),
+        waiting: versions
+          .filter((version) => version.state === "draft")
+          .map((version) => ({
+            version,
+            changes: diffBlocks(store.diff(version.id)).length,
+            evidence: citesThreads(version) ? factory.mcp.evidence(version.id).length : undefined,
+          })),
+      };
+    });
+    if (!read.ok) {
+      configTab(factory, context, "versions", context.store.banner);
+      return;
+    }
+    const { versions, deployed, waiting } = read.value;
+    const head = facts([
+      repoFact(factory),
+      deployed === undefined ? "" : fact("deployed", `v${String(deployed.id)}`),
+    ]);
+    const waits =
+      waiting.length === 0
+        ? ""
+        : section({
+            title: "Waiting for you",
+            count: waiting.length,
+            you: true,
+            body: rowList(
+              waiting.map(({ version, changes, evidence }) => ({
+                title: `v${String(version.id)} ${version.title}`.trim(),
+                href: href(version.id),
+                sub: [
+                  origin(version),
+                  when(version.createdAt, now()),
+                  [
+                    count(changes, "change"),
+                    ...(evidence === undefined ? [] : [count(evidence, "evidence thread")]),
+                  ].join(", "),
+                ].join(SEP),
+                aside: `<a class="btn" href="${href(version.id)}">Review</a>`,
+              })),
+            ),
+          });
+    const past = versions.filter((version) => version.state !== "draft");
     const all = context.url.searchParams.get("all") === "1";
-    const shown = all ? versions : versions.slice(0, SHOWN);
-    const rows = shown.map((version) => ({
-      title: `v${String(version.id)} ${version.title}`.trim(),
-      href: href(version.id),
-      wholeRow: true,
-      sub: `${escapeHtml(version.author)}${SEP}${when(version.createdAt, Date.now())}`,
-      aside: statusText(...STATES[version.state]),
-    }));
-    const older = versions.length - shown.length;
-    configTab(
-      factory,
-      context,
-      "versions",
-      rows.length === 0
-        ? empty("No config version yet.")
-        : `${rowList(rows)}${older > 0 ? `<a class="more-link" href="/settings/versions?all=1">Show ${String(older)} older</a>` : ""}`,
-    );
+    const shown = all ? past : past.slice(0, SHOWN);
+    const older = past.length - shown.length;
+    const history = section({
+      title: "History",
+      body:
+        shown.length === 0
+          ? empty("No version deployed or decided yet.")
+          : `${rowList(
+              shown.map((version) => ({
+                title: `v${String(version.id)} ${version.title}`.trim(),
+                href: href(version.id),
+                wholeRow: true,
+                sub: `${origin(version)}${SEP}${when(version.createdAt, now())}`,
+                aside: statusText(...STATES[version.state]),
+              })),
+            )}${older > 0 ? `<a class="more-link" href="/settings/versions?all=1">Show ${String(older)} older</a>` : ""}`,
+    });
+    configTab(factory, context, "versions", `${head}${waits}${history}`);
   }
 
   function show(context: RouteContext): void {
+    const now = factory.now ?? Date.now;
     const { url } = context;
-    const version = find(Number(context.params[0]));
-    if (version === undefined) {
+    const id = Number(context.params[0]);
+    const read = context.store.read("a config version", () => {
+      const version = find(id);
+      return version === undefined
+        ? undefined
+        : {
+            version,
+            diff: store.diff(version.id),
+            evidence: citesThreads(version) ? factory.mcp.evidence(version.id) : undefined,
+            revertible:
+              (version.state === "deployed" || version.state === "superseded") &&
+              version.parentId !== null &&
+              store.canRevert(version.id),
+          };
+    });
+    const v = `v${String(id)}`;
+    const crumbs: [string, string?][] = [
+      ["Settings", "/settings"],
+      ["Versions", "/settings/versions"],
+      [v],
+    ];
+    if (!read.ok) {
+      configPage(context, `Version ${String(id)}`, context.store.banner, { heading: v, crumbs });
+      return;
+    }
+    if (read.value === undefined) {
       notFound(context);
       return;
     }
-    const v = `v${String(version.id)}`;
+    const { version, diff, evidence, revertible } = read.value;
     const here = href(version.id);
+    const draft = version.state === "draft";
     const actions: string[] = [];
+    const items: Parameters<typeof menu>[0][number][] = [];
     const dialogs: string[] = [];
-    if (version.state === "draft") {
+    let waiting = "";
+    if (draft) {
       const label = deploys === undefined ? "Approve" : "Approve and deploy";
-      actions.push(
-        dialogButton("approve-version", label, { variant: "primary" }),
-        dialogButton("reject-version", "Reject"),
+      waiting = calloutHtml(
+        "warn",
+        "Waiting for you",
+        deploys === undefined
+          ? `Approving marks ${v} approved. Nothing here deploys it.`
+          : `Approving deploys ${v} to every worker.`,
+        `${dialogButton("approve-version", label, { variant: "primary" })}${dialogButton("reject-version", "Reject", { variant: "danger" })}`,
       );
       dialogs.push(
         dialog({
@@ -182,22 +292,13 @@ export function versionRoutes(factory: FactoryPages): Route[] {
         }),
       );
     }
-    if (
-      (version.state === "deployed" || version.state === "superseded") &&
-      version.parentId !== null
-    ) {
-      actions.push(
-        dialogButton(
-          "revert-version",
-          "Revert",
-          store.canRevert(version.id)
-            ? {}
-            : {
-                disabled: true,
-                title: "Nothing to revert: reverting this version would change nothing.",
-              },
-        ),
-      );
+    // Reverting a version that changes nothing would make an empty draft, so the menu leaves it out.
+    if (revertible && version.parentId !== null) {
+      items.push({
+        label: `Revert to v${String(version.parentId)}`,
+        dialog: "revert-version",
+        danger: true,
+      });
       dialogs.push(
         dialog({
           id: "revert-version",
@@ -209,36 +310,63 @@ export function versionRoutes(factory: FactoryPages): Route[] {
       );
     }
     const conflicts = Number(url.searchParams.get("conflicts") ?? "0");
-    const notes = [
+    const notes =
       Number.isInteger(conflicts) && conflicts > 0
-        ? callout(
+        ? calloutHtml(
             "info",
             "Some changes were left as they are",
             `${String(conflicts)} ${conflicts === 1 ? "change was" : "changes were"} left as ${conflicts === 1 ? "it is" : "they are"}, because a later version changed ${conflicts === 1 ? "it" : "them"} again.`,
           )
-        : "",
-    ].join("");
-    const built =
+        : "";
+    const line = facts([
+      draft ? "" : statusText(...STATES[version.state]),
+      fact(
+        isProposal(version) ? "from" : "by",
+        `${origin(version)}, ${when(version.createdAt, now())}`,
+      ),
       version.parentId === null
         ? ""
-        : `${SEP}built from <a href="${href(version.parentId)}">v${String(version.parentId)}</a>`;
-    const diff = store.diff(version.id);
+        : fact("built on", `<a href="${href(version.parentId)}">v${String(version.parentId)}</a>`),
+    ]);
+    const threads =
+      evidence === undefined
+        ? ""
+        : section({
+            title: "Evidence threads",
+            count: evidence.length,
+            body:
+              evidence.length === 0
+                ? empty("The proposal cites no threads.")
+                : rowList(
+                    evidence.map((item) => ({
+                      title: `${item.threadId} on ${item.environmentId}`,
+                      href: threadHref(item),
+                      wholeRow: true,
+                      sub: item.note === "" ? undefined : escapeHtml(item.note),
+                    })),
+                  ),
+          });
+    // A rejected version never deploys, so its whole config is not worth a look.
+    const whole =
+      version.state === "rejected"
+        ? ""
+        : fold(
+            draft ? `Show the whole config as ${v} would deploy it` : "Show the whole config",
+            `<pre class="block">${escapeHtml(JSON.stringify(version.document, null, 2))}</pre>`,
+          );
+    const head = `${actions.join("")}${menu(items)}`;
     configPage(
       context,
       `Version ${String(version.id)}`,
-      `${notes}${description(version)}${section({
+      `${line}${notes}${waiting}${description(version)}${section({
         title: "Changes",
         count: diffBlocks(diff).length,
         body: changeDiffs(diff),
-      })}${fold(
-        "Show the whole config",
-        `<pre class="block">${escapeHtml(JSON.stringify(version.document, null, 2))}</pre>`,
-      )}${dialogs.join("")}`,
+      })}${whole}${threads}${dialogs.join("")}`,
       {
         heading: `${v} ${version.title}`.trim(),
-        lede: `${statusText(...STATES[version.state])}${SEP}by ${escapeHtml(version.author)}, ${when(version.createdAt, Date.now())}${built}`,
-        ...(actions.length === 0 ? {} : { actions: actions.join("") }),
-        crumbs: [["Settings", "/settings"], ["Versions", "/settings/versions"], [v]],
+        ...(head === "" ? {} : { actions: head }),
+        crumbs,
       },
     );
   }
