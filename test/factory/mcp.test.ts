@@ -402,6 +402,70 @@ describe("FactoryMcp", () => {
     expect(mcp.calls()[0]).toMatchObject({ role: "lead", tool: "get_status", ok: false });
   });
 
+  it("gives the lead and the improver the latest findings left open, as many as they ask for", async () => {
+    const { h, url } = await start();
+    let at = Date.parse("2026-11-27T09:00:00Z");
+    for (const n of [1, 2, 3]) {
+      const id = h.tasks.create({
+        repo: "octo/app",
+        issueNumber: n,
+        title: `task ${String(n)}`,
+      }).id;
+      h.tasks.recordReview({
+        taskId: id,
+        headSha: `head-${String(n)}`,
+        reviewer: "codex",
+        author: "claude",
+        verdict: "approve",
+        threadId: `r${String(n)}`,
+        advisory: `1. nit ${String(n)}`,
+      });
+      h.tasks.recordNotFixed(id, `head-${String(n)}`, [`src/${String(n)}.ts:1 stale`]);
+      h.db
+        .prepare("UPDATE review_results SET at = ? WHERE task_id = ?")
+        .run(new Date((at += 1000)).toISOString(), id);
+      h.db
+        .prepare("UPDATE not_fixed SET at = ? WHERE task_id = ?")
+        .run(new Date(at).toISOString(), id);
+    }
+    const lead = await client(url, TOKENS.lead);
+
+    const found = json(
+      await lead.callTool({ name: "list_open_findings", arguments: { limit: 2 } }),
+    );
+
+    expect(found.advisory_findings).toEqual([
+      expect.objectContaining({ task_id: 3, title: "task 3", findings: "1. nit 3" }),
+      expect.objectContaining({ task_id: 2, findings: "1. nit 2" }),
+    ]);
+    expect(found.found_not_fixed).toEqual([
+      expect.objectContaining({ task_id: 3, head_sha: "head-3", items: ["src/3.ts:1 stale"] }),
+      expect.objectContaining({ task_id: 2, items: ["src/2.ts:1 stale"] }),
+    ]);
+    const improver = await client(url, TOKENS.improver);
+    const all = json(await improver.callTool({ name: "list_open_findings", arguments: {} }));
+    expect(all.advisory_findings).toHaveLength(3);
+    const tooMany = await lead.callTool({ name: "list_open_findings", arguments: { limit: 51 } });
+    expect(tooMany.isError).toBe(true);
+    expect(ROLE_TOOLS.communicator).not.toContain("list_open_findings");
+  });
+
+  it("gives at most 20 found, not fixed items of one list and counts the rest", async () => {
+    const { h, url } = await start();
+    const id = h.tasks.create({ repo: "octo/app", issueNumber: 1, title: "long" }).id;
+    const items = Array.from({ length: 1000 }, (_, n) => `src/${String(n)}.ts:1 stale`);
+    h.tasks.recordNotFixed(id, "head-1", items);
+    const lead = await client(url, TOKENS.lead);
+
+    const found = json(
+      await lead.callTool({ name: "list_open_findings", arguments: { limit: 1 } }),
+    );
+
+    expect(found.found_not_fixed).toEqual([
+      expect.objectContaining({ task_id: id, items: items.slice(0, 20), more_items: 980 }),
+    ]);
+  });
+
   it("files an issue for the communicator and records the call with the role", async () => {
     const { h, url, mcp } = await start();
     const c = await client(url, TOKENS.communicator);

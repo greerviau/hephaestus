@@ -77,7 +77,7 @@ export const DOCS_RULES = `# Docs and comments
 - Follow the repository's own documentation rules where they say more.`;
 
 /** What a review thread checks docs and comments against: the rule {@link DOCS_RULES} gives the engineer. */
-export const DOCS_CHECK = `Check the docs and comments the diff adds or makes stale. Ask for changes when the diff makes a doc or comment false and leaves it, when a doc or comment describes what changed or how the code used to work instead of how it works now, or when a code comment or doc references an issue or PR. A changelog, release notes, a decision record, or a migration guide may describe before and after. A comment that only says what the code does, or runs past two lines, does not block on its own: list it after the other findings.`;
+export const DOCS_CHECK = `Check the docs and comments the diff adds or makes stale. Ask for changes when the diff makes a doc or comment false and leaves it, when a doc or comment describes what changed or how the code used to work instead of how it works now, or when a code comment or doc references an issue or PR. A changelog, release notes, a decision record, or a migration guide may describe before and after. A comment that only says what the code does, or runs past two lines, does not block on its own: put it in advisory.`;
 
 /**
  * What an implement thread is told about removing code, so it replaces old shapes instead of
@@ -90,7 +90,7 @@ export const DELETION_RULES = `# Deleting code
 - Keep an interface that other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, unless the issue asks to change it. When it does, list the breaking change under Deploy requirements.`;
 
 /** What a review thread holds removed code to: the rule {@link DELETION_RULES} gives the engineer. */
-export const DELETION_CHECK = `Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue or the repository's rules do not ask for. Code the change makes dead and leaves in, and compatibility code nobody asked for, are findings: list them after the blocking findings, since they do not block on their own. A change to an interface other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, that the issue did not ask for is scope the issue did not ask for.`;
+export const DELETION_CHECK = `Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue or the repository's rules do not ask for. Code the change makes dead and leaves in, and compatibility code nobody asked for, are findings that do not block on their own: put them in advisory. A change to an interface other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, that the issue did not ask for is scope the issue did not ask for.`;
 
 /**
  * The scope rule for consolidation that the implement and review messages and the shipped
@@ -120,7 +120,7 @@ These rules hold for code that runs on a schedule and code that runs on every re
 - Add an index for each new query that looks rows up by a key.`;
 
 /** What a review thread holds a PR's scope to: the rule {@link OWNER_RULES} gives the engineer. */
-export const SCOPE_CHECK = `Ask for changes for a change the issue did not ask for and the change does not need. ${OWNER_SCOPE} Logic the diff adds beside an existing module that already owns it, instead of in that module, is a finding: list it after the blocking findings.`;
+export const SCOPE_CHECK = `Ask for changes for a change the issue did not ask for and the change does not need. ${OWNER_SCOPE} Logic the diff adds beside an existing module that already owns it, instead of in that module, is a finding that does not block on its own: put it in advisory.`;
 
 /**
  * What an implement thread does when its branch is already on origin before it opened a PR, as
