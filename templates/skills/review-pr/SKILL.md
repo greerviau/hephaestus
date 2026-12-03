@@ -39,10 +39,10 @@ Ask for changes only for what must change before merge:
 - a change the issue did not ask for and the change does not need,
 - a doc or comment the diff makes false, one that describes the change instead of the code as it is now, or one that references an issue or PR.
 
-Style preferences and optional improvements do not block, and neither do preferences about how a test is written. Leave them out, since every round of changes costs a full implement run. A test-quality finding that leaves the behavior tested, such as one redundant test or a unit test where an end-to-end test would fit better, a comment that only says what the code does, and a design check from step 8 do not block on their own: list them after the blocking findings when you ask for changes, and leave it out when you approve. Approve when nothing blocks.
+Style preferences and optional improvements do not block, and neither do preferences about how a test is written. Leave them out, since every round of changes costs a full implement run. A test-quality finding that leaves the behavior tested, such as one redundant test or a unit test where an end-to-end test would fit better, a comment that only says what the code does, and a design check from step 8 do not block on their own: put them in the result block's `advisory` field, whichever verdict you give. Hephaestus keeps them with the verdict, and sends them to the engineer as optional when you ask for changes. Approve when nothing blocks.
 
-Write each finding as one or two sentences: file:line, what is wrong, the concrete input or state that shows it, the fix, and the command that proves it, or the word unproven. Number the findings, most severe first. Add no summary of the diff and no list of checks that passed.
+Write each finding as one or two sentences: file:line, what is wrong, the concrete input or state that shows it, the fix, and the command that proves it, or the word unproven. Number the findings in `findings` and in `advisory`, most severe first. Add no summary of the diff and no list of checks that passed.
 
-The findings go to the engineer inside the result block's JSON string, so keep them plain: no code fences, no pasted output. Put command output in your message above the result block instead.
+The findings go to the engineer inside the result block's JSON strings, so keep them plain: no code fences, no pasted output. Put command output in your message above the result block instead.
 
-A failure that also happens on the base commit is not the PR's fault: mention it after the findings as outside the PR, and do not block on it.
+A failure that also happens on the base commit is not the PR's fault: put it in `advisory` as outside the PR, and do not block on it.

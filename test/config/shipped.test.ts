@@ -401,6 +401,13 @@ describe("rolePrompt", () => {
     expect(lead).not.toContain("escalate the original to the owner");
   });
 
+  it("tell the lead to land the shared module first when it splits a feature, and defer the parts that use it", () => {
+    const lead = collapse(shippedInstructions("lead"));
+    expect(lead).toContain("the first part builds the module that owns it");
+    expect(lead).toContain("names that module and the interface the part should use");
+    expect(lead).toContain("`defer_work` it with `after_task_id` set to the first part's task");
+  });
+
   it("tell the lead to check each task, leaving Triage to the page and the board status", () => {
     const lead = collapse(shippedInstructions("lead"));
     expect(lead).toContain("Check each task before you queue it.");

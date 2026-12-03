@@ -20,7 +20,7 @@ import { totalRounds, type Task, type TaskStore } from "./tasks.js";
 import { CHANGE_TOOLS, redactChangeArgs } from "./chat-change-tools.js";
 import { CONTROL_TOOLS, Confirmations } from "./chat-control-tools.js";
 import { chartData, CHART_METRICS } from "./chart.js";
-import { CHART_DIR, renderChart, renderPlot, writeChart } from "./chart-image.js";
+import { barFigure, CHART_DIR, deliverChart, type DeliveredChart } from "./chart-image.js";
 import {
   plotData,
   PLOT_AGGREGATES,
@@ -104,6 +104,11 @@ export interface FactoryMcpOptions {
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT = 60_000;
+const DEFAULT_OPEN_FINDINGS = 20;
+const MAX_OPEN_FINDINGS = 50;
+// Each review's or item's text, so the whole reply stays within what one tool result carries.
+const MAX_FINDINGS_TEXT = 2000;
+const MAX_NOT_FIXED_ITEMS = 20;
 
 function taskSummary(
   task: Task,
@@ -440,6 +445,48 @@ const FACTORY_TOOLS = [
         .all(since),
   }),
   tool({
+    name: "list_open_findings",
+    description:
+      'Recent review findings that did not block a merge, and the "Found, not fixed" items engineers listed in their PR bodies, newest first, with the task each belongs to. Each list gives its first 20 items and counts the rest in more_items.',
+    shape: {
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_OPEN_FINDINGS)
+        .optional()
+        .describe(
+          `how many of each to return, at most ${String(MAX_OPEN_FINDINGS)}; ${String(DEFAULT_OPEN_FINDINGS)} when left out`,
+        ),
+    },
+    roles: ["lead", "improver"],
+    readOnly: true,
+    run: ({ limit }, { tasks }) => {
+      const notes = tasks.recentOpenNotes(limit ?? DEFAULT_OPEN_FINDINGS);
+      return {
+        advisory_findings: notes.advisory.map((note) => ({
+          task_id: note.taskId,
+          repo: note.repo,
+          title: note.title,
+          head_sha: note.headSha,
+          findings: note.findings.slice(0, MAX_FINDINGS_TEXT),
+          at: note.at,
+        })),
+        found_not_fixed: notes.notFixed.map((note) => ({
+          task_id: note.taskId,
+          repo: note.repo,
+          title: note.title,
+          head_sha: note.headSha,
+          items: note.items
+            .slice(0, MAX_NOT_FIXED_ITEMS)
+            .map((item) => item.slice(0, MAX_FINDINGS_TEXT)),
+          more_items: Math.max(0, note.items.length - MAX_NOT_FIXED_ITEMS),
+          at: note.at,
+        })),
+      };
+    },
+  }),
+  tool({
     name: "read_thread",
     description: "A factory thread's final message and its activity, as Hephaestus recorded it.",
     shape: {
@@ -543,15 +590,8 @@ const FACTORY_TOOLS = [
           report: `${chart.message} There is nothing to chart, so do not attach an image: tell the person this.`,
         };
       }
-      const png = renderChart(chart);
-      const path = writeChart(chartDir, metric, png);
-      return {
-        path,
-        title: chart.title,
-        caption: chart.caption,
-        bars: chart.bars,
-        report: `${chart.title}. ${chart.caption}\nMEDIA:${path}`,
-      };
+      const { path, report } = deliverChart(chartDir, metric, barFigure(chart));
+      return { path, title: chart.title, caption: chart.caption, bars: chart.bars, report };
     },
   }),
   tool({
@@ -628,9 +668,9 @@ const FACTORY_TOOLS = [
         };
       }
       const { figure } = plot;
-      let path: string;
+      let delivered: DeliveredChart;
       try {
-        path = writeChart(chartDir, `plot-${spec.dataset}`, renderPlot(figure));
+        delivered = deliverChart(chartDir, `plot-${spec.dataset}`, figure);
       } catch (error) {
         throw new Error(
           `The chart could not be drawn, so there is no image: ${error instanceof Error ? error.message : String(error)}`,
@@ -638,13 +678,13 @@ const FACTORY_TOOLS = [
         );
       }
       return {
-        path,
+        path: delivered.path,
         title: figure.title,
         caption: figure.caption,
         rows: plot.rows,
         x: figure.x,
         series: figure.series,
-        report: `${figure.title}. ${figure.caption}\nMEDIA:${path}`,
+        report: delivered.report,
       };
     },
   }),

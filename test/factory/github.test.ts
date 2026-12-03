@@ -18,7 +18,7 @@ import {
 } from "../../src/factory/github.js";
 import { blobSha } from "../../src/factory/attachments.js";
 import { issueTextHash } from "../../src/factory/suggestions.js";
-import type { CommandRun } from "../../src/workers/config-repo.js";
+import type { CommandRun } from "../../src/exec.js";
 
 describe("foldChecks", () => {
   it("combines check runs and commit statuses", () => {

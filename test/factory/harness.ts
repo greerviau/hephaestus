@@ -17,7 +17,7 @@ import {
   type SubIssue,
 } from "../../src/factory/github.js";
 import { ATTACHMENT_BRANCH, type Attachment } from "../../src/factory/attachments.js";
-import { Intake } from "../../src/factory/intake.js";
+import { Intake, issueKey } from "../../src/factory/intake.js";
 import { Pipeline, type PipelineBoard } from "../../src/factory/pipeline.js";
 import { type Database, openStore } from "../../src/store.js";
 import type { LaunchOptions, T3Adapter } from "../../src/t3/adapter.js";
@@ -297,7 +297,7 @@ export class FakeGitHub {
     const found = new Map<string, Issue & IssueLinks>();
     for (const { repo, number } of issues) {
       try {
-        found.set(`${repo.toLowerCase()}#${String(number)}`, await this.issue(repo, number));
+        found.set(issueKey({ repo, number }), await this.issue(repo, number));
       } catch {
         // Left out, like an alias GitHub answers with null.
       }
@@ -316,7 +316,7 @@ export class FakeGitHub {
     const lists = new Map<string, SubIssue[]>();
     for (const parent of issues) {
       lists.set(
-        `${parent.repo.toLowerCase()}#${String(parent.number)}`,
+        issueKey(parent),
         all
           .filter(
             (issue) =>
@@ -769,8 +769,9 @@ export function reviewResult(
   verdict: "approve" | "changes",
   headSha: string,
   findings = "",
+  advisory = "",
 ): string {
-  return `\`\`\`hephaestus-result\n${JSON.stringify({ verdict, headSha, findings })}\n\`\`\``;
+  return `\`\`\`hephaestus-result\n${JSON.stringify({ verdict, headSha, findings, advisory })}\n\`\`\``;
 }
 
 /** A check summary: `names` ran, and every one finished unless the state is pending or none. */

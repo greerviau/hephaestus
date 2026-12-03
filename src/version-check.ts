@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { exec } from "./exec.js";
 import { originHasBranch } from "./update-branch.js";
 
 /** Runs git in the service's checkout and resolves with its output. */
@@ -6,20 +6,17 @@ export type GitExec = (args: string[]) => Promise<string>;
 
 const GIT_TIMEOUT_MS = 60_000;
 
-/** Runs git in `root` with no prompt for credentials, so a fetch that needs them fails at once. */
+/** Runs git in `root`; exec turns off its credential prompt, so a fetch that needs them fails at once. */
 export function gitIn(root: string, git: string): GitExec {
-  return (args) =>
-    new Promise((resolve, reject) => {
-      execFile(
-        git,
-        ["-C", root, ...args],
-        { timeout: GIT_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
-        (error, stdout) => {
-          if (error === null) resolve(stdout);
-          else reject(new Error(`git ${args.join(" ")} failed: ${error.message}`));
-        },
-      );
-    });
+  return async (args) => {
+    try {
+      return (await exec(git, ["-C", root, ...args], { timeoutMs: GIT_TIMEOUT_MS })).stdout;
+    } catch (error) {
+      throw new Error(`git ${args.join(" ")} failed: ${(error as Error).message}`, {
+        cause: error,
+      });
+    }
+  };
 }
 
 class MissingBranch extends Error {}

@@ -7,7 +7,7 @@ import { ConfigStore } from "../../src/config/store.js";
 import { GitHub } from "../../src/factory/github.js";
 import { MAX_ISSUE_TEXT } from "../../src/factory/issue-tools.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
-import type { CommandRun } from "../../src/workers/config-repo.js";
+import type { CommandRun } from "../../src/exec.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { harness } from "./harness.js";
 

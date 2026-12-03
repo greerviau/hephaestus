@@ -4,6 +4,7 @@ import {
   decideMerge,
   matchesGlob,
   parseDeployRequirements,
+  parseFoundNotFixed,
   parseImplementResult,
   parseReviewResult,
   type GateInput,
@@ -42,7 +43,49 @@ describe("result blocks", () => {
       parseReviewResult(
         `\`\`\`hephaestus-result\n{"verdict": "changes", "headSha": "${SHA}", "findings": "1. fix"}\n\`\`\``,
       ),
-    ).toEqual({ verdict: "changes", headSha: SHA, findings: "1. fix" });
+    ).toEqual({ verdict: "changes", headSha: SHA, findings: "1. fix", advisory: "" });
+  });
+
+  it("reads the advisory findings a review gives with either verdict", () => {
+    const block = (fields: Record<string, unknown>): string =>
+      `\`\`\`hephaestus-result\n${JSON.stringify({ headSha: SHA, ...fields })}\n\`\`\``;
+    expect(
+      parseReviewResult(
+        block({ verdict: "approve", findings: "", advisory: "1. src/a.ts:3 restates the code" }),
+      ),
+    ).toEqual({
+      verdict: "approve",
+      headSha: SHA,
+      findings: "",
+      advisory: "1. src/a.ts:3 restates the code",
+    });
+    expect(
+      parseReviewResult(block({ verdict: "changes", findings: "1. bug", advisory: "1. nit" })),
+    ).toMatchObject({ findings: "1. bug", advisory: "1. nit" });
+    expect(parseReviewResult(block({ verdict: "approve", advisory: 3 }))?.advisory).toBe("");
+  });
+});
+
+describe("parseFoundNotFixed", () => {
+  it("reads the items of a heading, a label, and a paragraph", () => {
+    expect(
+      parseFoundNotFixed(
+        "## Summary\nFixes it.\n\n## Found, not fixed\n- src/a.ts:3 leaks a handle\n  when closed twice\n- src/b.ts:9 dead branch\n\n## Deploy requirements\nnone",
+      ),
+    ).toEqual(["src/a.ts:3 leaks a handle when closed twice", "src/b.ts:9 dead branch"]);
+    expect(parseFoundNotFixed("**Found, not fixed:** src/c.ts:1 typo")).toEqual([
+      "src/c.ts:1 typo",
+    ]);
+    expect(
+      parseFoundNotFixed("### Found, not fixed\nThe docs page is stale.\nSo is the README."),
+    ).toEqual(["The docs page is stale. So is the README."]);
+  });
+
+  it("reads nothing when the body has no such section or it says none", () => {
+    expect(parseFoundNotFixed("## Summary\nI found, not fixed, nothing.")).toEqual([]);
+    expect(parseFoundNotFixed("## Found, not fixed\nNone.")).toEqual([]);
+    expect(parseFoundNotFixed("## Found, not fixed\n\n## Deploy requirements\nnone")).toEqual([]);
+    expect(parseFoundNotFixed("```\n## Found, not fixed\n- x\n```")).toEqual([]);
   });
 });
 

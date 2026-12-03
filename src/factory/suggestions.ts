@@ -3,7 +3,13 @@ import type { Database } from "../store.js";
 import type { FactoryConfig } from "../config/document.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
 import { isRateLimited, type GitHub } from "./github.js";
-import { MAX_TREE_DEPTH, isOutside, type Intake, type IssueTreeMember } from "./intake.js";
+import {
+  OUTSIDE_SQL,
+  WAITING_TOP_SQL,
+  issueKey,
+  type Intake,
+  type IssueTreeMember,
+} from "./intake.js";
 import { SCREENER_CALL_LIMIT, type Screener, type Suggestion } from "./screener.js";
 
 /** How long one screener run may take before Hephaestus stops it. */
@@ -54,17 +60,6 @@ interface IssueRow {
   question_comments: number | null;
 }
 
-/** An outside issue that waits for the owner, as SQL; Triage lists the same issues. */
-const OUTSIDE = "provenance = 'external' AND state = 'awaiting-owner' AND closed = 0";
-
-/**
- * An outside issue that heads a waiting issue tree, as SQL: its parent is not an outside issue
- * that waits too. Each tree is suggested for once, on this issue, as Triage lists it.
- */
-const TOP = `${OUTSIDE} AND NOT EXISTS (SELECT 1 FROM issues p
-  WHERE p.repo = issues.parent_repo COLLATE NOCASE AND p.number = issues.parent_number
-    AND p.provenance = 'external' AND p.state = 'awaiting-owner' AND p.closed = 0)`;
-
 /**
  * Identifies an issue's title, body, and comments, the text a suggestion is made from. GitHub
  * gives at most 100 comments in one read, so the count of all of them is part of it too.
@@ -88,8 +83,8 @@ export function issueTextHash(issue: {
 export function treeTextHash(tree: readonly IssueTreeMember[]): string | null {
   if (tree.length === 0) return null;
   const text = tree.map((member) => [
-    `${member.repo.toLowerCase()}#${String(member.number)}`,
-    `${member.parent.repo.toLowerCase()}#${String(member.parent.number)}`,
+    issueKey(member),
+    issueKey(member.parent),
     member.state,
     member.title,
     member.body,
@@ -139,7 +134,7 @@ export class Suggestions {
     if (!this.enabled()) return;
     const changed = (
       this.options.db
-        .prepare(`SELECT * FROM issues WHERE ${TOP} ORDER BY created_at, number`)
+        .prepare(`SELECT * FROM issues WHERE ${WAITING_TOP_SQL} ORDER BY created_at, number`)
         .all() as IssueRow[]
     ).filter(
       (row) =>
@@ -166,12 +161,12 @@ export class Suggestions {
    */
   async suggestAgain(repo: string, number: number): Promise<void> {
     if (!this.enabled() || !this.inProject(repo)) return;
-    ({ repo, number } = this.topOf(repo, number));
+    ({ repo, number } = this.options.intake.waitingTop(repo, number));
     if (!this.inProject(repo)) return;
     this.options.db
       .prepare(
         `UPDATE issues SET suggest_queued_at = coalesce(suggest_queued_at, ?), suggest_manual = 1
-         WHERE repo = ? COLLATE NOCASE AND number = ? AND ${OUTSIDE}`,
+         WHERE repo = ? COLLATE NOCASE AND number = ? AND ${OUTSIDE_SQL}`,
       )
       .run(this.now().toISOString(), repo, number);
     await this.drain();
@@ -234,19 +229,6 @@ export class Suggestions {
       },
     );
     return this.draining;
-  }
-
-  /** The top issue of the waiting tree an outside issue is in: the issue itself when it heads one. */
-  private topOf(repo: string, number: number): { repo: string; number: number } {
-    let top = { repo, number };
-    for (let depth = 0; depth < MAX_TREE_DEPTH; depth++) {
-      const parent = this.options.intake.issue(top.repo, top.number)?.parent;
-      if (parent === null || parent === undefined) break;
-      const above = this.options.intake.issue(parent.repo, parent.number);
-      if (above === undefined || !isOutside(above)) break;
-      top = { repo: above.repo, number: above.number };
-    }
-    return top;
   }
 
   /**
@@ -319,7 +301,7 @@ export class Suggestions {
   private next(): IssueRow | undefined {
     const queued = this.options.db
       .prepare(
-        `SELECT * FROM issues WHERE suggest_queued_at IS NOT NULL AND ${TOP}
+        `SELECT * FROM issues WHERE suggest_queued_at IS NOT NULL AND ${WAITING_TOP_SQL}
          ORDER BY created_at, number`,
       )
       .all() as IssueRow[];
@@ -335,7 +317,7 @@ export class Suggestions {
       this.options.db
         .prepare(
           `UPDATE issues SET suggest_queued_at = NULL, suggest_manual = 0
-           WHERE suggest_queued_at IS NOT NULL AND NOT (${OUTSIDE})`,
+           WHERE suggest_queued_at IS NOT NULL AND NOT (${OUTSIDE_SQL})`,
         )
         .run();
       const next = this.next();

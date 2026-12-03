@@ -61,6 +61,141 @@ interface Thread {
   chat: string;
 }
 
+/** A message in a request thread: its cursor, which orders it in the thread, its author, and its text. */
+interface ThreadMessage {
+  cursor: string;
+  author: string;
+  text: string;
+}
+
+/** A request thread a platform found, with where its read cursor is saved and how to read it. */
+interface FoundThread {
+  thread: Thread;
+  /** The meta key that holds the cursor of the newest message read. */
+  seenKey: string;
+  /** The thread as a failed read names it in the log. */
+  label: string;
+  /** True when the platform shows the thread has nothing after `seen`, so it is not read. */
+  unchanged?: (seen: string) => boolean;
+  /** The thread's messages after `seen`; a platform may also return older ones, which are dropped. */
+  read: (seen: string | undefined) => Promise<ThreadMessage[]>;
+}
+
+/** What a platform supplies to ingestion: how its cursors order, and the threads to read. */
+interface ThreadSource {
+  /** Whether cursor `a` comes after cursor `b`. */
+  after: (a: string, b: string) => boolean;
+  /**
+   * The bot's own ID and the threads to read, or undefined when the platform is not set up.
+   * A part that cannot be listed does not stop the rest; its error is thrown after them.
+   */
+  discover: () => Promise<
+    { botId: string; threads: Iterable<FoundThread> | AsyncIterable<FoundThread> } | undefined
+  >;
+}
+
+/**
+ * Discord's request threads: a request is a mention, which Hermes answers in a thread of
+ * its own, so the threads of every channel the bot reads are looked at.
+ */
+function discordSource(options: RequestThreadsOptions): ThreadSource {
+  let bot: { token: string; anchor: string; id: string; guild: string } | undefined;
+  return {
+    after: (a, b) => BigInt(a) > BigInt(b),
+    discover: async () => {
+      const credentials = options.messaging.credentials("discord");
+      // The status channel is in the bot's server, which holds the threads.
+      const anchor = credentials?.status ?? credentials?.reads[0];
+      if (credentials === undefined || anchor === undefined) return undefined;
+      if (!credentials.readAll && credentials.reads.length === 0) return undefined;
+      const api = new DiscordApi(credentials.token, options.fetcher);
+      if (bot?.token !== credentials.token || bot.anchor !== anchor) {
+        bot = {
+          token: credentials.token,
+          anchor,
+          id: await api.botId(),
+          guild: await api.guildOf(anchor),
+        };
+      }
+      const reads = new Set(credentials.reads);
+      const threads = (await api.activeThreads(bot.guild)).filter(
+        (thread) =>
+          credentials.readAll || (thread.parent_id !== null && reads.has(thread.parent_id)),
+      );
+      return {
+        botId: bot.id,
+        threads: threads.map((thread): FoundThread => ({
+          thread: { platform: "discord", chat: thread.id },
+          seenKey: `thread_seen_${thread.id}`,
+          label: `thread ${thread.id}`,
+          read: async (seen) =>
+            (await api.messages(thread.id, 50, seen)).map((message) => ({
+              cursor: message.id,
+              author: message.author.id,
+              text: message.content,
+            })),
+        })),
+      };
+    },
+  };
+}
+
+/** Slack's request threads: a request is answered in a thread in any channel the bot reads. */
+function slackSource(options: RequestThreadsOptions): ThreadSource {
+  let bot: { token: string; id: string } | undefined;
+  return {
+    after: (a, b) => tsOrder(a) > tsOrder(b),
+    discover: async () => {
+      const credentials = options.messaging.credentials("slack");
+      if (credentials === undefined) return undefined;
+      const api = new SlackApi(credentials.token, options.fetcher);
+      if (bot?.token !== credentials.token) {
+        bot = { token: credentials.token, id: await api.botId() };
+      }
+      const channels = credentials.readAll
+        ? await api.memberChannels()
+        : [...new Set([credentials.request, ...credentials.reads])].filter(
+            (channel): channel is string => channel !== undefined,
+          );
+      return { botId: bot.id, threads: slackThreads(api, channels) };
+    },
+  };
+}
+
+/** The threads under each channel's newest 100 messages, each read again only when it has new replies. */
+async function* slackThreads(api: SlackApi, channels: string[]): AsyncGenerator<FoundThread> {
+  const failures: unknown[] = [];
+  for (const channel of channels) {
+    let history;
+    try {
+      history = await api.history(channel);
+    } catch (error) {
+      failures.push(error);
+      continue;
+    }
+    const roots = history.filter(
+      (message) => message.thread_ts === message.ts && (message.reply_count ?? 0) > 0,
+    );
+    for (const root of roots) {
+      yield {
+        thread: { platform: "slack", chat: `${channel}:${root.ts}` },
+        seenKey: `slack_thread_seen_${channel}_${root.ts}`,
+        label: `Slack thread ${root.ts}`,
+        unchanged: (seen) =>
+          root.latest_reply !== undefined && tsOrder(root.latest_reply) <= tsOrder(seen),
+        // Slack may include the thread's first message whatever the bound.
+        read: async (seen) =>
+          (await api.replies(channel, root.ts, seen)).map((message) => ({
+            cursor: message.ts,
+            author: message.user ?? "",
+            text: message.text ?? "",
+          })),
+      };
+    }
+  }
+  if (failures.length > 0) throw failures[0];
+}
+
 /**
  * Follows each request made in the chat through its work. A request's thread
  * is found by the tracking line the factory posts in it after filing the
@@ -71,15 +206,28 @@ interface Thread {
  */
 export class RequestThreads {
   private readonly now: () => Date;
-  private bot: { token: string; anchor: string; id: string; guild: string } | undefined;
-  private slackBot: { token: string; id: string } | undefined;
+  private readonly sources: ThreadSource[];
 
   constructor(private readonly options: RequestThreadsOptions) {
     this.now = options.now ?? (() => new Date());
+    this.sources = [discordSource(options), slackSource(options)];
   }
 
   private get db(): Database {
     return this.options.db;
+  }
+
+  /**
+   * One pass of the service: finds new request threads, then posts progress. They run one
+   * after the other, as `follow` needs, and a failure to find threads does not hold up progress.
+   */
+  async tick(): Promise<void> {
+    try {
+      await this.link();
+    } catch (error) {
+      console.error("Finding request threads failed", error);
+    }
+    await this.progress();
   }
 
   /**
@@ -89,9 +237,9 @@ export class RequestThreads {
    */
   async link(): Promise<void> {
     const failures: unknown[] = [];
-    for (const pass of [() => this.linkDiscord(), () => this.linkSlack()]) {
+    for (const source of this.sources) {
       try {
-        await pass();
+        await this.ingest(source);
       } catch (error) {
         failures.push(error);
       }
@@ -100,135 +248,47 @@ export class RequestThreads {
   }
 
   /**
-   * The Discord side of `link`: a request is a mention, which Hermes answers in
-   * a thread of its own, so the threads of every channel the bot reads are looked at.
+   * Reads each thread a platform finds from the last message seen, so a request that files a
+   * second issue later is followed for that one too, and follows every issue the bot tracks there.
    */
-  private async linkDiscord(): Promise<void> {
-    const credentials = this.options.messaging.credentials("discord");
-    // The status channel is in the bot's server, which holds the threads.
-    const anchor = credentials?.status ?? credentials?.reads[0];
-    if (credentials === undefined || anchor === undefined) return;
-    if (!credentials.readAll && credentials.reads.length === 0) return;
-    const api = new DiscordApi(credentials.token, this.options.fetcher);
-    if (this.bot?.token !== credentials.token || this.bot.anchor !== anchor) {
-      this.bot = {
-        token: credentials.token,
-        anchor,
-        id: await api.botId(),
-        guild: await api.guildOf(anchor),
-      };
-    }
-    const { id: botId, guild } = this.bot;
-    const reads = new Set(credentials.reads);
-    const threads = (await api.activeThreads(guild)).filter(
-      (thread) => credentials.readAll || (thread.parent_id !== null && reads.has(thread.parent_id)),
-    );
-    for (const thread of threads) {
-      // Each thread is read from the last message seen, so a request that files a second
-      // issue later is followed for that one too.
-      const seenKey = `thread_seen_${thread.id}`;
-      const seen = getMeta(this.db, seenKey);
+  private async ingest(source: ThreadSource): Promise<void> {
+    const found = await source.discover();
+    if (found === undefined) return;
+    for await (const item of found.threads) {
+      const seen = getMeta(this.db, item.seenKey);
+      if (seen !== undefined && item.unchanged?.(seen) === true) continue;
       let messages;
       try {
-        messages = await api.messages(thread.id, 50, seen);
+        messages = await item.read(seen);
       } catch (error) {
         // One thread the bot cannot read does not stop the others.
-        console.error(`Reading thread ${thread.id} failed`, error);
+        console.error(`Reading ${item.label} failed`, error);
         continue;
       }
-      const newest = messages.reduce<string | undefined>(
-        (top, message) =>
-          top === undefined || BigInt(message.id) > BigInt(top) ? message.id : top,
-        seen,
+      const fresh = messages.filter(
+        (message) => seen === undefined || source.after(message.cursor, seen),
       );
       // Only the bot's own words count, so nobody else can point the factory at a thread.
-      for (const message of messages) {
-        if (message.author.id !== botId) continue;
-        for (const match of message.content.matchAll(TRACKING)) {
-          if (match[1] === undefined || match[2] === undefined) continue;
-          await this.follow(match[1], Number(match[2]), { platform: "discord", chat: thread.id });
-        }
-      }
-      if (newest !== undefined) setMeta(this.db, seenKey, newest);
-    }
-  }
-
-  /**
-   * The Slack side of `link`: a request is answered in a thread in any channel the bot reads.
-   * One channel's error is thrown only after the others are read.
-   */
-  private async linkSlack(): Promise<void> {
-    const credentials = this.options.messaging.credentials("slack");
-    if (credentials === undefined) return;
-    const api = new SlackApi(credentials.token, this.options.fetcher);
-    if (this.slackBot?.token !== credentials.token) {
-      this.slackBot = { token: credentials.token, id: await api.botId() };
-    }
-    const channels = credentials.readAll
-      ? await api.memberChannels()
-      : [...new Set([credentials.request, ...credentials.reads])].filter(
-          (channel): channel is string => channel !== undefined,
-        );
-    const failures: unknown[] = [];
-    for (const channel of channels) {
-      try {
-        await this.linkSlackChannel(api, this.slackBot.id, channel);
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (failures.length > 0) throw failures[0];
-  }
-
-  /** One channel's threads under its newest 100 messages, each read again only when it has new replies. */
-  private async linkSlackChannel(api: SlackApi, botId: string, channel: string): Promise<void> {
-    const roots = (await api.history(channel)).filter(
-      (message) => message.thread_ts === message.ts && (message.reply_count ?? 0) > 0,
-    );
-    for (const root of roots) {
-      const seenKey = `slack_thread_seen_${channel}_${root.ts}`;
-      const seen = getMeta(this.db, seenKey);
-      if (
-        seen !== undefined &&
-        root.latest_reply !== undefined &&
-        tsOrder(root.latest_reply) <= tsOrder(seen)
-      ) {
-        continue;
-      }
-      let messages;
-      try {
-        messages = await api.replies(channel, root.ts, seen);
-      } catch (error) {
-        console.error(`Reading Slack thread ${root.ts} failed`, error);
-        continue;
-      }
-      // Slack may include the thread's first message whatever the bound, so it is checked here too.
-      const fresh = messages.filter(
-        (message) => seen === undefined || tsOrder(message.ts) > tsOrder(seen),
-      );
       for (const message of fresh) {
-        if (message.user !== botId) continue;
-        for (const match of (message.text ?? "").matchAll(TRACKING)) {
+        if (message.author !== found.botId) continue;
+        for (const match of message.text.matchAll(TRACKING)) {
           if (match[1] === undefined || match[2] === undefined) continue;
-          await this.follow(match[1], Number(match[2]), {
-            platform: "slack",
-            chat: `${channel}:${root.ts}`,
-          });
+          await this.follow(match[1], Number(match[2]), item.thread);
         }
       }
       const newest = fresh.reduce<string | undefined>(
         (top, message) =>
-          top === undefined || tsOrder(message.ts) > tsOrder(top) ? message.ts : top,
+          top === undefined || source.after(message.cursor, top) ? message.cursor : top,
         seen,
       );
-      if (newest !== undefined) setMeta(this.db, seenKey, newest);
+      if (newest !== undefined) setMeta(this.db, item.seenKey, newest);
     }
   }
 
   /**
    * Starts following an issue in a thread, and catches the thread up on its task at once.
    * No progress pass may run meanwhile, or a step could be posted before the catch-up and
-   * again in it; the service runs link and progress one after the other.
+   * again in it; `tick` runs link and progress one after the other.
    */
   async follow(repo: string, number: number, thread: Thread): Promise<void> {
     // Only an issue Hephaestus tracks can be followed, so a stray line cannot claim another repo's.

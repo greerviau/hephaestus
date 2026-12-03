@@ -67,7 +67,7 @@ The dashboard (`src/server.ts`, routes in `src/web/`) and the MCP server (`Facto
 | `src/workers/`       | Worker setup and rollout. `manager.ts` runs the setup threads and decides readiness, `config-repo.ts` publishes versions, and `facts.ts` and `alerts.ts` read what workers report.                                                                                                                                                                                                                                                                                 |
 | `src/config/`        | The versioned factory config: the document schema and validation (`document.ts`), version states (`store.ts`), merge policy presets (`policy.ts`), shipped instructions and starter skills, secrets, and backups.                                                                                                                                                                                                                                                  |
 | `src/web/`           | Dashboard pages, rendered on the server as HTML strings, plus small scripts such as `live.ts`, which refreshes live pages in place. Each route gets a request context (`context.ts`) that renders its page, reads its form, and collects its store reads; `assets.ts` lists the scripts, stylesheet, and icons the server serves.                                                                                                                                  |
-| Top-level `src/*.ts` | The service's wiring and its list of loops (`serve.ts`, `services.ts`), the loop runner (`loops.ts`), the store and its migrations (`store.ts`), dashboard auth, install and uninstall, the systemd units, self-update, chat messaging, host health, resource alerts, and metrics.                                                                                                                                                                                 |
+| Top-level `src/*.ts` | The service's wiring and its list of loops (`serve.ts`, `services.ts`), the loop runner (`loops.ts`), the store and its migrations (`store.ts`), the one runner of child processes (`exec.ts`), dashboard auth, install and uninstall, the systemd units, self-update, chat messaging, host health, resource alerts, and metrics.                                                                                                                                  |
 | `templates/`         | Files Hephaestus ships: role instructions (`roles/`), starter skills (`skills/`), worker scripts (`worker/`), and the Hermes plugin (`hermes/plugin/`).                                                                                                                                                                                                                                                                                                            |
 
 ## State
@@ -86,14 +86,14 @@ Everything Hephaestus keeps on the Hephaestus host lives in `~/.hephaestus/` (mo
 
 The main groups of tables in `state.db`:
 
-| Group            | Tables                                                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Config           | `config_versions`, `version_evidence`, `chat_changes`, `hermes_skills`, `hermes_cron_jobs`                                                              |
-| Issues and tasks | `issues`, `sub_issues`, `pending_issues`, `issue_attachments`, `issue_suggestions`, `screener_runs`, `tasks`, `task_events`, `review_results`, `merges` |
-| Threads          | `factory_launches`, `factory_threads`, `thread_items`                                                                                                   |
-| Workers          | `workers`, `worker_tasks`, `worker_projects`, `metric_samples`                                                                                          |
-| Chat and alerts  | `notifications`, `chat_threads`, `scheduled_reports`, `research_requests`, `mcp_calls`                                                                  |
-| Service          | `meta`, `sessions`                                                                                                                                      |
+| Group            | Tables                                                                                                                                                               |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Config           | `config_versions`, `version_evidence`, `chat_changes`, `hermes_skills`, `hermes_cron_jobs`                                                                           |
+| Issues and tasks | `issues`, `sub_issues`, `pending_issues`, `issue_attachments`, `issue_suggestions`, `screener_runs`, `tasks`, `task_events`, `review_results`, `not_fixed`, `merges` |
+| Threads          | `factory_launches`, `factory_threads`, `thread_items`                                                                                                                |
+| Workers          | `workers`, `worker_tasks`, `worker_projects`, `metric_samples`                                                                                                       |
+| Chat and alerts  | `notifications`, `chat_threads`, `scheduled_reports`, `research_requests`, `mcp_calls`                                                                               |
+| Service          | `meta`, `sessions`                                                                                                                                                   |
 
 `state.db` is the source of truth. The Hermes board mirrors each task's stage so the lead sees its work, and T3 holds the live threads, but Hephaestus decides from its own records and keeps every thread's history after T3 settles the thread.
 

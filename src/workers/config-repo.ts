@@ -1,42 +1,8 @@
 import { SHIPPED_THREAD_TEXT, ownInstructions } from "../config/shipped.js";
-import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
 import { projectFolder, type FactoryConfig } from "../config/document.js";
-
-const run = promisify(execFile);
-
-/** Runs a command and returns its stdout; the error carries stderr. A timeout kills the command. */
-export type CommandRun = (
-  file: string,
-  args: string[],
-  cwd?: string,
-  timeoutMs?: number,
-  /** Written to the command's stdin, for content too large or too private for the command line. */
-  input?: string,
-) => Promise<string>;
-
-export const commandRunner: CommandRun = async (file, args, cwd, timeoutMs, input) => {
-  try {
-    const running = run(file, args, {
-      cwd,
-      timeout: timeoutMs ?? 0,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    // A command that exits before reading its input closes the pipe; the exit status says what failed.
-    running.child.stdin?.on("error", () => undefined);
-    running.child.stdin?.end(input);
-    const { stdout } = await running;
-    return stdout;
-  } catch (error) {
-    const stderr = (error as { stderr?: string }).stderr ?? "";
-    throw new Error(`${file} ${args.join(" ")} failed: ${stderr.trim() || String(error)}`, {
-      cause: error,
-    });
-  }
-};
+import { commandRunner, type CommandRun } from "../exec.js";
 
 const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 

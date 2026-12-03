@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Fetch } from "../src/discord.js";
 import { TaskStore, MERGE_CONFLICT_DETAIL, UNPARKED_DETAIL } from "../src/factory/tasks.js";
+import { getMeta } from "../src/meta.js";
 import { RequestThreads, milestone, trackingLine } from "../src/request-threads.js";
 import { type Database, openStore } from "../src/store.js";
 
@@ -22,6 +23,7 @@ let refs: string[] = [];
 let postedTrees: (string | undefined)[] = [];
 let threads: RequestThreads;
 let readAll: boolean;
+let threadsDown: boolean;
 
 const fetcher: Fetch = (url) => {
   const path = url.replace("https://discord.com/api/v10", "");
@@ -29,12 +31,14 @@ const fetcher: Fetch = (url) => {
   if (path === "/users/@me") body = { id: BOT };
   else if (path === `/channels/${STATUS}`) body = { guild_id: GUILD };
   else if (path === `/guilds/${GUILD}/threads/active`) {
-    body = {
-      threads: [
-        { id: THREAD, parent_id: CHANNEL },
-        { id: OTHER, parent_id: "999999999999999999" },
-      ],
-    };
+    body = threadsDown
+      ? undefined
+      : {
+          threads: [
+            { id: THREAD, parent_id: CHANNEL },
+            { id: OTHER, parent_id: "999999999999999999" },
+          ],
+        };
   } else if (path.startsWith("/channels/")) {
     const id = path.split("/")[2] ?? "";
     const after = /after=(\d+)/.exec(path)?.[1];
@@ -62,6 +66,7 @@ beforeEach(() => {
   refs = [];
   postedTrees = [];
   readAll = false;
+  threadsDown = false;
   threads = new RequestThreads({
     db,
     tasks,
@@ -240,6 +245,55 @@ describe("RequestThreads", () => {
     await threads.progress();
     expect(postedTrees).toEqual([undefined, undefined]);
     expect(posts.filter((post) => post.text.startsWith("Evidence:"))).toHaveLength(1);
+  });
+});
+
+describe("RequestThreads, reading Discord threads", () => {
+  it("saves each thread's newest message under its own key, and the first thread to name an issue keeps it", async () => {
+    task(7);
+    task(8);
+    await threads.progress();
+    readAll = true;
+    messages[THREAD] = [
+      {
+        id: "20",
+        content: `${trackingLine("octo/app", 8)}\n${trackingLine("octo/app", 7)}`,
+        author: { id: BOT },
+      },
+      { id: "21", content: "thanks", author: { id: "777777777777777777" } },
+    ];
+    messages[OTHER] = [{ id: "30", content: trackingLine("octo/app", 7), author: { id: BOT } }];
+    await threads.link();
+
+    expect(posts.map((post) => post.text.split(":")[0])).toEqual([
+      "Following octo/app#8",
+      "Following octo/app#7",
+    ]);
+    expect(db.prepare("SELECT number, chat FROM chat_threads ORDER BY number").all()).toEqual([
+      { number: 7, chat: THREAD },
+      { number: 8, chat: THREAD },
+    ]);
+    expect(getMeta(db, `thread_seen_${THREAD}`)).toBe("21");
+    expect(getMeta(db, `thread_seen_${OTHER}`)).toBe("30");
+  });
+
+  it("finds threads and posts progress in one pass, and posts progress when finding threads fails", async () => {
+    const id = task();
+    await threads.progress();
+    messages[THREAD] = [{ id: "2", content: trackingLine("octo/app", 7), author: { id: BOT } }];
+    await threads.tick();
+    tasks.transition(id, "Queued", "the lead queued the work");
+    tasks.transition(id, "Implementing", "work started");
+    threadsDown = true;
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await threads.tick();
+
+    expect(posts.map((post) => post.text)).toEqual([
+      "Following octo/app#7: it is admitted and waiting to start. Progress shows up here.",
+      "Work started.",
+    ]);
+    expect(error).toHaveBeenCalledWith("Finding request threads failed", expect.any(Error));
+    error.mockRestore();
   });
 });
 
@@ -807,6 +861,37 @@ describe("RequestThreads on Slack", () => {
     ]);
     const list = calls.find((url) => url.includes("users.conversations"));
     expect(new URL(list ?? "").searchParams.get("types")).toBe("public_channel,private_channel");
+  });
+
+  it("reads only answered thread roots, and saves each thread's newest reply under its own key", async () => {
+    task(7);
+    task(8);
+    await threads.progress();
+    const UNANSWERED = "1712345690.000100";
+    const BROADCAST = "1712345695.000100";
+    roots = [
+      { ts: ROOT, thread_ts: ROOT, reply_count: 1, latest_reply: "1712345680.000300" },
+      { ts: UNANSWERED, thread_ts: UNANSWERED, reply_count: 0 },
+      // A reply also sent to the channel shows in its history but is not a thread's root.
+      { ts: BROADCAST, thread_ts: ROOT, reply_count: 1 },
+    ];
+    slackMessages[ROOT] = [
+      { ts: "1712345680.000300", text: trackingLine("octo/app", 7), user: SLACK_BOT },
+    ];
+    slackMessages[UNANSWERED] = [
+      { ts: UNANSWERED, text: trackingLine("octo/app", 8), user: SLACK_BOT },
+    ];
+    slackMessages[BROADCAST] = [
+      { ts: BROADCAST, text: trackingLine("octo/app", 8), user: SLACK_BOT },
+    ];
+    await threads.link();
+
+    const read = calls
+      .filter((url) => url.includes("conversations.replies"))
+      .map((url) => new URL(url).searchParams.get("ts"));
+    expect(read).toEqual([ROOT]);
+    expect(db.prepare("SELECT number FROM chat_threads").all()).toEqual([{ number: 7 }]);
+    expect(getMeta(db, `slack_thread_seen_${SLACK_CHANNEL}_${ROOT}`)).toBe("1712345680.000300");
   });
 
   it("fails the pass with Slack's error, and never says the token", async () => {

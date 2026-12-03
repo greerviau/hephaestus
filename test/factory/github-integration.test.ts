@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GitHub, type OpenIssue } from "../../src/factory/github.js";
-import { commandRunner } from "../../src/workers/config-repo.js";
+import { commandRunner } from "../../src/exec.js";
 
 /**
  * Runs against GitHub through the signed-in gh CLI, in a test repo the gh account can delete

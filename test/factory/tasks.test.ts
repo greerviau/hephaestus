@@ -57,7 +57,7 @@ describe("reviews", () => {
   it("counts an approval on the exact head commit, whichever provider gave it", () => {
     const store = new TaskStore(openStore(":memory:"));
     const id = store.create({ repo: "octo/app", issueNumber: 1, title: "t" }).id;
-    const base = { taskId: id, threadId: "r", author: "claude" as const };
+    const base = { taskId: id, threadId: "r", author: "claude" as const, advisory: "" };
     store.recordReview({ ...base, headSha: "old", reviewer: "codex", verdict: "approve" });
     expect(store.approvedAt(id, "new")).toBe(false);
     store.recordReview({ ...base, headSha: "new", reviewer: "claude", verdict: "changes" });
@@ -65,6 +65,65 @@ describe("reviews", () => {
     // The Review job may run on the author's own provider.
     store.recordReview({ ...base, headSha: "new", reviewer: "claude", verdict: "approve" });
     expect(store.approvedAt(id, "new")).toBe(true);
+  });
+
+  it("keeps advisory findings and found, not fixed lists by task and head, newest first and bounded", () => {
+    let clock = Date.parse("2026-12-01T00:00:00Z");
+    const store = new TaskStore(openStore(":memory:"), () => new Date((clock += 1000)));
+    const one = store.create({ repo: "octo/app", issueNumber: 1, title: "one" }).id;
+    const two = store.create({ repo: "octo/app", issueNumber: 2, title: "two" }).id;
+    const review = { threadId: "r", reviewer: "codex", author: "claude" } as const;
+    store.recordReview({
+      ...review,
+      taskId: one,
+      headSha: "a1",
+      verdict: "changes",
+      advisory: "1. nit one",
+    });
+    store.recordReview({ ...review, taskId: one, headSha: "a2", verdict: "approve", advisory: "" });
+    store.recordReview({
+      ...review,
+      taskId: two,
+      headSha: "b1",
+      verdict: "approve",
+      advisory: "1. nit two",
+    });
+    store.recordNotFixed(one, "a1", ["src/a.ts:1 old"]);
+    store.recordNotFixed(one, "a2", ["src/a.ts:2 new"]);
+    store.recordNotFixed(two, "b1", []);
+
+    const notes = store.openNotes(one);
+    expect(notes.advisory.map((note) => [note.headSha, note.findings])).toEqual([
+      ["a1", "1. nit one"],
+    ]);
+    expect(notes.notFixed).toMatchObject({ headSha: "a2", items: ["src/a.ts:2 new"] });
+    expect(store.openNotes(two).notFixed).toBeUndefined();
+
+    const recent = store.recentOpenNotes(1);
+    expect(recent.advisory).toEqual([
+      expect.objectContaining({
+        taskId: two,
+        title: "two",
+        repo: "octo/app",
+        findings: "1. nit two",
+      }),
+    ]);
+    expect(recent.notFixed).toEqual([
+      expect.objectContaining({ taskId: one, title: "one", headSha: "a2" }),
+    ]);
+    expect(store.recentOpenNotes(10).advisory).toHaveLength(2);
+    expect(store.recentOpenNotes(10).notFixed.map((note) => note.headSha)).toEqual(["a2"]);
+  });
+
+  it("drops a task's found, not fixed list once a later head lists none", () => {
+    let clock = Date.parse("2026-12-01T00:00:00Z");
+    const store = new TaskStore(openStore(":memory:"), () => new Date((clock += 1000)));
+    const id = store.create({ repo: "octo/app", issueNumber: 1, title: "one" }).id;
+    store.recordNotFixed(id, "old", ["src/a.ts:1 leaks"]);
+    store.recordNotFixed(id, "new", []);
+
+    expect(store.openNotes(id).notFixed).toBeUndefined();
+    expect(store.recentOpenNotes(10).notFixed).toEqual([]);
   });
 });
 

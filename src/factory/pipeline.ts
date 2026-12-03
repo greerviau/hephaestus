@@ -48,6 +48,7 @@ import {
   NOT_PARKED,
   type Blocker,
   type Task,
+  type TaskFields,
   type TaskEvent,
   type TaskStore,
   type EscalationTarget,
@@ -58,8 +59,10 @@ import {
   CHECKS_RUNNING,
   PAST_CHECKS,
   decideMerge,
+  parseFoundNotFixed,
   parseImplementResult,
   parseReviewResult,
+  type ReviewResult,
 } from "./gate.js";
 import { createHash } from "node:crypto";
 import {
@@ -248,6 +251,29 @@ export function parkRefusal(task: Task): string | undefined {
     return `Task ${id} cannot be parked: only a task that waits on your answer to a question can be, and this one was escalated because a step needs your decision.`;
   }
   return undefined;
+}
+
+/** The notice the owner gets when a task starts to wait on them. */
+function needsYou(task: Task, reason: string): string {
+  return `Task ${String(task.id)} in ${task.repo} needs you: ${reason}`;
+}
+
+/** How a stage change reaches the Hermes board and what it writes beside the stage. */
+interface StageChange {
+  /** The thread the board task shows for the stage. */
+  thread?: string | undefined;
+  /**
+   * When the board task moves: after the change, which logs a failure; first, so a failure stops
+   * the change, though not for a queued task that moves in the queue; or never, when the caller
+   * moved the board task itself or a later step moves it.
+   */
+  board?: "after" | "first" | "none";
+  /** The task is already at the stage: only its fields change, and no stage event is written. */
+  stays?: boolean;
+  /** The queued task this one goes before, for a change to Queued. */
+  before?: number | undefined;
+  /** Writes that land in the same transaction as the stage change. */
+  alongside?: (task: Task) => void;
 }
 
 /** The reason an escalation recorded, from the detail of its stage event. */
@@ -676,24 +702,24 @@ export class Pipeline {
         );
       }
     }
-    // Off the lead's queue on the board first: a task queued while its board task stays on the
-    // lead's ready list would come back to the lead. A board that refuses changes nothing.
-    const board = this.options.board?.();
-    if (task.stage !== "Queued" && board !== undefined && task.hermesTaskId !== null) {
-      await board.setStage(task.hermesTaskId, "Queued");
-    }
     const restarted = task.stage === "Escalated";
     const detail = restarted ? "the lead restarted the work" : "the lead queued the work";
-    // Read again after the board's await, with nothing awaited before the write.
-    const { restarts } = this.tasks.get(task.id);
-    this.tasks.enqueue(task.id, before, detail, {
-      brief,
-      restarts: restarted ? restarts + 1 : restarts,
-      waiting: null,
-      ...NOT_ESCALATED,
-      parkPending: false,
-      workerEnv: this.keptWorker(task),
-    });
+    // Off the lead's queue on the board first: a task queued while its board task stays on the
+    // lead's ready list would come back to the lead. A board that refuses changes nothing.
+    await this.changeStage(
+      task.id,
+      "Queued",
+      detail,
+      ({ restarts }) => ({
+        brief,
+        restarts: restarted ? restarts + 1 : restarts,
+        waiting: null,
+        ...NOT_ESCALATED,
+        parkPending: false,
+        workerEnv: this.keptWorker(task),
+      }),
+      { board: "first", before },
+    );
   }
 
   /**
@@ -790,11 +816,12 @@ export class Pipeline {
       workerEnv: this.keptWorker(task),
     };
     if (task.stage === "Queued") {
-      this.tasks.transition(
+      await this.changeStage(
         taskId,
         "Admitted",
         blocked ? "issues with unfinished tasks block its issue" : "the lead deferred the work",
         fields,
+        { board: "none" },
       );
     } else {
       this.tasks.update(taskId, fields);
@@ -874,42 +901,52 @@ export class Pipeline {
     }
     if (task.stage === "Escalated" && task.escalatedTo === "lead") {
       await this.refuseOnUnrecordedMerge(task);
+      const thread = task.workerEnv === null ? null : task.implementThread;
       // A fresh brief replaces the escalation; an open PR stays, and the implementer continues it.
-      this.tasks.transition(taskId, "Implementing", "the lead restarted the work", {
-        brief,
-        ...NOT_ESCALATED,
-        waiting: null,
-        ...NO_LIMIT,
-        ...freshRounds(task),
-        restarts: task.restarts + 1,
-        // A review that was under way is dropped; the restarted work gets a fresh one.
-        reviewThread: null,
-      });
-      if (task.implementThread !== null && task.workerEnv !== null) {
-        const message = `New brief from the lead:\n\n${brief}\n\nContinue the work.\n\n${implementBlock()}`;
-        const next = this.tasks.update(taskId, { pendingMessage: message });
-        // Parked before the thread resumes, so the lead's run cannot leave the task where a hand-back cannot reach it.
-        await this.mirror(next, "Implementing", task.implementThread);
-        await this.resume(this.tasks.get(taskId));
-        return this.tasks.get(taskId);
-      }
-    } else if (this.restartedWith(task, brief)) {
+      // The board task moves before the thread resumes, or at once though the thread may wait
+      // for a free slot, so the lead's run cannot leave the task where a hand-back cannot reach it.
+      const next = await this.changeStage(
+        taskId,
+        "Implementing",
+        "the lead restarted the work",
+        {
+          brief,
+          ...NOT_ESCALATED,
+          waiting: null,
+          ...NO_LIMIT,
+          ...freshRounds(task),
+          restarts: task.restarts + 1,
+          // A review that was under way is dropped; the restarted work gets a fresh one.
+          reviewThread: null,
+          ...(thread === null
+            ? {}
+            : {
+                pendingMessage: `New brief from the lead:\n\n${brief}\n\nContinue the work.\n\n${implementBlock()}`,
+              }),
+        },
+        { thread: thread ?? undefined },
+      );
+      if (thread === null) await this.advance(next);
+      else await this.resume(next);
+      return this.tasks.get(taskId);
+    }
+    if (this.restartedWith(task, brief)) {
       // An earlier start_work with this brief moved the task, and a step after that failed,
       // such as a send whose reply was lost. Repeating it finishes those steps; the send
       // carries the same request id, so T3 applies the message once.
-      await this.mirror(task, "Implementing", task.implementThread ?? undefined);
+      await this.changeStage(
+        taskId,
+        "Implementing",
+        "the lead restarted the work",
+        {},
+        { stays: true, thread: task.implementThread ?? undefined },
+      );
       await this.advance(task);
       return this.tasks.get(taskId);
-    } else {
-      throw new Error(
-        `Task ${String(taskId)} is ${task.stage}${task.escalatedTo === "owner" ? " with the owner" : ""}; start_work needs a task escalated to the lead. Put an admitted task in the queue with queue_work.`,
-      );
     }
-    // Off the lead's queue at once, though the thread may wait for a free slot: a lead that ran on
-    // the task meanwhile could park it where no hand-back reaches it.
-    await this.mirror(this.tasks.get(taskId), "Implementing");
-    await this.advance(this.tasks.get(taskId));
-    return this.tasks.get(taskId);
+    throw new Error(
+      `Task ${String(taskId)} is ${task.stage}${task.escalatedTo === "owner" ? " with the owner" : ""}; start_work needs a task escalated to the lead. Put an admitted task in the queue with queue_work.`,
+    );
   }
 
   /** Whether the task's latest stage change was the lead's restart with this brief. */
@@ -938,12 +975,10 @@ export class Pipeline {
         );
       }
       const to = task.ownerAction === "merge" ? "Merging" : "Reverting";
-      const next = this.tasks.transition(taskId, to, "the owner approved the merge", {
+      return this.changeStage(taskId, to, "the owner approved the merge", {
         ownerApprovedSha: headSha,
         ...NOT_ESCALATED,
       });
-      await this.mirror(next, to);
-      return next;
     });
   }
 
@@ -975,22 +1010,27 @@ export class Pipeline {
         (task.reason === PAST_CHECKS.ownerApproves || task.reason === PAST_CHECKS.noAutoMerge);
       if (hold && policyOnly) {
         // The gate names the hold before the policy's own wait, so the escalation says so too.
-        this.tasks.update(taskId, { reason: PAST_CHECKS.held });
-        this.tasks.event(taskId, "escalated:owner", PAST_CHECKS.held);
-        this.tasks.notify(
-          `Task ${String(taskId)} in ${task.repo} needs you: ${PAST_CHECKS.held}`,
+        await this.changeStage(
           taskId,
-          "escalation",
+          "Escalated",
+          `to the owner: ${PAST_CHECKS.held}`,
+          { reason: PAST_CHECKS.held },
+          {
+            stays: true,
+            board: "none",
+            alongside: () => {
+              this.tasks.event(taskId, "escalated:owner", PAST_CHECKS.held);
+            },
+          },
         );
       }
       if (!hold && heldOnly) {
-        const next = this.tasks.transition(
+        await this.changeStage(
           taskId,
           "Merging",
           "the owner cleared the merge hold",
           NOT_ESCALATED,
         );
-        await this.mirror(next, "Merging");
       }
       return this.tasks.get(taskId);
     });
@@ -1037,14 +1077,18 @@ export class Pipeline {
   /** Hands the task to the owner for their answer, which is what lets them park it. */
   private async toOwner(task: Task, reason: string): Promise<void> {
     if (task.stage === "Escalated") {
-      this.tasks.update(task.id, { escalatedTo: "owner", reason, ownerQuestion: true });
-      this.tasks.event(task.id, "escalated:owner", reason);
-      this.tasks.notify(
-        `Task ${String(task.id)} in ${task.repo} needs you: ${reason}`,
+      await this.changeStage(
         task.id,
-        "escalation",
+        "Escalated",
+        `to the owner: ${reason}`,
+        { escalatedTo: "owner", reason, ownerQuestion: true },
+        {
+          stays: true,
+          alongside: () => {
+            this.tasks.event(task.id, "escalated:owner", reason);
+          },
+        },
       );
-      await this.mirror(this.tasks.get(task.id), "Escalated");
     } else {
       await this.escalate(task, "owner", reason, { ownerQuestion: true });
     }
@@ -1176,7 +1220,7 @@ export class Pipeline {
       }
       const until = new Date(this.now().getTime() + hours * 3_600_000).toISOString();
       const note = options.note?.trim() ?? "";
-      const next = this.tasks.transition(
+      return this.changeStage(
         taskId,
         "Parked",
         `parked until ${utcMinute(Date.parse(until))}${note === "" ? "" : `: ${note}`}`,
@@ -1192,8 +1236,6 @@ export class Pipeline {
               : this.keptWorker(task),
         },
       );
-      await this.mirror(next, "Parked");
-      return next;
     });
   }
 
@@ -1224,43 +1266,51 @@ export class Pipeline {
     };
     if (this.workStarted(task)) {
       await this.refuseOnUnrecordedMerge(task);
-      this.tasks.transition(taskId, "Implementing", UNPARKED_DETAIL, {
-        ...unparked,
-        ...NO_LIMIT,
-        // A review that was under way is dropped; the work that goes on gets a fresh one.
-        reviewThread: null,
-      });
-      if (task.implementThread !== null && task.workerEnv !== null) {
-        const message = `The owner answered:\n\n${text}\n\nContinue the work.\n\n${implementBlock()}`;
-        const next = this.tasks.update(taskId, { pendingMessage: message });
-        await this.mirror(next, "Implementing", task.implementThread);
-        await this.resume(this.tasks.get(taskId));
-        return this.tasks.get(taskId);
-      }
-      await this.mirror(this.tasks.get(taskId), "Implementing");
-      await this.advance(this.tasks.get(taskId));
+      const thread = task.workerEnv === null ? null : task.implementThread;
+      const next = await this.changeStage(
+        taskId,
+        "Implementing",
+        UNPARKED_DETAIL,
+        {
+          ...unparked,
+          ...NO_LIMIT,
+          // A review that was under way is dropped; the work that goes on gets a fresh one.
+          reviewThread: null,
+          ...(thread === null
+            ? {}
+            : {
+                pendingMessage: `The owner answered:\n\n${text}\n\nContinue the work.\n\n${implementBlock()}`,
+              }),
+        },
+        { thread: thread ?? undefined },
+      );
+      if (thread === null) await this.advance(next);
+      else await this.resume(next);
       return this.tasks.get(taskId);
     }
-    const board = this.options.board?.();
     if (task.brief !== null) {
+      const brief = `${task.brief}\n\nThe owner's answer: ${text}`;
       // Off the lead's ready list first, as for any queued task.
-      if (board !== undefined && task.hermesTaskId !== null) {
-        await board.setStage(task.hermesTaskId, "Queued");
-      }
-      return this.tasks.enqueue(taskId, undefined, "the owner answered, and the work is queued", {
-        ...unparked,
-        brief: `${task.brief}\n\nThe owner's answer: ${text}`,
-        parkPending: false,
-        workerEnv: this.keptWorker(task),
-      });
+      return this.changeStage(
+        taskId,
+        "Queued",
+        "the owner answered, and the work is queued",
+        () => ({
+          ...unparked,
+          brief,
+          parkPending: false,
+          workerEnv: this.keptWorker(task),
+        }),
+        { board: "first" },
+      );
     }
     // Planned again from the start: the board task goes back to the lead's ready list first, so
     // a task the board did not take back stays parked instead of waiting on a lead that never runs.
-    const note = `The owner answered: ${text}`;
+    const board = this.options.board?.();
     if (board !== undefined && task.hermesTaskId !== null) {
-      await board.handBack(task.hermesTaskId, note);
+      await board.handBack(task.hermesTaskId, `The owner answered: ${text}`);
     }
-    return this.tasks.transition(
+    return this.changeStage(
       taskId,
       "Admitted",
       "the owner answered; the task is planned again",
@@ -1269,6 +1319,7 @@ export class Pipeline {
         ...triageFrom(this.now()),
         workerEnv: this.keptWorker(task),
       },
+      { board: "none" },
     );
   }
 
@@ -1287,17 +1338,11 @@ export class Pipeline {
   private async realert(task: Task): Promise<void> {
     if (task.deferUntil !== null && Date.parse(task.deferUntil) > this.now().getTime()) return;
     const reason = task.reason ?? "it was parked and its time is up";
-    const next = this.tasks.transition(task.id, "Escalated", `to the owner: ${reason}`, {
+    await this.changeStage(task.id, "Escalated", `to the owner: ${reason}`, {
       escalatedTo: "owner",
       ...NOT_PARKED,
       waiting: null,
     });
-    this.tasks.notify(
-      `Task ${String(task.id)} in ${task.repo} needs you: ${reason}`,
-      task.id,
-      "escalation",
-    );
-    await this.mirror(next, "Escalated");
   }
 
   /**
@@ -1327,9 +1372,7 @@ export class Pipeline {
   }
 
   private async toAbandoned(taskId: number, reason: string): Promise<Task> {
-    const next = this.tasks.transition(taskId, "Abandoned", reason, { reason });
-    await this.mirror(next, "Abandoned");
-    return next;
+    return this.changeStage(taskId, "Abandoned", reason, { reason });
   }
 
   /** One pass over every active task. Passes never overlap. */
@@ -1886,15 +1929,20 @@ export class Pipeline {
       waiting: null,
       startedAt: task.startedAt ?? this.now().toISOString(),
     };
-    const updated =
-      this.tasks.get(task.id).stage === "Queued"
-        ? this.tasks.transition(task.id, "Implementing", "work started", {
-            ...fields,
-            queueOrder: null,
-          })
-        : this.tasks.update(task.id, fields);
-    this.tasks.event(task.id, "thread:implement", started.threadId);
-    await this.mirror(updated, "Implementing", started.threadId);
+    const queued = this.tasks.get(task.id).stage === "Queued";
+    await this.changeStage(
+      task.id,
+      "Implementing",
+      "work started",
+      queued ? { ...fields, queueOrder: null } : fields,
+      {
+        stays: !queued,
+        thread: started.threadId,
+        alongside: () => {
+          this.tasks.event(task.id, "thread:implement", started.threadId);
+        },
+      },
+    );
   }
 
   /**
@@ -2149,6 +2197,7 @@ export class Pipeline {
     const pr = await this.options.github.pullRequest(task.repo, parsed.pr ?? 0);
     const wrong = this.foreignPullRequest(task, pr);
     if (wrong !== undefined) return this.escalate(task, "lead", wrong, done);
+    this.tasks.recordNotFixed(task.id, pr.headSha, parseFoundNotFixed(pr.body));
     if (pr.state === "MERGED") return this.mergedPullRequest(task, pr, done);
     if (pr.state !== "OPEN") {
       return this.escalate(
@@ -2174,21 +2223,22 @@ export class Pipeline {
       ...done,
     };
     if (this.policy(task).requireReview) {
-      const next = this.tasks.transition(
+      // The board task moves once the review thread starts, so it shows that thread.
+      const next = await this.changeStage(
         task.id,
         "Reviewing",
         `PR #${String(pr.number)} at ${pr.headSha}`,
         fields,
+        { board: "none" },
       );
       await this.launchReview(next, pr.number);
     } else {
-      const next = this.tasks.transition(
+      const next = await this.changeStage(
         task.id,
         "Merging",
         `PR #${String(pr.number)} at ${pr.headSha}; the policy needs no review`,
         fields,
       );
-      await this.mirror(next, "Merging");
       await this.gate(next);
     }
   }
@@ -2250,9 +2300,20 @@ export class Pipeline {
       },
     );
     if (started === undefined) return;
-    const updated = this.tasks.update(task.id, { reviewThread: started.threadId, waiting: null });
-    this.tasks.event(task.id, "thread:review", started.threadId);
-    if (task.stage === "Reviewing") await this.mirror(updated, "Reviewing", started.threadId);
+    const fields = { reviewThread: started.threadId, waiting: null };
+    const record = (): void => {
+      this.tasks.event(task.id, "thread:review", started.threadId);
+    };
+    if (task.stage === "Reviewing") {
+      await this.changeStage(task.id, "Reviewing", "review started", fields, {
+        stays: true,
+        thread: started.threadId,
+        alongside: record,
+      });
+    } else {
+      this.tasks.update(task.id, fields);
+      record();
+    }
   }
 
   private async afterReview(task: Task): Promise<void> {
@@ -2282,6 +2343,7 @@ export class Pipeline {
       author,
       verdict: review.verdict,
       threadId: thread,
+      advisory: review.advisory,
     });
     if (review.headSha !== task.headSha) {
       return this.escalate(
@@ -2299,8 +2361,12 @@ export class Pipeline {
       }
       // Recorded before the board update awaits, so a removal during it keeps the policy in force now.
       this.recordPolicy(task);
-      const next = this.tasks.transition(task.id, "Merging", `approved at ${review.headSha}`, done);
-      await this.mirror(next, "Merging");
+      const next = await this.changeStage(
+        task.id,
+        "Merging",
+        `approved at ${review.headSha}`,
+        done,
+      );
       await this.gate(next);
       return;
     }
@@ -2313,13 +2379,18 @@ export class Pipeline {
         { ...done, earlierRounds: task.earlierRounds + 1 },
       );
     }
-    const next = this.tasks.transition(task.id, "Implementing", CHANGES_REQUESTED_DETAIL, {
-      ...done,
-      rounds: task.rounds + 1,
-      reviewThread: null,
-      pendingMessage: `The reviewer asked for changes on head ${review.headSha}:\n\n${review.findings}\n\nFix them on the same branch and push.\n\n${implementBlock()}`,
-    });
-    await this.mirror(next, "Implementing", next.implementThread ?? undefined);
+    const next = await this.changeStage(
+      task.id,
+      "Implementing",
+      CHANGES_REQUESTED_DETAIL,
+      {
+        ...done,
+        rounds: task.rounds + 1,
+        reviewThread: null,
+        pendingMessage: changesMessage(review),
+      },
+      { thread: task.implementThread ?? undefined },
+    );
     await this.resume(next);
   }
 
@@ -2485,12 +2556,17 @@ export class Pipeline {
         { earlierRounds: task.earlierRounds + 1 },
       );
     }
-    const next = this.tasks.transition(task.id, "Implementing", MERGE_CONFLICT_DETAIL, {
-      rounds: task.rounds + 1,
-      reviewThread: null,
-      pendingMessage: `GitHub cannot merge PR #${String(pr.number)}: it conflicts with \`${pr.baseBranch}\`, which changed since you started. Fetch origin, then merge \`origin/${pr.baseBranch}\` into the branch or rebase the branch onto it, resolve the conflicts keeping both changes' intent, run the tests, and push the same branch.\n\n${implementBlock()}`,
-    });
-    await this.mirror(next, "Implementing", next.implementThread ?? undefined);
+    const next = await this.changeStage(
+      task.id,
+      "Implementing",
+      MERGE_CONFLICT_DETAIL,
+      {
+        rounds: task.rounds + 1,
+        reviewThread: null,
+        pendingMessage: `GitHub cannot merge PR #${String(pr.number)}: it conflicts with \`${pr.baseBranch}\`, which changed since you started. Fetch origin, then merge \`origin/${pr.baseBranch}\` into the branch or rebase the branch onto it, resolve the conflicts keeping both changes' intent, run the tests, and push the same branch.\n\n${implementBlock()}`,
+      },
+      { thread: task.implementThread ?? undefined },
+    );
     await this.resume(next);
   }
 
@@ -2498,17 +2574,18 @@ export class Pipeline {
     const required = this.policy(task).requiredChecks.map((name) =>
       name.includes(":") ? name : `check:${name}`,
     );
-    const next = transaction(this.options.db, () => {
-      this.tasks.recordMerge(task.repo, pr.number, mergeSha, task.id, false);
-      // The merge commit must finish every check the head ran, and every required one.
-      return this.tasks.transition(
-        task.id,
-        "Validating",
-        `merged PR #${String(pr.number)} as ${mergeSha}`,
-        { mergeSha, expectedChecks: [...new Set([...pr.checkNames, ...required])], waiting: null },
-      );
-    });
-    await this.mirror(next, "Validating");
+    // The merge commit must finish every check the head ran, and every required one.
+    await this.changeStage(
+      task.id,
+      "Validating",
+      `merged PR #${String(pr.number)} as ${mergeSha}`,
+      { mergeSha, expectedChecks: [...new Set([...pr.checkNames, ...required])], waiting: null },
+      {
+        alongside: () => {
+          this.tasks.recordMerge(task.repo, pr.number, mergeSha, task.id, false);
+        },
+      },
+    );
   }
 
   private olderThan(at: string | null, ms: number): boolean {
@@ -2554,10 +2631,9 @@ export class Pipeline {
       }
     }
     if (checks.state === "success" || checks.state === "none") {
-      const next = this.tasks.transition(task.id, "Done", `checks passed on ${task.mergeSha}`, {
+      await this.changeStage(task.id, "Done", `checks passed on ${task.mergeSha}`, {
         waiting: null,
       });
-      await this.mirror(next, "Done");
       return;
     }
     if (!this.policy(task).autoRevert) {
@@ -2568,7 +2644,7 @@ export class Pipeline {
       );
     }
     const revertPr = await this.options.github.revertPullRequest(task.repo, task.prNumber);
-    const next = this.tasks.transition(
+    await this.changeStage(
       task.id,
       "Reverting",
       `checks failed on ${task.mergeSha} (${checks.failed.join(", ")}); opened revert PR #${String(revertPr)}`,
@@ -2584,7 +2660,6 @@ export class Pipeline {
         headAt: null,
       },
     );
-    await this.mirror(next, "Reverting");
   }
 
   /**
@@ -2684,6 +2759,17 @@ export class Pipeline {
       ) {
         return;
       }
+      if (review !== undefined) {
+        this.tasks.recordReview({
+          taskId: task.id,
+          headSha: review.headSha,
+          reviewer,
+          author: this.authorOf(task),
+          verdict: review.verdict,
+          threadId: task.reviewThread,
+          advisory: review.advisory,
+        });
+      }
       if (review?.verdict !== "approve" || review.headSha !== pr.headSha) {
         return this.escalate(
           task,
@@ -2692,14 +2778,6 @@ export class Pipeline {
           { ...done, ownerAction: "revert-merge" },
         );
       }
-      this.tasks.recordReview({
-        taskId: task.id,
-        headSha: review.headSha,
-        reviewer,
-        author: this.authorOf(task),
-        verdict: "approve",
-        threadId: task.reviewThread,
-      });
       task = this.tasks.update(task.id, done);
     }
     const decision = decideMerge({
@@ -2775,7 +2853,7 @@ export class Pipeline {
       `Reverted PR #${String(reverted)} in ${task.repo} (task ${String(task.id)}): its merge failed checks on the default branch. The task is back in Implementing.`,
       task.id,
     );
-    const next = this.tasks.transition(
+    await this.changeStage(
       task.id,
       "Implementing",
       `revert PR #${String(revertNumber)} merged; working on the issue again`,
@@ -2796,7 +2874,6 @@ export class Pipeline {
         reverting: false,
       },
     );
-    await this.mirror(next, "Implementing");
   }
 
   /**
@@ -2820,8 +2897,7 @@ export class Pipeline {
       task.stage === "Parked" ||
       TRANSITIONS_TO_DONE.has(task.stage)
     ) {
-      const next = this.tasks.transition(task.id, "Done", "merged outside Hephaestus", fields);
-      await this.mirror(next, "Done");
+      await this.changeStage(task.id, "Done", "merged outside Hephaestus", fields);
     } else {
       this.tasks.update(task.id, fields);
       this.tasks.event(task.id, "foreign-merge", "merged outside Hephaestus");
@@ -2913,13 +2989,12 @@ export class Pipeline {
             return;
           }
           if (revert.state !== "MERGED") return;
-          const next = this.tasks.transition(
+          await this.changeStage(
             task.id,
             "Reverting",
             `revert PR #${String(task.revertPr)} merged on GitHub`,
             NOT_ESCALATED,
           );
-          await this.mirror(next, "Reverting");
           return;
         }
         if (task.prNumber === null || task.foreignMerge || task.stage === "Done") return;
@@ -2982,14 +3057,13 @@ export class Pipeline {
       });
     }
     if (task.stage === "Merging" || !handOn) return;
-    const next = this.tasks.transition(task.id, "Merging", "found merged by Hephaestus", {
+    await this.changeStage(task.id, "Merging", "found merged by Hephaestus", {
       ...extra,
       prNumber: pr.number,
       headSha: pr.headSha,
       ...NOT_ESCALATED,
       waiting: null,
     });
-    await this.mirror(next, "Merging");
   }
 
   private async escalate(
@@ -2998,7 +3072,7 @@ export class Pipeline {
     reason: string,
     extra: Partial<Task> = {},
   ): Promise<void> {
-    const next = this.tasks.transition(task.id, "Escalated", `to the ${to}: ${reason}`, {
+    await this.changeStage(task.id, "Escalated", `to the ${to}: ${reason}`, {
       ownerQuestion: false,
       ...extra,
       escalatedTo: to,
@@ -3006,26 +3080,70 @@ export class Pipeline {
       waiting: null,
       ...NO_LIMIT,
     });
-    if (to === "owner") {
-      this.tasks.notify(
-        `Task ${String(task.id)} in ${task.repo} needs you: ${reason}`,
-        task.id,
-        "escalation",
-      );
-      await this.mirror(next, "Escalated");
-    } else {
-      await this.mirrorHandBack(next, reason);
-    }
   }
 
-  private async mirror(task: Task, stage: Stage, threadId?: string): Promise<void> {
-    const board = this.options.board?.();
-    if (board === undefined || task.hermesTaskId === null) return;
-    try {
-      await board.setStage(task.hermesTaskId, stage, threadId);
-    } catch (error) {
-      console.error(`Mirroring task ${String(task.id)} to the Hermes board failed`, error);
+  /**
+   * The only way the pipeline changes a task's stage. It writes the stage, tells the owner when
+   * the task now waits on them, and moves the task's Hermes board task: back to the lead's queue
+   * for an escalation to the lead, to the stage otherwise. A change to Queued takes the task's
+   * place in the queue. Fields given as a function read the task after the board's await.
+   */
+  private async changeStage(
+    taskId: number,
+    to: Stage,
+    detail: string,
+    fields: TaskFields | ((current: Task) => TaskFields) = {},
+    change: StageChange = {},
+  ): Promise<Task> {
+    const board = change.board ?? "after";
+    const before = this.tasks.get(taskId);
+    const first = this.options.board?.();
+    if (
+      board === "first" &&
+      (change.stays === true || before.stage !== to) &&
+      first !== undefined &&
+      before.hermesTaskId !== null
+    ) {
+      await first.setStage(before.hermesTaskId, to);
     }
+    const next = transaction(this.options.db, () => {
+      const current = this.tasks.get(taskId);
+      const values = typeof fields === "function" ? fields(current) : fields;
+      const moved =
+        change.stays === true
+          ? this.tasks.update(taskId, values)
+          : to === "Queued"
+            ? this.tasks.enqueue(taskId, change.before, detail, values)
+            : this.tasks.transition(taskId, to, detail, values);
+      change.alongside?.(moved);
+      if (to === "Escalated" && moved.escalatedTo === "owner") {
+        this.tasks.notify(
+          needsYou(moved, moved.reason ?? escalationReason(detail)),
+          taskId,
+          "escalation",
+        );
+      }
+      return this.tasks.get(taskId);
+    });
+    const after = this.options.board?.();
+    if (board !== "after" || after === undefined || next.hermesTaskId === null) return next;
+    const handBack = to === "Escalated" && next.escalatedTo === "lead";
+    try {
+      if (handBack) {
+        const reason = next.reason ?? escalationReason(detail);
+        await after.handBack(next.hermesTaskId, `Escalated to the lead: ${reason}`);
+      } else {
+        await after.setStage(next.hermesTaskId, to, change.thread);
+      }
+    } catch (error) {
+      console.error(
+        handBack
+          ? `Handing task ${String(taskId)} back to the lead failed`
+          : `Mirroring task ${String(taskId)} to the Hermes board failed`,
+        error,
+      );
+    }
+    return next;
   }
 
   /**
@@ -3090,17 +3208,18 @@ export class Pipeline {
 
   /** Parks the board task of a queued task that may still be on the lead's ready list. */
   private async parkQueued(task: Task): Promise<void> {
-    const board = this.options.board?.();
-    if (board !== undefined && task.hermesTaskId !== null) {
-      try {
-        await board.setStage(task.hermesTaskId, "Queued");
-      } catch (error) {
-        // Tried again on the next pass.
-        console.error(`Parking queued task ${String(task.id)} on the Hermes board failed`, error);
-        return;
-      }
+    try {
+      await this.changeStage(
+        task.id,
+        "Queued",
+        "parked on the Hermes board",
+        { parkPending: false },
+        { stays: true, board: "first" },
+      );
+    } catch (error) {
+      // Tried again on the next pass.
+      console.error(`Parking queued task ${String(task.id)} on the Hermes board failed`, error);
     }
-    this.tasks.update(task.id, { parkPending: false });
   }
 
   /**
@@ -3173,28 +3292,37 @@ export class Pipeline {
         )
         .get(thread.environmentId, task.repo) as { id: string } | undefined
     )?.id;
-    const updated = this.tasks.transition(task.id, "Implementing", "work started", {
-      workerEnv: thread.environmentId,
-      projectId: projectId ?? null,
-      implementer:
-        task.implementer ??
-        this.implementerOf(
-          thread.environmentId,
-          thread.threadId,
-          this.jobProvider("implement", thread.environmentId),
-        ),
-      implementThread: thread.threadId,
-      waiting: null,
-      queueOrder: null,
-      startedAt: task.startedAt ?? this.now().toISOString(),
-    });
-    this.tasks.event(task.id, "thread:implement", thread.threadId);
     // A launch whose record was cut short still holds a slot, which the thread now holds instead.
     const request = implementRequest(task);
-    if (this.pendingLaunch(request) !== undefined) {
-      this.options.events.finishLaunch(request, { threadId: thread.threadId });
-    }
-    await this.mirror(updated, "Implementing", thread.threadId);
+    await this.changeStage(
+      task.id,
+      "Implementing",
+      "work started",
+      {
+        workerEnv: thread.environmentId,
+        projectId: projectId ?? null,
+        implementer:
+          task.implementer ??
+          this.implementerOf(
+            thread.environmentId,
+            thread.threadId,
+            this.jobProvider("implement", thread.environmentId),
+          ),
+        implementThread: thread.threadId,
+        waiting: null,
+        queueOrder: null,
+        startedAt: task.startedAt ?? this.now().toISOString(),
+      },
+      {
+        thread: thread.threadId,
+        alongside: () => {
+          this.tasks.event(task.id, "thread:implement", thread.threadId);
+          if (this.pendingLaunch(request) !== undefined) {
+            this.options.events.finishLaunch(request, { threadId: thread.threadId });
+          }
+        },
+      },
+    );
   }
 
   /** Gives a deferred task back to the lead once the task it waits for, or any task, has finished. */
@@ -3273,16 +3401,6 @@ export class Pipeline {
         task.id,
       );
     });
-  }
-
-  private async mirrorHandBack(task: Task, note: string): Promise<void> {
-    const board = this.options.board?.();
-    if (board === undefined || task.hermesTaskId === null) return;
-    try {
-      await board.handBack(task.hermesTaskId, `Escalated to the lead: ${note}`);
-    } catch (error) {
-      console.error(`Handing task ${String(task.id)} back to the lead failed`, error);
-    }
   }
 }
 
@@ -3447,17 +3565,27 @@ ${RESULT_FENCE}
 If you cannot finish, end with \`{"status": "blocked", "reason": "<why>"}\` in the same block instead.`;
 }
 
+function changesMessage(review: ReviewResult): string {
+  const optional =
+    review.advisory === ""
+      ? ""
+      : `\n\nThe reviewer also noted these, which do not block the merge. They are optional: fix one only when it is small and the task needs it, and list the rest in the PR body under "Found, not fixed".\n\n${review.advisory}`;
+  return `The reviewer asked for changes on head ${review.headSha}. These block the merge:\n\n${review.findings}\n\nFix them on the same branch and push.${optional}\n\n${implementBlock()}`;
+}
+
 /** The result block a review thread ends with. */
 function reviewBlock(headSha: string): string {
   return `End your final message with this block, filled in:
 
 ${RESULT_FENCE}hephaestus-result
-{"verdict": "approve" or "changes", "headSha": "${headSha}", "findings": "<numbered findings, each with file:line and the fix; empty when you approve>"}
-${RESULT_FENCE}`;
+{"verdict": "approve" or "changes", "headSha": "${headSha}", "findings": "<numbered findings that block, each with file:line and the fix; empty when you approve>", "advisory": "<numbered findings that do not block, each with file:line; empty when there are none>"}
+${RESULT_FENCE}
+
+Put a finding in advisory, not in findings, when it does not block the merge, whichever verdict you give.`;
 }
 
 /** What a review thread checks the PR's Deploy requirements section against. */
-const DEPLOY_CHECK = `Compare the diff against the PR body's "Deploy requirements" section, which is \`none\` or a list of what production needs besides the code. Look in the diff for a new environment variable or config key the code reads, a migration or backfill, and a new external service or infrastructure the code depends on. When the section is missing, or says \`none\` while the diff shows one of these, ask for changes: name each signal you found with its file:line, and ask for the section to list it. An item the diff does not seem to need does not block: mention it after the other findings.`;
+const DEPLOY_CHECK = `Compare the diff against the PR body's "Deploy requirements" section, which is \`none\` or a list of what production needs besides the code. Look in the diff for a new environment variable or config key the code reads, a migration or backfill, and a new external service or infrastructure the code depends on. When the section is missing, or says \`none\` while the diff shows one of these, ask for changes: name each signal you found with its file:line, and ask for the section to list it. An item the diff does not seem to need does not block: put it in advisory.`;
 
 function reviewMessage(
   task: Task,
