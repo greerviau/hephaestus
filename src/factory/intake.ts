@@ -15,7 +15,6 @@ import {
   type StoredAttachment,
 } from "./attachments.js";
 import {
-  INTAKE_READ_TIMEOUT_MS,
   OPEN_ISSUES_LIMIT,
   type GitHub,
   type Issue,
@@ -175,6 +174,7 @@ export interface IntakeOptions {
     | "commentOnIssue"
     | "openIssues"
     | "issue"
+    | "issueBatch"
     | "storeAttachments"
     | "setIssueState"
     | "subIssueLists"
@@ -752,22 +752,18 @@ export class Intake {
         candidates.push(row);
       }
     }
-    for (const candidate of candidates.slice(0, reads)) {
+    const chosen = candidates.slice(0, reads);
+    const found = await this.lookup(
+      repo,
+      chosen.map((candidate) => candidate.number),
+    );
+    for (const candidate of chosen) {
       try {
-        const issue = await this.lookup(repo, candidate.number);
+        const issue = found.get(`${repo.toLowerCase()}#${String(candidate.number)}`);
         const state = issue?.state;
         if (state === "OPEN") seenOpen.add(candidate.number);
         // The open list leaves this issue out, so its own read keeps its links current.
-        if (issue?.parent !== undefined && issue.container !== undefined) {
-          this.recordLinks(repo, [
-            {
-              ...issue,
-              parent: issue.parent,
-              container: issue.container,
-              blockedBy: issue.blockedBy ?? [],
-            },
-          ]);
-        }
+        if (issue !== undefined) this.recordLinks(repo, [issue]);
         if (issue !== undefined && candidate.keeps === 1) {
           this.options.tasks.recordGitHubText(repo, [issue]);
         }
@@ -1332,21 +1328,25 @@ export class Intake {
     return undefined;
   }
 
-  /** The issue as GitHub has it, or undefined when it could not be read; either way it goes to the back of the line. */
+  /**
+   * The issues as GitHub has them, read in one batch, by `repo#number` in lower case. An issue
+   * that could not be read is left out. Either way each goes to the back of the line, in order.
+   */
   private async lookup(
     repo: string,
-    number: number,
-  ): Promise<(Issue & Partial<IssueLinks>) | undefined> {
-    this.db
-      .prepare(
-        `UPDATE issues SET read_order = (SELECT COALESCE(MAX(read_order), 0) + 1 FROM issues)
-         WHERE repo = ? COLLATE NOCASE AND number = ?`,
-      )
-      .run(repo, number);
+    numbers: readonly number[],
+  ): Promise<Map<string, Issue & IssueLinks>> {
+    const mark = this.db.prepare(
+      `UPDATE issues SET read_order = (SELECT COALESCE(MAX(read_order), 0) + 1 FROM issues)
+       WHERE repo = ? COLLATE NOCASE AND number = ?`,
+    );
+    for (const number of numbers) mark.run(repo, number);
+    if (numbers.length === 0) return new Map();
     try {
-      return await this.options.github.issue(repo, number, INTAKE_READ_TIMEOUT_MS);
-    } catch {
-      return undefined;
+      return await this.options.github.issueBatch(numbers.map((number) => ({ repo, number })));
+    } catch (error) {
+      console.error(`Reading ${String(numbers.length)} issues of ${repo} failed`, error);
+      return new Map();
     }
   }
 
@@ -1375,17 +1375,8 @@ export class Intake {
       const current = await this.options.github.issue(repo, number);
       if (current.state !== "OPEN") throw new Error(`${repo}#${String(number)} is closed.`);
       // The fresh read says whether it has sub-issues now, which the last poll may not have seen.
-      if (current.parent !== undefined && current.container !== undefined) {
-        this.recordLinks(issue.repo, [
-          {
-            number,
-            parent: current.parent,
-            container: current.container,
-            blockedBy: current.blockedBy ?? [],
-          },
-        ]);
-        issue.container = current.container;
-      }
+      this.recordLinks(issue.repo, [current]);
+      issue.container = current.container;
       if (issue.container) {
         this.setState(issue.repo, issue.number, "admitted");
         await this.admitUnderContainers();

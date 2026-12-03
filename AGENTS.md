@@ -31,6 +31,7 @@ The repo needs Node 22.13 or later and npm 11 or later, as `package.json` requir
 ## Design rules
 
 - Start a service loop only with `LoopRunner` in `src/loops.ts`, listed in `serviceLoops` in `src/serve.ts`. Do not call `setInterval` anywhere else: the runner is what keeps a loop to one pass at a time and lets shutdown wait for running passes.
+- The GitHub client in `src/factory/github.ts` is the only code that runs `gh`, besides `src/workers/config-repo.ts`, which creates the config repo and lets git sign in through `gh`. Add a GitHub read or write to the client, which holds the one not-found check, comment post, and paginated list read, and bounds every call.
 
 ## Code and docs
 

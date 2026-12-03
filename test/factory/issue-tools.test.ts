@@ -29,8 +29,8 @@ interface Item {
 }
 
 /**
- * A gh that answers the REST calls the issue tools make, from one repo's items. Like GitHub,
- * the issues endpoints answer for pull requests too, which carry `pull_request`.
+ * A gh that answers the REST and GraphQL calls the issue tools make, from one repo's items. Like
+ * GitHub, the REST issues endpoints answer for pull requests too, which carry `pull_request`.
  */
 class FakeRest {
   items = new Map<number, Item>();
@@ -41,8 +41,6 @@ class FakeRest {
   inputs: unknown[] = [];
   /** Every argument list, so a test can check what reached the command line. */
   calls: string[][] = [];
-  /** Makes the GraphQL read of an issue's links fail. */
-  linksFail = false;
 
   add(item: Partial<Item> & { number: number }): Item {
     const full: Item = {
@@ -80,7 +78,9 @@ class FakeRest {
       Promise.reject(new Error("gh api failed: gh: Not Found (HTTP 404)"));
     const methodAt = args.indexOf("--method");
     const method = methodAt === -1 ? "GET" : (args[methodAt + 1] ?? "GET");
-    const path = args.find((arg) => arg.startsWith("repos/") || arg.startsWith("search/")) ?? "";
+    const path = (
+      args.find((arg) => arg.startsWith("repos/") || arg.startsWith("search/")) ?? ""
+    ).replace(/\?.*$/, "");
     const field = (name: string): string | undefined =>
       args
         .filter((_arg, index) => args[index - 1] === "-f")
@@ -92,48 +92,82 @@ class FakeRest {
     }
     let match: RegExpExecArray | null;
     if (args[1] === "graphql") {
-      // Only the read of an issue's links, which read_issue makes beside the REST read.
-      const number = Number(
-        args.find((arg, index) => args[index - 1] === "-F" && arg.startsWith("number="))?.slice(7),
-      );
+      const query = args.find((arg) => arg.startsWith("query=")) ?? "";
+      const int = (name: string): number =>
+        Number(
+          args
+            .find((arg, index) => args[index - 1] === "-F" && arg.startsWith(`${name}=`))
+            ?.slice(name.length + 1),
+        );
       const linked = (item: Item): Record<string, unknown> => ({
         number: item.number,
         title: item.title,
         state: item.state.toUpperCase(),
         repository: { nameWithOwner: "octo/app" },
       });
-      if (this.linksFail) return Promise.reject(new Error("gh: API rate limit exceeded"));
-      // Like GitHub, issue(number:) answers null for a pull request's number.
-      const found = this.items.get(number);
-      const item = found?.pull === true ? undefined : found;
+      const summary = (item: Item): Record<string, unknown> => ({
+        number: item.number,
+        title: item.title,
+        state: item.state.toUpperCase(),
+        url: `https://github.com/octo/app/issues/${String(item.number)}`,
+        updatedAt: "2026-11-27T10:00:00Z",
+        author: { __typename: "User", login: "someone" },
+        labels: { nodes: item.labels },
+      });
+      if (query.includes("issues(states: OPEN")) {
+        // Like GitHub, the issues connection holds no pull requests.
+        const open = [...this.items.values()]
+          .filter((item) => item.state === "open" && item.pull !== true)
+          .sort((a, b) => b.number - a.number);
+        const nodes = open.slice(0, int("first")).map((item) => ({
+          ...summary(item),
+          comments: { totalCount: item.comments.length },
+        }));
+        return Promise.resolve(
+          JSON.stringify({
+            data: { repository: { issues: { totalCount: open.length, nodes } } },
+          }),
+        );
+      }
+      const number = int("number");
+      const item = this.items.get(number);
       const parent = item?.parent === undefined ? undefined : this.items.get(item.parent);
       const subs = [...this.items.values()].filter((sub) => sub.parent === number);
       return Promise.resolve(
         JSON.stringify({
           data: {
             repository: {
-              issue:
+              issueOrPullRequest:
                 item === undefined
                   ? null
-                  : {
-                      parent: parent === undefined ? null : linked(parent),
-                      subIssues: { nodes: subs.map(linked) },
-                    },
+                  : item.pull === true
+                    ? { __typename: "PullRequest" }
+                    : {
+                        __typename: "Issue",
+                        ...summary(item),
+                        body: item.body,
+                        stateReason: item.state_reason?.toUpperCase() ?? null,
+                        comments: {
+                          totalCount: item.comments.length,
+                          nodes: item.comments.slice(0, 100).map((comment) => ({
+                            author: { __typename: "User", login: comment.user.login },
+                            body: comment.body,
+                            url: comment.html_url,
+                            createdAt: comment.created_at,
+                          })),
+                        },
+                        parent: parent === undefined ? null : linked(parent),
+                        subIssues: { nodes: subs.map(linked) },
+                      },
             },
           },
         }),
       );
     }
-    if (path === "repos/octo/app/labels") return Promise.resolve(this.repoLabels.join("\n") + "\n");
-    if (path === "repos/octo/app/issues") {
-      const open = [...this.items.values()]
-        .filter((item) => item.state === "open")
-        .sort((a, b) => b.number - a.number);
-      // Like GitHub, one page at a time, at most per_page entries, PRs included.
-      const size = Math.min(Number(field("per_page") ?? "30"), 100);
-      const page = Number(field("page") ?? "1");
-      const slice = open.slice((page - 1) * size, page * size);
-      return Promise.resolve(JSON.stringify(slice.map((item) => this.rest(item))));
+    if (path === "repos/octo/app/labels") {
+      return Promise.resolve(
+        this.repoLabels.map((name) => JSON.stringify({ name })).join("\n") + "\n",
+      );
     }
     if (path === "search/issues") {
       const q = field("q") ?? "";
@@ -288,7 +322,7 @@ describe("list_issues", () => {
     expect(q).toContain("is:issue");
   });
 
-  it("reads further pages when newer open PRs fill the first one", async () => {
+  it("lists in one call, never a pull request, even when newer open PRs outnumber the limit", async () => {
     const { gh, call } = await start();
     gh.add({ number: 1, title: "Behind the PRs" });
     for (let n = 2; n <= 101; n++) gh.add({ number: n, pull: true });
@@ -296,19 +330,7 @@ describe("list_issues", () => {
     const { value } = await call("list_issues", { repo: "octo/app", limit: 2 });
     expect((value.issues as { issue: number }[]).map((i) => i.issue)).toEqual([102, 1]);
     expect(value.more).toBeUndefined();
-    const pages = gh.calls
-      .filter((args) => args.includes("repos/octo/app/issues"))
-      .map((args) => args.find((arg) => arg.startsWith("page=")));
-    expect(pages).toEqual(["page=1", "page=2"]);
-  });
-
-  it("stops reading pages once it has more than the limit", async () => {
-    const { gh, call } = await start();
-    for (let n = 1; n <= 250; n++) gh.add({ number: n });
-    const { value } = await call("list_issues", { repo: "octo/app", limit: 100 });
-    expect((value.issues as unknown[]).length).toBe(100);
-    expect(value.more).toMatch(/More open issues match/);
-    expect(gh.calls.filter((args) => args.includes("repos/octo/app/issues")).length).toBe(2);
+    expect(gh.calls).toHaveLength(1);
   });
 
   it("returns at most the limit and says more match", async () => {
@@ -393,6 +415,8 @@ describe("read_issue", () => {
     });
     const { error, value } = await call("read_issue", { repo: "octo/app", issue_number: 7 });
     expect(error).toBe(false);
+    // The issue, its comments, and its links come in one call.
+    expect(gh.calls).toHaveLength(1);
     expect(value).toMatchObject({
       issue: 7,
       url: "https://github.com/octo/app/issues/7",
@@ -432,19 +456,6 @@ describe("read_issue links", () => {
 
     expect(error).toBe(true);
     expect(String(value.error)).toContain("is a pull request");
-  });
-
-  it("returns the issue and says so when its links cannot be read", async () => {
-    const { gh, call } = await start();
-    gh.add({ number: 7, title: "Part" });
-    gh.linksFail = true;
-
-    const { error, value } = await call("read_issue", { repo: "octo/app", issue_number: 7 });
-
-    expect(error).toBe(false);
-    expect(value.title).toBe("Part");
-    expect(value.parent).toBeUndefined();
-    expect(String(value.links_note)).toContain("could not be read");
   });
 });
 

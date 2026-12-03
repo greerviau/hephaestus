@@ -82,7 +82,7 @@ export type IssueRegister = <T extends IssueTool>(
 
 export type IssueApi = Pick<
   GitHub,
-  "listIssues" | "readIssue" | "issueLinks" | "editIssue" | "setIssueState" | "labelIssue"
+  "listIssues" | "readIssue" | "editIssue" | "setIssueState" | "labelIssue"
 >;
 
 function cut(text: string, limit = MAX_ISSUE_TEXT): string {
@@ -126,7 +126,7 @@ function presentDetail(issue: IssueDetail): Record<string, unknown> {
  * written outside the factory.
  */
 function presentLinks(
-  links: Awaited<ReturnType<IssueApi["issueLinks"]>>,
+  links: Pick<IssueDetail, "parent" | "subIssues">,
   title: (text: string) => string,
 ): Record<string, unknown> {
   const each = (linked: LinkedIssue): Record<string, unknown> => ({
@@ -198,27 +198,7 @@ export class ProjectIssues {
   async read(repo: string, number: number): Promise<Record<string, unknown>> {
     const target = this.target(repo);
     const issue = await target.api.readIssue(target.repo, number);
-    return {
-      ...presentDetail(issue),
-      ...(await this.links(target, number, (text) => text)),
-    };
-  }
-
-  /**
-   * The issue's parent and sub-issues, read after the issue so its refusals come first. A failed
-   * read leaves them out with a note, since the issue itself was read.
-   */
-  private async links(
-    target: { api: IssueApi; repo: string },
-    number: number,
-    title: (text: string) => string,
-  ): Promise<Record<string, unknown>> {
-    try {
-      return presentLinks(await target.api.issueLinks(target.repo, number), title);
-    } catch (error) {
-      console.error(`Reading the links of ${target.repo}#${String(number)} failed`, error);
-      return { links_note: "The issue's parent and sub-issues could not be read." };
-    }
+    return { ...presentDetail(issue), ...presentLinks(issue, (text) => text) };
   }
 
   /**
@@ -252,7 +232,7 @@ export class ProjectIssues {
         url: comment.url,
         body: wrap(cut(comment.body)),
       })),
-      ...(await this.links(target, number, wrap)),
+      ...presentLinks(issue, wrap),
       ...(tree.length === 0
         ? {}
         : {

@@ -446,9 +446,12 @@ describe("Intake", () => {
       lookups.push(number);
       return read(repo, number);
     };
+    const batches = h.github.batchReads;
     await h.intake.poll();
     await h.intake.poll();
     expect(lookups).toHaveLength(20);
+    // Each poll reads its ten left-out issues in one batched read.
+    expect(h.github.batchReads - batches).toBe(2);
     // Each poll reads the issues read longest ago, so every left-out issue is read in turn.
     expect(new Set(lookups).size).toBe(15);
   });
@@ -628,7 +631,14 @@ describe("Intake", () => {
     h.github.issue = (repo, number) =>
       repo === "octo/app"
         ? Promise.reject(new Error("deleted"))
-        : Promise.resolve({ number, title: "", body: "", author: "x", state: "CLOSED" });
+        : Promise.resolve({
+            number,
+            title: "",
+            body: "",
+            author: "x",
+            state: "CLOSED",
+            ...unlinked,
+          });
 
     // A fresh service, as after a restart, polls once.
     const restarted = new Intake({
@@ -650,15 +660,17 @@ describe("Intake", () => {
     for (const number of [1, 2]) {
       h.github.issues.set(number, { number, title: "Old", body: "", author: "x", state: "CLOSED" });
     }
-    const lookup = Reflect.get(h.intake, "lookup") as (
+    const recordLinks = Reflect.get(h.intake, "recordLinks") as (
       repo: string,
-      number: number,
-    ) => Promise<string>;
-    let calls = 0;
-    Reflect.set(h.intake, "lookup", (repo: string, number: number) => {
-      calls += 1;
-      if (calls === 1) throw new Error("SQLITE_BUSY: database is locked");
-      return lookup.call(h.intake, repo, number);
+      issues: readonly unknown[],
+    ) => void;
+    let failed = false;
+    Reflect.set(h.intake, "recordLinks", (repo: string, issues: readonly unknown[]) => {
+      if (!failed && issues.length > 0) {
+        failed = true;
+        throw new Error("SQLITE_BUSY: database is locked");
+      }
+      recordLinks.call(h.intake, repo, issues);
     });
 
     await h.intake.poll();
