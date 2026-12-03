@@ -93,6 +93,36 @@ export const DELETION_RULES = `# Deleting code
 export const DELETION_CHECK = `Never ask the engineer to keep old code, or to add a compatibility shim, alias, or fallback, that the issue or the repository's rules do not ask for. Code the change makes dead and leaves in, and compatibility code nobody asked for, are findings: list them after the blocking findings, since they do not block on their own. A change to an interface other systems use, such as a public API, a CLI flag, a config key, or a stored or wire format, that the issue did not ask for is scope the issue did not ask for.`;
 
 /**
+ * The scope rule for consolidation that the implement and review messages and the shipped
+ * test-first and review-pr skills all state word for word, so no one of them overrules another.
+ */
+export const OWNER_SCOPE =
+  "Moving duplicated logic the change needs into the module that owns it, and updating that owner's callers, is part of the work, like a test harness the change needs.";
+
+/**
+ * What an implement thread is told about existing code, so a change extends the module that owns
+ * a concept instead of adding another copy of its logic.
+ */
+export const OWNER_RULES = `# Existing owners
+
+- Before you add logic, search the repository for the module that already owns each concept the change touches, such as a key format, a query, a client, or a parser. Extend that owner instead of writing another copy beside it.
+- ${OWNER_SCOPE} Cleanup the change does not need goes in the PR body, not in the code.
+- Name each owner you extended in the PR body.`;
+
+/** What an implement thread is told about performance, for the code paths that run most often. */
+export const PERFORMANCE_RULES = `# Performance
+
+These rules hold for code that runs on a schedule and code that runs on every request:
+
+- Make no query or outside call per row inside a loop: read the rows in one query or one batched call.
+- Bound the work each scheduled pass does by the active work, such as open tasks, not by everything ever stored.
+- Throttle polling of an outside system to the rate its state changes, instead of polling it on every pass or request.
+- Add an index for each new query that looks rows up by a key.`;
+
+/** What a review thread holds a PR's scope to: the rule {@link OWNER_RULES} gives the engineer. */
+export const SCOPE_CHECK = `Ask for changes for a change the issue did not ask for and the change does not need. ${OWNER_SCOPE} Logic the diff adds beside an existing module that already owns it, instead of in that module, is a finding: list it after the blocking findings.`;
+
+/**
  * What an implement thread does when its branch is already on origin before it opened a PR, as
  * after a retry. Its own PR's branch it may rewrite, as a rebase in a conflict round needs.
  */
