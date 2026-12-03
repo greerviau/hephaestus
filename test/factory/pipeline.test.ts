@@ -3225,6 +3225,30 @@ describe("Pipeline task limit", () => {
     return h.tasks.create({ repo: "octo/app", issueNumber: 5, title }).id;
   }
 
+  it("reads slot use once for a queued launch, however many workers are ready", async () => {
+    const h = oneTask();
+    h.ready.push({ environmentId: "w2", label: "w2", home: "/home/w2" });
+    h.ready.push({ environmentId: "w3", label: "w3", home: "/home/w3" });
+    const first = admitted(h);
+    await h.pipeline.queue(first, "brief");
+    const second = another(h, "Second");
+    await h.pipeline.queue(second, "brief two");
+    const launches = h.t3.launches.length;
+    const third = another(h, "Third");
+    const reads: string[] = [];
+    const prepare = h.db.prepare.bind(h.db);
+    h.db.prepare = (sql: string) => {
+      // Slot use is the threads that have not ended, which only a scan of their statuses finds.
+      if (/FROM factory_threads\b[\s\S]*\bstatus NOT IN/.test(sql)) reads.push(sql);
+      return prepare(sql);
+    };
+
+    await h.pipeline.queue(third, "brief three");
+
+    expect(h.t3.launches).toHaveLength(launches + 1);
+    expect(reads).toHaveLength(1);
+  });
+
   it("keeps a queued task queued while its worker has a task in progress without a thread", async () => {
     const h = oneTask();
     const first = admitted(h);

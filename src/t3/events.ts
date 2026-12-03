@@ -11,6 +11,8 @@ export const ENDED_STATUSES = new Set([
   // Set by Hephaestus when T3 no longer has the thread; its stored history stays.
   "unavailable",
 ]);
+/** Thread statuses in which T3 runs nothing until someone answers the thread's question. */
+const IDLE_STATUSES = new Set(["waiting"]);
 /** Item statuses that will not change again. */
 const FINAL_ITEM_STATUSES = new Set([
   "completed",
@@ -48,6 +50,15 @@ export interface PendingLaunch extends Omit<FactoryThread, "threadId"> {
   updatedAt: string;
 }
 
+export interface Launch {
+  status: "pending" | "launched" | "failed";
+  environmentId: string;
+  threadId: string | null;
+  providerInstanceId: string;
+  model: string;
+  effort: string | null;
+}
+
 export interface StoredThread extends FactoryThread {
   kind: string;
   status: string;
@@ -55,6 +66,50 @@ export interface StoredThread extends FactoryThread {
   latestRunId: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** A thread that holds a slot: one that runs, or a launch T3 has not answered yet. */
+export interface Busy {
+  environmentId: string;
+  kind: string;
+  taskId: string | null;
+  /** The running thread; null for a launch. */
+  threadId: string | null;
+  /** The unanswered launch's request id; null for a thread. */
+  clientRequestId: string | null;
+}
+
+/** A factory thread with its task, for reports on what threads used. */
+export interface ThreadUse {
+  createdAt: string;
+  kind: string;
+  model: string;
+  taskId: number | null;
+  repo: string | null;
+  title: string | null;
+  input: number | null;
+  output: number | null;
+  cost: number | null;
+}
+
+/** What the implement and review threads of each task used, by task id. */
+export interface TaskThreadUse {
+  taskId: string;
+  threads: number;
+  cost: number | null;
+  input: number | null;
+  output: number | null;
+}
+
+/**
+ * The SQL condition on a tasks row, under `alias`, that none of the task's threads waits to be
+ * settled and no launch for it is unanswered.
+ */
+export function threadsSettledSql(alias: string): string {
+  return `NOT EXISTS (SELECT 1 FROM factory_threads f
+           WHERE f.task_id = CAST(${alias}.id AS TEXT) AND f.settled_at IS NULL)
+         AND NOT EXISTS (SELECT 1 FROM factory_launches l
+           WHERE l.task_id = CAST(${alias}.id AS TEXT) AND l.status = 'pending')`;
 }
 
 interface ThreadRow {
@@ -394,29 +449,186 @@ export class ThreadEvents {
       .run(error, this.now().toISOString(), clientRequestId, updatedAt);
   }
 
-  /** A launch's outcome, and the instance and model it was first sent with. */
-  launch(clientRequestId: string):
-    | {
-        status: "pending" | "launched" | "failed";
-        threadId: string | null;
-        providerInstanceId: string;
-        model: string;
-        effort: string | null;
-      }
-    | undefined {
+  /** A launch's outcome, its worker, and the instance and model it was first sent with. */
+  launch(clientRequestId: string): Launch | undefined {
     return this.db
       .prepare(
-        `SELECT status, thread_id AS threadId, provider_instance_id AS providerInstanceId, model,
-           effort FROM factory_launches WHERE client_request_id = ?`,
+        `SELECT status, environment_id AS environmentId, thread_id AS threadId,
+           provider_instance_id AS providerInstanceId, model, effort
+         FROM factory_launches WHERE client_request_id = ?`,
       )
-      .get(clientRequestId) as
-      | {
-          status: "pending" | "launched" | "failed";
-          threadId: string | null;
-          providerInstanceId: string;
-          model: string;
-          effort: string | null;
-        }
-      | undefined;
+      .get(clientRequestId) as Launch | undefined;
+  }
+
+  /**
+   * The last reply or error of a thread's run, and with `withText` the text of its last reply.
+   * With no run id, the run of the newest item counts, or every item when it has none. Only the
+   * columns asked for are read, so a check for a new result reads no message text.
+   */
+  lastReply(
+    environmentId: string,
+    threadId: string,
+    runId: string | null,
+    withText: boolean,
+  ): { run: string | null; itemId: string | undefined; text: string | undefined } {
+    const run =
+      runId ??
+      (
+        this.db
+          .prepare(
+            `SELECT run_id AS runId FROM thread_items WHERE environment_id = ? AND thread_id = ?
+             ORDER BY position DESC, item_id DESC LIMIT 1`,
+          )
+          .get(environmentId, threadId) as { runId: string | null } | undefined
+      )?.runId ??
+      null;
+    const last = (types: string, column: string): Record<string, string> | undefined =>
+      this.db
+        .prepare(
+          `SELECT ${column} FROM thread_items WHERE environment_id = ? AND thread_id = ?
+           AND type IN (${types}) AND (? IS NULL OR run_id = ?)
+           ORDER BY position DESC, item_id DESC LIMIT 1`,
+        )
+        .get(environmentId, threadId, run, run) as Record<string, string> | undefined;
+    return {
+      run,
+      itemId: last("'assistant_message', 'error'", "item_id AS value")?.value,
+      text: withText ? last("'assistant_message'", "text AS value")?.value : undefined,
+    };
+  }
+
+  /**
+   * Every thread that holds a slot: threads that have not ended or stopped on a question, and
+   * launches T3 has not answered. One read serves every count of running threads.
+   */
+  busy(): Busy[] {
+    return [
+      ...this.following()
+        .filter((thread) => !IDLE_STATUSES.has(thread.status))
+        .map((thread) => ({
+          environmentId: thread.environmentId,
+          kind: thread.kind,
+          taskId: thread.taskId,
+          threadId: thread.threadId,
+          clientRequestId: null,
+        })),
+      ...this.pendingLaunches().map((launch) => ({
+        environmentId: launch.environmentId,
+        kind: launch.kind,
+        taskId: launch.taskId,
+        threadId: null,
+        clientRequestId: launch.clientRequestId,
+      })),
+    ];
+  }
+
+  /** Whether a running thread of the kind and title exists on the worker. */
+  runningWithTitle(environmentId: string, kind: string, title: string): boolean {
+    const ended = [...ENDED_STATUSES];
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM factory_threads WHERE environment_id = ? AND kind = ? AND title = ?
+           AND status NOT IN (${ended.map(() => "?").join(", ")}) LIMIT 1`,
+        )
+        .get(environmentId, kind, title, ...ended) !== undefined
+    );
+  }
+
+  /** Whether any launch was ever sent for the task. */
+  everLaunched(taskId: number): boolean {
+    return (
+      this.db
+        .prepare("SELECT 1 FROM factory_launches WHERE task_id = ? LIMIT 1")
+        .get(String(taskId)) !== undefined
+    );
+  }
+
+  /** Whether a launch for the task waits for T3's answer. */
+  launchPending(taskId: number): boolean {
+    return (
+      this.db
+        .prepare("SELECT 1 FROM factory_launches WHERE task_id = ? AND status = 'pending'")
+        .get(String(taskId)) !== undefined
+    );
+  }
+
+  /** Launches of the kinds sent since `since`. */
+  launchesSince(kinds: readonly string[], since: string): number {
+    return (
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM factory_launches WHERE kind IN (${kinds.map(() => "?").join(", ")}) AND created_at >= ?`,
+        )
+        .get(...kinds, since) as { n: number }
+    ).n;
+  }
+
+  /** Launches that failed in the window, newest last, for the host's health report. */
+  failedLaunches(since: string, until: string): { at: string; message: string }[] {
+    return this.db
+      .prepare(
+        `SELECT updated_at AS at, COALESCE(error, '') AS message FROM factory_launches
+         WHERE status = 'failed' AND updated_at >= ? AND updated_at <= ?`,
+      )
+      .all(since, until) as { at: string; message: string }[];
+  }
+
+  /**
+   * The newest implement thread recorded for a task, as a thread or as a launch T3 answered,
+   * which the task may not have learned of yet.
+   */
+  implementThreadOf(taskId: number): { environmentId: string; threadId: string } | undefined {
+    return this.db
+      .prepare(
+        `SELECT environmentId, threadId FROM (
+           SELECT environment_id AS environmentId, thread_id AS threadId, created_at AS at
+           FROM factory_threads WHERE task_id = ? AND kind = 'implement'
+           UNION ALL
+           SELECT environment_id, thread_id, created_at FROM factory_launches
+           WHERE task_id = ? AND kind = 'implement' AND status = 'launched' AND thread_id IS NOT NULL
+         ) ORDER BY at DESC LIMIT 1`,
+      )
+      .get(String(taskId), String(taskId)) as
+      { environmentId: string; threadId: string } | undefined;
+  }
+
+  /** Implement and review threads started since `since`, oldest first. */
+  codingThreadsSince(since: string): unknown[] {
+    return this.db
+      .prepare(
+        `SELECT environment_id, thread_id, title, kind, task_id, status, config_version, created_at
+         FROM factory_threads WHERE kind IN ('implement', 'review') AND created_at >= ? ORDER BY created_at`,
+      )
+      .all(since);
+  }
+
+  /**
+   * Implement and review threads started in the window, oldest first, with their task, of one
+   * project's tasks when `repo` is given.
+   */
+  threadUse(window: { since: string; until: string }, repo: string | null): ThreadUse[] {
+    return this.db
+      .prepare(
+        `SELECT t.created_at AS createdAt, t.kind, t.model, c.id AS taskId, c.repo, c.title,
+           t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost
+         FROM factory_threads t LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*'
+         WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until
+           AND (@repo IS NULL OR c.repo = @repo) ORDER BY t.created_at`,
+      )
+      .all({ repo, since: window.since, until: window.until }) as ThreadUse[];
+  }
+
+  /** What the implement and review threads of the tasks used, for tasks that had any. */
+  taskThreadUse(taskIds: readonly number[]): TaskThreadUse[] {
+    return this.db
+      .prepare(
+        `SELECT task_id AS taskId, COUNT(*) AS threads, SUM(cost_usd) AS cost,
+           SUM(input_tokens) AS input, SUM(output_tokens) AS output
+         FROM factory_threads
+         WHERE task_id IN (SELECT value FROM json_each(?)) AND kind IN ('implement', 'review')
+         GROUP BY task_id`,
+      )
+      .all(JSON.stringify(taskIds.map(String))) as TaskThreadUse[];
   }
 }
