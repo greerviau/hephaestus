@@ -932,6 +932,11 @@ describe("schema indexes", () => {
       "tasks",
     ],
     [
+      "a task's reviews",
+      "SELECT head_sha AS headSha, verdict, at FROM review_results WHERE task_id = ? ORDER BY at",
+      "review_results",
+    ],
+    [
       "a task's threads",
       "SELECT * FROM factory_threads WHERE task_id = ? ORDER BY created_at, thread_id",
       "factory_threads",

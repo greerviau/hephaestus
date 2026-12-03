@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { MERGE_CONFLICT_DETAIL } from "../../src/factory/tasks.js";
+import {
+  CHANGES_REQUESTED_DETAIL,
+  MERGE_CONFLICT_DETAIL,
+  ROUNDS_RAN_OUT,
+} from "../../src/factory/tasks.js";
 import { decideMerge } from "../../src/factory/gate.js";
 import { PRESETS } from "../../src/config/policy.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
@@ -13,6 +17,7 @@ import {
   atOneThreadLimit,
   escalatedTask,
   externalIssue,
+  NOW,
   runningTask,
   setUp,
   startDashboard,
@@ -1153,16 +1158,74 @@ describe("Task page", () => {
     expect(html).toContain('<span class="k">sent back</span>2 of 2 allowed');
     // The rounds that ended in a send-back sit under Proof, the review they came from.
     const proof = /<h2>Proof<\/h2>.*?<\/section>/s.exec(html)?.[0] ?? "";
-    expect(proof).toContain("Attempt 1");
+    expect(proof).toContain("Round 1");
     expect(proof).toContain("the reviewer asked for changes");
     expect(proof).toContain("Changes requested");
-    expect(proof).toContain("Attempt 2");
+    expect(proof).toContain("Round 2");
     expect(proof).toContain(MERGE_CONFLICT_DETAIL);
     expect(proof).toContain("Merge conflict");
-    expect(proof).not.toContain("Attempt 3");
+    expect(proof).not.toContain("Round 3");
     expect(html).not.toContain(">Attempts<");
     expect(html).toContain('<span class="what t-bad">Sent back</span>');
     expect(steps(html)[3]).toBe("now:Reviewing");
+  });
+
+  it("lists each review round under Proof with its head and verdict, through the round that ran out", async () => {
+    dashboard = await startDashboard();
+    const { h } = dashboard;
+    const SHA3 = "3333333333333333333333333333333333333333";
+    const at = (minutes: number): void => {
+      h.setClock(NOW - (60 - minutes) * 60_000);
+    };
+    at(0);
+    const id = h.tasks.create({ repo: "octo/app", issueNumber: 13, title: "Ran out" }).id;
+    const changes = (headSha: string): void => {
+      h.tasks.recordReview({
+        taskId: id,
+        headSha,
+        reviewer: "codex",
+        author: "claude",
+        verdict: "changes",
+        threadId: "t-rev",
+        advisory: "",
+      });
+    };
+    h.tasks.transition(id, "Queued", "the lead queued the work");
+    h.tasks.transition(id, "Implementing", "work started", {
+      workerEnv: "w1",
+      policy: PRESETS.standard,
+    });
+    at(5);
+    h.tasks.transition(id, "Reviewing", "PR #9 at 1111111", { prNumber: 9, headSha: SHA });
+    at(10);
+    changes(SHA);
+    h.tasks.transition(id, "Implementing", CHANGES_REQUESTED_DETAIL, { rounds: 1 });
+    at(15);
+    h.tasks.transition(id, "Reviewing", "PR #9 at 2222222", { headSha: SHA2 });
+    at(20);
+    changes(SHA2);
+    h.tasks.transition(id, "Implementing", CHANGES_REQUESTED_DETAIL, { rounds: 2 });
+    at(25);
+    h.tasks.transition(id, "Reviewing", "PR #9 at 3333333", { headSha: SHA3 });
+    at(30);
+    changes(SHA3);
+    h.tasks.transition(
+      id,
+      "Escalated",
+      `to the lead: ${ROUNDS_RAN_OUT} 2 rounds: the TTL is read from the old key`,
+      { escalatedTo: "lead" },
+    );
+    h.setClock(NOW);
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    const proof = /<h2>Proof<\/h2>.*?<\/section>/s.exec(html)?.[0] ?? "";
+    const rounds = [
+      ...proof.matchAll(/<span class="title">(Round \d)<\/span>.*?<code title="(\w+)">/gs),
+    ].map((match) => `${match[1] ?? ""} ${(match[2] ?? "").slice(0, 7)}`);
+    expect(rounds).toEqual(["Round 3 3333333", "Round 2 2222222", "Round 1 1111111"]);
+    expect(proof.match(/Changes requested/g)).toHaveLength(3);
+    expect(proof).not.toContain("Attempt");
   });
 
   it("counts attempts only since the lead restarted the work", async () => {
@@ -1177,8 +1240,8 @@ describe("Task page", () => {
     const { html } = await dashboard.get(`/work/${String(task)}`);
 
     const proof = /<h2>Proof<\/h2>.*?<\/section>/s.exec(html)?.[0] ?? "";
-    expect(proof).toContain("Attempt 1");
-    expect(proof).not.toContain("Attempt 2");
+    expect(proof).toContain("Round 1");
+    expect(proof).not.toContain("Round 2");
     expect(proof).not.toContain("Merge conflict");
   });
 

@@ -9,6 +9,8 @@ import type { Stage } from "../hermes/board.js";
 export const MERGE_CONFLICT_DETAIL = "the PR conflicts with its base branch";
 /** The task event detail when a PR is sent back because its reviewer asked for changes. */
 export const CHANGES_REQUESTED_DETAIL = "the reviewer asked for changes";
+/** How an escalation's reason starts when the review rounds ran out; the round count and findings follow. */
+export const ROUNDS_RAN_OUT = "the reviewer still asks for changes after";
 /** The task event detail when the owner unparks a task and its work goes on with their answer. */
 export const UNPARKED_DETAIL = "the owner answered, and the work goes on";
 
@@ -145,6 +147,13 @@ export interface TaskEvent {
 }
 
 /** Review findings that do not block, as one review gave them at one head. */
+/** One review of a task's PR: the head commit it read, its verdict, and when it ended. */
+export interface ReviewResult {
+  headSha: string;
+  verdict: "approve" | "changes";
+  at: string;
+}
+
 export interface AdvisoryFindings {
   taskId: number;
   headSha: string;
@@ -804,6 +813,16 @@ export class TaskStore {
         review.advisory,
         this.now().toISOString(),
       );
+  }
+
+  /** Every review a task's PR got, oldest first: the head it read and its verdict. */
+  reviews(taskId: number): ReviewResult[] {
+    return this.db
+      .prepare(
+        `SELECT head_sha AS headSha, verdict, at FROM review_results
+         WHERE task_id = ? ORDER BY at`,
+      )
+      .all(taskId) as unknown as ReviewResult[];
   }
 
   /** Keeps the "Found, not fixed" items a task's PR body lists at a head in place of the list an earlier head gave, even when empty. */

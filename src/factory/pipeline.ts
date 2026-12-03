@@ -29,6 +29,7 @@ import {
 import { utcMinute } from "../time.js";
 import {
   CHANGES_REQUESTED_DETAIL,
+  ROUNDS_RAN_OUT,
   MERGE_CONFLICT_DETAIL,
   UNPARKED_DETAIL,
   taskRef,
@@ -2362,7 +2363,7 @@ export class Pipeline {
       return this.escalate(
         task,
         "lead",
-        `the reviewer still asks for changes after ${String(task.rounds)} rounds: ${review.findings}`,
+        `${ROUNDS_RAN_OUT} ${String(task.rounds)} rounds: ${review.findings}`,
         { ...done, earlierRounds: task.earlierRounds + 1 },
       );
     }

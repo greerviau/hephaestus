@@ -1,10 +1,12 @@
 import {
   CHANGES_REQUESTED_DETAIL,
   MERGE_CONFLICT_DETAIL,
+  ROUNDS_RAN_OUT,
   changedIssueText,
   issueTextDigest,
   type AdvisoryFindings,
   type NotFixed,
+  type ReviewResult,
   type Task,
   type TaskEvent,
 } from "../factory/tasks.js";
@@ -800,20 +802,59 @@ function facts(item: Task, labels: Map<string, string>, events: TaskEvent[], now
 }
 
 /**
- * The rounds of the current run that ended in a send-back, read from its
- * events. The count restarts where the pipeline restarts it, when the lead
- * restarts the work or a revert merges.
+ * The rounds of the current run, newest first: each that ended in a
+ * send-back, read from its events, with the head the review that asked for
+ * changes read, and the review that asked for changes once the rounds ran
+ * out, which escalates instead of sending back. The count restarts where the
+ * pipeline restarts it, when the lead restarts the work or a revert merges.
+ * No round names its failed checks: Hephaestus stores no result per check.
  */
-function attemptRows(item: Task, events: TaskEvent[], now: number): Row[] {
-  if (item.rounds === 0) return [];
-  return events
-    .filter(isSentBack)
-    .slice(-item.rounds)
-    .map((event, index) => ({
-      title: `Attempt ${String(index + 1)}`,
-      sub: `${when(event.at, now)}${DOT}${withShortShas(event.detail)}`,
-      aside: statusText("back", lookup(SENT_BACK, event.detail) ?? "Sent back"),
-    }));
+function roundRows(
+  item: Task,
+  events: TaskEvent[],
+  reviews: readonly ReviewResult[],
+  now: number,
+): Row[] {
+  const changes = reviews.filter((review) => review.verdict === "changes");
+  const reviewBefore = (at: string): ReviewResult | undefined =>
+    changes.findLast((review) => review.at <= at);
+  const sentBack = item.rounds === 0 ? [] : events.filter(isSentBack).slice(-item.rounds);
+  const rounds = sentBack.map((event) => ({
+    at: event.at,
+    head: event.detail === CHANGES_REQUESTED_DETAIL ? reviewBefore(event.at)?.headSha : undefined,
+    detail: event.detail,
+    verdict: lookup(SENT_BACK, event.detail) ?? "Sent back",
+  }));
+  const last = sentBack.at(-1)?.at ?? "";
+  const ranOut = events.findLast(
+    (event) =>
+      event.kind === "stage:Escalated" &&
+      event.at >= last &&
+      escalationReason(event.detail).startsWith(ROUNDS_RAN_OUT),
+  );
+  const restarted =
+    ranOut !== undefined &&
+    events.some((event) => event.kind === "stage:Implementing" && event.at > ranOut.at);
+  const final = ranOut === undefined || restarted ? undefined : reviewBefore(ranOut.at);
+  if (final !== undefined && final.at >= last) {
+    rounds.push({
+      at: final.at,
+      head: final.headSha,
+      detail: "the review rounds ran out",
+      verdict: "Changes requested",
+    });
+  }
+  return rounds
+    .map((round, index) => ({
+      title: `Round ${String(index + 1)}`,
+      sub: [
+        when(round.at, now),
+        ...(round.head === undefined ? [] : [sha(round.head)]),
+        withShortShas(round.detail),
+      ].join(DOT),
+      aside: statusText("back", round.verdict),
+    }))
+    .reverse();
 }
 
 function checkName(id: string): string {
@@ -852,6 +893,7 @@ function checksAfterMerge(item: Task, events: TaskEvent[]): string {
 function proof(
   item: Task,
   approved: Read<boolean>,
+  reviews: readonly ReviewResult[],
   events: TaskEvent[],
   threads: StoredThread[],
   evidence: string,
@@ -891,7 +933,7 @@ function proof(
     body: rowList([
       ...(gatePassed ? [{ title: "Checks on the PR", aside: statusText("done", "Passed") }] : []),
       { title: "Review", sub: escapeHtml(reviewNote), aside: review },
-      ...attemptRows(item, events, now),
+      ...roundRows(item, events, reviews, now),
       { title: "Checks after the merge", sub: afterNote, aside: after },
     ]).replace(/<\/ul>$/, `${evidence}</ul>`),
   });
@@ -1949,6 +1991,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
           item.headSha === null ? false : factory.tasks.approvedAt(id, item.headSha),
         );
         const notes = store.read("the findings left open", () => factory.tasks.openNotes(id));
+        const reviews = store.read("the reviews", () => factory.tasks.reviews(id));
         const labels = workerLabels(factory);
         const back = `/work/${String(id)}`;
         // A queue place that cannot be read only leaves the place out, so it adds no banner.
@@ -1979,7 +2022,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
                   aside: threadStatus(thread),
                 })),
               );
-        const main = `${brief(item)}${proof(item, approved, log, threadList, evidenceRow(factory, item), track?.step ?? "", now())}${openFindings(notes, now())}${section(
+        const main = `${brief(item)}${proof(item, approved, reviews.ok ? reviews.value : [], log, threadList, evidenceRow(factory, item), track?.step ?? "", now())}${openFindings(notes, now())}${section(
           {
             title: "History",
             className: "o3",
