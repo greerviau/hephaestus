@@ -47,6 +47,8 @@ The communicator has four tools for the pull requests of factory projects. They 
 
 The first three tools only read.
 
+The improver has one more: `read_merged_pull_request_diff(repo, pr_number, path?)` gives what `read_pull_request_diff` gives, with the PR's `merged_at`, for a merged PR only. It refuses a PR that has not merged before it reads the files, and refuses a repo or number the same way the other tools do. The improver reads merged PRs with it to find defects that passed review and checks.
+
 ### Attachments
 
 `file_issue` takes an optional `attachments` list of absolute file paths for files a requester sent in a chat, such as an image, which Hermes caches on the Hephaestus host. Calls without it behave as before.
@@ -121,7 +123,7 @@ The factory profiles reach Hephaestus through an MCP server on `127.0.0.1`, on t
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | communicator | `file_issue`, `comment_issue`, the issue tools above, the pull request tools above, `park_task`, `unpark_task`, `set_merge_hold`, `get_status`, `list_tasks`, `read_thread`, `get_project_context`, the code tools below, the stats tools below, the change tools below, the control tools below, the report tools below, and the research tools below |
 | lead         | `queue_work`, `defer_work`, `start_work`, `escalate`, `file_issue`, `get_status`, `list_tasks`, `read_thread`, `list_open_findings`, `list_issues`, `read_issue`, `get_project_context`, and the code tools below                                                                                                                                      |
-| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`, `list_open_findings`                                                                                                                                                                                                                                       |
+| improver     | `propose_version`, `get_config`, `get_status`, `list_tasks`, `list_threads`, `read_thread`, `list_open_findings`, `read_merged_pull_request_diff`                                                                                                                                                                                                      |
 | screener     | `read_issue`, `get_project_context`, the code tools below, `list_project_work`, and `submit_suggestion`, only within an open run (see [Screener](#screener))                                                                                                                                                                                           |
 | surveyor     | `get_project_context`, the code tools below, `list_issues`, `read_issue`, and `file_finding`, only within an open run (see [Design survey](#design-survey))                                                                                                                                                                                            |
 

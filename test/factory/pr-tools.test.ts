@@ -5,7 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterEach, describe, expect, it } from "vitest";
 import { ConfigStore } from "../../src/config/store.js";
 import { GitHub } from "../../src/factory/github.js";
-import { FactoryMcp } from "../../src/factory/mcp.js";
+import { FactoryMcp, ROLE_TOOLS } from "../../src/factory/mcp.js";
 import { MAX_DIFF_CHARS, PR_TOOLS } from "../../src/factory/pr-tools.js";
 import type { CommandRun } from "../../src/exec.js";
 import { sampleConfig } from "../config/fixtures.js";
@@ -157,6 +157,7 @@ afterEach(async () => {
 type Call = (
   name: string,
   args: Record<string, unknown>,
+  token?: string,
 ) => Promise<{ error: boolean; value: Record<string, unknown> }>;
 
 async function client(url: string, token: string): Promise<Client> {
@@ -194,8 +195,8 @@ async function start(): Promise<{
   server = mcp.listen(0);
   await new Promise<void>((resolve) => server?.once("listening", resolve));
   const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/mcp`;
-  const call: Call = async (name, args) => {
-    const c = await client(url, TOKENS.communicator);
+  const call: Call = async (name, args, token = TOKENS.communicator) => {
+    const c = await client(url, token);
     try {
       const result = (await c.callTool({ name, arguments: args })) as {
         isError?: boolean;
@@ -450,6 +451,76 @@ describe("read_pull_request_diff at the size limit", () => {
   });
 });
 
+describe("read_merged_pull_request_diff", () => {
+  const files = [
+    {
+      filename: "src/a.ts",
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      patch: "@@ -1 +1 @@\n-a\n+b",
+    },
+  ];
+
+  it("gives the improver a merged pull request's diff", async () => {
+    const { gh, call } = await start();
+    gh.add({ number: 230, state: "closed", merged: true, files });
+    const { error, value } = await call(
+      "read_merged_pull_request_diff",
+      { repo: "octo/app", pr_number: 230 },
+      TOKENS.improver,
+    );
+    expect(error).toBe(false);
+    expect(value).toMatchObject({
+      pr: 230,
+      truncated: false,
+      files: [{ path: "src/a.ts", status: "modified", additions: 1, deletions: 1 }],
+      diff: "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+    });
+  });
+
+  it("refuses a pull request that has not merged, before it reads the files", async () => {
+    const { gh, call } = await start();
+    gh.add({ number: 231, files });
+    gh.add({ number: 232, state: "closed", files });
+    for (const number of [231, 232]) {
+      const { error, value } = await call(
+        "read_merged_pull_request_diff",
+        { repo: "octo/app", pr_number: number },
+        TOKENS.improver,
+      );
+      expect(error).toBe(true);
+      expect(value.error).toBe(
+        `Pull request octo/app#${String(number)} has not merged; this tool reads merged pull requests only.`,
+      );
+    }
+    expect(gh.calls.some((args) => args.some((arg) => arg.includes("/files")))).toBe(false);
+  });
+
+  it("refuses a repo that is not a factory project and a number that is not a pull request", async () => {
+    const { gh, call } = await start();
+    const other = await call(
+      "read_merged_pull_request_diff",
+      { repo: "other/thing", pr_number: 7 },
+      TOKENS.improver,
+    );
+    expect(other).toEqual({
+      error: true,
+      value: { error: "other/thing is not a factory project." },
+    });
+    expect(gh.calls).toEqual([]);
+    const issue = await call(
+      "read_merged_pull_request_diff",
+      { repo: "octo/app", pr_number: 404 },
+      TOKENS.improver,
+    );
+    expect(issue).toEqual({
+      error: true,
+      value: { error: "Pull request octo/app#404 does not exist." },
+    });
+  });
+});
+
 describe("list_pull_request_comments", () => {
   it("lists reviews, comments on diff lines, and conversation comments, with URLs", async () => {
     const { gh, call } = await start();
@@ -585,7 +656,7 @@ describe("the pull request tools' refusals", () => {
     expect(gh.writes).toEqual([]);
   });
 
-  it("are offered to the communicator only, and every call is recorded", async () => {
+  it("offer the improver only the merged diff read, the communicator the rest, and record every call", async () => {
     const { gh, call, mcp, url } = await start();
     gh.add({ number: 1 });
     await call("read_pull_request", { repo: "octo/app", pr_number: 1 });
@@ -598,7 +669,13 @@ describe("the pull request tools' refusals", () => {
       const c = await client(url, token);
       const names = new Set((await c.listTools()).tools.map((tool) => tool.name));
       await c.close();
-      for (const { name } of PR_TOOLS) expect(names.has(name)).toBe(role === "communicator");
+      for (const { name } of PR_TOOLS) {
+        const offered = name === "read_merged_pull_request_diff" ? "improver" : "communicator";
+        expect(names.has(name), `${role} ${name}`).toBe(role === offered);
+      }
     }
+    expect(
+      ROLE_TOOLS.improver.filter((name) => PR_TOOLS.some((each) => each.name === name)),
+    ).toEqual(["read_merged_pull_request_diff"]);
   });
 });
