@@ -43,7 +43,7 @@ The screener reads issues that strangers opened, and the surveyor reads a whole 
 
 ## Chat
 
-The Chat page connects Hephaestus to Discord, Telegram, or Slack. Make a bot for the factory alone: a bot whose token another Hermes gateway also uses would have its messages taken by both. Hephaestus writes the bot's token, the allowed user IDs, and the chat to the `.env` of the factory profile that talks to the owner, which only the owner can read, and restarts the factory gateway, which then runs the bot. The token is never shown again, never stored in a config version, and never passed on a command line.
+The Chat tab of the Settings page connects Hephaestus to Discord, Telegram, or Slack. Make a bot for the factory alone: a bot whose token another Hermes gateway also uses would have its messages taken by both. Hephaestus writes the bot's token, the allowed user IDs, and the chat to the `.env` of the factory profile that talks to the owner, which only the owner can read, and restarts the factory gateway, which then runs the bot. The token is never shown again, never stored in a config version, and never passed on a command line.
 
 On Discord and Slack, no request channel is needed: you ask for work by mentioning the bot in any channel it reads, and it answers in a thread of its own for each mention. No Discord channel takes a message as a request without a mention. On Slack you may also name a no-mention channel, where the bot answers every message without an @mention, again in a thread for each. On Telegram, requests and replies use your direct chat with the bot, or a group you name.
 
@@ -53,7 +53,7 @@ The Slack connect page lists the bot scopes the app needs: `chat:write`, `channe
 
 ### Channels
 
-Each platform has these channel settings, on its connect form and, once it is connected, under Change channels in its menu on the Chat page. Each takes numeric IDs on Discord and Telegram, and IDs such as `C0123ABCD` on Slack, and the page refuses anything else without changing the saved settings.
+Each platform has these channel settings, on its connect form and, once it is connected, under Change channels in its menu on the Chat tab. Each takes numeric IDs on Discord and Telegram, and IDs such as `C0123ABCD` on Slack, and the page refuses anything else without changing the saved settings.
 
 Discord and Slack have these:
 
@@ -70,15 +70,15 @@ Telegram has these:
 - Status chat: where the factory's own notices go. Empty uses the request chat.
 - Alerts chat: where alerts go (see below). Empty uses the status chat, or the request chat when that is empty too.
 
-The Chat page shows, for each connected bot, which channels it reads, where it answers without a mention, and where its status posts and alerts go.
+The Chat tab shows, for each connected bot, how many channels it reads and where its status posts and alerts go, and its menu lists the full IDs: the channels it reads, where it answers without a mention, and where status and alerts go.
 
 Hermes enforces the read list, not the bot's instructions: Hephaestus writes the listed channels, with Slack's no-mention channel or Telegram's request chat, to `DISCORD_ALLOWED_CHANNELS`, `SLACK_ALLOWED_CHANNELS`, or `TELEGRAM_ALLOWED_CHATS` in the profile's `.env`, and the gateway drops every message from a channel outside them, and from threads outside their channels, before the bot sees it. With every channel turned on, Hephaestus removes the list, so Hermes reads every channel the bot can see. Hermes reads an empty Discord list as every channel, so for an empty list Hephaestus removes the list and writes `DISCORD_IGNORED_CHANNELS=*`, which drops every message outside direct chats. On Discord it also writes `DISCORD_REQUIRE_MENTION=true` and `DISCORD_AUTO_THREAD=true`, so a message without a mention gets no answer and no thread. Direct chats with an allowed user are never filtered; on Telegram with no request group, the list holds only your direct chat, which keeps every group out. Posting somewhere does not let the bot read there: list the status or alerts channel among the read channels to answer there too. The factory's chat profile has no tool that posts on its own, so it replies only where it was asked, and Hephaestus posts only to the status and alerts channels, Slack's no-mention channel or Telegram's request chat when the status channel is empty, and the request threads it follows.
 
-The status channel becomes Hermes's home channel (`DISCORD_HOME_CHANNEL`, `SLACK_HOME_CHANNEL`, or `TELEGRAM_HOME_CHANNEL`), which Hermes uses for its own notices. Hephaestus keeps the status and alerts channels under `HEPHAESTUS_<PLATFORM>_STATUS_CHANNEL` and `_ALERTS_CHANNEL` in the same `.env`, and Slack's no-mention channel and Telegram's request chat under `_REQUEST_CHANNEL`, which is empty when none is set. A bot connected before these settings existed keeps working as it was saved: its status and alerts go to its home channel, and, since its `.env` has no read list, Hermes reads every channel it can see. The Chat page says so, and saving its channels applies the read list.
+The status channel becomes Hermes's home channel (`DISCORD_HOME_CHANNEL`, `SLACK_HOME_CHANNEL`, or `TELEGRAM_HOME_CHANNEL`), which Hermes uses for its own notices. Hephaestus keeps the status and alerts channels under `HEPHAESTUS_<PLATFORM>_STATUS_CHANNEL` and `_ALERTS_CHANNEL` in the same `.env`, and Slack's no-mention channel and Telegram's request chat under `_REQUEST_CHANNEL`, which is empty when none is set. A bot connected before these settings existed keeps working as it was saved: its status and alerts go to its home channel, and, since its `.env` has no read list, Hermes reads every channel it can see. The Chat tab says so, and saving its channels applies the read list.
 
 A Discord bot saved with a request channel still loads. When the service starts, Hephaestus rewrites its settings: it drops the request channel and its no-mention settings (`DISCORD_FREE_RESPONSE_CHANNELS` and `DISCORD_FREE_RESPONSE_AUTO_THREAD`), keeps its other read channels, or reading every channel, as they were, and restarts the factory gateway. The former request channel is not read on its own: a bot that read only it reads no channel until you list some under Change channels. With no status channel set, its status and alerts keep going to its home channel, which was the request channel.
 
-With alerts on, Hephaestus posts each new notification, the items that appear under Needs you, to the alerts channel with a link to the dashboard. A notification about a task links to that task's page, and if the dashboard asks you to sign in first, it opens that page once you do. Disk, memory, and CPU notices about the host and workers are notifications too (see [Configuration](configuration.md)). Proposals that wait for approval and workers that need a sign-in are alerts too: a proposal links to its page under Self-improvement, and a worker to its row on Workers, held open. An alert about nothing in particular links to the dashboard itself. Alerts start from the moment you turn them on, so earlier notifications are not sent.
+With alerts on, Hephaestus posts each new notification, the items that appear under Needs you, to the alerts channel with a link to the dashboard. A notification about a task links to that task's page, and if the dashboard asks you to sign in first, it opens that page once you do. Disk, memory, and CPU notices about the host and workers are notifications too (see [Configuration](configuration.md)). Proposals that wait for approval and workers that need a sign-in are alerts too: a proposal links to its version's page on the Settings page's Versions tab, and a worker to its row on Machines, held open. An alert about nothing in particular links to the dashboard itself. Alerts start from the moment you turn them on, so earlier notifications are not sent.
 
 ### What you can ask
 
@@ -140,7 +140,7 @@ Every chat turn on Slack, Discord, or Telegram carries a line such as `[This con
 
 ### Research
 
-The chat agent can search the web and read public pages, such as another tool's docs or source, to answer a question about it before it guesses. The owner sets how far it reaches in the Research section of the Config page's Factory tab, which saves `factory.research` in a config version (see [Configuration](configuration.md)):
+The chat agent can search the web and read public pages, such as another tool's docs or source, to answer a question about it before it guesses. The owner sets how far it reaches in the Research part of the Settings page's Factory tab, which saves `factory.research` in a config version (see [Configuration](configuration.md)):
 
 | Level          | What the agent can reach                                                                                                      |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------- |
