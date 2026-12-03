@@ -327,7 +327,47 @@ describe("file_finding", () => {
     await h.intake.poll();
     expect((await call("file_finding", { title: "Fourth", body: BODY })).error).toBe(true);
     expect(h.github.issues.size).toBe(2);
-    expect(runs.run(id)?.filed).toEqual([second.value.issue]);
+    expect(runs.run(id)).toMatchObject({ filed: [second.value.issue], held: ["Lost reply"] });
+
+    // A retry then takes the slot back with the issue the lost filing created.
+    const retry = await call("file_finding", { title: "Lost reply", body: BODY });
+    expect(retry.error).toBe(false);
+    expect(runs.run(id)).toMatchObject({
+      filed: [second.value.issue, retry.value.issue],
+      held: [],
+    });
+    expect(h.github.issues.size).toBe(2);
+  });
+
+  it("gives back the issue a lost filing created when a poll recorded it before the retry", async () => {
+    const { call, runs, h } = await start();
+    const id = runs.open("octo/app", 3);
+    h.github.createIssueLostReplies = 1;
+    expect((await call("file_finding", { title: "Lost reply", body: BODY })).error).toBe(true);
+    await h.intake.poll();
+    const created = h.intake.issues(["awaiting-owner"]).find((each) => each.title === "Lost reply");
+    expect(created).toBeDefined();
+
+    const retry = await call("file_finding", { title: "Lost reply", body: BODY });
+    expect(retry.error).toBe(false);
+    expect(retry.value.issue).toBe(created?.number);
+    expect(runs.run(id)).toMatchObject({ filed: [created?.number], held: [] });
+    expect(h.github.issues.size).toBe(1);
+  });
+
+  it("still refuses a title another open issue has when no filing of it was lost", async () => {
+    const { call, runs, h } = await start();
+    runs.open("octo/app", 3);
+    h.github.issues.set(9, {
+      number: 9,
+      title: "Lost reply",
+      body: "Someone else's.",
+      author: "someone",
+      state: "OPEN",
+    });
+    await h.intake.poll();
+    const result = await call("file_finding", { title: "Lost reply", body: BODY });
+    expect(result.value.error).toBe("Open issue #9 already has this title, so nothing was filed.");
   });
 
   it("holds to the cap when two findings are filed at once", async () => {

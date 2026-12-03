@@ -365,7 +365,13 @@ export class Intake {
    * retry of a filing whose reply was lost returns the issue that filing created. Otherwise it
    * refuses a title that an open issue of the project already has, in any case or spacing.
    */
-  fileFinding(repo: string, title: string, body: string): Promise<TrackedIssue> {
+  fileFinding(
+    repo: string,
+    title: string,
+    body: string,
+    /** The run lost the reply of an earlier filing of this title. */
+    retry = false,
+  ): Promise<TrackedIssue> {
     return this.serial(async () => {
       repo = projectKey(this.options.config()?.projects, repo) ?? repo;
       this.policy(repo);
@@ -378,12 +384,22 @@ export class Intake {
       }
       const key = titleKey(title);
       const open = issues.find((issue) => titleKey(issue.title) === key);
+      // A poll may already have recorded what the lost filing created.
+      const recorded = open === undefined ? undefined : this.issue(repo, open.number);
+      if (
+        retry &&
+        recorded !== undefined &&
+        isSurveyFinding(recorded) &&
+        recorded.title === title
+      ) {
+        return recorded;
+      }
       if (open !== undefined) {
         throw new Error(
           `Open issue #${String(open.number)} already has this title, so nothing was filed.`,
         );
       }
-      return this.file(SURVEY_FILER, repo, title, body);
+      return this.file(SURVEY_FILER, repo, title, body, [], [], false, undefined, issues);
     });
   }
 
@@ -396,6 +412,8 @@ export class Intake {
     attachmentRoots: readonly string[] = [],
     holdMerge = false,
     parent?: number,
+    /** The open issues, when the caller has just listed them. */
+    listed?: readonly OpenIssue[],
   ): Promise<TrackedIssue & { linked?: boolean }> {
     // The config's spelling, so the same repo under another casing shares its record.
     repo = projectKey(this.options.config()?.projects, repo) ?? repo;
@@ -410,7 +428,7 @@ export class Intake {
     }
     // An earlier filing of this title whose reply was lost may have created the issue already.
     if (this.pendingTitle(repo, title)) {
-      const open = await this.options.github.openIssues(repo);
+      const open = listed ?? (await this.options.github.openIssues(repo));
       const found = await this.settlePending(repo, open, title);
       if (found !== undefined) {
         const earlier = this.issue(repo, found);

@@ -183,7 +183,12 @@ export class SurveyRuns {
       }
       let issue;
       try {
-        issue = await intake.fileFinding(run.repo, input.title, input.body);
+        issue = await intake.fileFinding(
+          run.repo,
+          input.title,
+          input.body,
+          run.held.includes(input.title),
+        );
       } catch (error) {
         if (intake.pendingFiling(run.repo, input.title) && !run.held.includes(input.title)) {
           this.db
