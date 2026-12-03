@@ -126,7 +126,7 @@ The factory profiles reach Hephaestus through an MCP server on `127.0.0.1`, on t
 
 `get_status` without a task also lists each enabled worker's machine: its OS, CPU architecture, toolchains, and the owner's labels for it (see [Workers](workers.md)).
 
-`list_open_findings` gives the latest advisory review findings and the latest "Found, not fixed" lists, newest first, each with its task, repo, and head commit: 20 of each, or `limit` of each up to 50.
+`list_open_findings` gives the latest advisory review findings and the latest "Found, not fixed" lists, newest first, each with its task, repo, and head commit: 20 of each, or `limit` of each up to 50. Each "Found, not fixed" list gives its first 20 items and counts the rest in `more_items`.
 
 `read_thread` finds a thread by its id. It needs `environment_id`, which `get_status` and `list_tasks` give as a task's `worker`, only when threads in two environments have the same id.
 

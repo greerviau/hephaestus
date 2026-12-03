@@ -107,6 +107,7 @@ const DEFAULT_OPEN_FINDINGS = 20;
 const MAX_OPEN_FINDINGS = 50;
 // Each review's or item's text, so the whole reply stays within what one tool result carries.
 const MAX_FINDINGS_TEXT = 2000;
+const MAX_NOT_FIXED_ITEMS = 20;
 
 function taskSummary(
   task: Task,
@@ -445,7 +446,7 @@ const FACTORY_TOOLS = [
   tool({
     name: "list_open_findings",
     description:
-      'Recent review findings that did not block a merge, and the "Found, not fixed" items engineers listed in their PR bodies, newest first, with the task each belongs to.',
+      'Recent review findings that did not block a merge, and the "Found, not fixed" items engineers listed in their PR bodies, newest first, with the task each belongs to. Each list gives its first 20 items and counts the rest in more_items.',
     shape: {
       limit: z
         .number()
@@ -475,7 +476,10 @@ const FACTORY_TOOLS = [
           repo: note.repo,
           title: note.title,
           head_sha: note.headSha,
-          items: note.items.map((item) => item.slice(0, MAX_FINDINGS_TEXT)),
+          items: note.items
+            .slice(0, MAX_NOT_FIXED_ITEMS)
+            .map((item) => item.slice(0, MAX_FINDINGS_TEXT)),
+          more_items: Math.max(0, note.items.length - MAX_NOT_FIXED_ITEMS),
           at: note.at,
         })),
       };

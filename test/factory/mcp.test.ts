@@ -450,6 +450,22 @@ describe("FactoryMcp", () => {
     expect(ROLE_TOOLS.communicator).not.toContain("list_open_findings");
   });
 
+  it("gives at most 20 found, not fixed items of one list and counts the rest", async () => {
+    const { h, url } = await start();
+    const id = h.tasks.create({ repo: "octo/app", issueNumber: 1, title: "long" }).id;
+    const items = Array.from({ length: 1000 }, (_, n) => `src/${String(n)}.ts:1 stale`);
+    h.tasks.recordNotFixed(id, "head-1", items);
+    const lead = await client(url, TOKENS.lead);
+
+    const found = json(
+      await lead.callTool({ name: "list_open_findings", arguments: { limit: 1 } }),
+    );
+
+    expect(found.found_not_fixed).toEqual([
+      expect.objectContaining({ task_id: id, items: items.slice(0, 20), more_items: 980 }),
+    ]);
+  });
+
   it("files an issue for the communicator and records the call with the role", async () => {
     const { h, url, mcp } = await start();
     const c = await client(url, TOKENS.communicator);
