@@ -1,5 +1,6 @@
 import { commandRunner, type CommandRun } from "../workers/config-repo.js";
 import { ATTACHMENT_BRANCH, blobSha, type Attachment } from "./attachments.js";
+import { issueKey } from "./intake.js";
 import {
   MAX_FILE_BYTES,
   type CodeContents,
@@ -797,7 +798,7 @@ export class GitHub {
       chunk.forEach((issue, index) => {
         const answer = data[`i${String(index)}`]?.issue;
         if (answer !== undefined && answer !== null) {
-          found.set(`${issue.repo.toLowerCase()}#${String(issue.number)}`, answer);
+          found.set(issueKey(issue), answer);
         }
       });
     }
