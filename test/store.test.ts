@@ -1027,6 +1027,11 @@ describe("schema indexes", () => {
       "mcp_calls",
     ],
     [
+      "the failed tool calls since a time",
+      "SELECT result FROM mcp_calls WHERE ok = 0 AND at > ?",
+      "mcp_calls",
+    ],
+    [
       "the lead's recent failed tool calls for a task",
       `SELECT result FROM mcp_calls
        WHERE role = 'lead' AND ok = 0 AND at >= ? AND json_valid(arguments) AND (

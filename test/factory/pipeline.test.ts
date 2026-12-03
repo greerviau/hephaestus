@@ -1013,7 +1013,14 @@ describe("Pipeline", () => {
     expect(h.tasks.notifications()).toHaveLength(0);
     expect(h.tasks.events(id).find((event) => event.kind === "rate-limited")?.detail).toBe(crash);
 
-    // Hermes gives up on it again: now the owner hears that GitHub's rate limit was the reason.
+    // Hermes gives up on it again after the rerun's own read hit the limit: now the owner hears
+    // that GitHub's rate limit was the reason.
+    leadCallFailed(
+      h,
+      { repo: "octo/app", issue_number: 5 },
+      GITHUB_LIMIT,
+      "2026-11-25T12:15:00.000Z",
+    );
     h.hermes.parked.set("t_1", crash);
     h.setClock(Date.parse("2026-11-25T12:20:00Z"));
     await h.pipeline.tick();
@@ -1022,6 +1029,62 @@ describe("Pipeline", () => {
     expect(h.tasks.get(id).reason).not.toMatch(/lead|planner|improver|communicator/i);
     expect(h.tasks.events(id).find((event) => event.kind === "held")?.detail).toBe(crash);
     expect(h.tasks.notifications()).toHaveLength(1);
+  });
+
+  it("gives a rerun Hermes gave up on for another reason the usual hold, though the first round hit GitHub's rate limit", async () => {
+    const h = harness();
+    const id = admitted(h);
+    h.tasks.update(id, { hermesTaskId: "t_1" });
+    const crash =
+      "Hermes stopped retrying the task after repeated failures. The last one: pid 4 exited with code 1";
+    leadCallFailed(
+      h,
+      { repo: "octo/app", issue_number: 5 },
+      GITHUB_LIMIT,
+      "2026-11-25T11:58:00.000Z",
+    );
+    h.hermes.parked.set("t_1", crash);
+    h.hermes.gaveUp.add("t_1");
+    h.setClock(Date.parse("2026-11-25T12:05:00Z"));
+    await h.pipeline.tick();
+    expect(h.board).toEqual([`t_1 hand back: ${RATE_LIMIT_NOTE}`]);
+
+    // The rerun fails on the token within 30 minutes of the first round's limit, with no new limit.
+    const denied =
+      "Hermes stopped retrying the task after repeated failures. The last one: gh: Bad credentials (HTTP 401)";
+    h.hermes.parked.set("t_1", denied);
+    h.setClock(Date.parse("2026-11-25T12:20:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "owner" });
+    expect(h.tasks.get(id).reason).not.toMatch(/rate limit/i);
+    expect(h.tasks.events(id).find((event) => event.kind === "held")?.detail).toBe(denied);
+  });
+
+  it("waits out GitHub's rate limit a recorded call hit, though the service restarted since", async () => {
+    const h = harness();
+    const id = admitted(h);
+    h.tasks.update(id, { hermesTaskId: "t_1" });
+    // The client's own memory of the limit is gone; only the failed call's record is left.
+    h.github.rateLimit = undefined;
+    leadCallFailed(
+      h,
+      { repo: "octo/app", issue_number: 5 },
+      GITHUB_LIMIT,
+      "2026-11-25T12:03:00.000Z",
+    );
+    h.hermes.parked.set(
+      "t_1",
+      "Hermes stopped retrying the task after repeated failures. The last one: pid 4 exited with code 1",
+    );
+    h.hermes.gaveUp.add("t_1");
+    h.setClock(Date.parse("2026-11-25T12:05:00Z"));
+    await h.pipeline.tick();
+    expect(h.board).toEqual([]);
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Admitted" });
+
+    h.setClock(Date.parse("2026-11-25T12:09:00Z"));
+    await h.pipeline.tick();
+    expect(h.board).toEqual([`t_1 hand back: ${RATE_LIMIT_NOTE}`]);
   });
 
   it("counts only this task's own GitHub rate-limit evidence, whatever else hit a limit lately", async () => {

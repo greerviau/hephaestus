@@ -1087,7 +1087,16 @@ export class Pipeline {
    */
   private rateLimited(task: Task, reason: string): boolean {
     if (GITHUB_RATE_LIMIT_TEXT.test(reason)) return true;
-    const since = new Date(this.now().getTime() - RATE_LIMIT_WINDOW_MS).toISOString();
+    // A hand-back starts a new round, so a limit the earlier round hit says nothing about this one.
+    const retried = this.tasks
+      .events(task.id)
+      .findLast((event) => event.kind === RATE_LIMIT_RETRIED_EVENT);
+    const since = new Date(
+      Math.max(
+        this.now().getTime() - RATE_LIMIT_WINDOW_MS,
+        retried === undefined ? 0 : Date.parse(retried.at),
+      ),
+    ).toISOString();
     const failed = this.options.db
       .prepare(
         `SELECT result FROM mcp_calls
@@ -1117,10 +1126,7 @@ export class Pipeline {
     }
     // Kept before any wait, so the hold keeps its cause after the evidence ages out.
     if (!pending) this.tasks.event(task.id, RATE_LIMITED_EVENT, hold.reason);
-    const last = this.options.github.rateLimitedAt();
-    if (last !== undefined && this.now().getTime() - last.getTime() < RATE_LIMIT_COOLDOWN_MS) {
-      return;
-    }
+    if (this.rateLimitCooling()) return;
     const board = this.options.board?.();
     if (board === undefined || task.hermesTaskId === null) return;
     try {
@@ -1130,6 +1136,20 @@ export class Pipeline {
       return;
     }
     this.tasks.event(task.id, RATE_LIMIT_RETRIED_EVENT, RATE_LIMIT_RETRIED);
+  }
+
+  /**
+   * Whether GitHub refused a call for its rate limit within the cooldown. The recorded tool calls
+   * cover a limit the client no longer remembers, such as one hit before a restart.
+   */
+  private rateLimitCooling(): boolean {
+    const since = this.now().getTime() - RATE_LIMIT_COOLDOWN_MS;
+    const last = this.options.github.rateLimitedAt();
+    if (last !== undefined && last.getTime() > since) return true;
+    const failed = this.options.db
+      .prepare("SELECT result FROM mcp_calls WHERE ok = 0 AND at > ?")
+      .all(new Date(since).toISOString()) as { result: string }[];
+    return failed.some((call) => /GitHub's API rate limit was reached/.test(call.result));
   }
 
   /**
