@@ -1,6 +1,6 @@
-import { execFile } from "node:child_process";
 import { statfsSync } from "node:fs";
 import { cpus, freemem, loadavg, totalmem, uptime } from "node:os";
+import { ExecError, exec } from "./exec.js";
 import type { Database } from "./store.js";
 import { GATEWAY_SERVICE_NAME, SERVICE_NAME } from "./paths.js";
 import { parseWindow } from "./factory/stats.js";
@@ -46,24 +46,20 @@ export const systemProbe: HostProbe = {
   processUptimeSeconds: () => process.uptime(),
 };
 
-export const systemServiceState: ServiceProbe = (unit) =>
-  new Promise((resolve) => {
-    execFile(
-      "systemctl",
-      ["--user", "is-active", unit],
-      { encoding: "utf8", timeout: 5_000 },
-      (error, stdout) => {
-        // is-active exits non-zero for any state but active; only a spawn failure or the timeout
-        // leaves the state unknown.
-        if (error !== null && (typeof error.code !== "number" || error.killed)) {
-          resolve(undefined);
-          return;
-        }
-        const state = stdout.trim();
-        resolve(state === "" ? undefined : state);
-      },
-    );
-  });
+export const systemServiceState: ServiceProbe = async (unit) => {
+  let stdout: string;
+  try {
+    stdout = (await exec("systemctl", ["--user", "is-active", unit], { timeoutMs: 5_000 })).stdout;
+  } catch (error) {
+    // is-active exits non-zero for any state but active; only a spawn failure or the timeout
+    // leaves the state unknown.
+    if (!(error instanceof ExecError) || typeof error.code !== "number" || error.killed)
+      return undefined;
+    stdout = error.stdout;
+  }
+  const state = stdout.trim();
+  return state === "" ? undefined : state;
+};
 
 /** What systemd says of Hephaestus's service and the Hermes gateway; null where it could not be asked. */
 export interface ServiceStates {
