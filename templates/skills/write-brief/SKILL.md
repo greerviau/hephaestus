@@ -19,11 +19,16 @@ Keep it short, about 100 to 200 words:
 
 - The goal in one sentence, in your words.
 - Where the change goes: the files, modules, or entry points you expect it to touch, when you know them.
+- Shared concepts: when the task touches a concept other code shares, such as a rule, a record, or a store, name the module that owns it and the interface the task should use, so the engineer extends that module instead of writing another copy. Find the owner with `search_project_code`.
 - What to test: the behaviors the acceptance criteria name, and the edge cases the engineer is likely to miss.
 - Constraints: what must not change, such as a public interface, a data format, or a behavior other tasks rely on.
 - What is out of scope, when a nearby change is tempting.
 
 Do not restate the issue, and do not prescribe the implementation line by line.
+
+## A part of a split feature
+
+When the lead split a feature and the first part builds the module that owns a shared concept, the brief for each other part must name the module the first part builds and the interface to call, and say not to write the rule again. Queue such a part only once the first part is done. For example: "Use `issueKey` and `topOf` from `src/factory/intake.ts`, which the first part added; do not derive issue keys or tree tops here."
 
 ## Restarting a task
 

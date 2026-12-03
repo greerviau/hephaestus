@@ -156,3 +156,12 @@ describe("offerStarterSkills", () => {
     db.close();
   });
 });
+
+describe("the write-brief starter skill", () => {
+  it("asks the lead's brief to name the module that owns a shared concept and its interface", () => {
+    const brief = starterSkills().find((skill) => skill.name === "write-brief");
+    const text = (brief?.files["SKILL.md"] ?? "").replace(/\s+/g, " ");
+    expect(text).toContain("name the module that owns it and the interface the task should use");
+    expect(text).toContain("name the module the first part builds");
+  });
+});
