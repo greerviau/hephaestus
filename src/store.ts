@@ -621,6 +621,28 @@ const MIGRATIONS: string[] = [
      WHERE suggest_queued_at IS NOT NULL;
    CREATE INDEX tasks_by_repo ON tasks (repo);
    CREATE INDEX mcp_calls_by_failure ON mcp_calls (ok, at);`,
+  // The design survey's runs, one project each, and each project's next run. A run is open while
+  // ended_at is NULL, and the MCP server answers the surveyor only about an open run's project.
+  `CREATE TABLE survey_runs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     repo TEXT NOT NULL COLLATE NOCASE,
+     max_issues INTEGER NOT NULL,
+     calls INTEGER NOT NULL DEFAULT 0,
+     filed TEXT NOT NULL DEFAULT '[]',
+     held TEXT NOT NULL DEFAULT '[]',
+     started_at TEXT NOT NULL,
+     ended_at TEXT,
+     duration_ms INTEGER,
+     outcome TEXT,
+     error TEXT
+   );
+   CREATE INDEX survey_runs_open ON survey_runs (ended_at);
+   CREATE INDEX survey_runs_by_repo ON survey_runs (repo, id);
+   CREATE TABLE survey_schedules (
+     repo TEXT PRIMARY KEY COLLATE NOCASE,
+     schedule TEXT NOT NULL,
+     next_run_at TEXT NOT NULL
+   );`,
 ];
 
 const depths = new WeakMap<Database, number>();

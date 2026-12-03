@@ -8,8 +8,9 @@ import {
 import { metricsProblems, type MetricsConfig } from "./metrics.js";
 import { researchProblems, type ResearchConfig } from "./research.js";
 import { resourceAlertsProblems, type ResourceAlertsConfig } from "./resource-alerts.js";
+import { surveyProblems, type SurveyConfig } from "./survey.js";
 
-export const ROLE_NAMES = ["communicator", "lead", "improver", "screener"] as const;
+export const ROLE_NAMES = ["communicator", "lead", "improver", "screener", "surveyor"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
 
 /** What each role is for, as the config pages describe it; the tools each role has are `ROLE_TOOLS`. */
@@ -38,8 +39,14 @@ export const ROLES: Record<
   screener: {
     title: "Screener",
     job: "issue screening",
-    does: "Reads each outside issue with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail. It only reads; the owner decides.",
-    startedBy: "Hephaestus, for one outside issue at a time",
+    does: "Reads each outside issue and design survey finding with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail. It only reads; the owner decides.",
+    startedBy: "Hephaestus, for one outside issue or survey finding at a time",
+  },
+  surveyor: {
+    title: "Surveyor",
+    job: "design surveys",
+    does: "Surveys the default branch of a project for design drift across modules and files each finding as an issue that waits for the owner on Triage. It only reads the code.",
+    startedBy: "Hephaestus, on the survey schedule of each project that turns it on",
   },
 };
 
@@ -74,6 +81,8 @@ export interface ProjectConfig {
    * registered. Absent or blank means `t3ProjectTitle`'s default.
    */
   t3Title?: string;
+  /** The project's design survey. Absent means off. */
+  survey?: SurveyConfig;
 }
 
 export interface ModelChoice {
@@ -115,7 +124,7 @@ export interface FactorySettings {
   models: { claude: JobModelChoice; codex: JobModelChoice };
   /** The owner is told about an admitted task the lead has neither queued nor deferred after this many minutes; 0 never tells. */
   triageAlertMinutes: number;
-  /** Whether the screener suggests a verdict for each outside issue on the Triage page. */
+  /** Whether the screener suggests a verdict for each outside issue and survey finding on the Triage page. */
   suggestions: boolean;
   /** The owner's own provider instance and model that run deploy and sign-in threads on a worker. */
   setup: ModelChoice & { instanceId: string };
@@ -547,6 +556,7 @@ export function validateConfig(value: unknown): FactoryConfig {
         `projects.${repo}.t3Title must be text of at most ${String(MAX_T3_TITLE)} characters`,
       );
     }
+    problems.push(...surveyProblems(`projects.${repo}.survey`, entry?.survey));
     const policy = object(`projects.${repo}.policy`, entry?.policy);
     if (policy === undefined) continue;
     if (!PRESET_NAMES.includes(policy.preset as never)) {

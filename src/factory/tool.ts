@@ -16,6 +16,7 @@ import type { ProjectContext } from "./project-context.js";
 import type { ScheduledReports } from "./reports.js";
 import type { WebResearch } from "./research.js";
 import type { Screener } from "./screener.js";
+import type { SurveyRuns } from "./survey.js";
 import type { Task, TaskStore } from "./tasks.js";
 
 /** What a tool's handler acts through, built for each request of one role. */
@@ -50,6 +51,7 @@ export interface ToolContext {
   reports: ScheduledReports;
   research: WebResearch;
   screener: Screener;
+  survey: SurveyRuns;
 }
 
 /** One MCP tool: everything the server, the role lists, and the config pages know of it. */
@@ -59,7 +61,10 @@ export interface ToolDefinition<Name extends string, Shape extends z.ZodRawShape
   description: string | ((context: ToolContext) => string);
   /** The arguments, checked before the handler runs. */
   shape: Shape;
-  /** The roles that may call it. The screener reads strangers' text, so it gets only tools that read, and submit_suggestion. */
+  /**
+   * The roles that may call it. The screener reads strangers' text, so it gets only tools that
+   * read, and submit_suggestion; the surveyor gets only tools that read, and file_finding.
+   */
   roles: readonly RoleName[];
   /** Whether it only reads, so the config pages can list the tools a role changes things with. */
   readOnly: boolean;

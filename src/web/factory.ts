@@ -9,8 +9,9 @@ import type { Analytics } from "../factory/analytics.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { FactoryMcp } from "../factory/mcp.js";
 import type { PullRequestEvidence } from "../factory/pr-evidence.js";
-import type { Intake, TrackedIssue } from "../factory/intake.js";
+import { isSurveyFinding, type Intake, type TrackedIssue } from "../factory/intake.js";
 import type { Suggestions } from "../factory/suggestions.js";
+import type { DesignSurveys } from "../factory/survey.js";
 import {
   MergeSettledError,
   checksPassedAtGate,
@@ -74,8 +75,10 @@ export interface FactoryPages {
     | "leaves"
     | "ancestors"
   >;
-  /** Each outside issue's suggestion for Triage and Home; absent where the factory has none. */
+  /** The suggestion of each issue that waits on Triage, for Triage and Home; absent where the factory has none. */
   suggestions?: Pick<Suggestions, "enabled" | "state" | "suggestAgain" | "recordQuestion">;
+  /** Where each project's design survey stands; absent where nothing runs surveys. */
+  surveys?: Pick<DesignSurveys, "status">;
   pipeline: Pick<
     Pipeline,
     | "paused"
@@ -404,7 +407,8 @@ export function issueActions(
 
 /** Why an issue waits for the owner, as text. */
 export function issueWhy(issue: TrackedIssue): string {
-  // A factory-filed issue waits only when its project was removed before it could be admitted.
+  if (isSurveyFinding(issue)) return "Found by the design survey of its project.";
+  // Any other factory-filed issue waits only when its project was removed before it could be admitted.
   if (issue.provenance === "factory") {
     return `${issue.filedBy === "owner" ? "You requested it" : "Filed by the factory"}. Its project was removed, so it waits for you.`;
   }
