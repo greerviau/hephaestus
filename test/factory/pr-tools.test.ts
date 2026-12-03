@@ -228,6 +228,7 @@ function taskWithReview(
     author: "claude",
     verdict,
     threadId: "review-thread",
+    advisory: "",
   });
   return task.id;
 }

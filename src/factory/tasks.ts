@@ -143,6 +143,25 @@ export interface TaskEvent {
   detail: string;
 }
 
+/** Review findings that do not block, as one review gave them at one head. */
+export interface AdvisoryFindings {
+  taskId: number;
+  headSha: string;
+  findings: string;
+  at: string;
+}
+
+/** The "Found, not fixed" items a task's PR body listed at one head. */
+export interface NotFixed {
+  taskId: number;
+  headSha: string;
+  items: string[];
+  at: string;
+}
+
+/** A task's findings left open, with the task they belong to, for a read across tasks. */
+export type OpenNote<T> = T & { repo: string; title: string };
+
 /** An event with the task it belongs to, as the Activity page lists it. */
 export type RecentEvent = TaskEvent & { title: string; repo: string; issueNumber: number | null };
 
@@ -769,11 +788,13 @@ export class TaskStore {
     author: Provider;
     verdict: "approve" | "changes";
     threadId: string;
+    /** Findings that do not block, or empty. */
+    advisory: string;
   }): void {
     this.db
       .prepare(
-        `INSERT INTO review_results (task_id, head_sha, reviewer, author, verdict, thread_id, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO review_results (task_id, head_sha, reviewer, author, verdict, thread_id, advisory, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         review.taskId,
@@ -782,8 +803,62 @@ export class TaskStore {
         review.author,
         review.verdict,
         review.threadId,
+        review.advisory,
         this.now().toISOString(),
       );
+  }
+
+  /** Keeps the "Found, not fixed" items a task's PR body lists at a head; an empty list keeps nothing. */
+  recordNotFixed(taskId: number, headSha: string, items: string[]): void {
+    if (items.length === 0) return;
+    this.db
+      .prepare(
+        "INSERT OR REPLACE INTO not_fixed (task_id, head_sha, items, at) VALUES (?, ?, ?, ?)",
+      )
+      .run(taskId, headSha, JSON.stringify(items), this.now().toISOString());
+  }
+
+  /** A task's advisory review findings, newest first, and the latest "Found, not fixed" list its PR body gave. */
+  openNotes(taskId: number): { advisory: AdvisoryFindings[]; notFixed: NotFixed | undefined } {
+    const advisory = this.db
+      .prepare(
+        `SELECT task_id, head_sha, advisory, at FROM review_results
+         WHERE task_id = ? AND advisory <> '' ORDER BY at DESC`,
+      )
+      .all(taskId) as AdvisoryRow[];
+    const notFixed = this.db
+      .prepare(
+        "SELECT task_id, head_sha, items, at FROM not_fixed WHERE task_id = ? ORDER BY at DESC LIMIT 1",
+      )
+      .get(taskId) as NotFixedRow | undefined;
+    return {
+      advisory: advisory.map(advisoryOf),
+      notFixed: notFixed === undefined ? undefined : notFixedOf(notFixed),
+    };
+  }
+
+  /** The latest advisory review findings and "Found, not fixed" lists across tasks, at most `limit` of each. */
+  recentOpenNotes(limit: number): {
+    advisory: OpenNote<AdvisoryFindings>[];
+    notFixed: OpenNote<NotFixed>[];
+  } {
+    const advisory = this.db
+      .prepare(
+        `SELECT r.task_id, t.repo, t.title, r.head_sha, r.advisory, r.at
+         FROM review_results r JOIN tasks t ON t.id = r.task_id
+         WHERE r.advisory <> '' ORDER BY r.at DESC LIMIT ?`,
+      )
+      .all(limit) as (AdvisoryRow & TaskNames)[];
+    const notFixed = this.db
+      .prepare(
+        `SELECT n.task_id, t.repo, t.title, n.head_sha, n.items, n.at
+         FROM not_fixed n JOIN tasks t ON t.id = n.task_id ORDER BY n.at DESC LIMIT ?`,
+      )
+      .all(limit) as (NotFixedRow & TaskNames)[];
+    return {
+      advisory: advisory.map((row) => ({ ...advisoryOf(row), repo: row.repo, title: row.title })),
+      notFixed: notFixed.map((row) => ({ ...notFixedOf(row), repo: row.repo, title: row.title })),
+    };
   }
 
   /**
@@ -948,4 +1023,36 @@ export function evidenceRefFor(task: Pick<Task, "id" | "branch">, install: strin
   const named =
     task.branch === null ? undefined : /^factory\/(.+?)(?:-retry-\d+)?$/.exec(task.branch)?.[1];
   return `hephaestus/evidence/${named ?? taskRef(install, task.id)}`;
+}
+
+interface AdvisoryRow {
+  task_id: number;
+  head_sha: string;
+  advisory: string;
+  at: string;
+}
+
+interface NotFixedRow {
+  task_id: number;
+  head_sha: string;
+  items: string;
+  at: string;
+}
+
+interface TaskNames {
+  repo: string;
+  title: string;
+}
+
+function advisoryOf(row: AdvisoryRow): AdvisoryFindings {
+  return { taskId: row.task_id, headSha: row.head_sha, findings: row.advisory, at: row.at };
+}
+
+function notFixedOf(row: NotFixedRow): NotFixed {
+  return {
+    taskId: row.task_id,
+    headSha: row.head_sha,
+    items: JSON.parse(row.items) as string[],
+    at: row.at,
+  };
 }

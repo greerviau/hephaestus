@@ -3,6 +3,8 @@ import {
   MERGE_CONFLICT_DETAIL,
   changedIssueText,
   issueTextDigest,
+  type AdvisoryFindings,
+  type NotFixed,
   type Task,
   type Provider,
   type TaskEvent,
@@ -749,6 +751,39 @@ function proof(
       { title: "Review", sub: escapeHtml(reviewNote), aside: review },
       { title: "Checks after the merge", sub: afterNote, aside: after },
     ]).replace(/<\/ul>$/, `${evidence}</ul>`),
+  });
+}
+
+/**
+ * The review findings that did not block and the PR body's "Found, not fixed" items, which
+ * outlive the review that approved the task. Nothing when there are none.
+ */
+function openFindings(
+  notes: Read<{ advisory: AdvisoryFindings[]; notFixed: NotFixed | undefined }>,
+  now: number,
+): string {
+  if (!notes.ok) {
+    return section({
+      title: "Findings left open",
+      body: empty("The findings left open could not be read."),
+    });
+  }
+  const { advisory, notFixed } = notes.value;
+  if (advisory.length === 0 && notFixed === undefined) return "";
+  const reviews = advisory.map(
+    (note) =>
+      `<p class="muted">Review findings that did not block, at head ${sha(note.headSha)}, ${when(note.at, now)}</p><pre class="block">${escapeHtml(note.findings)}</pre>`,
+  );
+  const items =
+    notFixed === undefined
+      ? ""
+      : `<p class="muted">Found, not fixed, as the PR body lists it at head ${sha(notFixed.headSha)}</p><ul>${notFixed.items
+          .map((item) => `<li>${escapeHtml(item)}</li>`)
+          .join("")}</ul>`;
+  return section({
+    title: "Findings left open",
+    count: advisory.length + (notFixed?.items.length ?? 0),
+    body: `<div style="padding:16px 8px 0">${reviews.join("")}${items}</div>`,
   });
 }
 
@@ -1687,6 +1722,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         const approved = store.read("the review", () =>
           item.headSha === null ? false : factory.tasks.approvedAt(id, item.headSha),
         );
+        const notes = store.read("the findings left open", () => factory.tasks.openNotes(id));
         const labels = workerLabels(factory);
         const back = `/work/${String(id)}`;
         // A queue place that cannot be read only leaves the place out, so it adds no banner.
@@ -1732,7 +1768,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
             title: "Threads",
             count: threads.ok ? threads.value.length : undefined,
             body: threadRows,
-          })}</div>${proof(item, approved, events.ok ? events.value : [], threads.ok ? threads.value : [], evidenceRow(factory, item))}${events.ok ? attempts(item, events.value, now()) : ""}${section(
+          })}</div>${proof(item, approved, events.ok ? events.value : [], threads.ok ? threads.value : [], evidenceRow(factory, item))}${openFindings(notes, now())}${events.ok ? attempts(item, events.value, now()) : ""}${section(
             {
               title: "History",
               body: !events.ok

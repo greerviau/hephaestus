@@ -57,8 +57,10 @@ import {
   CHECKS_RUNNING,
   PAST_CHECKS,
   decideMerge,
+  parseFoundNotFixed,
   parseImplementResult,
   parseReviewResult,
+  type ReviewResult,
 } from "./gate.js";
 import { createHash } from "node:crypto";
 import {
@@ -2086,6 +2088,7 @@ export class Pipeline {
         done,
       );
     }
+    this.tasks.recordNotFixed(task.id, pr.headSha, parseFoundNotFixed(pr.body));
     const fields = {
       prNumber: pr.number,
       headSha: pr.headSha,
@@ -2202,6 +2205,7 @@ export class Pipeline {
       author,
       verdict: review.verdict,
       threadId: thread,
+      advisory: review.advisory,
     });
     if (review.headSha !== task.headSha) {
       return this.escalate(
@@ -2237,7 +2241,7 @@ export class Pipeline {
       ...done,
       rounds: task.rounds + 1,
       reviewThread: null,
-      pendingMessage: `The reviewer asked for changes on head ${review.headSha}:\n\n${review.findings}\n\nFix them on the same branch and push.\n\n${implementBlock()}`,
+      pendingMessage: changesMessage(review),
     });
     await this.mirror(next, "Implementing", next.implementThread ?? undefined);
     await this.resume(next);
@@ -2619,6 +2623,7 @@ export class Pipeline {
         author: this.authorOf(task),
         verdict: "approve",
         threadId: task.reviewThread,
+        advisory: review.advisory,
       });
       task = this.tasks.update(task.id, done);
     }
@@ -3360,17 +3365,28 @@ ${RESULT_FENCE}
 If you cannot finish, end with \`{"status": "blocked", "reason": "<why>"}\` in the same block instead.`;
 }
 
+/** What the implement thread is sent when the reviewer asks for changes: the blocking findings, then the optional ones. */
+function changesMessage(review: ReviewResult): string {
+  const optional =
+    review.advisory === ""
+      ? ""
+      : `\n\nThe reviewer also noted these, which do not block the merge. They are optional: fix one only when it is small and the task needs it, and list the rest in the PR body under "Found, not fixed".\n\n${review.advisory}`;
+  return `The reviewer asked for changes on head ${review.headSha}. These block the merge:\n\n${review.findings}\n\nFix them on the same branch and push.${optional}\n\n${implementBlock()}`;
+}
+
 /** The result block a review thread ends with. */
 function reviewBlock(headSha: string): string {
   return `End your final message with this block, filled in:
 
 ${RESULT_FENCE}hephaestus-result
-{"verdict": "approve" or "changes", "headSha": "${headSha}", "findings": "<numbered findings, each with file:line and the fix; empty when you approve>"}
-${RESULT_FENCE}`;
+{"verdict": "approve" or "changes", "headSha": "${headSha}", "findings": "<numbered findings that block, each with file:line and the fix; empty when you approve>", "advisory": "<numbered findings that do not block, each with file:line; empty when there are none>"}
+${RESULT_FENCE}
+
+Put a finding in advisory, not in findings, when it does not block the merge, whichever verdict you give.`;
 }
 
 /** What a review thread checks the PR's Deploy requirements section against. */
-const DEPLOY_CHECK = `Compare the diff against the PR body's "Deploy requirements" section, which is \`none\` or a list of what production needs besides the code. Look in the diff for a new environment variable or config key the code reads, a migration or backfill, and a new external service or infrastructure the code depends on. When the section is missing, or says \`none\` while the diff shows one of these, ask for changes: name each signal you found with its file:line, and ask for the section to list it. An item the diff does not seem to need does not block: mention it after the other findings.`;
+const DEPLOY_CHECK = `Compare the diff against the PR body's "Deploy requirements" section, which is \`none\` or a list of what production needs besides the code. Look in the diff for a new environment variable or config key the code reads, a migration or backfill, and a new external service or infrastructure the code depends on. When the section is missing, or says \`none\` while the diff shows one of these, ask for changes: name each signal you found with its file:line, and ask for the section to list it. An item the diff does not seem to need does not block: put it in advisory.`;
 
 function reviewMessage(
   task: Task,
