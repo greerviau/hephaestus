@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ROLE_NAMES, ROLES, type FactoryConfig } from "../../src/config/document.js";
 import { ROLE_TOOLS, changeTools } from "../../src/factory/mcp.js";
 import { MAX_FORM_BYTES } from "../../src/web/http.js";
+import { escapeHtml } from "../../src/web/html.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -25,10 +26,9 @@ function agentsConfig(): FactoryConfig {
 
 /** The row of the Agents tab that links to an instruction set's page. */
 function agentRow(html: string, name: string): string {
-  const row = new RegExp(
-    `<li class="row">(?:(?!</li>).)*href="/settings/agents/${name}"(?:(?!</li>).)*</li>`,
-    "s",
-  ).exec(html);
+  const row = new RegExp(`<a class="grid-row" href="/settings/agents/${name}".*?</a>`, "s").exec(
+    html,
+  );
   return row?.[0] ?? "";
 }
 
@@ -287,45 +287,42 @@ describe("Agents tab", () => {
       ["improver", "Improver"],
       ["threads", "Coding threads"],
     ]) {
-      expect(html).toContain(`href="/settings/agents/${name ?? ""}"`);
-      expect(html).toContain(`href="/settings/agents/${name ?? ""}">${title ?? ""}</a>`);
+      expect(agentRow(html, name ?? "")).toContain(`<span class="title">${title ?? ""}</span>`);
     }
-    expect(html).toContain("1 skill<");
+    expect(agentRow(html, "communicator")).toContain('<span class="r">1</span>');
     expect(html).not.toContain('http-equiv="refresh"');
   });
 
-  it("says each role's job, what starts it, the tools it changes things with, and its model", async () => {
-    const { html } = await dashboard.get("/settings/agents");
+  it("says on each role's page what starts it, the tools it changes things with, and its model", async () => {
+    const lead = (await dashboard.get("/settings/agents/lead")).html;
 
-    const lead = agentRow(html, "lead");
     expect(lead).toContain("admitted or returned task");
     expect(lead).toContain("<code>queue_work</code>");
-    expect(lead).not.toContain("<code>get_status</code>");
+    expect(lead.slice(0, lead.indexOf("It also reads"))).not.toContain("<code>get_status</code>");
     expect(lead).toContain('href="/settings/models/planning"');
-    expect(agentRow(html, "communicator")).toContain("chat message");
-    expect(agentRow(html, "improver")).toContain("nightly job");
-    expect(agentRow(html, "improver")).toContain("<code>propose_version</code>");
+    expect((await dashboard.get("/settings/agents/communicator")).html).toContain("chat message");
+    const improver = (await dashboard.get("/settings/agents/improver")).html;
+    expect(improver).toContain("nightly job");
+    expect(improver).toContain("<code>propose_version</code>");
   });
 
-  it("describes every role in the role list from its tools, so a new role needs no page text", async () => {
-    const { html } = await dashboard.get("/settings/agents");
-
+  it("describes every role on its page from its tools, so a new role needs no page text", async () => {
     for (const role of ROLE_NAMES) {
-      const row = agentRow(html, role);
-      expect(row).toContain(`>${ROLES[role].title}</a>`);
-      expect(row).toContain(ROLES[role].startedBy);
+      const page = (await dashboard.get(`/settings/agents/${role}`)).html;
+      expect(page).toContain(`${ROLES[role].title} instructions</h1>`);
+      expect(page).toContain(escapeHtml(ROLES[role].startedBy));
       expect(changeTools(role).length).toBeGreaterThan(0);
+      const tools = page.slice(page.indexOf("<h2>Tools"), page.indexOf("It also reads"));
       for (const tool of ROLE_TOOLS[role]) {
-        const shown = row.includes(`<code>${tool}</code>`);
+        const shown = tools.includes(`<code>${tool}</code>`);
         expect(shown).toBe(changeTools(role).includes(tool));
       }
     }
   });
 
   it("says coding threads run as T3 threads on workers and links to the coding models", async () => {
-    const { html } = await dashboard.get("/settings/agents");
+    const threads = (await dashboard.get("/settings/agents/threads")).html;
 
-    const threads = agentRow(html, "threads");
     expect(threads).toContain("T3 threads on workers");
     expect(threads).toContain('href="/settings/models"');
   });
@@ -335,8 +332,8 @@ describe("Agents tab", () => {
 
     expect(html).toContain('href="/settings/skills/triage"');
     expect(html).toContain("Decide whether an issue is &lt;ready&gt;.");
-    expect(html).toContain("used by Communicator, Coding threads &middot; 2 files");
-    expect(html).toContain("not used &middot; 1 file<");
+    expect(html).toMatch(/<span>Communicator, Coding threads<\/span><span class="r">2<\/span>/);
+    expect(html).toMatch(/<span class="muted">not used<\/span><\/span><span class="r">1<\/span>/);
     expect(html).toContain('popovertarget="new-skill">New skill</button>');
     expect(html).toContain('action="/settings/skills"');
   });
@@ -373,17 +370,17 @@ describe("Instructions editor", () => {
     expect(html).toContain("Deploy now");
   });
 
-  it("has no subheading and says what the instruction set does beside the editor", async () => {
+  it("says what starts it under the title and what the instruction set does beside the editor", async () => {
     const { html } = await dashboard.get("/settings/agents/communicator");
 
-    expect(html).not.toContain('<p class="sub">');
+    expect(html).toContain(
+      '<p class="sub"><span class="facts"><span><span class="k">started by</span>',
+    );
     expect(html).toMatch(
-      /<span class="hint"[^>]*>Answers the owner in chat, turns requests into GitHub issues on factory projects, and makes the changes the owner agrees to\. Your text follows the shipped instructions\./,
+      /<p class="hint"[^>]*>Answers the owner in chat, turns requests into GitHub issues on factory projects, and makes the changes the owner agrees to\. Leave it empty/,
     );
     const threads = (await dashboard.get("/settings/agents/threads")).html;
-    expect(threads).toMatch(
-      /<span class="hint"[^>]*>Added to every implement and review thread\. /,
-    );
+    expect(threads).toMatch(/<p class="hint"[^>]*>Added to every implement and review thread\. /);
   });
 
   it("shows a role's shipped instructions read-only, and says which of the owner's paragraphs repeat them", async () => {

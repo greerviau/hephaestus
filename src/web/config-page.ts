@@ -269,7 +269,7 @@ export function configSaveBar(options: {
   const message =
     options.message === undefined
       ? ""
-      : `<input type="text" class="message" name="message" value="${escapeHtml(options.message)}" placeholder="What changed" aria-label="What changed">`;
+      : `<label class="message"><span>What changed</span><input type="text" name="message" value="${escapeHtml(options.message)}"></label>`;
   return `<div class="savebar sticky"><span class="grow" data-unsaved role="status">${status}</span>${message}${options.deploy}<button type="reset" class="link">Discard</button>${button}</div>`;
 }
 
