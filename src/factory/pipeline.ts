@@ -1,17 +1,26 @@
 import { type Database, transaction } from "../store.js";
 import { projectFor, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
-import { EFFORT, effortOf, launchModel, providerOfInstance } from "../config/effort.js";
+import { EFFORT, launchModel, providerOfInstance } from "../config/effort.js";
 import { jobBackup, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
 import { resolvePolicy, type PolicySettings } from "../config/policy.js";
 import type { Stage } from "../hermes/board.js";
 import { getMeta, setMeta } from "../meta.js";
-import type { LaunchOptions, T3Adapter, ThreadItem, ThreadState } from "../t3/adapter.js";
+import type { LaunchOptions, T3Adapter, ThreadState } from "../t3/adapter.js";
 import { T3ToolError } from "../t3/connection.js";
 import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX, type WorkerManager } from "../workers/manager.js";
 import { finalMessage } from "../workers/scripts.js";
 import type { UsageMonitor } from "./usage.js";
+import {
+  LIMIT_CONTINUED,
+  LimitRecovery,
+  NO_LIMIT,
+  latestRun,
+  limitKey,
+  limitedSql,
+  type Selection,
+} from "./limits.js";
 import {
   DELETION_CHECK,
   DELETION_RULES,
@@ -161,25 +170,11 @@ const PARKED_READ_MS = 60_000;
 /** Why a task the lead parked on the board waits for the owner. It reaches chat, so it names no role. */
 const HELD_REASON =
   "It was put on hold on the Hermes board instead of being started; the task's history has the reason given";
-/** A thread stopped on a usage limit whose reset time T3 does not report is tried again after this. */
-const LIMIT_RECHECK_MS = 30 * 60_000;
-/** How long a thread stopped on a usage limit waits after T3 could not be read, or a pause or cap held it. */
-const LIMIT_READ_RETRY_MS = 60_000;
-/** How long after a usage limit resets T3 gets to resume the thread itself, before Hephaestus does. */
-const LIMIT_GRACE_MS = 5 * 60_000;
-/** How often T3 is read, before the reset time, for a thread stopped on a usage limit. */
-const LIMIT_RESUME_CHECK_MS = 60_000;
-/** How long a thread waits to be moved to another model after T3 refused the move or the read before it. */
-const MOVE_RETRY_MS = 60_000;
-/** A completed reply this short that reports a usage limit is the provider's, not the agent's. */
-const LIMIT_REPLY_CHARS = 300;
 /** The task events of a message sent to a thread. */
-const SENT_EVENTS: readonly string[] = ["thread:resume", "limit:continued"];
+const SENT_EVENTS: readonly string[] = ["thread:resume", LIMIT_CONTINUED];
 const RESUME_STALL_MS = 30 * 60_000;
 /** How often T3 is read for one thread that shows no run for the message it was sent. */
 const RESUME_CHECK_MS = 60_000;
-const LIMIT_CONTINUE =
-  "The provider's usage limit stopped this run before it finished. Continue the work where it stopped.";
 
 /**
  * How each wait and escalation starts that the merge step records after the
@@ -253,14 +248,6 @@ const INSTANCE: Record<Provider, string> = { claude: FACTORY_CLAUDE, codex: FACT
 
 type Worker = { environmentId: string; home: string };
 
-/** The factory instance and model a thread runs on, with its T3 options. */
-type Selection = Pick<LaunchOptions, "providerInstanceId" | "model" | "options">;
-
-/** The key `Task.limitedModels` keeps a model under. */
-function limitKey(selection: Pick<Selection, "providerInstanceId" | "model">): string {
-  return `${selection.providerInstanceId} ${selection.model}`;
-}
-
 /** Launch options with another instance and model, and that model's options only. */
 function withSelection(options: LaunchOptions, selection: Selection): LaunchOptions {
   const next: LaunchOptions = {
@@ -296,17 +283,39 @@ export class Pipeline {
   private launches: Promise<unknown> = Promise.resolve();
   /** When T3 was last read for each thread that shows no run for its message. */
   private readonly resumeCheckedAt = new Map<string, number>();
-  /** When T3 was last read for each thread that waits for its usage limit to reset. */
-  private readonly limitCheckedAt = new Map<string, number>();
-  /** When T3 last refused to move each thread to another model, or the read before the move failed. */
-  private readonly moveFailedAt = new Map<string, number>();
-  /** Threads T3 may have moved to another model, though its reply was lost and no read told. */
-  private readonly unconfirmedMoves = new Set<string>();
   /** Tasks whose checks were running at their last read: the task's version then, and the next read's time. */
   private readonly checksPolls = new Map<number, { version: number; at: number }>();
+  private readonly limits: LimitRecovery;
 
   constructor(private readonly options: PipelineOptions) {
     this.now = options.now ?? (() => new Date());
+    this.limits = new LimitRecovery({
+      tasks: options.tasks,
+      events: options.events,
+      t3: options.t3,
+      threads: options.threads,
+      ...(options.usage === undefined ? {} : { usage: options.usage }),
+      now: this.now,
+      serialLaunch: (work) => this.serialLaunch(work),
+      escalate: (task, reason) => this.escalate(task, "lead", reason),
+      wait: (task, reason) => {
+        this.wait(task, reason);
+      },
+      continueBlocked: (task, env, threadId) => this.continueBlocked(task, env, threadId),
+      models: (task, env, threadId) => this.limitModels(task, env, threadId),
+      canMoveTo: (env, selection) => {
+        const provider = providerOfInstance(selection.providerInstanceId);
+        return (
+          provider !== undefined &&
+          this.runs(env, selection.providerInstanceId) &&
+          this.options.usage?.holdBecause(env, provider) === undefined
+        );
+      },
+      resultBlock: (task, threadId) =>
+        threadId === task.reviewThread
+          ? reviewBlock(task.headSha ?? "<head SHA>")
+          : implementBlock(),
+    });
   }
 
   private get tasks(): TaskStore {
@@ -393,7 +402,7 @@ export class Pipeline {
         `SELECT c.id AS id
          FROM tasks c
          WHERE ((c.stage = 'Escalated' AND c.escalated_to = 'lead')
-           OR (c.limit_until IS NOT NULL AND c.stage IN ('Implementing', 'Reviewing', 'Reverting')))
+           OR (${limitedSql("c")} AND c.stage IN ('Implementing', 'Reviewing', 'Reverting')))
          ${env}
          AND NOT EXISTS (SELECT 1 FROM factory_threads t WHERE t.task_id = CAST(c.id AS TEXT)
            AND t.kind IN (${kinds}) AND t.status NOT IN (${ended.map(() => "?").join(", ")}))
@@ -415,7 +424,7 @@ export class Pipeline {
    */
   private unhandledTasks(environmentId?: string): number {
     return this.tasks.list(["Implementing", "Reviewing", "Reverting"]).filter((task) => {
-      if (task.limitUntil !== null) return false;
+      if (this.limits.waiting(task)) return false;
       if (environmentId !== undefined && task.workerEnv !== environmentId) return false;
       const thread = task.stage === "Implementing" ? task.implementThread : task.reviewThread;
       return thread !== null && this.newResult(task, thread) !== undefined;
@@ -849,8 +858,7 @@ export class Pipeline {
         reason: null,
         waiting: null,
         ownerAction: null,
-        limitUntil: null,
-        limitRun: null,
+        ...NO_LIMIT,
         rounds: 0,
         earlierRounds: totalRounds(task),
         restarts: task.restarts + 1,
@@ -1142,8 +1150,7 @@ export class Pipeline {
       await this.refuseOnUnrecordedMerge(task);
       this.tasks.transition(taskId, "Implementing", UNPARKED_DETAIL, {
         ...unparked,
-        limitUntil: null,
-        limitRun: null,
+        ...NO_LIMIT,
         // A review that was under way is dropped; the work that goes on gets a fresh one.
         reviewThread: null,
       });
@@ -1292,15 +1299,15 @@ export class Pipeline {
         else if (!(await this.deferIfBlocked(task))) this.alertTriage(task);
         return;
       case "Implementing":
-        if (task.limitUntil !== null && task.implementThread !== null) {
-          await this.afterLimit(task, task.implementThread);
+        if (this.limits.waiting(task) && task.implementThread !== null) {
+          await this.limits.onPass(task, task.implementThread);
         } else if (task.pendingMessage !== null) await this.resume(task);
         else if (task.implementThread === null) await this.launchImplement(task);
         else await this.afterImplement(task);
         return;
       case "Reviewing":
-        if (task.limitUntil !== null && task.reviewThread !== null) {
-          await this.afterLimit(task, task.reviewThread);
+        if (this.limits.waiting(task) && task.reviewThread !== null) {
+          await this.limits.onPass(task, task.reviewThread);
         } else if (task.reviewThread === null) await this.launchReview(task, task.prNumber);
         else await this.afterReview(task);
         return;
@@ -1527,7 +1534,7 @@ export class Pipeline {
     if (prepared.backup === undefined) return own;
     const backup = withSelection(own, prepared.backup);
     const held = (options: LaunchOptions): boolean =>
-      this.reserveHold(worker, options) !== undefined || this.limitedOn(task, options);
+      this.reserveHold(worker, options) !== undefined || this.limits.limitedOn(task, options);
     return held(own) && !held(backup) && this.runs(worker.environmentId, backup.providerInstanceId)
       ? backup
       : own;
@@ -1566,15 +1573,6 @@ export class Pipeline {
       .readyWorkers()
       .find((worker) => worker.environmentId === environmentId);
     return provider !== undefined && view?.runnable.includes(provider) === true;
-  }
-
-  /** Whether the task's threads stopped on a usage limit on this model that has not reset yet. */
-  private limitedOn(
-    task: Task,
-    selection: Pick<Selection, "providerInstanceId" | "model">,
-  ): boolean {
-    const until = task.limitedModels[limitKey(selection)];
-    return until !== undefined && Date.parse(until) > this.now().getTime();
   }
 
   /**
@@ -1952,137 +1950,6 @@ export class Pipeline {
     return result;
   }
 
-  /**
-   * When the thread's result is the provider's usage limit, the task keeps its stage and waits
-   * for the limit to reset instead of escalating, and this returns true. T3 can snooze such a
-   * thread until the reset and resume it then, so the reset time comes from T3 when it has one.
-   */
-  private async waitOnLimit(
-    task: Task,
-    threadId: string,
-    provider: Provider,
-    result: { status: string; text: string },
-    done: { handled: Record<string, string> },
-  ): Promise<boolean> {
-    if (task.workerEnv === null) return false;
-    const items = latestRun(
-      this.options.events.items(task.workerEnv, threadId),
-      this.options.events.thread(task.workerEnv, threadId)?.latestRunId,
-    );
-    const limit = result.status === "completed" ? replyLimit(result.text) : runLimit(items);
-    if (limit === undefined) return false;
-    this.options.usage?.refresh();
-    let state: ThreadState | undefined;
-    try {
-      state = await this.options.t3.threadState(task.workerEnv, threadId);
-    } catch (error) {
-      console.error(`Reading thread ${threadId} after its usage limit failed`, error);
-    }
-    const now = this.now().getTime();
-    const reset = state?.snoozedUntil == null ? Number.NaN : Date.parse(state.snoozedUntil);
-    const known = Number.isFinite(reset) && reset > now;
-    // A thread moved to its backup reports the backup's provider, not the one it started on.
-    const record = this.options.events.thread(task.workerEnv, threadId);
-    const ran = providerOfInstance(record?.providerInstanceId ?? "") ?? provider;
-    const name = ran === "claude" ? "Claude" : "Codex";
-    const why = known
-      ? `${name} reached its usage limit, which resets at ${utcMinute(reset)}; the thread goes on after that.`
-      : `${name} reached its usage limit; Hephaestus tries the thread again every ${String(LIMIT_RECHECK_MS / 60_000)} minutes until the limit resets.`;
-    const until = new Date(known ? reset + LIMIT_GRACE_MS : now + LIMIT_RECHECK_MS).toISOString();
-    const limited = Object.entries(this.tasks.get(task.id).limitedModels).filter(
-      ([, at]) => Date.parse(at) > now,
-    );
-    const updated = this.tasks.update(task.id, {
-      ...done,
-      limitUntil: until,
-      // The run comes from the items that reported the limit, so a read that failed, or one
-      // made after T3 resumed the thread, cannot take a later run for the limited one.
-      limitRun: items.at(-1)?.runId ?? state?.latestRunId ?? null,
-      limitedModels: Object.fromEntries(
-        record === undefined ? limited : [...limited, [limitKey(record), until]],
-      ),
-    });
-    this.wait(updated, `${why} ${limit}`);
-    await this.moveToBackup(updated, threadId);
-    return true;
-  }
-
-  /**
-   * The model a thread stopped on a usage limit moves to: the first its job may run on whose
-   * limit has reset as far as the task knows, and whose account, when it is not the one the
-   * thread runs on, is not below its reserve. A thread already on that model was moved and
-   * waits only for its continue, unless its own wait is due, which the plain continue handles.
-   * Undefined when the job has no backup or no model qualifies.
-   */
-  private moveTarget(task: Task, env: string, threadId: string): Selection | undefined {
-    const record = this.options.events.thread(env, threadId);
-    if (record === undefined || this.options.config() === undefined) return undefined;
-    const job: FactoryJob = threadId === task.reviewThread ? "review" : "implement";
-    const provider =
-      job === "implement"
-        ? (task.implementer ?? this.jobProvider("implement", env))
-        : this.jobProvider("review", env);
-    const choices = this.selections(job, provider);
-    if (choices.length < 2) return undefined;
-    const target = choices.find((choice) => {
-      if (this.limitedOn(task, choice)) return false;
-      if (choice.providerInstanceId === record.providerInstanceId) return true;
-      const other = providerOfInstance(choice.providerInstanceId);
-      return (
-        other !== undefined &&
-        this.runs(env, choice.providerInstanceId) &&
-        this.options.usage?.holdBecause(env, other) === undefined
-      );
-    });
-    if (target === undefined) return undefined;
-    const moved = limitKey(target) === limitKey(record);
-    return !moved || Date.parse(task.limitUntil ?? "") > this.now().getTime() ? target : undefined;
-  }
-
-  /**
-   * Counts the thread's model as limited until T3's snooze ends plus the grace, when T3 reports
-   * a later reset for it than the task has, so the thread does not move back to it early.
-   */
-  private noteSnooze(taskId: number, env: string, threadId: string, state: ThreadState): Task {
-    const task = this.tasks.get(taskId);
-    const record = this.options.events.thread(env, threadId);
-    const snooze = state.snoozedUntil === null ? Number.NaN : Date.parse(state.snoozedUntil);
-    if (record === undefined || !Number.isFinite(snooze)) return task;
-    const key = limitKey(record);
-    const known = task.limitedModels[key];
-    const until = snooze + LIMIT_GRACE_MS;
-    if (known === undefined || Date.parse(known) >= until) return task;
-    return this.tasks.update(taskId, {
-      limitedModels: { ...task.limitedModels, [key]: new Date(until).toISOString() },
-    });
-  }
-
-  /**
-   * Reads the model of a thread whose move T3 may have made with its reply lost, and records
-   * it. False when T3 could not be read, so nothing should be sent to the thread yet.
-   */
-  private async syncModel(env: string, threadId: string): Promise<boolean> {
-    const key = `${env}\n${threadId}`;
-    if (!this.unconfirmedMoves.has(key)) return true;
-    let selection: Selection;
-    try {
-      selection = await this.options.t3.selection(env, threadId);
-    } catch (error) {
-      console.error(`Reading the model of thread ${threadId} failed`, error);
-      return false;
-    }
-    this.unconfirmedMoves.delete(key);
-    const record = this.options.events.thread(env, threadId);
-    if (record !== undefined && limitKey(record) !== limitKey(selection)) {
-      this.options.events.setModel(env, threadId, {
-        providerInstanceId: selection.providerInstanceId,
-        model: selection.model,
-        effort: effortOf(selection.options),
-      });
-    }
-    return true;
-  }
-
   /** Why a message to the task's own thread cannot go now, or undefined when it can. */
   private continueBlocked(task: Task, env: string, threadId: string): string | undefined {
     const worker = this.pickWorker(task);
@@ -2093,278 +1960,15 @@ export class Pipeline {
         : this.blockedBecause(env, threadId);
   }
 
-  /**
-   * Moves a thread stopped on a usage limit to the model `moveTarget` picks and continues it
-   * there, under the same checks as any message to the thread. Returns true when it took the
-   * pass: it moved or continued the thread, followed a run T3 started, or found the thread gone.
-   */
-  private async moveToBackup(task: Task, threadId: string): Promise<boolean> {
-    const env = task.workerEnv;
-    const due = task.limitUntil;
-    if (env === null || due === null || this.moveTarget(task, env, threadId) === undefined) {
-      return false;
-    }
-    const key = `${env}\n${threadId}`;
-    const now = this.now().getTime();
-    if (now - (this.moveFailedAt.get(key) ?? Number.NEGATIVE_INFINITY) < MOVE_RETRY_MS) {
-      return false;
-    }
-    // Checked before T3 is read too, so a pause or a cap does not read T3 on every pass.
-    if (this.continueBlocked(task, env, threadId) !== undefined) return false;
-    return this.serialLaunch(async () => {
-      let state: ThreadState;
-      try {
-        if (!(await this.syncModel(env, threadId))) {
-          this.moveFailedAt.set(key, now);
-          return false;
-        }
-        state = await this.options.t3.threadState(env, threadId);
-      } catch (error) {
-        if (error instanceof T3ToolError && error.code === "thread_not_found") {
-          await this.escalate(task, "lead", "T3 no longer has the thread that hit the usage limit");
-          return true;
-        }
-        console.error(`Reading thread ${threadId} before moving it to its backup failed`, error);
-        this.moveFailedAt.set(key, now);
-        return false;
-      }
-      // Everything below runs without awaiting until the move, so a pause or a cap that lands
-      // during the read above is seen.
-      if (this.tasks.get(task.id).limitUntil !== due) return true;
-      if (!stoppedOnLimit(state, this.tasks.get(task.id).limitRun)) {
-        this.followResumed(task.id, env, threadId);
-        return true;
-      }
-      const current = this.noteSnooze(task.id, env, threadId, state);
-      const target = this.moveTarget(current, env, threadId);
-      const record = this.options.events.thread(env, threadId);
-      if (
-        target === undefined ||
-        record === undefined ||
-        this.continueBlocked(current, env, threadId) !== undefined
-      ) {
-        return false;
-      }
-      if (limitKey(record) !== limitKey(target)) {
-        try {
-          await this.options.t3.configure(env, threadId, target);
-        } catch (error) {
-          if (error instanceof T3ToolError && error.code === "thread_not_found") {
-            await this.escalate(
-              current,
-              "lead",
-              "T3 no longer has the thread that hit the usage limit",
-            );
-            return true;
-          }
-          console.error(`Moving thread ${threadId} to ${target.model} failed`, error);
-          // Only a lost reply may hide a move T3 made; a refusal changed nothing.
-          if (!(error instanceof T3ToolError)) this.unconfirmedMoves.add(key);
-          const moved =
-            (await this.syncModel(env, threadId)) &&
-            limitKey(this.options.events.thread(env, threadId) ?? record) === limitKey(target);
-          if (!moved) {
-            this.moveFailedAt.set(key, now);
-            return false;
-          }
-        }
-        this.options.events.setModel(env, threadId, {
-          providerInstanceId: target.providerInstanceId,
-          model: target.model,
-          effort: effortOf(target.options),
-        });
-        this.tasks.event(
-          task.id,
-          "limit:switched",
-          `${threadId}: from ${record.model} on ${record.providerInstanceId} to ${target.model} on ${target.providerInstanceId}`,
-        );
-        // T3 may have run the thread while it moved, such as when the old limit reset.
-        let moved: ThreadState | undefined;
-        try {
-          moved = await this.options.t3.threadState(env, threadId);
-        } catch (error) {
-          console.error(`Reading thread ${threadId} after moving it failed`, error);
-        }
-        if (moved !== undefined && !stoppedOnLimit(moved, current.limitRun)) {
-          this.followResumed(task.id, env, threadId);
-          return true;
-        }
-        // A pause or a cap that landed during the move holds the continue for a later pass.
-        const after = this.tasks.get(task.id);
-        const held = this.continueBlocked(after, env, threadId);
-        if (held !== undefined) {
-          this.wait(after, `The thread moved to ${target.model} after the usage limit. ${held}`);
-          return true;
-        }
-      }
-      const digest = createHash("sha256")
-        // The same id as the plain continue's, so T3 applies one of them when a reply is lost.
-        .update(`${threadId}\n${String(current.limitRun)}\n${due}`)
-        .digest("hex")
-        .slice(0, 16);
-      const block =
-        threadId === current.reviewThread
-          ? reviewBlock(current.headSha ?? "<head SHA>")
-          : implementBlock();
-      try {
-        await this.options.threads.send(
-          env,
-          threadId,
-          `${LIMIT_CONTINUE}\n\n${block}`,
-          `hephaestus-limit-${String(task.id)}-${digest}`,
-        );
-      } catch (error) {
-        // The send goes again with the same request id, which T3 applies once, after a wait.
-        this.moveFailedAt.set(key, now);
-        throw error;
-      }
-      this.moveFailedAt.delete(key);
-      this.tasks.update(task.id, { limitUntil: null, limitRun: null, waiting: null });
-      this.tasks.event(task.id, "limit:continued", threadId);
-      return true;
-    });
-  }
-
-  /**
-   * Follows a thread stopped on a usage limit again once T3 runs it, even before the reset
-   * time, since the owner can restore the limit early. Once the thread is due and T3 has not
-   * resumed it, continues it, under the same checks as any resume.
-   */
-  private async afterLimit(task: Task, threadId: string): Promise<void> {
-    if (await this.moveToBackup(task, threadId)) return;
-    const env = task.workerEnv;
-    const due = task.limitUntil;
-    if (env === null || due === null) return;
-    const now = this.now().getTime();
-    if (Date.parse(due) > now) {
-      await this.checkLimitResumed(task, env, threadId, now);
-      return;
-    }
-    this.limitCheckedAt.delete(`${env}\n${threadId}`);
-    let state: ThreadState;
-    try {
-      state = await this.options.t3.threadState(env, threadId);
-    } catch (error) {
-      if (error instanceof T3ToolError && error.code === "thread_not_found") {
-        return this.escalate(task, "lead", "T3 no longer has the thread that hit the usage limit");
-      }
-      console.error(`Reading thread ${threadId} after its usage limit failed`, error);
-      this.tasks.update(task.id, {
-        limitUntil: new Date(now + LIMIT_READ_RETRY_MS).toISOString(),
-      });
-      return;
-    }
-    if (!stoppedOnLimit(state, task.limitRun)) {
-      this.followResumed(task.id, env, threadId);
-      return;
-    }
-    const snooze = state.snoozedUntil === null ? Number.NaN : Date.parse(state.snoozedUntil);
-    if (Number.isFinite(snooze) && snooze + LIMIT_GRACE_MS > now) {
-      this.noteSnooze(task.id, env, threadId, state);
-      this.tasks.update(task.id, { limitUntil: new Date(snooze + LIMIT_GRACE_MS).toISOString() });
-      return;
-    }
-    await this.serialLaunch(async () => {
-      if (this.tasks.get(task.id).limitUntil !== due) return;
-      // A move whose reply was lost may have put the thread on another model.
-      if (!(await this.syncModel(env, threadId))) {
-        this.tasks.update(task.id, {
-          limitUntil: new Date(now + LIMIT_READ_RETRY_MS).toISOString(),
-        });
-        return;
-      }
-      // T3 may have resumed or snoozed the thread while the send waited in the queue.
-      let latest: ThreadState;
-      try {
-        latest = await this.options.t3.threadState(env, threadId);
-      } catch (error) {
-        console.error(`Reading thread ${threadId} after its usage limit failed`, error);
-        this.tasks.update(task.id, {
-          limitUntil: new Date(now + LIMIT_READ_RETRY_MS).toISOString(),
-        });
-        return;
-      }
-      // Everything below runs without awaiting until the send, so a pause or a cap that lands
-      // during the read above is seen.
-      const current = this.tasks.get(task.id);
-      if (current.limitUntil !== due) return;
-      if (!stoppedOnLimit(latest, current.limitRun)) {
-        this.followResumed(task.id, env, threadId);
-        return;
-      }
-      const latestSnooze =
-        latest.snoozedUntil === null ? Number.NaN : Date.parse(latest.snoozedUntil);
-      if (Number.isFinite(latestSnooze) && latestSnooze + LIMIT_GRACE_MS > now) {
-        this.noteSnooze(task.id, env, threadId, latest);
-        this.tasks.update(task.id, {
-          limitUntil: new Date(latestSnooze + LIMIT_GRACE_MS).toISOString(),
-        });
-        return;
-      }
-      const blocked = this.continueBlocked(current, env, threadId);
-      if (blocked !== undefined) {
-        // Read T3 again a minute later, not on every pass, while a pause or cap holds the send.
-        this.wait(
-          this.tasks.update(task.id, {
-            limitUntil: new Date(now + LIMIT_READ_RETRY_MS).toISOString(),
-          }),
-          blocked,
-        );
-        return;
-      }
-      const digest = createHash("sha256")
-        .update(`${threadId}\n${String(current.limitRun)}\n${due}`)
-        .digest("hex")
-        .slice(0, 16);
-      // A long thread may have compacted its first message away, so the block comes again.
-      const block =
-        threadId === current.reviewThread
-          ? reviewBlock(current.headSha ?? "<head SHA>")
-          : implementBlock();
-      await this.options.threads.send(
-        env,
-        threadId,
-        `${LIMIT_CONTINUE}\n\n${block}`,
-        `hephaestus-limit-${String(task.id)}-${digest}`,
-      );
-      this.tasks.update(task.id, { limitUntil: null, limitRun: null, waiting: null });
-      this.tasks.event(task.id, "limit:continued", threadId);
-    });
-  }
-
-  /** Reads T3, at most once a minute, for a run of a limited thread before its reset time. */
-  private async checkLimitResumed(
-    task: Task,
-    env: string,
-    threadId: string,
-    now: number,
-  ): Promise<void> {
-    const key = `${env}\n${threadId}`;
-    if (now - (this.limitCheckedAt.get(key) ?? Number.NEGATIVE_INFINITY) < LIMIT_RESUME_CHECK_MS) {
-      return;
-    }
-    this.limitCheckedAt.set(key, now);
-    let state: ThreadState;
-    try {
-      state = await this.options.t3.threadState(env, threadId);
-    } catch (error) {
-      // The wait goes on; a lost thread is escalated once the thread is due.
-      console.error(`Reading thread ${threadId} during its usage limit failed`, error);
-      return;
-    }
-    const current = this.tasks.get(task.id);
-    if (current.limitUntil !== task.limitUntil || stoppedOnLimit(state, current.limitRun)) return;
-    this.followResumed(task.id, env, threadId);
-  }
-
-  /** Follows a thread T3 resumed after its usage limit, instead of continuing it. */
-  private followResumed(taskId: number, env: string, threadId: string): void {
-    this.limitCheckedAt.delete(`${env}\n${threadId}`);
-    // The follower stops at a failed run, so the thread goes back on its list to pick up T3's.
-    // Running, not starting, since the run is one T3 has and no message waits for a new one.
-    this.options.events.setStatus(env, threadId, "running");
-    this.tasks.update(taskId, { limitUntil: null, limitRun: null, waiting: null });
-    this.tasks.event(taskId, "limit:resumed", threadId);
+  /** The models the job of a thread stopped on a usage limit may run on, best first. */
+  private limitModels(task: Task, env: string, threadId: string): Selection[] {
+    if (this.options.config() === undefined) return [];
+    const job: FactoryJob = threadId === task.reviewThread ? "review" : "implement";
+    const provider =
+      job === "implement"
+        ? (task.implementer ?? this.jobProvider("implement", env))
+        : this.jobProvider("review", env);
+    return this.selections(job, provider);
   }
 
   /**
@@ -2456,12 +2060,12 @@ export class Pipeline {
     }
     const implementer = task.implementer ?? "claude";
     if (result.status !== "completed") {
-      if (await this.waitOnLimit(task, thread, implementer, result, done)) return;
+      if (await this.limits.onResult(task, thread, implementer, result, done)) return;
       return this.escalate(task, "lead", `the implement thread ended ${result.status}`, done);
     }
     const parsed = parseImplementResult(result.text);
     if (parsed === undefined) {
-      if (await this.waitOnLimit(task, thread, implementer, result, done)) return;
+      if (await this.limits.onResult(task, thread, implementer, result, done)) return;
       return this.escalate(task, "lead", "the implement thread gave no valid result block", done);
     }
     if (parsed.status === "blocked") {
@@ -2588,12 +2192,12 @@ export class Pipeline {
     }
     const reviewer = this.reviewerOf(task, thread);
     if (result.status !== "completed") {
-      if (await this.waitOnLimit(task, thread, reviewer, result, done)) return;
+      if (await this.limits.onResult(task, thread, reviewer, result, done)) return;
       return this.escalate(task, "lead", `the review thread ended ${result.status}`, done);
     }
     const review = parseReviewResult(result.text);
     if (review === undefined) {
-      if (await this.waitOnLimit(task, thread, reviewer, result, done)) return;
+      if (await this.limits.onResult(task, thread, reviewer, result, done)) return;
       return this.escalate(task, "lead", "the review thread gave no valid result block", done);
     }
     const author = this.authorOf(task);
@@ -2966,8 +2570,7 @@ export class Pipeline {
         headAt: this.now().toISOString(),
         // A usage limit belongs to the dropped review thread, so it holds no slot past it.
         reviewThread: null,
-        limitUntil: null,
-        limitRun: null,
+        ...NO_LIMIT,
       });
     }
     // Before the review, so the owner hears of the conflict without waiting on a review of it.
@@ -2989,8 +2592,8 @@ export class Pipeline {
         await this.launchReview(task, pr.number);
         return;
       }
-      if (task.limitUntil !== null) {
-        await this.afterLimit(task, task.reviewThread);
+      if (this.limits.waiting(task)) {
+        await this.limits.onPass(task, task.reviewThread);
         return;
       }
       const result = this.newResult(task, task.reviewThread);
@@ -3003,7 +2606,7 @@ export class Pipeline {
       const reviewer = this.reviewerOf(task, task.reviewThread);
       if (
         review === undefined &&
-        (await this.waitOnLimit(task, task.reviewThread, reviewer, result, done))
+        (await this.limits.onResult(task, task.reviewThread, reviewer, result, done))
       ) {
         return;
       }
@@ -3106,8 +2709,7 @@ export class Pipeline {
         brief: `${task.brief ?? ""}\n\nYour earlier PR #${String(reverted)} was merged and then reverted, because checks failed on the default branch after the merge. Find out why and fix it in a new PR.`,
         implementThread: null,
         reviewThread: null,
-        limitUntil: null,
-        limitRun: null,
+        ...NO_LIMIT,
         branch: null,
         prNumber: null,
         headSha: null,
@@ -3331,8 +2933,7 @@ export class Pipeline {
       escalatedTo: to,
       reason,
       waiting: null,
-      limitUntil: null,
-      limitRun: null,
+      ...NO_LIMIT,
     });
     if (to === "owner") {
       this.tasks.notify(
@@ -3819,49 +3420,6 @@ Review exactly the head commit ${headSha}. Run \`git fetch origin && git checkou
 ${check}
 
 ${reviewBlock(headSha)}`;
-}
-
-/** Whether T3 still has the thread stopped in the run that hit the usage limit. */
-function stoppedOnLimit(state: ThreadState, limitRun: string | null): boolean {
-  return ENDED_STATUSES.has(state.status) && (limitRun === null || state.latestRunId === limitRun);
-}
-
-/** The items of the thread's latest run, or every item when T3 reported no runs. */
-function latestRun(items: ThreadItem[], latestRunId?: string | null): ThreadItem[] {
-  const run = latestRunId ?? items.at(-1)?.runId;
-  return run === undefined || run === null ? items : items.filter((item) => item.runId === run);
-}
-
-/**
- * The providers' own usage-limit wording: Claude Code's "You've hit your limit", "5-hour limit
- * reached", and "Claude API rate limit reached", and Codex's "You've hit your usage limit" and
- * "exceeded retry limit, last status: 429". Another service's limit, such as "GitHub API rate
- * limit reached", is the agent's report and goes to the lead.
- */
-const PROVIDER_LIMIT =
-  /usage limit|hit your (\w+ )?limit|\b(\d+-hour|weekly|daily|session|opus)( \w+)? limit reached|\b(claude|anthropic|codex|openai)\b[^\n]{0,40}\brate limit|exceeded retry limit, last status: 429/i;
-
-/** A bare 429, which names no service; as a thread's error it comes from the provider. */
-const BARE_429 = /^429 too many requests\.?$/i;
-
-/**
- * The provider's message when the thread's latest run stopped on a usage limit: its last
- * message or error is an error reporting one. A message after the error starts a new run.
- */
-function runLimit(items: ThreadItem[]): string | undefined {
-  const last = items
-    .filter((item) => ["user_message", "assistant_message", "error"].includes(item.type))
-    .at(-1);
-  const text = last?.text.trim() ?? "";
-  return last?.type === "error" && (PROVIDER_LIMIT.test(text) || BARE_429.test(text))
-    ? text.slice(0, 300)
-    : undefined;
-}
-
-/** The reply when it is the provider's own short usage-limit notice. */
-function replyLimit(text: string): string | undefined {
-  const trimmed = text.trim();
-  return trimmed.length <= LIMIT_REPLY_CHARS && PROVIDER_LIMIT.test(trimmed) ? trimmed : undefined;
 }
 
 /** Tasks that hold a thread slot with no thread running, by why they hold it. */

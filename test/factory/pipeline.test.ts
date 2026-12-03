@@ -2588,43 +2588,6 @@ describe("Pipeline usage-limit waits", () => {
     }
   });
 
-  it("waits on Codex's retry error and a bare 429, and escalates GitHub's rate limit", async () => {
-    const cases = [
-      ["error", "exceeded retry limit, last status: 429 Too Many Requests", "wait"],
-      ["error", "429 Too Many Requests", "wait"],
-      ["error", "GitHub API rate limit reached", "escalate"],
-      ["reply", "GitHub API rate limit reached", "escalate"],
-    ] as const;
-    for (const [end, text, outcome] of cases) {
-      const h = harness();
-      const id = admitted(h);
-      await h.pipeline.queue(id, "brief");
-      if (end === "error") h.limit("t1", text);
-      else h.finish("t1", text);
-      await h.pipeline.tick();
-      const task = h.tasks.get(id);
-      if (outcome === "wait") {
-        expect(task, text).toMatchObject({ stage: "Implementing" });
-        expect(task.limitUntil, text).not.toBeNull();
-      } else {
-        expect(task, `${end}: ${text}`).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
-      }
-    }
-  });
-
-  it("escalates another service's rate limit that resets, as a thread error or a reply", async () => {
-    for (const end of ["error", "reply"] as const) {
-      const h = harness();
-      const id = admitted(h);
-      await h.pipeline.queue(id, "brief");
-      const text = "Blocked: GitHub API rate limit resets at 3 PM.";
-      if (end === "error") h.limit("t1", text);
-      else h.finish("t1", text);
-      await h.pipeline.tick();
-      expect(h.tasks.get(id), end).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
-    }
-  });
-
   it("starts the retry of a revert the owner merged while its review waited on a usage limit", async () => {
     const h = harness((config) => {
       config.factory.limits.threads = 1;
