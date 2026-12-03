@@ -435,13 +435,7 @@ const FACTORY_TOOLS = [
     shape: { since: z.string().describe("ISO 8601 time") },
     roles: ["improver"],
     readOnly: true,
-    run: ({ since }, { db }) =>
-      db
-        .prepare(
-          `SELECT environment_id, thread_id, title, kind, task_id, status, config_version, created_at
-           FROM factory_threads WHERE kind IN ('implement', 'review') AND created_at >= ? ORDER BY created_at`,
-        )
-        .all(since),
+    run: ({ since }, { events }) => events.codingThreadsSince(since),
   }),
   tool({
     name: "list_open_findings",

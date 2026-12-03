@@ -1,4 +1,5 @@
 import { type Database, transaction } from "../store.js";
+import { ThreadEvents } from "../t3/events.js";
 import { projectFor, projectKey, type FactoryConfig } from "../config/document.js";
 import { resolvePolicy } from "../config/policy.js";
 import {
@@ -833,10 +834,7 @@ export class Intake {
     // The task may have moved while its issue was read.
     const task = this.options.tasks.get(taskId);
     if (!unstarted({ taskId, startedAt: task.startedAt, stage: task.stage })) return;
-    const pending = this.db
-      .prepare("SELECT 1 FROM factory_launches WHERE task_id = ? AND status = 'pending'")
-      .get(String(taskId));
-    if (pending !== undefined) return;
+    if (new ThreadEvents(this.db).launchPending(taskId)) return;
     if (this.options.abandon !== undefined) {
       await this.options.abandon(taskId, why);
     } else {

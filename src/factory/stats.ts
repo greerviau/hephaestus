@@ -1,4 +1,5 @@
 import type { Database } from "../store.js";
+import { ThreadEvents, type ThreadUse } from "../t3/events.js";
 
 /** The longest window a stats call may ask for. */
 const MAX_WINDOW_DAYS = 365;
@@ -211,17 +212,6 @@ export interface UsageStats {
 
 const ROLE_LABELS: Record<string, string> = { implement: "engineer", review: "reviewer" };
 
-interface UsageRow {
-  kind: string;
-  model: string;
-  taskId: number | null;
-  repo: string | null;
-  title: string | null;
-  input: number | null;
-  output: number | null;
-  cost: number | null;
-}
-
 function emptyGroup(): UsageGroup {
   return {
     threads: 0,
@@ -233,7 +223,7 @@ function emptyGroup(): UsageGroup {
   };
 }
 
-function add(group: UsageGroup, row: UsageRow): void {
+function add(group: UsageGroup, row: ThreadUse): void {
   group.threads += 1;
   if (row.input !== null || row.output !== null) {
     group.withTokens += 1;
@@ -271,15 +261,7 @@ export function usageStats(
 ): UsageStats {
   const window = parseWindow(options.window, options.now ?? new Date());
   const repo = options.repo ?? null;
-  const rows = db
-    .prepare(
-      `SELECT t.kind, t.model, c.id AS taskId, c.repo, c.title,
-         t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost
-       FROM factory_threads t LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*'
-       WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until
-         AND (@repo IS NULL OR c.repo = @repo) ORDER BY t.created_at`,
-    )
-    .all({ repo, since: window.since, until: window.until }) as UsageRow[];
+  const rows = new ThreadEvents(db).threadUse(window, repo);
 
   const total = emptyGroup();
   const byRole = new Map<string, UsageGroup>();

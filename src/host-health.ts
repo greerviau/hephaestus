@@ -2,6 +2,7 @@ import { statfsSync } from "node:fs";
 import { cpus, freemem, loadavg, totalmem, uptime } from "node:os";
 import { ExecError, exec } from "./exec.js";
 import type { Database } from "./store.js";
+import { ThreadEvents } from "./t3/events.js";
 import { GATEWAY_SERVICE_NAME, SERVICE_NAME } from "./paths.js";
 import { parseWindow } from "./factory/stats.js";
 import {
@@ -153,12 +154,9 @@ export function hostHealth(
         )
         .all(window.since, window.until) as { source: string; at: string; message: string }[]
     ).map((row) => ({ ...row, message: errorText(row.message) })),
-    ...(db
-      .prepare(
-        `SELECT 'thread launch' AS source, updated_at AS at, COALESCE(error, '') AS message FROM factory_launches
-           WHERE status = 'failed' AND updated_at >= ? AND updated_at <= ?`,
-      )
-      .all(window.since, window.until) as { source: string; at: string; message: string }[]),
+    ...new ThreadEvents(db)
+      .failedLaunches(window.since, window.until)
+      .map((row) => ({ source: "thread launch", ...row })),
   ]
     .sort((a, b) => b.at.localeCompare(a.at))
     .slice(0, 20)
