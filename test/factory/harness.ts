@@ -190,6 +190,8 @@ export class FakeGitHub {
       commentCount: comments.length,
       updatedAt: issue.updatedAt ?? "",
       comments: comments.slice(0, 100),
+      parent: null,
+      subIssues: [],
     });
   }
   /** Adds an open issue of octo/app; a numeric parent is another issue of octo/app. */
@@ -265,7 +267,7 @@ export class FakeGitHub {
         .map((issue) => this.linked(issue)),
     );
   }
-  issue(repo: string, number: number): Promise<Issue & Partial<IssueLinks>> {
+  issue(repo: string, number: number): Promise<Issue & IssueLinks> {
     const issue =
       this.elsewhere.get(`${repo}#${String(number)}`) ??
       (repo.toLowerCase() === "octo/app" || this.elsewhere.size === 0
@@ -274,6 +276,24 @@ export class FakeGitHub {
     return issue === undefined
       ? Promise.reject(new Error("no issue"))
       : Promise.resolve(this.linked(issue));
+  }
+  /** How many batched issue reads were made. */
+  batchReads = 0;
+  /**
+   * Like the aliased GraphQL read: each issue `issue` gives, by `repo#number` in lower case. An
+   * issue that read fails for is left out, as GitHub answers a missing alias with null.
+   */
+  async issueBatch(issues: readonly IssueRef[]): Promise<Map<string, Issue & IssueLinks>> {
+    this.batchReads += 1;
+    const found = new Map<string, Issue & IssueLinks>();
+    for (const { repo, number } of issues) {
+      try {
+        found.set(`${repo.toLowerCase()}#${String(number)}`, await this.issue(repo, number));
+      } catch {
+        // Left out, like an alias GitHub answers with null.
+      }
+    }
+    return found;
   }
   /** How many sub-issue list reads were made. */
   subIssueReads = 0;

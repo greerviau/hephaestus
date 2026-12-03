@@ -98,6 +98,11 @@ function parseRefusal(error: unknown): { status: number; message: string } | und
   return { status: Number(status), message };
 }
 
+/** Whether gh failed because GitHub answered 404. */
+function isNotFound(error: unknown): boolean {
+  return /HTTP 404|Not Found/i.test(error instanceof Error ? error.message : String(error));
+}
+
 /** The PR was merged, but not by this merge call. */
 export class AlreadyMergedError extends Error {
   constructor(
@@ -159,8 +164,8 @@ export interface LinkedIssue extends IssueRef {
   state: "OPEN" | "CLOSED";
 }
 
-/** How many issues' sub-issue lists one GraphQL call reads. */
-const SUB_ISSUE_LISTS_PER_CALL = 20;
+/** How many issues one aliased GraphQL call reads. */
+const ISSUES_PER_CALL = 20;
 
 /** The most sub-issues GitHub lets one issue hold, which one read gets in full. */
 const SUB_ISSUES_PER_ISSUE = 100;
@@ -256,12 +261,70 @@ function toLinked(node: GraphQLLinkedIssue): LinkedIssue {
 
 const LINKED_FIELDS = "number title state repository { nameWithOwner }";
 
-const LINKS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { issue(number: $number) {
-    parent { ${LINKED_FIELDS} }
-    subIssues(first: ${String(100)}) { nodes { ${LINKED_FIELDS} } }
+/** The most items one list, search, or comments read asks GitHub for. */
+const LIST_PAGE = 100;
+
+/** The fields of an issue that {@link IssueSummary} holds, but its comment count. */
+const SUMMARY_FIELDS = `number title state url updatedAt
+  author { __typename login }
+  labels(first: ${String(LIST_PAGE)}) { nodes { name } }`;
+
+const LIST_ISSUES_QUERY = `query($owner: String!, $name: String!, $first: Int!) {
+  repository(owner: $owner, name: $name) {
+    issues(states: OPEN, first: $first, orderBy: {field: CREATED_AT, direction: DESC}) {
+      totalCount
+      nodes { ${SUMMARY_FIELDS} comments { totalCount } }
+    }
+  }
+}`;
+
+/** A pull request's number answers as one, so it is told apart from an issue's. */
+const READ_ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) {
+    __typename
+    ... on Issue {
+      ${SUMMARY_FIELDS} body stateReason
+      comments(first: ${String(LIST_PAGE)}) {
+        totalCount
+        nodes { author { __typename login } body url createdAt }
+      }
+      parent { ${LINKED_FIELDS} }
+      subIssues(first: ${String(LIST_PAGE)}) { nodes { ${LINKED_FIELDS} } }
+    }
   } }
 }`;
+
+type GraphQLAuthor = { __typename: string; login: string } | null;
+
+/** An author's login as the REST API spells it, which gives an app's login a [bot] suffix. */
+function restLogin(author: GraphQLAuthor): string {
+  if (author === null) return "";
+  return author.__typename === "Bot" ? `${author.login}[bot]` : author.login;
+}
+
+interface GraphQLSummary {
+  number: number;
+  title: string;
+  state: "OPEN" | "CLOSED";
+  url: string;
+  updatedAt: string;
+  author: GraphQLAuthor;
+  labels: { nodes: ({ name: string } | null)[] } | null;
+  comments: { totalCount: number };
+}
+
+function summarizeGraphQL(issue: GraphQLSummary): IssueSummary {
+  return {
+    number: issue.number,
+    title: issue.title,
+    state: issue.state === "OPEN" ? "open" : "closed",
+    labels: (issue.labels?.nodes ?? []).flatMap((label) => (label === null ? [] : [label.name])),
+    author: restLogin(issue.author),
+    url: issue.url,
+    commentCount: issue.comments.totalCount,
+    updatedAt: issue.updatedAt,
+  };
+}
 
 /** An issue as the REST API gives it; `pull_request` is set when the number belongs to a PR. */
 interface RestIssue {
@@ -286,12 +349,6 @@ interface RestComment {
   created_at: string;
 }
 
-/** The most items one list, search, or comments read asks GitHub for. */
-const LIST_PAGE = 100;
-
-/** The most pages one unfiltered issue list reads, so a repo with thousands of open PRs cannot stall it. */
-const LIST_PAGES = 10;
-
 export interface IssueSummary {
   number: number;
   title: string;
@@ -307,6 +364,10 @@ export interface IssueDetail extends IssueSummary {
   body: string;
   stateReason: string | null;
   comments: { author: string; body: string; url: string; createdAt: string }[];
+  /** The issue this one is a sub-issue of, or null. */
+  parent: LinkedIssue | null;
+  /** The first 100 sub-issues. */
+  subIssues: LinkedIssue[];
 }
 
 function summarize(issue: RestIssue): IssueSummary {
@@ -581,7 +642,7 @@ export class GitHub {
       ).trim();
       return id === "" ? undefined : id;
     } catch (error) {
-      if (/HTTP 404|Not Found/i.test(String(error))) return undefined;
+      if (isNotFound(error)) return undefined;
       throw error;
     }
   }
@@ -591,7 +652,7 @@ export class GitHub {
       await this.gh(["api", `repos/${repo}/git/ref/heads/${ATTACHMENT_BRANCH}`]);
       return;
     } catch (error) {
-      if (!/HTTP 404|Not Found/i.test(String(error))) throw error;
+      if (!isNotFound(error)) throw error;
     }
     const base = await this.defaultBranch(repo);
     const sha = (
@@ -657,61 +718,90 @@ export class GitHub {
 
   /**
    * The sub-issues of each issue, in GitHub's order, by `repo#number` in lower case, read
-   * {@link SUB_ISSUE_LISTS_PER_CALL} issues to a GraphQL call. An issue GitHub does not find, or
-   * whose repo is not `owner/name`, is left out. The log gets each call's rate-limit cost.
+   * {@link ISSUES_PER_CALL} issues to a GraphQL call. An issue GitHub does not find, or whose
+   * repo is not `owner/name`, is left out. The log gets each call's rate-limit cost.
    */
   async subIssueLists(issues: readonly IssueRef[]): Promise<Map<string, SubIssue[]>> {
+    const found = await this.aliasedIssues<{
+      subIssues: {
+        nodes: (GraphQLIssueRef & {
+          title: string;
+          body: string | null;
+          state: "OPEN" | "CLOSED";
+          stateReason: string | null;
+          subIssuesSummary: { total: number } | null;
+        })[];
+      };
+    }>(
+      issues,
+      `subIssues(first: ${String(SUB_ISSUES_PER_ISSUE)}) { nodes { number title body state stateReason repository { nameWithOwner } subIssuesSummary { total } } }`,
+      "sub-issues",
+    );
     const lists = new Map<string, SubIssue[]>();
+    for (const [key, issue] of found) {
+      lists.set(
+        key,
+        issue.subIssues.nodes.map((node) => ({
+          ...toRef(node),
+          title: node.title,
+          body: node.body ?? "",
+          state: node.state,
+          stateReason: node.stateReason,
+          container: (node.subIssuesSummary?.total ?? 0) > 0,
+        })),
+      );
+    }
+    return lists;
+  }
+
+  /**
+   * Each issue with its links, by `repo#number` in lower case, read {@link ISSUES_PER_CALL}
+   * issues to a GraphQL call, so intake can settle many issues in one read. An issue GitHub does
+   * not find, or whose repo is not `owner/name`, is left out.
+   */
+  async issueBatch(issues: readonly IssueRef[]): Promise<Map<string, Issue & IssueLinks>> {
+    const found = await this.aliasedIssues<GraphQLIssue>(issues, ISSUE_FIELDS, "issues");
+    return new Map([...found].map(([key, issue]) => [key, fromGraphQL(issue)]));
+  }
+
+  /**
+   * The `fields` of each issue GitHub finds, by `repo#number` in lower case, with
+   * {@link ISSUES_PER_CALL} issues aliased into each GraphQL call. The log gets each call's
+   * rate-limit cost, under `what`.
+   */
+  private async aliasedIssues<T>(
+    issues: readonly IssueRef[],
+    fields: string,
+    what: string,
+  ): Promise<Map<string, T>> {
+    const found = new Map<string, T>();
     const valid = issues.filter((issue) => {
       const [owner, name] = ownerAndName(issue.repo);
       return NAME_PART.test(owner) && NAME_PART.test(name) && Number.isInteger(issue.number);
     });
-    for (let start = 0; start < valid.length; start += SUB_ISSUE_LISTS_PER_CALL) {
-      const chunk = valid.slice(start, start + SUB_ISSUE_LISTS_PER_CALL);
+    for (let start = 0; start < valid.length; start += ISSUES_PER_CALL) {
+      const chunk = valid.slice(start, start + ISSUES_PER_CALL);
       // Owner and name passed the check above, so they are safe inside the query's strings.
       const parts = chunk.map((issue, index) => {
         const [owner, name] = ownerAndName(issue.repo);
-        return `i${String(index)}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { issue(number: ${String(issue.number)}) { subIssues(first: ${String(SUB_ISSUES_PER_ISSUE)}) { nodes { number title body state stateReason repository { nameWithOwner } subIssuesSummary { total } } } } }`;
+        return `i${String(index)}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { issue(number: ${String(issue.number)}) { ${fields} } }`;
       });
       const data = await this.graphql<
-        Record<string, unknown> & { rateLimit?: { cost: number } | null }
+        Record<string, { issue: T | null } | null | undefined> & {
+          rateLimit?: { cost: number } | null;
+        }
       >(`query { rateLimit { cost } ${parts.join(" ")} }`, {}, INTAKE_READ_TIMEOUT_MS);
       console.log(
-        `Read the sub-issues of ${String(chunk.length)} issues: GraphQL cost ${String(data.rateLimit?.cost ?? "unknown")}`,
+        `Read the ${what} of ${String(chunk.length)} issues: GraphQL cost ${String(data.rateLimit?.cost ?? "unknown")}`,
       );
       chunk.forEach((issue, index) => {
-        const found = data[`i${String(index)}`] as
-          | {
-              issue: {
-                subIssues: {
-                  nodes: (GraphQLIssueRef & {
-                    title: string;
-                    body: string | null;
-                    state: "OPEN" | "CLOSED";
-                    stateReason: string | null;
-                    subIssuesSummary: { total: number } | null;
-                  })[];
-                };
-              } | null;
-            }
-          | null
-          | undefined;
-        const nodes = found?.issue?.subIssues.nodes;
-        if (nodes === undefined) return;
-        lists.set(
-          `${issue.repo.toLowerCase()}#${String(issue.number)}`,
-          nodes.map((node) => ({
-            ...toRef(node),
-            title: node.title,
-            body: node.body ?? "",
-            state: node.state,
-            stateReason: node.stateReason,
-            container: (node.subIssuesSummary?.total ?? 0) > 0,
-          })),
-        );
+        const answer = data[`i${String(index)}`]?.issue;
+        if (answer !== undefined && answer !== null) {
+          found.set(`${issue.repo.toLowerCase()}#${String(issue.number)}`, answer);
+        }
       });
     }
-    return lists;
+    return found;
   }
 
   /**
@@ -761,15 +851,8 @@ export class GitHub {
     return result.data;
   }
 
-  /**
-   * One issue with its links; intake passes a timeout, so a stalled read cannot hold up its poll.
-   * The links are optional so a caller can stand in a read that has none.
-   */
-  async issue(
-    repo: string,
-    number: number,
-    timeoutMs?: number,
-  ): Promise<Issue & Partial<IssueLinks>> {
+  /** One issue with its links; intake passes a timeout, so a stalled read cannot hold up its poll. */
+  async issue(repo: string, number: number, timeoutMs?: number): Promise<Issue & IssueLinks> {
     const [owner, name] = ownerAndName(repo);
     const data = await this.graphql<{ repository: { issue: GraphQLIssue | null } | null }>(
       ISSUE_QUERY,
@@ -781,30 +864,6 @@ export class GitHub {
       throw new Error(`Issue ${repo}#${String(number)} does not exist.`);
     }
     return fromGraphQL(issue);
-  }
-
-  /** An issue's parent and its first 100 sub-issues, each with its title and state. */
-  async issueLinks(
-    repo: string,
-    number: number,
-  ): Promise<{ parent: LinkedIssue | null; subIssues: LinkedIssue[] }> {
-    const [owner, name] = ownerAndName(repo);
-    const data = await this.graphql<{
-      repository: {
-        issue: {
-          parent: GraphQLLinkedIssue | null;
-          subIssues: { nodes: GraphQLLinkedIssue[] };
-        } | null;
-      } | null;
-    }>(LINKS_QUERY, { owner, name, number }, INTAKE_READ_TIMEOUT_MS);
-    const issue = data.repository?.issue;
-    if (issue === undefined || issue === null) {
-      throw new Error(`Issue ${repo}#${String(number)} does not exist.`);
-    }
-    return {
-      parent: issue.parent === null ? null : toLinked(issue.parent),
-      subIssues: issue.subIssues.nodes.map(toLinked),
-    };
   }
 
   /**
@@ -889,6 +948,16 @@ export class GitHub {
       number,
       `${label} is a pull request, not an issue. Comment on it as a pull request instead.`,
     );
+    return this.postComment(repo, number, body, "issue");
+  }
+
+  /** Posts a comment on an issue's or a pull request's conversation and returns its URL. */
+  private async postComment(
+    repo: string,
+    number: number,
+    body: string,
+    kind: "issue" | "pull request",
+  ): Promise<string> {
     // The body goes on stdin, so its text never reaches a command line.
     const url = await this.gh(
       [
@@ -906,7 +975,7 @@ export class GitHub {
     ).catch((error: unknown) => {
       // A call that timed out or lost its reply may have posted, and posting again would repeat it.
       throw new Error(
-        `Posting the comment on ${label} failed, but GitHub may have posted it; check the issue before posting again.`,
+        `Posting the comment on ${repo}#${String(number)} failed, but GitHub may have posted it; check the ${kind} before posting again.`,
         { cause: error },
       );
     });
@@ -929,7 +998,7 @@ export class GitHub {
         INTAKE_READ_TIMEOUT_MS,
       );
     } catch (error) {
-      if (/\(HTTP 404\)/.test(error instanceof Error ? error.message : String(error))) {
+      if (isNotFound(error)) {
         throw new Error(`Issue ${repo}#${String(number)} does not exist.`, { cause: error });
       }
       throw error;
@@ -949,31 +1018,16 @@ export class GitHub {
     const labels = filter.labels ?? [];
     const search = filter.search?.trim() ?? "";
     if (search === "" && labels.length === 0) {
-      // The issues list mixes in open PRs, so one page can hold too few issues or none.
-      const issues: IssueSummary[] = [];
-      for (let page = 1; page <= LIST_PAGES; page++) {
-        const found = await this.json<RestIssue[]>(
-          [
-            "api",
-            "-X",
-            "GET",
-            `repos/${repo}/issues`,
-            "-f",
-            "state=open",
-            "-f",
-            `per_page=${String(LIST_PAGE)}`,
-            "-f",
-            `page=${String(page)}`,
-          ],
-          INTAKE_READ_TIMEOUT_MS,
-        );
-        issues.push(...found.filter((issue) => issue.pull_request === undefined).map(summarize));
-        const last = found.length < LIST_PAGE;
-        if (issues.length > filter.limit || last) {
-          return { issues: issues.slice(0, filter.limit), more: issues.length > filter.limit };
-        }
-      }
-      return { issues: issues.slice(0, filter.limit), more: true };
+      const [owner, name] = ownerAndName(repo);
+      const data = await this.graphql<{
+        repository: { issues: { totalCount: number; nodes: (GraphQLSummary | null)[] } } | null;
+      }>(LIST_ISSUES_QUERY, { owner, name, first: filter.limit }, INTAKE_READ_TIMEOUT_MS);
+      const listed = data.repository?.issues;
+      if (listed === undefined) throw new Error(`GitHub returned no issues for ${repo}.`);
+      const issues = listed.nodes.flatMap((node) =>
+        node === null ? [] : [summarizeGraphQL(node)],
+      );
+      return { issues, more: listed.totalCount > issues.length };
     }
     const query = [
       `repo:${repo}`,
@@ -1015,33 +1069,61 @@ export class GitHub {
     };
   }
 
-  /** One issue with up to 100 of its comments, oldest first; a PR or a missing number is refused. */
+  /**
+   * One issue with up to 100 of its comments, oldest first, its parent, and its first 100
+   * sub-issues, in one GraphQL call; a PR or a missing number is refused.
+   */
   async readIssue(repo: string, number: number): Promise<IssueDetail> {
-    const issue = await this.issueOnly(repo, number);
-    const comments =
-      issue.comments === 0
-        ? []
-        : await this.json<RestComment[]>(
-            [
-              "api",
-              "-X",
-              "GET",
-              `repos/${repo}/issues/${String(number)}/comments`,
-              "-f",
-              `per_page=${String(LIST_PAGE)}`,
-            ],
-            INTAKE_READ_TIMEOUT_MS,
-          );
+    const [owner, name] = ownerAndName(repo);
+    const data = await this.graphql<{
+      repository: {
+        issueOrPullRequest:
+          | (GraphQLSummary & {
+              __typename: "Issue";
+              body: string;
+              stateReason: string | null;
+              comments: {
+                nodes: ({
+                  author: GraphQLAuthor;
+                  body: string;
+                  url: string;
+                  createdAt: string;
+                } | null)[];
+              };
+              parent: GraphQLLinkedIssue | null;
+              subIssues: { nodes: (GraphQLLinkedIssue | null)[] };
+            })
+          | { __typename: "PullRequest" }
+          | null;
+      } | null;
+    }>(READ_ISSUE_QUERY, { owner, name, number }, INTAKE_READ_TIMEOUT_MS);
+    const found = data.repository?.issueOrPullRequest;
+    if (found === undefined || found === null) {
+      throw new Error(`Issue ${repo}#${String(number)} does not exist.`);
+    }
+    if (found.__typename !== "Issue") {
+      throw new Error(
+        `${repo}#${String(number)} is a pull request, not an issue. These tools work on issues only.`,
+      );
+    }
     return {
-      ...summarize(issue),
-      body: issue.body ?? "",
-      stateReason: issue.state_reason ?? null,
-      comments: comments.map((comment) => ({
-        author: comment.user?.login ?? "",
-        body: comment.body ?? "",
-        url: comment.html_url,
-        createdAt: comment.created_at,
-      })),
+      ...summarizeGraphQL(found),
+      body: found.body,
+      stateReason: found.stateReason?.toLowerCase() ?? null,
+      comments: found.comments.nodes.flatMap((comment) =>
+        comment === null
+          ? []
+          : [
+              {
+                author: restLogin(comment.author),
+                body: comment.body,
+                url: comment.url,
+                createdAt: comment.createdAt,
+              },
+            ],
+      ),
+      parent: found.parent === null ? null : toLinked(found.parent),
+      subIssues: found.subIssues.nodes.flatMap((node) => (node === null ? [] : [toLinked(node)])),
     };
   }
 
@@ -1084,14 +1166,7 @@ export class GitHub {
     const known =
       add.length === 0
         ? []
-        : (
-            await this.gh(
-              ["api", `repos/${repo}/labels`, "--paginate", "--jq", ".[].name"],
-              INTAKE_READ_TIMEOUT_MS,
-            )
-          )
-            .split("\n")
-            .filter((name) => name !== "");
+        : (await this.pages<{ name: string }>(`repos/${repo}/labels`)).map((entry) => entry.name);
     const spelled = (name: string, among: readonly string[]): string | undefined =>
       among.find((other) => other.toLowerCase() === name.toLowerCase());
     const unknown = add.filter((name) => spelled(name, known) === undefined);
@@ -1133,9 +1208,7 @@ export class GitHub {
         labels = (JSON.parse(after) as { name: string }[]).map((entry) => entry.name);
       } catch (error) {
         // Someone else removed it first.
-        if (!/\(HTTP 404\)/.test(error instanceof Error ? error.message : String(error))) {
-          throw error;
-        }
+        if (!isNotFound(error)) throw error;
         labels = labels.filter((other) => other !== name);
       }
     }
@@ -1164,7 +1237,7 @@ export class GitHub {
         INTAKE_READ_TIMEOUT_MS,
       );
     } catch (error) {
-      if (/\(HTTP 404\)/.test(error instanceof Error ? error.message : String(error))) {
+      if (isNotFound(error)) {
         throw new Error(`Pull request ${repo}#${String(number)} does not exist.`, {
           cause: error,
         });
@@ -1173,11 +1246,25 @@ export class GitHub {
     }
   }
 
-  /** Every item of a paginated list endpoint, read as one JSON object per line. */
-  private async pages<T>(path: string): Promise<T[]> {
+  /**
+   * Every item of a paginated REST list, all pages in one gh call. `items` is the jq path to a
+   * page's items, for an endpoint that wraps its list in an object. Each item comes as one JSON
+   * line, so newlines in its text cannot split it.
+   */
+  private async pages<T>(
+    path: string,
+    options: { items?: string; accept?: string; timeoutMs?: number } = {},
+  ): Promise<T[]> {
     const lines = await this.gh(
-      ["api", "--paginate", `${path}?per_page=${String(LIST_PAGE)}`, "--jq", ".[] | @json"],
-      INTAKE_READ_TIMEOUT_MS,
+      [
+        "api",
+        "--paginate",
+        ...(options.accept === undefined ? [] : ["-H", `Accept: ${options.accept}`]),
+        `${path}?per_page=${String(LIST_PAGE)}`,
+        "--jq",
+        `${options.items ?? ".[]"} | @json`,
+      ],
+      options.timeoutMs ?? INTAKE_READ_TIMEOUT_MS,
     );
     return lines
       .split("\n")
@@ -1233,12 +1320,19 @@ export class GitHub {
       }));
   }
 
-  /** A pull request's changed files with their diff hunks; GitHub lists at most 3000 files. */
+  /**
+   * A pull request's number, URL, and head commit, with its changed files and their diff hunks;
+   * GitHub lists at most 3000 files.
+   */
   async pullRequestFiles(
     repo: string,
     number: number,
-  ): Promise<{ pr: PullRequestDetail; files: PullRequestFile[] }> {
-    const pr = await this.pullRequestDetail(repo, number);
+  ): Promise<{
+    pr: Pick<PullRequestDetail, "number" | "url" | "headSha">;
+    files: PullRequestFile[];
+  }> {
+    const pull = await this.pullOnly(repo, number);
+    const pr = { number: pull.number, url: pull.html_url, headSha: pull.head.sha };
     const files = await this.pages<{
       filename: string;
       previous_filename?: string;
@@ -1302,30 +1396,8 @@ export class GitHub {
    * first, so nothing is posted on an issue or a number that does not exist.
    */
   async commentOnPullRequest(repo: string, number: number, body: string): Promise<string> {
-    const label = `${repo}#${String(number)}`;
     await this.pullOnly(repo, number);
-    // The body goes on stdin, so its text never reaches a command line.
-    const url = await this.gh(
-      [
-        "api",
-        "--method",
-        "POST",
-        `repos/${repo}/issues/${String(number)}/comments`,
-        "--input",
-        "-",
-        "--jq",
-        ".html_url",
-      ],
-      undefined,
-      JSON.stringify({ body }),
-    ).catch((error: unknown) => {
-      // A call that timed out or lost its reply may have posted, and posting again would repeat it.
-      throw new Error(
-        `Posting the comment on ${label} failed, but GitHub may have posted it; check the pull request before posting again.`,
-        { cause: error },
-      );
-    });
-    return url.trim();
+    return this.postComment(repo, number, body, "pull request");
   }
 
   async reopenIssue(repo: string, number: number, comment: string): Promise<void> {
@@ -1340,7 +1412,7 @@ export class GitHub {
         INTAKE_READ_TIMEOUT_MS,
       );
     } catch (error) {
-      if (/\(HTTP 404\)/.test(error instanceof Error ? error.message : String(error))) {
+      if (isNotFound(error)) {
         return undefined;
       }
       throw error;
@@ -1366,7 +1438,7 @@ export class GitHub {
         INTAKE_READ_TIMEOUT_MS,
       );
     } catch (error) {
-      if (/\(HTTP 404\)/.test(error instanceof Error ? error.message : String(error))) return [];
+      if (isNotFound(error)) return [];
       throw error;
     }
     return listed.split("\n").filter((line) => line !== "");
@@ -1392,7 +1464,7 @@ export class GitHub {
         INTAKE_READ_TIMEOUT_MS,
       );
     } catch (error) {
-      if (!/\(HTTP 404\)/.test(error instanceof Error ? error.message : String(error))) throw error;
+      if (!isNotFound(error)) throw error;
       await this.gh(["api", `repos/${repo}`, "--jq", ".full_name"], INTAKE_READ_TIMEOUT_MS);
       return undefined;
     }
@@ -1512,7 +1584,7 @@ export class GitHub {
         await this.json<{ object: { sha: string } }>(["api", `repos/${repo}/git/ref/${ref}`])
       ).object.sha;
     } catch (error) {
-      if (/HTTP 404|Not Found/i.test(String(error))) return undefined;
+      if (isNotFound(error)) return undefined;
       throw error;
     }
     const { tree } = await this.json<{ tree: { sha: string } }>([
@@ -1544,27 +1616,21 @@ export class GitHub {
    * repo a signed address there, which the host can fetch without a login.
    */
   async pullRequestHtml(repo: string, number: number): Promise<string[]> {
-    const accept = ["-H", "Accept: application/vnd.github.full+json"];
-    // Each text comes as one JSON string per line, so newlines in the HTML cannot split it.
-    const body = await this.gh([
+    const accept = "application/vnd.github.full+json";
+    const body = await this.json<string>([
       "api",
-      ...accept,
+      "-H",
+      `Accept: ${accept}`,
       `repos/${repo}/pulls/${String(number)}`,
       "--jq",
       '.body_html // "" | @json',
     ]);
-    const comments = await this.gh([
-      "api",
-      "--paginate",
-      ...accept,
-      `repos/${repo}/issues/${String(number)}/comments?per_page=100`,
-      "--jq",
-      '.[] | .body_html // "" | @json',
-    ]);
-    return `${body}\n${comments}`
-      .split("\n")
-      .filter((line) => line.trim() !== "")
-      .map((line) => JSON.parse(line) as string);
+    const comments = await this.pages<string>(`repos/${repo}/issues/${String(number)}/comments`, {
+      items: '.[] | .body_html // ""',
+      accept,
+      timeoutMs: GH_TIMEOUT_MS,
+    });
+    return [body, ...comments];
   }
 
   /** A file in a repo at `ref`, or undefined when it is larger than `maxBytes`. */
@@ -1625,14 +1691,11 @@ export class GitHub {
       "--json",
       "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergeable,body",
     ]);
-    const listed = await this.gh([
-      "api",
-      "--paginate",
-      `repos/${repo}/pulls/${String(number)}/files?per_page=100`,
-      "--jq",
-      ".[] | .filename, (.previous_filename // empty)",
-    ]);
-    const files = [...new Set(listed.split("\n").filter((line) => line !== ""))];
+    const listed = await this.pages<string>(`repos/${repo}/pulls/${String(number)}/files`, {
+      items: ".[] | .filename, (.previous_filename // empty)",
+      timeoutMs: GH_TIMEOUT_MS,
+    });
+    const files = [...new Set(listed)];
     const checks = await this.commitChecks(repo, pr.headRefOid);
     return {
       number: pr.number,
@@ -1751,34 +1814,19 @@ export class GitHub {
   /** Every check run and the latest status of each context on a commit, all pages. */
   async commitChecks(repo: string, sha: string): Promise<CheckSummary> {
     const runs = (
-      await this.gh([
-        "api",
-        "--paginate",
-        `repos/${repo}/commits/${sha}/check-runs?per_page=100`,
-        "--jq",
-        '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv',
-      ])
-    )
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => {
-        const [name = "", status = "", conclusion = ""] = line.split("\t");
-        return { __typename: "CheckRun", name, status, conclusion };
-      });
+      await this.pages<{ name: string; status: string; conclusion: string | null }>(
+        `repos/${repo}/commits/${sha}/check-runs`,
+        { items: ".check_runs[] | {name, status, conclusion}", timeoutMs: GH_TIMEOUT_MS },
+      )
+    ).map((run) => ({ __typename: "CheckRun", ...run }));
     // Statuses come newest first; the first one per context is its current state.
     const latest = new Map<string, string>();
-    for (const line of (
-      await this.gh([
-        "api",
-        "--paginate",
-        `repos/${repo}/commits/${sha}/statuses?per_page=100`,
-        "--jq",
-        ".[] | [.context, .state] | @tsv",
-      ])
-    ).split("\n")) {
-      const [context, state] = line.split("\t");
-      if (context === undefined || state === undefined || latest.has(context)) continue;
-      latest.set(context, state);
+    const statuses = await this.pages<{ context: string; state: string }>(
+      `repos/${repo}/commits/${sha}/statuses`,
+      { items: ".[] | {context, state}", timeoutMs: GH_TIMEOUT_MS },
+    );
+    for (const { context, state } of statuses) {
+      if (!latest.has(context)) latest.set(context, state);
     }
     return foldChecks([
       ...runs,
@@ -1803,22 +1851,25 @@ export class GitHub {
       "--json",
       "id",
     ]);
-    let result: { data: { revertPullRequest: { revertPullRequest: { number: number } } } };
+    let reverted: number | undefined;
     try {
-      result = await this.json([
-        "api",
-        "graphql",
-        "-f",
-        "query=mutation($id: ID!) { revertPullRequest(input: {pullRequestId: $id}) { revertPullRequest { number } } }",
-        "-f",
-        `id=${id}`,
-      ]);
+      const result = await this.graphql<{
+        revertPullRequest: { revertPullRequest: { number: number } | null } | null;
+      }>(
+        "mutation($id: ID!) { revertPullRequest(input: {pullRequestId: $id}) { revertPullRequest { number } } }",
+        { id },
+      );
+      reverted = result.revertPullRequest?.revertPullRequest?.number;
+      // GitHub answers a refused revert with errors beside a null payload, which still counts as data.
+      if (reverted === undefined) {
+        throw new Error(`GitHub did not open a revert PR for #${String(number)}.`);
+      }
     } catch (error) {
       const opened = await retry(() => this.openRevert(repo, number)).catch(() => undefined);
       if (opened !== undefined) return opened;
       throw error;
     }
-    return result.data.revertPullRequest.revertPullRequest.number;
+    return reverted;
   }
 
   /**

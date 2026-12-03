@@ -37,7 +37,7 @@ afterEach(async () => {
 });
 
 /** The issue GitHub holds for each number of octo/app, which read_issue returns. */
-const ISSUES = new Map<number, IssueDetail>();
+const ISSUES = new Map<number, Omit<IssueDetail, "parent" | "subIssues">>();
 
 /** The parent GitHub links each number of octo/app under, which read_issue returns. */
 const PARENTS = new Map<number, LinkedIssue>();
@@ -46,11 +46,9 @@ const ISSUE_API = {
   readIssue: (repo: string, number: number) => {
     const issue = ISSUES.get(number);
     return repo === "octo/app" && issue !== undefined
-      ? Promise.resolve(issue)
+      ? Promise.resolve({ ...issue, parent: PARENTS.get(number) ?? null, subIssues: [] })
       : Promise.reject(new Error(`${repo}#${String(number)} does not exist.`));
   },
-  issueLinks: (_repo: string, number: number) =>
-    Promise.resolve({ parent: PARENTS.get(number) ?? null, subIssues: [] }),
 } as unknown as IssueApi;
 
 interface Started {
@@ -443,7 +441,7 @@ describe("the screener's tools", () => {
   it("lists the first 50 issues of a larger tree, says how many more it has, and reads any of them", async () => {
     const { call, screener, h } = await start();
     await outside(h, 7);
-    const detail = (number: number, title: string): IssueDetail => ({
+    const detail = (number: number, title: string): Omit<IssueDetail, "parent" | "subIssues"> => ({
       number,
       title,
       body: "Body",
