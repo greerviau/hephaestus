@@ -8,6 +8,7 @@ import {
 } from "../../src/hermes/factory-model.js";
 import { RestartError } from "../../src/messaging.js";
 import type { FactoryPages } from "../../src/web/factory.js";
+import { MAX_FORM_BYTES } from "../../src/web/http.js";
 import { ROLE_NAME, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
@@ -196,6 +197,20 @@ describe("Planning model page", () => {
       "/config/models/planning?provider=deepseek&notice=key",
     );
     expect(model.keys).toEqual([["deepseek", "sk-test"]]);
+  });
+
+  it("saves no key from a form larger than it reads, and says the form is too large", async () => {
+    const model = fakeModel();
+    dashboard = await startDashboard({ model });
+
+    const response = await dashboard.post("/config/models/planning/key", {
+      provider: "deepseek",
+      key: "x".repeat(MAX_FORM_BYTES + 1),
+    });
+
+    expect(response.status).toBe(413);
+    expect(await response.text()).toContain("The form is too large to read");
+    expect(model.keys).toEqual([]);
   });
 
   it("starts a device-code sign-in and shows its link and code while it waits", async () => {

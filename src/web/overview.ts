@@ -3,7 +3,6 @@ import type { Task } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
 import { expiresIn, expiringSoon, readEnvironments } from "./workers.js";
 import {
-  STORE_ERROR,
   taskActions,
   taskLabel,
   escalationActions,
@@ -23,16 +22,14 @@ import {
   empty,
   escapeHtml,
   icon,
-  layout,
   loading,
-  pageHead,
   postButton,
   rowList,
   section,
   when,
   type Row,
 } from "./html.js";
-import { sendHtml, type Route } from "./http.js";
+import type { Route } from "./http.js";
 import { ownerItems, ownerSources } from "./needs-owner.js";
 import { ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import { SENDING_RELOAD_SECONDS, handoffsFor } from "./handoffs.js";
@@ -77,15 +74,15 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
     {
       method: "GET",
       path: /^\/$/,
-      handle: async ({ response, url, shell }) => {
+      handle: async ({ render, store, url, shell }) => {
         const t3 = await readEnvironments(factory.environments, factory.t3WaitMs ?? 2000);
         const admissions = admissionsFor(factory.intake);
         const handoffs = handoffsFor(factory.pipeline);
         const project = shell?.project;
-        const sources = ownerSources(factory, project);
+        const sources = ownerSources(factory, project, store);
         const { tasks, issues, proposals, notifications, workers } = sources;
         const owner = ownerItems(sources, project);
-        const paused = read("the pause switch", () => factory.pipeline.paused());
+        const paused = store.read("the pause switch", () => factory.pipeline.paused());
         const blocked = read("the pause and start limits", () =>
           factory.pipeline.startsHaltedBecause(),
         );
@@ -99,19 +96,9 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
               .filter((item) => item.stage === "Done" || item.stage === "Abandoned")
               .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
           : [];
-        const threads = read("threads", () =>
+        const threads = store.read("threads", () =>
           inProgress.map((item) => runningThreads(factory.events.forTask(item.id), labels)),
         );
-        const storeFailed = [
-          tasks,
-          issues,
-          proposals,
-          notifications,
-          workers,
-          paused,
-          threads,
-        ].some((result) => !result.ok);
-
         const needs: Row[] = [];
         if (owner.outside.length > 0) {
           const suggestions = factory.suggestions;
@@ -200,7 +187,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         const boxes = [
           // The paused box below already says what pausing did.
           isPaused && url.searchParams.get("notice") === "paused" ? "" : notice(url),
-          storeFailed ? STORE_ERROR : "",
+          store.banner,
           t3.state === "error" ? t3Error(t3.reason) : "",
           ...(workers.ok ? workers.value.map(limitNotice) : []),
           isPaused
@@ -298,20 +285,12 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           inProgress.length === 0 &&
           finished.length === 0 &&
           !incomplete;
-        const page =
-          setup === undefined
-            ? pageHead({ title: "Home" }) + boxes + sections
-            : pageHead({ title: "Set up the factory" }) +
-              boxes +
-              setup.html +
-              (quiet ? "" : sections);
-
-        sendHtml(
-          response,
-          200,
-          layout("Home", page, {
+        render(
+          "Home",
+          setup === undefined ? boxes + sections : boxes + setup.html + (quiet ? "" : sections),
+          {
+            ...(setup === undefined ? {} : { heading: "Set up the factory" }),
             section: "/",
-            shell,
             refreshSeconds: admissions.busy()
               ? ADMITTING_RELOAD_SECONDS
               : handoffs.busy()
@@ -319,7 +298,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
                 : t3.state === "loading"
                   ? LOADING_RELOAD_SECONDS
                   : RELOAD_SECONDS,
-          }),
+          },
         );
       },
     },

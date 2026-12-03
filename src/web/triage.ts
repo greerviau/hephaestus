@@ -11,13 +11,10 @@ import type { Suggestion } from "../factory/screener.js";
 import type { SuggestionState } from "../factory/suggestions.js";
 import { ADMIT_WAIT_MS, ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import {
-  STORE_ERROR,
-  form,
   issueUrl,
   issueWhy,
   notice,
   noticeFor,
-  read,
   withNotice,
   type FactoryPages,
   type NoticeKey,
@@ -30,12 +27,10 @@ import {
   escapeHtml,
   externalLink,
   icon,
-  layout,
   type IconName,
-  pageHead,
   statusText,
 } from "./html.js";
-import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
+import { redirect, type Route, type RouteContext } from "./http.js";
 
 export const TRIAGE_SCRIPT_PATH = "/assets/triage.js";
 
@@ -573,12 +568,6 @@ interface Request {
   draft?: string;
 }
 
-/**
- * The forms Triage posts carry a whole selection, which can name every issue that waits, so
- * they may be larger than the dashboard's other forms.
- */
-const MAX_TRIAGE_FORM_BYTES = 1024 * 1024;
-
 /** How many refused issues the address back names; more would make it too long to load. */
 const MAX_NAMED_REFUSALS = 20;
 
@@ -708,11 +697,11 @@ export function triageRoutes(factory: FactoryPages): Route[] {
   const now = factory.now ?? Date.now;
 
   function render(context: RouteContext, request: Request): void {
-    const { response, url, shell } = context;
+    const { url, shell } = context;
     const project = shell?.project;
     const admissions = admissionsFor(factory.intake);
     // Every project's, since a tree can hold a waiting sub-issue of a project the picker leaves out.
-    const everyOutside = read("issues", () =>
+    const everyOutside = context.store.read("issues", () =>
       factory.intake.issues(["awaiting-owner"]).filter(isOutside),
     );
     const issues = everyOutside.ok
@@ -808,33 +797,28 @@ export function triageRoutes(factory: FactoryPages): Route[] {
             )
           : ""
         : `<div class="tri${open ? " open" : ""}" data-triage>${listHtml(view, admissions)}${list.length === 0 && view.current === undefined ? `<section class="tri-detail" aria-label="Selected issue"><div class="dpad">${empty("No issue has this suggestion.")}</div></section>` : detailHtml(view, admissions)}</div>${TRIAGE_SCRIPT_TAG}`;
-    sendHtml(
-      response,
-      200,
-      layout(
-        "Triage",
-        pageHead({ title: "Triage", ...(filter === "" ? {} : { actions: filter }) }) +
-          notice(url) +
-          (request.notice === undefined ? "" : noticeFor(request.notice)) +
-          githubRefusals(url) +
-          (issues.ok ? "" : STORE_ERROR) +
-          body,
-        {
-          section: "/triage",
-          shell,
-          // A page with the reason field or a draft question open never reloads, so typed
-          // text stays. One with a suggestion being read reloads to show it.
-          ...(view.rejecting || showsDraft(view)
-            ? { reload: false }
-            : admissions.busy()
-              ? { refreshSeconds: ADMITTING_RELOAD_SECONDS }
-              : [...states.values()].some(
-                    (state) => state.kind === "reading" || state.kind === "stale",
-                  )
-                ? { refreshSeconds: READING_RELOAD_SECONDS }
-                : {}),
-        },
-      ),
+    context.render(
+      "Triage",
+      notice(url) +
+        (request.notice === undefined ? "" : noticeFor(request.notice)) +
+        githubRefusals(url) +
+        context.store.banner +
+        body,
+      {
+        ...(filter === "" ? {} : { actions: filter }),
+        section: "/triage",
+        // A page with the reason field or a draft question open never reloads, so typed
+        // text stays. One with a suggestion being read reloads to show it.
+        ...(view.rejecting || showsDraft(view)
+          ? { reload: false }
+          : admissions.busy()
+            ? { refreshSeconds: ADMITTING_RELOAD_SECONDS }
+            : [...states.values()].some(
+                  (state) => state.kind === "reading" || state.kind === "stale",
+                )
+              ? { refreshSeconds: READING_RELOAD_SECONDS }
+              : {}),
+      },
     );
   }
 
@@ -857,14 +841,15 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       path: /^\/triage\/suggest-again$/,
       handle: async (context) => {
         const { response } = context;
-        const fields = await form(context);
-        const back = backTo(fields?.get("back") ?? null, "/triage");
+        const fields = await context.form();
+        if (fields === undefined) return;
+        const back = backTo(fields.get("back"), "/triage");
         const suggestions = factory.suggestions;
         if (suggestions?.enabled() !== true) {
           redirect(response, withNotice(back, "suggestions-off"));
           return;
         }
-        const chosen = named(fields?.getAll("issue") ?? [])[0];
+        const chosen = named(fields.getAll("issue"))[0];
         const issue =
           chosen === undefined ? undefined : factory.intake.issue(chosen.repo, chosen.number);
         if (issue === undefined || !isOutside(issue)) {
@@ -883,11 +868,8 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       path: /^\/triage\/ask$/,
       handle: async (context) => {
         const { response } = context;
-        const fields = await form(context, MAX_TRIAGE_FORM_BYTES);
-        if (fields === undefined) {
-          redirect(response, withNotice("/triage", "too-large"));
-          return;
-        }
+        const fields = await context.form();
+        if (fields === undefined) return;
         const back = backTo(fields.get("back"), "/triage");
         const suggestions = factory.suggestions;
         if (suggestions?.enabled() !== true) {
@@ -941,11 +923,8 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       method: "POST",
       path: /^\/triage\/reject-selected$/,
       handle: async (context) => {
-        const fields = await form(context, MAX_TRIAGE_FORM_BYTES);
-        if (fields === undefined) {
-          redirect(context.response, withNotice("/triage", "too-large"));
-          return;
-        }
+        const fields = await context.form();
+        if (fields === undefined) return;
         const picks = fields.getAll("pick");
         const waiting = named(picks).some(({ repo, number }) => {
           const issue = factory.intake.issue(repo, number);
@@ -969,11 +948,8 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       path: /^\/triage\/admit$/,
       handle: async (context) => {
         const { response } = context;
-        const fields = await form(context, MAX_TRIAGE_FORM_BYTES);
-        if (fields === undefined) {
-          redirect(response, withNotice("/triage", "too-large"));
-          return;
-        }
+        const fields = await context.form();
+        if (fields === undefined) return;
         const back = backTo(fields.get("back"), "/triage");
         const picks = named([...fields.getAll("issue"), ...fields.getAll("pick")]);
         // A picked issue under another picked one is admitted with that one's tree.
@@ -1017,11 +993,8 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       path: /^\/triage\/reject$/,
       handle: async (context) => {
         const { response } = context;
-        const fields = await form(context, MAX_TRIAGE_FORM_BYTES);
-        if (fields === undefined) {
-          redirect(response, withNotice("/triage", "too-large"));
-          return;
-        }
+        const fields = await context.form();
+        if (fields === undefined) return;
         const back = backTo(fields.get("back"), "/triage");
         const picked = named(fields.getAll("issue"));
         // A picked issue under another picked one is rejected with that one's tree.

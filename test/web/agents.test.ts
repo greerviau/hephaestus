@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ROLE_NAMES, ROLES, type FactoryConfig } from "../../src/config/document.js";
 import { ROLE_TOOLS, changeTools } from "../../src/factory/mcp.js";
+import { MAX_FORM_BYTES } from "../../src/web/http.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -256,18 +257,17 @@ describe("Text too large to save", () => {
     expect(newest().id).toBe(base);
   });
 
-  it("says a form larger than it reads holds too much text, with the limit", async () => {
+  it("says a form larger than it reads is too large", async () => {
     const response = await post("/config/skills/brief", {
       parentId: String(base),
       file: "SKILL.md",
-      text: "x".repeat(2 * 1024 * 1024),
+      text: "x".repeat(MAX_FORM_BYTES + 1),
       message: "Huge",
     });
     const html = await response.text();
 
     expect(response.status).toBe(413);
-    expect(html).toContain("One file holds at most 256 KB of text");
-    expect(html).toContain('href="/config/skills/brief"');
+    expect(html).toContain("The form is too large to read");
     expect(newest().id).toBe(base);
   });
 });

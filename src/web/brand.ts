@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const BRAND = fileURLToPath(new URL("../../assets/brand/", import.meta.url));
 
 /** The brand files the dashboard serves, by name, with their content types. */
-const FILES: Record<string, string> = {
+export const BRAND_FILES: Readonly<Record<string, string>> = {
   "favicon.ico": "image/x-icon",
   "favicon-16.png": "image/png",
   "favicon-32.png": "image/png",
@@ -14,22 +14,14 @@ const FILES: Record<string, string> = {
   "logo-512.png": "image/png",
 };
 
-const cache = new Map<string, Buffer>();
+/** The path a brand file is served at. */
+export function brandPath(name: string): string {
+  return name === "favicon.ico" ? "/favicon.ico" : `/assets/brand/${name}`;
+}
 
-/**
- * The brand file a request path names, read once and kept in memory. Only
- * the listed names are served, so no path can reach another file.
- */
-export function brandFile(path: string): { contentType: string; body: Buffer } | undefined {
-  const name =
-    path === "/favicon.ico" ? "favicon.ico" : /^\/assets\/brand\/([^/]+)$/.exec(path)?.[1];
-  if (name === undefined || !Object.hasOwn(FILES, name)) return undefined;
-  let body = cache.get(name);
-  if (body === undefined) {
-    body = readFileSync(`${BRAND}${name}`);
-    cache.set(name, body);
-  }
-  return { contentType: FILES[name] ?? "application/octet-stream", body };
+/** The brand file's bytes; the caller keeps them, so each file is read once. */
+export function readBrandFile(name: string): Buffer {
+  return readFileSync(`${BRAND}${name}`);
 }
 
 /** The icon links every page's head carries. */

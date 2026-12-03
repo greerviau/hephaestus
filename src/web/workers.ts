@@ -29,19 +29,16 @@ import {
   externalLink,
   icon,
   keyValues,
-  layout,
   loading,
   menu,
-  pageHead,
   postButton,
   statusText,
   when,
   type Crumb,
   type MenuItem,
-  type Shell,
   type StatusTone,
 } from "./html.js";
-import { readBody, redirect, sendHtml, sendJson, type Route } from "./http.js";
+import { redirect, sendJson, type Route, type RouteContext } from "./http.js";
 
 export interface EnvironmentSource {
   environments(): Promise<Environments>;
@@ -103,10 +100,15 @@ const RELOAD_SECONDS = 10;
 
 const WORKERS_PATH = "/workers";
 
-function workersPage(shell: Shell | undefined, body: string, refreshSeconds?: number): string {
-  return layout("Workers", `${pageHead({ title: "Workers" })}${body}`, {
+function workersPage(
+  context: RouteContext,
+  status: number,
+  body: string,
+  refreshSeconds?: number,
+): void {
+  context.render("Workers", body, {
+    status,
     section: "/workers",
-    shell,
     ...(refreshSeconds === undefined ? {} : { refreshSeconds }),
   });
 }
@@ -177,7 +179,7 @@ export function workersRoutes(
 ): Route[] {
   /** The linked machine with this id, or undefined after the response says why there is none. */
   async function linked(
-    context: Parameters<Route["handle"]>[0],
+    context: RouteContext,
     environmentId: string,
   ): Promise<Environment | undefined> {
     let environment: Environment | undefined;
@@ -186,11 +188,11 @@ export function workersRoutes(
         (candidate) => candidate.environmentId === environmentId,
       );
     } catch (error) {
-      sendHtml(context.response, 502, workersPage(context.shell, t3Callout(publicReason(error))));
+      workersPage(context, 502, t3Callout(publicReason(error)));
       return undefined;
     }
     if (environment === undefined) {
-      sendHtml(context.response, 404, workersPage(context.shell, empty("No such linked machine.")));
+      workersPage(context, 404, empty("No such linked machine."));
     }
     return environment;
   }
@@ -213,17 +215,10 @@ export function workersRoutes(
                 [environment.label, rowPath(environmentId)],
                 ["Sign in Claude"],
               ];
-              sendHtml(
-                context.response,
-                200,
-                layout(
-                  "Sign in Claude",
-                  `${pageHead({
-                    title: "Sign in Claude",
-                    lede: `On ${escapeHtml(environment.label)}.`,
-                  })}<form method="post" action="${escapeHtml(actionPath(environmentId, "sign-in-claude"))}"><input type="hidden" name="back" value="${escapeHtml(back)}"><ol class="steps"><li>Press Start sign-in. Hephaestus starts a thread on the machine.</li><li>On any machine signed in to Claude, run <code>claude setup-token</code>.</li><li>In T3, open the thread "${CLAUDE_THREAD}" on ${escapeHtml(environment.label)} and paste the token there.</li><li>The Workers page shows Claude as signed in once the token is accepted.</li></ol><div class="savebar"><button type="submit" class="primary">Start sign-in</button>${buttonLink(back, "Cancel")}</div></form>`,
-                  { section: "/workers", shell: context.shell, crumbs },
-                ),
+              context.render(
+                "Sign in Claude",
+                `<form method="post" action="${escapeHtml(actionPath(environmentId, "sign-in-claude"))}"><input type="hidden" name="back" value="${escapeHtml(back)}"><ol class="steps"><li>Press Start sign-in. Hephaestus starts a thread on the machine.</li><li>On any machine signed in to Claude, run <code>claude setup-token</code>.</li><li>In T3, open the thread "${CLAUDE_THREAD}" on ${escapeHtml(environment.label)} and paste the token there.</li><li>The Workers page shows Claude as signed in once the token is accepted.</li></ol><div class="savebar"><button type="submit" class="primary">Start sign-in</button>${buttonLink(back, "Cancel")}</div></form>`,
+                { lede: `On ${escapeHtml(environment.label)}.`, section: "/workers", crumbs },
               );
             },
           },
@@ -231,14 +226,15 @@ export function workersRoutes(
             method: "POST",
             path: /^\/workers\/([^/]+)\/([a-z-]+)$/,
             handle: async (context) => {
-              const { request, response, params } = context;
+              const { response, params } = context;
               const environmentId = pathPart(params[0]);
               const action = params[1] ?? "";
               if (!(ACTIONS as readonly string[]).includes(action)) {
-                sendHtml(response, 404, workersPage(context.shell, empty("No such action.")));
+                workersPage(context, 404, empty("No such action."));
                 return;
               }
-              const form = new URLSearchParams((await readBody(request, 4096)) ?? "");
+              const form = await context.form();
+              if (form === undefined) return;
               const environment = await linked(context, environmentId);
               if (environment === undefined) return;
               const { manager } = workers;
@@ -255,17 +251,14 @@ export function workersRoutes(
                   manager.removeLabel(environmentId, form.get("label") ?? "");
                 else await manager.startTests(environmentId);
               } catch (error) {
-                sendHtml(
-                  response,
+                workersPage(
+                  context,
                   409,
-                  workersPage(
-                    context.shell,
-                    callout(
-                      "err",
-                      "That did not work",
-                      escapeHtml(ownerReason(error)),
-                      buttonLink(rowPath(environmentId), "Back to Workers"),
-                    ),
+                  callout(
+                    "err",
+                    "That did not work",
+                    escapeHtml(ownerReason(error)),
+                    buttonLink(rowPath(environmentId), "Back to Workers"),
                   ),
                 );
                 return;
@@ -279,22 +272,20 @@ export function workersRoutes(
     {
       method: "GET",
       path: /^\/workers$/,
-      handle: async ({ response, shell, url }) => {
+      handle: async (context) => {
+        const { url } = context;
         const answer = await readEnvironments(source, t3WaitMs);
         if (answer.state === "loading") {
-          sendHtml(
-            response,
+          workersPage(
+            context,
             200,
-            workersPage(
-              shell,
-              loading("Asking T3 for the linked machines..."),
-              LOADING_RELOAD_SECONDS,
-            ),
+            loading("Asking T3 for the linked machines..."),
+            LOADING_RELOAD_SECONDS,
           );
           return;
         }
         if (answer.state === "error") {
-          sendHtml(response, 502, workersPage(shell, t3Callout(answer.reason), RELOAD_SECONDS));
+          workersPage(context, 502, t3Callout(answer.reason), RELOAD_SECONDS);
           return;
         }
         const { environments } = answer.value;
@@ -305,32 +296,26 @@ export function workersRoutes(
           );
         } catch (error) {
           console.error("Reading workers for the dashboard failed", error);
-          sendHtml(
-            response,
+          workersPage(
+            context,
             503,
-            workersPage(
-              shell,
-              callout(
-                "err",
-                "Hephaestus could not read its store",
-                "Worker state is unknown, so worker actions are off. The service log has the error. Reload to try again.",
-              ),
-              RELOAD_SECONDS,
+            callout(
+              "err",
+              "Hephaestus could not read its store",
+              "Worker state is unknown, so worker actions are off. The service log has the error. Reload to try again.",
             ),
+            RELOAD_SECONDS,
           );
           return;
         }
         if (environments.length === 0) {
-          sendHtml(
-            response,
+          workersPage(
+            context,
             200,
-            workersPage(
-              shell,
-              empty(
-                "No machine is linked to this host's T3 yet. Link one in T3, then use it as a worker here.",
-              ),
-              RELOAD_SECONDS,
+            empty(
+              "No machine is linked to this host's T3 yet. Link one in T3, then use it as a worker here.",
             ),
+            RELOAD_SECONDS,
           );
           return;
         }
@@ -350,14 +335,11 @@ export function workersRoutes(
             open: noneYet,
           }),
         );
-        sendHtml(
-          response,
+        workersPage(
+          context,
           200,
-          workersPage(
-            shell,
-            `<div class="grid-head" style="grid-template-columns:minmax(0,1fr) 160px 200px 16px" aria-hidden="true"><span>Machine</span><span>T3 link</span><span>${workers === undefined ? "" : "Worker"}</span><span></span></div>${rows.join("")}`,
-            RELOAD_SECONDS,
-          ),
+          `<div class="grid-head" style="grid-template-columns:minmax(0,1fr) 160px 200px 16px" aria-hidden="true"><span>Machine</span><span>T3 link</span><span>${workers === undefined ? "" : "Worker"}</span><span></span></div>${rows.join("")}`,
+          RELOAD_SECONDS,
         );
       },
     },

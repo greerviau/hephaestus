@@ -10,7 +10,6 @@ import {
   empty,
   escapeHtml,
   fold,
-  pageHead,
   rowList,
   section,
   statusText,
@@ -18,7 +17,7 @@ import {
   type StatusTone,
 } from "./html.js";
 import { changeDiffs, description, diffBlocks } from "./improvement.js";
-import { redirect, sendHtml, sendJson, type Route, type RouteContext } from "./http.js";
+import { redirect, sendJson, type Route, type RouteContext } from "./http.js";
 
 const STATES: Record<ConfigVersion["state"], readonly [StatusTone, string]> = {
   draft: ["you", "Waiting for you"],
@@ -90,15 +89,11 @@ export function versionRoutes(factory: FactoryPages): Route[] {
   }
 
   function notFound(context: RouteContext): void {
-    sendHtml(
-      context.response,
-      404,
-      configPage(
-        context.shell,
-        "No such version",
-        `${pageHead({ title: "No such version" })}${empty('No such config version. <a href="/config/versions">Back to versions</a>')}`,
-        [["Config", "/config/versions"], ["Not found"]],
-      ),
+    configPage(
+      context,
+      "No such version",
+      empty('No such config version. <a href="/config/versions">Back to versions</a>'),
+      { status: 404, crumbs: [["Config", "/config/versions"], ["Not found"]] },
     );
   }
 
@@ -114,17 +109,13 @@ export function versionRoutes(factory: FactoryPages): Route[] {
       aside: statusText(...STATES[version.state]),
     }));
     const older = versions.length - shown.length;
-    sendHtml(
-      context.response,
-      200,
-      configTab(
-        factory,
-        context,
-        "versions",
-        rows.length === 0
-          ? empty("No config version yet.")
-          : `${rowList(rows)}${older > 0 ? `<a class="more-link" href="/config/versions?all=1">Show ${String(older)} older</a>` : ""}`,
-      ),
+    configTab(
+      factory,
+      context,
+      "versions",
+      rows.length === 0
+        ? empty("No config version yet.")
+        : `${rowList(rows)}${older > 0 ? `<a class="more-link" href="/config/versions?all=1">Show ${String(older)} older</a>` : ""}`,
     );
   }
 
@@ -229,26 +220,23 @@ export function versionRoutes(factory: FactoryPages): Route[] {
         ? ""
         : `${SEP}built from <a href="${href(version.parentId)}">v${String(version.parentId)}</a>`;
     const diff = store.diff(version.id);
-    sendHtml(
-      context.response,
-      200,
-      configPage(
-        context.shell,
-        `Version ${String(version.id)}`,
-        `${pageHead({
-          title: `${v} ${version.title}`.trim(),
-          lede: `${statusText(...STATES[version.state])}${SEP}by ${escapeHtml(version.author)}, ${when(version.createdAt, Date.now())}${built}`,
-          ...(actions.length === 0 ? {} : { actions: actions.join("") }),
-        })}${notes}${description(version)}${section({
-          title: "Changes",
-          count: diffBlocks(diff).length,
-          body: changeDiffs(diff),
-        })}${fold(
-          "Show the whole config",
-          `<pre class="block">${escapeHtml(JSON.stringify(version.document, null, 2))}</pre>`,
-        )}${dialogs.join("")}`,
-        [["Config", "/config/versions"], [v]],
-      ),
+    configPage(
+      context,
+      `Version ${String(version.id)}`,
+      `${notes}${description(version)}${section({
+        title: "Changes",
+        count: diffBlocks(diff).length,
+        body: changeDiffs(diff),
+      })}${fold(
+        "Show the whole config",
+        `<pre class="block">${escapeHtml(JSON.stringify(version.document, null, 2))}</pre>`,
+      )}${dialogs.join("")}`,
+      {
+        heading: `${v} ${version.title}`.trim(),
+        lede: `${statusText(...STATES[version.state])}${SEP}by ${escapeHtml(version.author)}, ${when(version.createdAt, Date.now())}${built}`,
+        ...(actions.length === 0 ? {} : { actions: actions.join("") }),
+        crumbs: [["Config", "/config/versions"], [v]],
+      },
     );
   }
 
@@ -262,11 +250,7 @@ export function versionRoutes(factory: FactoryPages): Route[] {
     }
     const here = href(id);
     const refuse = (title: string, error: unknown): void => {
-      sendHtml(
-        response,
-        409,
-        refusal(context.shell, title, ownerReason(error), here, `Back to version ${String(id)}`),
-      );
+      refusal(context, 409, title, ownerReason(error), here, `Back to version ${String(id)}`);
     };
     if (action === "deploy") {
       try {

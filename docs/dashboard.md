@@ -77,7 +77,7 @@ Work is at `/work` and opens on In progress. Needs you (`/work?tab=needs`) holds
 
 Request work opens a form at `/work/new`. The request is filed as a GitHub issue. It is factory-filed, so it is admitted at once and gets a task, however many factory-filed issues of the project wait for work. Sending a task to the lead and abandoning one are forms on pages of their own too. Each of the three takes a `back` address, a path inside the dashboard, and returns there once the form is accepted. A field the server refuses is marked under the field, and a request GitHub refuses comes back with what you typed.
 
-A request's title takes 256 characters and its details 10,000; a note for the lead and a reason to abandon take 2,000 each. Each form reads enough bytes for its fields at those limits in any script. A form larger than that is answered as too long, with the limits, and changes nothing. The buttons that take no typed text return with a notice that the form was too large.
+A request's title takes 256 characters and its details 10,000; a note for the lead and a reason to abandon take 2,000 each. A text over its limit is answered as too long, with the limit, and keeps what was typed. Every dashboard form is read up to one size, which fits the largest config the JSON editor takes. A form larger than that gets a page that says it was too large to read, and changes nothing.
 
 ### Stage names
 

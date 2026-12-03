@@ -34,7 +34,7 @@ import {
   type MenuItem,
   type Row,
 } from "./html.js";
-import { readBody, redirect, type Route, type RouteContext } from "./http.js";
+import { redirect, type Route, type RouteContext } from "./http.js";
 import type { BackgroundDeploys } from "./deploys.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { ADMIT_WAIT_MS, admissionsFor, type AdmissionState } from "./admissions.js";
@@ -611,11 +611,6 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     text: "The project was removed while the issue was filed, so it was not admitted. Add the project back on Projects to work on it, or reject the issue.",
   },
   dismissed: { kind: "info", title: "Notification dismissed", text: "It no longer needs you." },
-  "too-large": {
-    kind: "err",
-    title: "That did not work",
-    text: "The form was too large to read, so nothing was changed.",
-  },
   "action-failed": {
     kind: "err",
     title: "That did not work",
@@ -674,20 +669,6 @@ export function here(url: URL): string {
   return rest === "" ? url.pathname : `${url.pathname}?${rest}`;
 }
 
-const MAX_FORM_BYTES = 16 * 1024;
-
-/**
- * The fields of a posted form, or undefined when its body is over `maxBytes`.
- * The caller says so: a form too large to read is not an empty form.
- */
-export async function form(
-  { request }: Pick<RouteContext, "request">,
-  maxBytes = MAX_FORM_BYTES,
-): Promise<URLSearchParams | undefined> {
-  const body = await readBody(request, maxBytes);
-  return body === undefined ? undefined : new URLSearchParams(body);
-}
-
 /**
  * The notice for an owner action that threw. A merge that settled meanwhile
  * says where the task went, which is not a failure of the action's own work;
@@ -716,11 +697,8 @@ async function act(
   done: NoticeKey,
   failed: NoticeKey,
 ): Promise<void> {
-  const fields = await form(context);
-  if (fields === undefined) {
-    redirect(context.response, withNotice(fallback, "too-large"));
-    return;
-  }
+  const fields = await context.form();
+  if (fields === undefined) return;
   const back = backTo(fields.get("back"), fallback);
   try {
     await run(fields);
@@ -745,11 +723,8 @@ function issueFields(fields: URLSearchParams): { repo: string; number: number } 
  * as admitting. An issue that no longer waits for the owner is refused at once.
  */
 async function admitIssue(context: RouteContext, factory: FactoryPages): Promise<void> {
-  const fields = await form(context);
-  if (fields === undefined) {
-    redirect(context.response, withNotice("/work", "too-large"));
-    return;
-  }
+  const fields = await context.form();
+  if (fields === undefined) return;
   const back = backTo(fields.get("back"), "/work");
   let notice: NoticeKey;
   try {

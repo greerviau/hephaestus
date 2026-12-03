@@ -16,7 +16,7 @@ import {
 } from "../config/policy.js";
 import type { ConfigVersion } from "../config/store.js";
 import type { Task } from "../factory/tasks.js";
-import { ACTIVE_STAGES, STORE_ERROR, read, type FactoryPages } from "./factory.js";
+import { ACTIVE_STAGES, read, type FactoryPages } from "./factory.js";
 import {
   callout,
   checkbox,
@@ -27,23 +27,19 @@ import {
   externalLink,
   fold,
   input,
-  layout,
   lookup,
   menu,
-  pageHead,
   rowList,
   section,
   selectControl,
   setting,
   statusText,
   type Crumb,
-  type Shell,
 } from "./html.js";
-import { readBody, redirect, sendHtml, type Route, type RouteContext } from "./http.js";
+import { redirect, type Route, type RouteContext } from "./http.js";
 import { configSaveBar, savedNotice, shownVersion, type SavedChange } from "./config-page.js";
 import { publishVersion, saveHold } from "./versions.js";
 
-const MAX_FORM_BYTES = 64 * 1024;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 type SettingName = (typeof POLICY_SETTING_NAMES)[number];
@@ -152,18 +148,16 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     return shownVersion(factory);
   }
 
-  async function listPage(
-    { response, url, shell }: RouteContext,
-    problem?: Problem,
-  ): Promise<void> {
-    const version = read("config", () => current());
+  async function listPage(context: RouteContext, problem?: Problem): Promise<void> {
+    const { url, store } = context;
+    const version = store.read("config", () => current());
     if (!version.ok) {
-      sendHtml(response, 200, projectsPage(shell, "Projects", STORE_ERROR));
+      projectsPage(context, 200, store.banner);
       return;
     }
     const config = version.value?.document;
     const projects = Object.entries(config?.projects ?? {}).sort(([a], [b]) => a.localeCompare(b));
-    const active = read("tasks", () =>
+    const active = store.read("tasks", () =>
       factory.tasks.list().filter((task) => ACTIVE_STAGES.includes(task.stage)),
     );
     const change = lookup(CHANGES, url.searchParams.get("change"));
@@ -219,15 +213,11 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
         ? empty("No project yet. Add a repo, and the factory starts reading its issues.")
         : rowList(rows)
     }${add}${dialogs.join("")}`;
-    sendHtml(
-      response,
+    projectsPage(
+      context,
       problem === undefined ? 200 : 400,
-      projectsPage(
-        shell,
-        "Projects",
-        body,
-        dialogButton(ADD_DIALOG, "Add project", { variant: "primary" }),
-      ),
+      body,
+      dialogButton(ADD_DIALOG, "Add project", { variant: "primary" }),
     );
   }
 
@@ -236,27 +226,23 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     return Promise.resolve();
   }
 
-  function renderEdit({ response, params, shell }: RouteContext, problem?: Problem): void {
+  function renderEdit(context: RouteContext, problem?: Problem): void {
+    const { params, store } = context;
     const repo = problem?.repo ?? params[0] ?? "";
-    const version = read("config", () => current());
+    const version = store.read("config", () => current());
     if (!version.ok) {
-      sendHtml(response, 200, projectsPage(shell, "Projects", STORE_ERROR));
+      projectsPage(context, 200, store.banner);
       return;
     }
     const project = version.value?.document.projects[repo];
     if (project === undefined) {
-      sendHtml(
-        response,
-        404,
-        layout(
-          "No such project",
-          `${pageHead({ title: "No such project" })}${empty(`${escapeHtml(repo)} is not a factory project.`)}`,
-          { section: "/projects", shell, crumbs: [["Projects", "/projects"], ["Not found"]] },
-        ),
-      );
+      context.notFound("No such project", `${escapeHtml(repo)} is not a factory project.`, {
+        section: "/projects",
+        crumbs: [["Projects", "/projects"], ["Not found"]],
+      });
       return;
     }
-    const active = read("tasks", () =>
+    const active = store.read("tasks", () =>
       factory.tasks
         .list()
         .filter(
@@ -266,10 +252,8 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     );
     const parentId = version.value?.id;
     const removeId = "remove-project";
-    const body = `${pageHead({
-      title: repo,
-      lede: `${active.ok ? `${plural(active.value.length, "active task")}<span aria-hidden="true"> &middot; </span>` : ""}${externalLink(`https://github.com/${repo}`, "Open on GitHub")}`,
-    })}${notSaved(problem?.errors ?? [])}${pending()}${section({
+    const lede = `${active.ok ? `${plural(active.value.length, "active task")}<span aria-hidden="true"> &middot; </span>` : ""}${externalLink(`https://github.com/${repo}`, "Open on GitHub")}`;
+    const body = `${notSaved(problem?.errors ?? [])}${pending()}${section({
       title: "Merge policy",
       body: `<form class="sec-body" method="post" action="/projects/save">
 <input type="hidden" name="mode" value="edit">
@@ -305,15 +289,16 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
       body: `<div class="row"><div class="main"><span class="subline">Stops new work on the repo. The repo itself is not changed.</span></div><div class="aside">${dialogButton(removeId, "Remove project", { variant: "danger" })}</div></div>`,
     })}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, saveHold(factory.deploys))}`;
     const crumbs: Crumb[] = [["Projects", "/projects"], [repo]];
-    sendHtml(
-      response,
-      problem === undefined ? 200 : 400,
-      layout(repo, body, { section: "/projects", shell, crumbs }),
-    );
+    context.render(repo, body, {
+      status: problem === undefined ? 200 : 400,
+      lede,
+      section: "/projects",
+      crumbs,
+    });
   }
 
   async function save(context: RouteContext): Promise<void> {
-    const form = await fields(context);
+    const form = await context.form();
     if (form === undefined) return;
     const mode = form.get("mode") === "edit" ? "edit" : "add";
     let repo = (form.get("repo") ?? "").trim();
@@ -385,7 +370,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
   }
 
   async function saveSkills(context: RouteContext): Promise<void> {
-    const form = await fields(context);
+    const form = await context.form();
     if (form === undefined) return;
     const repo = form.get("repo") ?? "";
     const skills = [...new Set(form.getAll("skills"))];
@@ -422,7 +407,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
   }
 
   async function saveTitle(context: RouteContext): Promise<void> {
-    const form = await fields(context);
+    const form = await context.form();
     if (form === undefined) return;
     const repo = form.get("repo") ?? "";
     const title = (form.get("t3Title") ?? "").trim();
@@ -466,7 +451,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
   }
 
   async function remove(context: RouteContext): Promise<void> {
-    const form = await fields(context);
+    const form = await context.form();
     if (form === undefined) return;
     const repo = form.get("repo") ?? "";
     const base = current();
@@ -525,24 +510,6 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
     } else {
       redirect(response, `/projects?change=${change}&saved=${String(published.id)}`);
     }
-  }
-
-  async function fields(context: RouteContext): Promise<URLSearchParams | undefined> {
-    const { request, response } = context;
-    const body = await readBody(request, MAX_FORM_BYTES);
-    if (body === undefined) {
-      sendHtml(
-        response,
-        413,
-        projectsPage(
-          context.shell,
-          "Too large",
-          callout("err", "Too large", "The form is too large."),
-        ),
-      );
-      return undefined;
-    }
-    return new URLSearchParams(body);
   }
 
   /**
@@ -606,20 +573,12 @@ interface Problem {
   deploy?: boolean;
 }
 
-function projectsPage(
-  shell: Shell | undefined,
-  title: string,
-  body: string,
-  actions?: string,
-): string {
-  return layout(
-    title,
-    `${pageHead({
-      title: "Projects",
-      ...(actions === undefined ? {} : { actions }),
-    })}${body}`,
-    { section: "/projects", shell },
-  );
+function projectsPage(context: RouteContext, status: number, body: string, actions?: string): void {
+  context.render("Projects", body, {
+    status,
+    section: "/projects",
+    ...(actions === undefined ? {} : { actions }),
+  });
 }
 
 /** The edit page of a project. A repo name holds only characters a path can carry as they are. */

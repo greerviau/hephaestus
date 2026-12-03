@@ -1,14 +1,12 @@
 import { diffValues, type Change } from "../config/diff.js";
 import { edits, type Op } from "../config/text-diff.js";
 import { VersionNotFoundError, isProposal, type ConfigVersion } from "../config/store.js";
-import { STORE_ERROR, notice, read, threadHref, withNotice, type FactoryPages } from "./factory.js";
+import { notice, threadHref, withNotice, type FactoryPages } from "./factory.js";
 import {
   dialog,
   dialogButton,
   empty,
   escapeHtml,
-  layout,
-  pageHead,
   rowList,
   section,
   statusText,
@@ -16,7 +14,7 @@ import {
   type StatusTone,
 } from "./html.js";
 import { approveVersion } from "./versions.js";
-import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
+import { redirect, type Route, type RouteContext } from "./http.js";
 
 const STATES: Record<ConfigVersion["state"], readonly [StatusTone, string]> = {
   draft: ["you", "Waiting for you"],
@@ -141,29 +139,21 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
     }
   }
 
-  function notFound({ response, shell }: RouteContext): void {
-    sendHtml(
-      response,
-      404,
-      layout(
-        "Not found",
-        `${pageHead({ title: "No such proposal" })}${empty("This is not a proposal.")}`,
-        {
-          section: "/proposals",
-          shell,
-          crumbs: [["Self-improvement", "/proposals"], ["Not found"]],
-        },
-      ),
-    );
+  function notFound(context: RouteContext): void {
+    context.notFound("Not found", "This is not a proposal.", {
+      heading: "No such proposal",
+      section: "/proposals",
+      crumbs: [["Self-improvement", "/proposals"], ["Not found"]],
+    });
   }
 
   return [
     {
       method: "GET",
       path: /^\/proposals$/,
-      handle: ({ response, url, shell }) => {
-        const proposals = read("proposals", () => store.list().filter(isProposal));
-        const pending = read("proposal details", () =>
+      handle: ({ render, store: reads, url }) => {
+        const proposals = reads.read("proposals", () => store.list().filter(isProposal));
+        const pending = reads.read("proposal details", () =>
           (proposals.ok ? proposals.value : [])
             .filter((version) => version.state === "draft")
             .map((version) => ({
@@ -172,8 +162,6 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
               evidence: factory.mcp.evidence(version.id).length,
             })),
         );
-        const failed = !proposals.ok || !pending.ok;
-
         const waiting = !pending.ok
           ? section({ title: "Waiting for you", body: empty("Proposals could not be read.") })
           : section({
@@ -217,39 +205,29 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
                 ),
               });
 
-        sendHtml(
-          response,
-          200,
-          layout(
-            "Self-improvement",
-            `${pageHead({ title: "Self-improvement" })}${notice(url)}${failed ? STORE_ERROR : ""}${waiting}${history}`,
-            { section: "/proposals", shell },
-          ),
-        );
+        render("Self-improvement", `${notice(url)}${reads.banner}${waiting}${history}`, {
+          section: "/proposals",
+        });
       },
     },
     {
       method: "GET",
       path: /^\/proposals\/(\d+)$/,
       handle: (context) => {
-        const { response, url, params, shell } = context;
+        const { url, params } = context;
         const id = Number(params[0]);
-        const loaded = read("a proposal", () => {
+        const loaded = context.store.read("a proposal", () => {
           const version = proposal(id);
           return version === undefined
             ? undefined
             : { version, diff: store.diff(id), evidence: factory.mcp.evidence(id) };
         });
         if (!loaded.ok) {
-          sendHtml(
-            response,
-            200,
-            layout("Proposal", `${pageHead({ title: `Proposal v${String(id)}` })}${STORE_ERROR}`, {
-              section: "/proposals",
-              shell,
-              crumbs: [["Self-improvement", "/proposals"], [`v${String(id)}`]],
-            }),
-          );
+          context.render("Proposal", context.store.banner, {
+            heading: `Proposal v${String(id)}`,
+            section: "/proposals",
+            crumbs: [["Self-improvement", "/proposals"], [`v${String(id)}`]],
+          });
           return;
         }
         if (loaded.value === undefined) {
@@ -259,8 +237,8 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
         const { version, diff, evidence } = loaded.value;
         const name = `v${String(id)}`;
         const draft = version.state === "draft";
-        const head = pageHead({
-          title: `${name} ${version.title}`,
+        const head = {
+          heading: `${name} ${version.title}`,
           lede: [
             stateText(version),
             `proposed ${when(version.createdAt, now())}`,
@@ -271,7 +249,7 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
                 actions: `${dialogButton(APPROVE_DIALOG, "Approve and deploy", { variant: "primary" })}${dialogButton(REJECT_DIALOG, "Reject")}`,
               }
             : {}),
-        });
+        };
         const threads =
           evidence.length === 0
             ? empty("The proposal cites no threads.")
@@ -299,16 +277,12 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
               danger: true,
             })}`
           : "";
-        sendHtml(
-          response,
-          200,
-          layout(
-            `Proposal ${name}`,
-            `${head}${notice(url)}${description(version)}${section({ title: "Changes", count: diffBlocks(diff).length, body: changeDiffs(diff) })}${section(
-              { title: "Evidence threads", count: evidence.length, body: threads },
-            )}${dialogs}`,
-            { section: "/proposals", shell, crumbs: [["Self-improvement", "/proposals"], [name]] },
-          ),
+        context.render(
+          `Proposal ${name}`,
+          `${notice(url)}${description(version)}${section({ title: "Changes", count: diffBlocks(diff).length, body: changeDiffs(diff) })}${section(
+            { title: "Evidence threads", count: evidence.length, body: threads },
+          )}${dialogs}`,
+          { ...head, section: "/proposals", crumbs: [["Self-improvement", "/proposals"], [name]] },
         );
       },
     },

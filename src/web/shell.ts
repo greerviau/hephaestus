@@ -1,13 +1,12 @@
 import { here, read, type FactoryPages } from "./factory.js";
 import { PROJECT_FILTER_PATH, backTo, type Shell } from "./html.js";
-import { cookie, readBody, redirect, type Route, type ShellSource } from "./http.js";
+import { cookie, redirect, type Route, type ShellSource } from "./http.js";
 import { ownerCount, ownerItems, ownerSources } from "./needs-owner.js";
 import { THEME_COOKIE, THEME_PATH, parseTheme, themeOf } from "./theme.js";
 
 export const PROJECT_COOKIE = "hephaestus_project";
 /** A year: the pickers are standing preferences, and a stale one is ignored anyway. */
 const PROJECT_COOKIE_SECONDS = 365 * 24 * 60 * 60;
-const MAX_FORM_BYTES = 4096;
 
 function factoryProjects(factory: Pick<FactoryPages, "store">): string[] {
   const version = read("projects", () => factory.store.current());
@@ -84,8 +83,9 @@ export function shellRoutes(factory: Pick<FactoryPages, "store">): Route[] {
     {
       method: "POST",
       path: new RegExp(`^${PROJECT_FILTER_PATH}$`),
-      handle: async ({ request, response }) => {
-        const fields = new URLSearchParams((await readBody(request, MAX_FORM_BYTES)) ?? "");
+      handle: async ({ form, response }) => {
+        const fields = await form();
+        if (fields === undefined) return;
         const repo = fields.get("project") ?? "";
         const known = repo !== "" && factoryProjects(factory).includes(repo);
         response.setHeader(
@@ -100,8 +100,9 @@ export function shellRoutes(factory: Pick<FactoryPages, "store">): Route[] {
     {
       method: "POST",
       path: new RegExp(`^${THEME_PATH}$`),
-      handle: async ({ request, response }) => {
-        const fields = new URLSearchParams((await readBody(request, MAX_FORM_BYTES)) ?? "");
+      handle: async ({ form, response }) => {
+        const fields = await form();
+        if (fields === undefined) return;
         const theme = parseTheme(fields.get("theme"));
         response.setHeader(
           "set-cookie",

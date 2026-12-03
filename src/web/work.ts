@@ -26,7 +26,6 @@ import {
   taskLabel,
   escalationActions,
   failureNotice,
-  form,
   handoffFailedText,
   formHref,
   heldIssueRow,
@@ -71,10 +70,8 @@ import {
   icon,
   input,
   keyValues,
-  layout,
   lookup,
   menu,
-  pageHead,
   postButton,
   rowList,
   rowTitle,
@@ -87,11 +84,10 @@ import {
   when,
   type Crumb,
   type Row,
-  type Shell,
 } from "./html.js";
 import { groupWorkerNotices, nameList } from "./notice-groups.js";
 import { evidenceRoutes, evidenceRow, evidenceScript } from "./evidence.js";
-import { redirect, sendHtml, type Route, type RouteContext } from "./http.js";
+import { redirect, type Route, type RouteContext } from "./http.js";
 
 /** How often Work, the task page, and the transcript reload, so they follow the factory. */
 const RELOAD_SECONDS = 10;
@@ -99,14 +95,6 @@ const MAX_TITLE = 256;
 const MAX_DETAILS = 10_000;
 /** The longest note for the lead, and the longest reason to abandon. */
 const MAX_NOTE = 2000;
-/**
- * A browser counts `maxlength` in UTF-16 units, and form encoding sends one
- * unit as up to 9 bytes. Each form reads that much for its fields at their
- * limits, plus room for the rest, so a field within its limit is never cut off.
- */
-const WORST_BYTES_PER_UNIT = 9;
-const MAX_REQUEST_BYTES = WORST_BYTES_PER_UNIT * (MAX_TITLE + MAX_DETAILS) + 8 * 1024;
-const MAX_NOTE_BYTES = WORST_BYTES_PER_UNIT * MAX_NOTE + 8 * 1024;
 const DOT = ' <span aria-hidden="true">&middot;</span> ';
 
 const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
@@ -930,31 +918,37 @@ interface FormPage {
   problem?: string;
 }
 
+/** A page on Work that a form route sends, by its title, crumbs, and body under the heading. */
+interface WorkPage {
+  title: string;
+  crumbs: readonly Crumb[];
+  body: string;
+}
+
+function show(context: RouteContext, status: number, page: WorkPage): void {
+  context.render(page.title, page.body, { status, section: "/work", crumbs: page.crumbs });
+}
+
 /** A form on a page of its own, which does not reload, so typed text is kept until it is sent. */
-function formPage(shell: Shell | undefined, options: FormPage): string {
+function formPage(options: FormPage): WorkPage {
   const hidden = Object.entries({ ...options.fields, back: options.back })
     .map(
       ([name, value]) =>
         `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`,
     )
     .join("");
-  return layout(
-    options.title,
-    `${pageHead({ title: options.title })}${options.problem ?? ""}<form class="form" method="post" action="${escapeHtml(options.action)}">${hidden}${options.intro}${options.body}${saveBar(
+  return {
+    title: options.title,
+    crumbs: options.crumbs,
+    body: `${options.problem ?? ""}<form class="form" method="post" action="${escapeHtml(options.action)}">${hidden}${options.intro}${options.body}${saveBar(
       `<button type="submit" class="${options.danger === true ? "danger solid" : "primary"}">${escapeHtml(options.submit)}</button><a href="${escapeHtml(options.back)}">Cancel</a>`,
     )}</form>`,
-    { section: "/work", shell, crumbs: options.crumbs },
-  );
+  };
 }
 
 /** A page that says a form cannot be used, with the way back. */
-function noFormPage(
-  shell: Shell | undefined,
-  title: string,
-  crumbs: readonly Crumb[],
-  html: string,
-): string {
-  return layout(title, `${pageHead({ title })}${html}`, { section: "/work", shell, crumbs });
+function noFormPage(title: string, crumbs: readonly Crumb[], body: string): WorkPage {
+  return { title, crumbs, body };
 }
 
 /**
@@ -975,18 +969,16 @@ interface RequestValues {
 /** The task a form page acts on, or nothing after the page for a missing or unreadable one was sent. */
 function taskFor(factory: FactoryPages, context: RouteContext, title: string): Task | undefined {
   const id = Number(context.params[0]);
-  const found = read("the task", () => factory.tasks.find(id));
+  const found = context.store.read("the task", () => factory.tasks.find(id));
   if (found.ok && found.value !== undefined) return found.value;
-  sendHtml(
-    context.response,
-    found.ok ? 404 : 503,
-    noFormPage(
-      context.shell,
-      found.ok ? "No such task" : title,
-      [["Work", "/work"], [found.ok ? "Not found" : title]],
-      found.ok ? empty('This task does not exist. <a href="/work">Back to Work</a>') : STORE_ERROR,
-    ),
-  );
+  if (found.ok) {
+    context.notFound("No such task", 'This task does not exist. <a href="/work">Back to Work</a>', {
+      section: "/work",
+      crumbs: [["Work", "/work"], ["Not found"]],
+    });
+  } else {
+    context.storeDown(title, { section: "/work", crumbs: [["Work", "/work"], [title]] });
+  }
   return undefined;
 }
 
@@ -1004,18 +996,16 @@ export function workRoutes(factory: FactoryPages): Route[] {
     });
 
   const requestPage = (
-    shell: Shell | undefined,
     back: string,
     values: RequestValues,
     errors: { repo?: string; title?: string; body?: string; problem?: string } = {},
-  ): string => {
+  ): WorkPage => {
     const crumbs: Crumb[] = [["Work", "/work"], ["Request work"]];
     const config = requestRepos();
-    if (!config.ok) return noFormPage(shell, "Request work", crumbs, STORE_ERROR);
+    if (!config.ok) return noFormPage("Request work", crumbs, STORE_ERROR);
     const { repos, deployed } = config.value;
     if (repos.length === 0) {
       return noFormPage(
-        shell,
         "Request work",
         crumbs,
         empty(
@@ -1025,7 +1015,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         ),
       );
     }
-    return formPage(shell, {
+    return formPage({
       title: "Request work",
       crumbs,
       intro: "",
@@ -1089,18 +1079,11 @@ export function workRoutes(factory: FactoryPages): Route[] {
       : "send-failed";
   };
 
-  const leadPage = (
-    shell: Shell | undefined,
-    item: Task,
-    back: string,
-    error?: string,
-    typed = "",
-  ): string => {
+  const leadPage = (item: Task, back: string, error?: string, typed = ""): WorkPage => {
     const id = String(item.id);
     const crumbs = taskCrumbs(item.id, "Send to lead");
     if (handoffsFor(factory.pipeline).state(item) === "sending") {
       return noFormPage(
-        shell,
         "Send to lead",
         crumbs,
         callout(
@@ -1112,7 +1095,6 @@ export function workRoutes(factory: FactoryPages): Route[] {
     }
     if (!taskActions(item).sendToLead) {
       return noFormPage(
-        shell,
         "Send to lead",
         crumbs,
         callout(
@@ -1122,7 +1104,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         ),
       );
     }
-    return formPage(shell, {
+    return formPage({
       title: "Send to lead",
       crumbs,
       intro: `<p class="muted">${escapeHtml(taskLabel(item))}</p>`,
@@ -1141,18 +1123,16 @@ export function workRoutes(factory: FactoryPages): Route[] {
   };
 
   const parkPage = (
-    shell: Shell | undefined,
     item: Task,
     back: string,
     typed: { hours?: string; note?: string } = {},
     errors: { hours?: string; note?: string } = {},
-  ): string => {
+  ): WorkPage => {
     const id = String(item.id);
     const crumbs = taskCrumbs(item.id, "Park");
     const refused = parkRefusal(item);
     if (refused !== undefined) {
       return noFormPage(
-        shell,
         "Park task",
         crumbs,
         callout(
@@ -1162,7 +1142,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         ),
       );
     }
-    return formPage(shell, {
+    return formPage({
       title: "Park task",
       crumbs,
       intro: `<p class="muted">${escapeHtml(taskLabel(item))}</p><p>It waits under Parked and frees its worker. Its branch and PR stay. When its time is up, it comes back to you with the same reason: ${escapeHtml(item.reason ?? "")}</p>`,
@@ -1184,24 +1164,17 @@ export function workRoutes(factory: FactoryPages): Route[] {
     });
   };
 
-  const unparkPage = (
-    shell: Shell | undefined,
-    item: Task,
-    back: string,
-    error?: string,
-    typed = "",
-  ): string => {
+  const unparkPage = (item: Task, back: string, error?: string, typed = ""): WorkPage => {
     const id = String(item.id);
     const crumbs = taskCrumbs(item.id, "Resume");
     if (!taskActions(item).unpark) {
       return noFormPage(
-        shell,
         "Resume task",
         crumbs,
         callout("info", "This task is not parked", `<a href="/work/${id}">Back to the task</a>`),
       );
     }
-    return formPage(shell, {
+    return formPage({
       title: "Resume task",
       crumbs,
       intro: `<p class="muted">${escapeHtml(taskLabel(item))}</p><p>${escapeHtml(item.reason ?? "")}</p>`,
@@ -1220,18 +1193,11 @@ export function workRoutes(factory: FactoryPages): Route[] {
     });
   };
 
-  const abandonPage = (
-    shell: Shell | undefined,
-    item: Task,
-    back: string,
-    error?: string,
-    typed = "",
-  ): string => {
+  const abandonPage = (item: Task, back: string, error?: string, typed = ""): WorkPage => {
     const id = String(item.id);
     const crumbs = taskCrumbs(item.id, "Abandon");
     if (!taskActions(item).abandon) {
       return noFormPage(
-        shell,
         "Abandon task",
         crumbs,
         callout(
@@ -1241,7 +1207,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         ),
       );
     }
-    return formPage(shell, {
+    return formPage({
       title: "Abandon task",
       crumbs,
       intro: `<p class="muted">${escapeHtml(taskLabel(item))}</p><p>No more threads start for it. The PR and the issue stay as they are.</p>`,
@@ -1264,8 +1230,9 @@ export function workRoutes(factory: FactoryPages): Route[] {
     {
       method: "GET",
       path: /^\/work$/,
-      handle: ({ response, url, shell }) => {
-        const project = shell?.project;
+      handle: (context) => {
+        const { url, store } = context;
+        const project = context.shell?.project;
         const requested = url.searchParams.get("tab");
         const tab: TabName =
           requested === "needs" ||
@@ -1279,36 +1246,28 @@ export function workRoutes(factory: FactoryPages): Route[] {
         const inProject = (item: { repo: string }): boolean =>
           project === undefined || item.repo === project;
 
-        const tasks = read("tasks", () => factory.tasks.list().filter(inProject));
-        const issues = read("issues", () => factory.intake.issues().filter(inProject));
+        const tasks = store.read("tasks", () => factory.tasks.list().filter(inProject));
+        const issues = store.value("issues", () => factory.intake.issues().filter(inProject), []);
         const all = tasks.ok ? tasks.value : [];
         const mine = all.filter(needsOwner);
         const upcoming = all.filter(waitingToStart);
         const parked = all.filter(isParked);
         const active = all.filter(underWay);
         const finished = all.filter(isFinished);
-        const waiting = (issues.ok ? issues.value : []).filter(
-          (issue) => !issue.closed && issue.state === "awaiting-owner",
-        );
-        const rejected = (issues.ok ? issues.value : []).filter(
-          (issue) => issue.state === "rejected",
-        );
-        let failed = !tasks.ok || !issues.ok;
+        const waiting = issues.filter((issue) => !issue.closed && issue.state === "awaiting-owner");
+        const rejected = issues.filter((issue) => issue.state === "rejected");
 
         // Only a task in progress can have a running thread, so only those are looked up.
         const lines = new Map<number, string>();
         if (tab === "active" || tab === "all") {
-          const workers = read("workers", () => factory.workers?.views() ?? []);
-          const labels = new Map(
-            (workers.ok ? workers.value : []).map((view) => [view.environmentId, view.label]),
-          );
-          const threads = read("threads", () => {
+          const workers = store.value("workers", () => factory.workers?.views() ?? [], []);
+          const labels = new Map(workers.map((view) => [view.environmentId, view.label]));
+          store.read("threads", () => {
             for (const item of active) {
               const line = runningThreads(factory.events.forTask(item.id), labels).join("; ");
               if (line !== "") lines.set(item.id, line);
             }
           });
-          failed ||= !workers.ok || !threads.ok;
         }
 
         let body: string;
@@ -1332,7 +1291,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
           const rows = [...owned, ...held];
           body =
             (rows.length === 0
-              ? failed
+              ? store.failed
                 ? empty("What needs you could not be read.")
                 : `<p class="calm">${icon("ok", "t-done")}No task or issue is waiting for you.</p>`
               : rowList(rows)) +
@@ -1361,25 +1320,23 @@ export function workRoutes(factory: FactoryPages): Route[] {
                   now(),
                 );
         } else if (tab === "queue") {
-          const places = read("the queue", () => queuePlaces(factory));
-          failed ||= !places.ok;
-          body = queueSections(
-            upcoming,
-            places.ok ? places.value : new Map<number, number>(),
-            now(),
+          const places = store.value(
+            "the queue",
+            () => queuePlaces(factory),
+            new Map<number, number>(),
           );
+          body = queueSections(upcoming, places, now());
         } else if (tab === "active") {
-          const running = read("running threads", () => factory.pipeline.runningThreads());
-          const blocked = read("the pause and start limits", () =>
+          const running = store.read("running threads", () => factory.pipeline.runningThreads());
+          const blocked = store.read("the pause and start limits", () =>
             factory.pipeline.startsHaltedBecause(),
           );
-          const limits = read(
+          const limits = store.read(
             "the deployed config",
             () =>
               factory.store.list().find((version) => version.state === "deployed")?.document.factory
                 .limits,
           );
-          failed ||= !running.ok || !blocked.ok || !limits.ok;
           const capacity: string[] = [];
           if (running.ok) {
             capacity.push(
@@ -1394,10 +1351,10 @@ export function workRoutes(factory: FactoryPages): Route[] {
               : "";
           const shared = factory.usage;
           const usage =
-            shared === undefined ? undefined : read("provider usage", () => usagePanel(shared));
-          failed ||= usage?.ok === false;
-          const trees = read("issue trees", () => issueTrees(factory, inProject));
-          failed ||= !trees.ok;
+            shared === undefined
+              ? undefined
+              : store.read("provider usage", () => usagePanel(shared));
+          const trees = store.value("issue trees", () => issueTrees(factory, inProject), "");
           body = `<div class="bar"><p class="muted">${capacity.join(DOT)}</p></div>${why}${usage?.ok === true ? usage.value.holds : ""}<div class="sec">${taskRows(
             active,
             lines,
@@ -1405,7 +1362,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
             all.length === 0
               ? "No tasks yet. Request work to file the first one."
               : "No task is in progress.",
-          )}</div>${trees.ok ? trees.value : ""}${usage?.ok === true ? usage.value.section : ""}`;
+          )}</div>${trees}${usage?.ok === true ? usage.value.section : ""}`;
         } else {
           body = taskRows(
             tab === "finished" ? finished : all,
@@ -1417,71 +1374,64 @@ export function workRoutes(factory: FactoryPages): Route[] {
           );
         }
 
-        sendHtml(
-          response,
-          200,
-          layout(
-            "Work",
-            `${pageHead({
-              title: "Work",
-              actions: buttonLink(formHref("/work/new", back), "Request work", {
-                variant: "primary",
-              }),
-            })}${notice(url)}${failed ? STORE_ERROR : ""}${tabs([
-              {
-                href: tabHref("needs"),
-                label: "Needs you",
-                count: mine.length + waiting.length,
-                current: tab === "needs",
-              },
-              {
-                href: tabHref("parked"),
-                label: "Parked",
-                count: parked.length,
-                current: tab === "parked",
-              },
-              {
-                href: tabHref("queue"),
-                label: "Queue",
-                count: upcoming.length,
-                current: tab === "queue",
-              },
-              {
-                href: tabHref("active"),
-                label: "In progress",
-                count: active.length,
-                current: tab === "active",
-              },
-              {
-                href: tabHref("finished"),
-                label: "Finished",
-                count: finished.length,
-                current: tab === "finished",
-              },
-              { href: tabHref("all"), label: "All", current: tab === "all" },
-            ])}${body}`,
+        context.render(
+          "Work",
+          `${notice(url)}${store.banner}${tabs([
             {
-              section: "/work",
-              shell,
-              refreshSeconds: admissionsFor(factory.intake).busy()
-                ? ADMITTING_RELOAD_SECONDS
-                : handoffsFor(factory.pipeline).busy()
-                  ? SENDING_RELOAD_SECONDS
-                  : RELOAD_SECONDS,
+              href: tabHref("needs"),
+              label: "Needs you",
+              count: mine.length + waiting.length,
+              current: tab === "needs",
             },
-          ),
+            {
+              href: tabHref("parked"),
+              label: "Parked",
+              count: parked.length,
+              current: tab === "parked",
+            },
+            {
+              href: tabHref("queue"),
+              label: "Queue",
+              count: upcoming.length,
+              current: tab === "queue",
+            },
+            {
+              href: tabHref("active"),
+              label: "In progress",
+              count: active.length,
+              current: tab === "active",
+            },
+            {
+              href: tabHref("finished"),
+              label: "Finished",
+              count: finished.length,
+              current: tab === "finished",
+            },
+            { href: tabHref("all"), label: "All", current: tab === "all" },
+          ])}${body}`,
+          {
+            actions: buttonLink(formHref("/work/new", back), "Request work", {
+              variant: "primary",
+            }),
+            section: "/work",
+            refreshSeconds: admissionsFor(factory.intake).busy()
+              ? ADMITTING_RELOAD_SECONDS
+              : handoffsFor(factory.pipeline).busy()
+                ? SENDING_RELOAD_SECONDS
+                : RELOAD_SECONDS,
+          },
         );
       },
     },
     {
       method: "GET",
       path: /^\/work\/new$/,
-      handle: ({ response, url, shell }) => {
-        sendHtml(
-          response,
+      handle: (context) => {
+        show(
+          context,
           200,
-          requestPage(shell, backTo(url.searchParams.get("back"), "/work"), {
-            repo: shell?.project ?? "",
+          requestPage(backTo(context.url.searchParams.get("back"), "/work"), {
+            repo: context.shell?.project ?? "",
             title: "",
             body: "",
           }),
@@ -1492,27 +1442,8 @@ export function workRoutes(factory: FactoryPages): Route[] {
       method: "POST",
       path: /^\/work\/issues\/file$/,
       handle: async (context) => {
-        const fields = await form(context, MAX_REQUEST_BYTES);
-        if (fields === undefined) {
-          // Nothing of an unread body can be shown again, so the form comes back empty and says why.
-          sendHtml(
-            context.response,
-            413,
-            requestPage(
-              context.shell,
-              "/work",
-              { repo: context.shell?.project ?? "", title: "", body: "" },
-              {
-                problem: callout(
-                  "err",
-                  "The request is too long",
-                  `Nothing was filed. The title takes ${String(MAX_TITLE)} characters and the details ${String(MAX_DETAILS)}. Go back in your browser to shorten what you typed.`,
-                ),
-              },
-            ),
-          );
-          return;
-        }
+        const fields = await context.form();
+        if (fields === undefined) return;
         const back = backTo(fields.get("back"), "/work");
         const values: RequestValues = {
           repo: fields.get("repo") ?? "",
@@ -1532,11 +1463,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
           errors.body = `The details have ${String(values.body.length)} characters. The form takes ${String(MAX_DETAILS)}.`;
         }
         if (!config.ok || Object.keys(errors).length > 0) {
-          sendHtml(
-            context.response,
-            config.ok ? 422 : 503,
-            requestPage(context.shell, back, values, errors),
-          );
+          show(context, config.ok ? 422 : 503, requestPage(back, values, errors));
           return;
         }
         let key: NoticeKey;
@@ -1551,10 +1478,10 @@ export function workRoutes(factory: FactoryPages): Route[] {
           key = issue.state === "admitted" ? "issue-filed" : "issue-waiting";
         } catch (error) {
           console.error("Filing an issue from the dashboard failed", error);
-          sendHtml(
-            context.response,
+          show(
+            context,
             502,
-            requestPage(context.shell, back, values, {
+            requestPage(back, values, {
               problem: callout(
                 "err",
                 "The issue was not filed",
@@ -1575,11 +1502,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         const item = taskFor(factory, context, lead ? "Send to lead" : "Abandon task");
         if (item === undefined) return;
         const back = backTo(context.url.searchParams.get("back"), `/work/${String(item.id)}`);
-        sendHtml(
-          context.response,
-          200,
-          lead ? leadPage(context.shell, item, back) : abandonPage(context.shell, item, back),
-        );
+        show(context, 200, lead ? leadPage(item, back) : abandonPage(item, back));
       },
     },
     {
@@ -1590,11 +1513,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         const item = taskFor(factory, context, park ? "Park task" : "Resume task");
         if (item === undefined) return;
         const back = backTo(context.url.searchParams.get("back"), `/work/${String(item.id)}`);
-        sendHtml(
-          context.response,
-          200,
-          park ? parkPage(context.shell, item, back) : unparkPage(context.shell, item, back),
-        );
+        show(context, 200, park ? parkPage(item, back) : unparkPage(item, back));
       },
     },
     {
@@ -1602,13 +1521,14 @@ export function workRoutes(factory: FactoryPages): Route[] {
       path: /^\/work\/(\d+)\/park$/,
       handle: async (context) => {
         const id = Number(context.params[0]);
-        const fields = await form(context, MAX_NOTE_BYTES);
-        const back = backTo(fields?.get("back") ?? null, `/work/${String(id)}`);
-        const hours = (fields?.get("hours") ?? "").trim();
-        const note = typedText(fields?.get("note") ?? null);
-        const version = (fields?.get("version") ?? "").trim();
+        const fields = await context.form();
+        if (fields === undefined) return;
+        const back = backTo(fields.get("back"), `/work/${String(id)}`);
+        const hours = (fields.get("hours") ?? "").trim();
+        const note = typedText(fields.get("note"));
+        const version = (fields.get("version") ?? "").trim();
         const errors: { hours?: string; note?: string } = {};
-        if (fields === undefined || note.length > MAX_NOTE) {
+        if (note.length > MAX_NOTE) {
           errors.note = `The note is too long. It takes ${String(MAX_NOTE)} characters.`;
         }
         if (!PARK_HOURS.some(([value]) => value === hours)) {
@@ -1617,11 +1537,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         if (Object.keys(errors).length > 0) {
           const item = taskFor(factory, context, "Park task");
           if (item === undefined) return;
-          sendHtml(
-            context.response,
-            fields === undefined ? 413 : 422,
-            parkPage(context.shell, item, back, { hours, note }, errors),
-          );
+          show(context, 422, parkPage(item, back, { hours, note }, errors));
           return;
         }
         let key: NoticeKey = "parked";
@@ -1640,12 +1556,13 @@ export function workRoutes(factory: FactoryPages): Route[] {
       path: /^\/work\/(\d+)\/unpark$/,
       handle: async (context) => {
         const id = Number(context.params[0]);
-        const fields = await form(context, MAX_NOTE_BYTES);
-        const back = backTo(fields?.get("back") ?? null, `/work/${String(id)}`);
-        const typed = typedText(fields?.get("answer") ?? null);
-        const version = (fields?.get("version") ?? "").trim();
+        const fields = await context.form();
+        if (fields === undefined) return;
+        const back = backTo(fields.get("back"), `/work/${String(id)}`);
+        const typed = typedText(fields.get("answer"));
+        const version = (fields.get("version") ?? "").trim();
         const problem =
-          fields === undefined || typed.length > MAX_NOTE
+          typed.length > MAX_NOTE
             ? `The answer is too long. It takes ${String(MAX_NOTE)} characters.`
             : typed === ""
               ? "Give your answer, so the work can go on with it."
@@ -1653,11 +1570,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         if (problem !== undefined) {
           const item = taskFor(factory, context, "Resume task");
           if (item === undefined) return;
-          sendHtml(
-            context.response,
-            fields === undefined ? 413 : 422,
-            unparkPage(context.shell, item, back, problem, typed),
-          );
+          show(context, 422, unparkPage(item, back, problem, typed));
           return;
         }
         let key: NoticeKey = "unparked";
@@ -1676,13 +1589,14 @@ export function workRoutes(factory: FactoryPages): Route[] {
       handle: async (context) => {
         const id = Number(context.params[0]);
         const lead = context.params[1] === "send-to-lead";
-        const fields = await form(context, MAX_NOTE_BYTES);
-        const back = backTo(fields?.get("back") ?? null, `/work/${String(id)}`);
-        const typed = typedText(fields?.get(lead ? "note" : "reason") ?? null);
-        const version = (fields?.get("version") ?? "").trim();
+        const fields = await context.form();
+        if (fields === undefined) return;
+        const back = backTo(fields.get("back"), `/work/${String(id)}`);
+        const typed = typedText(fields.get(lead ? "note" : "reason"));
+        const version = (fields.get("version") ?? "").trim();
         const limit = `It takes ${String(MAX_NOTE)} characters.`;
         const problem =
-          fields === undefined || typed.length > MAX_NOTE
+          typed.length > MAX_NOTE
             ? lead
               ? `The note is too long. ${limit}`
               : `The reason is too long. ${limit}`
@@ -1694,12 +1608,10 @@ export function workRoutes(factory: FactoryPages): Route[] {
         if (problem !== undefined) {
           const item = taskFor(factory, context, lead ? "Send to lead" : "Abandon task");
           if (item === undefined) return;
-          sendHtml(
-            context.response,
-            fields === undefined ? 413 : 422,
-            lead
-              ? leadPage(context.shell, item, back, problem, typed)
-              : abandonPage(context.shell, item, back, problem, typed),
+          show(
+            context,
+            422,
+            lead ? leadPage(item, back, problem, typed) : abandonPage(item, back, problem, typed),
           );
           return;
         }
@@ -1722,12 +1634,13 @@ export function workRoutes(factory: FactoryPages): Route[] {
       path: /^\/work\/(\d+)\/hold-merge$/,
       handle: async (context) => {
         const id = Number(context.params[0]);
-        const fields = await form(context);
-        const back = backTo(fields?.get("back") ?? null, `/work/${String(id)}`);
-        const hold = fields?.get("hold") === "on";
+        const fields = await context.form();
+        if (fields === undefined) return;
+        const back = backTo(fields.get("back"), `/work/${String(id)}`);
+        const hold = fields.get("hold") === "on";
         let key: NoticeKey = hold ? "merge-held" : "merge-hold-cleared";
         try {
-          if (fields?.get("hold") !== "on" && fields?.get("hold") !== "off") {
+          if (fields.get("hold") !== "on" && fields.get("hold") !== "off") {
             throw new Error("The hold is neither on nor off.");
           }
           await factory.pipeline.setHoldMerge(id, hold);
@@ -1742,11 +1655,12 @@ export function workRoutes(factory: FactoryPages): Route[] {
       path: /^\/work\/(\d+)\/issue-text$/,
       handle: async (context) => {
         const id = Number(context.params[0]);
-        const fields = await form(context, MAX_NOTE_BYTES);
-        const back = backTo(fields?.get("back") ?? null, `/work/${String(id)}`);
+        const fields = await context.form();
+        if (fields === undefined) return;
+        const back = backTo(fields.get("back"), `/work/${String(id)}`);
         let key: NoticeKey = "issue-text-accepted";
         try {
-          factory.tasks.acceptIssueText(id, (fields?.get("digest") ?? "").trim());
+          factory.tasks.acceptIssueText(id, (fields.get("digest") ?? "").trim());
         } catch (error) {
           console.error(`Accepting the issue text of task ${String(id)} failed`, error);
           key = "issue-text-refused";
@@ -1757,41 +1671,31 @@ export function workRoutes(factory: FactoryPages): Route[] {
     {
       method: "GET",
       path: /^\/work\/(\d+)$/,
-      handle: ({ response, url, params, shell }) => {
+      handle: (context) => {
+        const { url, params, store } = context;
         const id = Number(params[0]);
-        const found = read("the task", () => factory.tasks.find(id));
+        const found = store.read("the task", () => factory.tasks.find(id));
         if (!found.ok) {
-          sendHtml(
-            response,
-            503,
-            layout("Task", `${pageHead({ title: "Task" })}${STORE_ERROR}`, {
-              section: "/work",
-              shell,
-              crumbs: taskCrumbs(id),
-            }),
-          );
+          context.storeDown("Task", { section: "/work", crumbs: taskCrumbs(id) });
           return;
         }
         const item = found.value;
         if (item === undefined) {
-          sendHtml(
-            response,
-            404,
-            layout(
-              "No such task",
-              `${pageHead({ title: "No such task" })}${empty('This task does not exist. <a href="/work">Back to Work</a>')}`,
-              { section: "/work", shell, crumbs: [["Work", "/work"], ["Not found"]] },
-            ),
+          context.notFound(
+            "No such task",
+            'This task does not exist. <a href="/work">Back to Work</a>',
+            { section: "/work", crumbs: [["Work", "/work"], ["Not found"]] },
           );
           return;
         }
-        const events = read("task events", () => factory.tasks.events(id));
-        const threads = read("task threads", () => factory.events.forTask(id));
-        const approved = read("the review", () =>
+        const events = store.read("task events", () => factory.tasks.events(id));
+        const threads = store.read("task threads", () => factory.events.forTask(id));
+        const approved = store.read("the review", () =>
           item.headSha === null ? false : factory.tasks.approvedAt(id, item.headSha),
         );
         const labels = workerLabels(factory);
         const back = `/work/${String(id)}`;
+        // A queue place that cannot be read only leaves the place out, so it adds no banner.
         const places =
           item.stage === "Queued" ? read("the queue", () => queuePlaces(factory)) : undefined;
         const place = places?.ok === true ? places.value.get(id) : undefined;
@@ -1819,60 +1723,54 @@ export function workRoutes(factory: FactoryPages): Route[] {
                 })),
               );
 
-        sendHtml(
-          response,
-          200,
-          layout(
-            taskLabel(item),
-            `${pageHead({
-              title: taskLabel(item),
-              lede: `${stagePill(item)}${DOT}<code>${escapeHtml(item.repo)}</code>`,
-              // A task that waits for you has Abandon in its callout instead.
-              ...(actions.abandon && !needsOwner(item) && !isParked(item)
-                ? {
-                    actions: menu([
-                      { label: "Abandon", href: formHref(`/work/${String(id)}/abandon`, back) },
-                    ]),
-                  }
-                : {}),
-            })}${notice(url)}${events.ok && threads.ok && approved.ok ? "" : STORE_ERROR}${
-              track === undefined
-                ? ""
-                : `<div class="tracker">${track.html}${noteLine(trackNote(item, track.step, events.ok ? events.value : [], now()))}</div>`
-            }${taskCallout(item, back, place, handoffs.state(item))}${issueChangedCallout(item, back)}<div class="cols">${section(
-              {
-                title: "Details",
-                body: details(item, labels, now()),
-              },
-            )}${section({
-              title: "Threads",
-              count: threads.ok ? threads.value.length : undefined,
-              body: threadRows,
-            })}</div>${proof(item, approved, events.ok ? events.value : [], threads.ok ? threads.value : [], evidenceRow(factory, item))}${events.ok ? attempts(item, events.value, now()) : ""}${section(
-              {
-                title: "History",
-                body: !events.ok
-                  ? empty("The task's history could not be read.")
-                  : events.value.length === 0
-                    ? empty("Nothing has happened yet.")
-                    : history(events.value, now()),
-              },
-            )}${evidenceScript(factory, item)}`,
+        context.render(
+          taskLabel(item),
+          `${notice(url)}${store.banner}${
+            track === undefined
+              ? ""
+              : `<div class="tracker">${track.html}${noteLine(trackNote(item, track.step, events.ok ? events.value : [], now()))}</div>`
+          }${taskCallout(item, back, place, handoffs.state(item))}${issueChangedCallout(item, back)}<div class="cols">${section(
             {
-              section: "/work",
-              shell,
-              crumbs: taskCrumbs(id),
-              refreshSeconds:
-                handoffs.state(item) === "sending" ? SENDING_RELOAD_SECONDS : RELOAD_SECONDS,
+              title: "Details",
+              body: details(item, labels, now()),
             },
-          ),
+          )}${section({
+            title: "Threads",
+            count: threads.ok ? threads.value.length : undefined,
+            body: threadRows,
+          })}</div>${proof(item, approved, events.ok ? events.value : [], threads.ok ? threads.value : [], evidenceRow(factory, item))}${events.ok ? attempts(item, events.value, now()) : ""}${section(
+            {
+              title: "History",
+              body: !events.ok
+                ? empty("The task's history could not be read.")
+                : events.value.length === 0
+                  ? empty("Nothing has happened yet.")
+                  : history(events.value, now()),
+            },
+          )}${evidenceScript(factory, item)}`,
+          {
+            lede: `${stagePill(item)}${DOT}<code>${escapeHtml(item.repo)}</code>`,
+            // A task that waits for you has Abandon in its callout instead.
+            ...(actions.abandon && !needsOwner(item) && !isParked(item)
+              ? {
+                  actions: menu([
+                    { label: "Abandon", href: formHref(`/work/${String(id)}/abandon`, back) },
+                  ]),
+                }
+              : {}),
+            section: "/work",
+            crumbs: taskCrumbs(id),
+            refreshSeconds:
+              handoffs.state(item) === "sending" ? SENDING_RELOAD_SECONDS : RELOAD_SECONDS,
+          },
         );
       },
     },
     {
       method: "GET",
       path: /^\/threads\/([^/]+)\/([^/]+)$/,
-      handle: ({ response, params, shell }) => {
+      handle: (context) => {
+        const { params, store } = context;
         let environmentId: string;
         let threadId: string;
         try {
@@ -1882,30 +1780,24 @@ export function workRoutes(factory: FactoryPages): Route[] {
           environmentId = "";
           threadId = "";
         }
-        const thread = read("the thread", () => factory.events.thread(environmentId, threadId));
-        const items = read("thread items", () => factory.events.items(environmentId, threadId));
+        const thread = store.read("the thread", () =>
+          factory.events.thread(environmentId, threadId),
+        );
+        const items = store.read("thread items", () =>
+          factory.events.items(environmentId, threadId),
+        );
         if (!thread.ok || !items.ok) {
-          sendHtml(
-            response,
-            503,
-            layout("Thread", `${pageHead({ title: "Thread" })}${STORE_ERROR}`, {
-              section: "/work",
-              shell,
-              crumbs: [["Work", "/work"], ["Thread"]],
-            }),
-          );
+          context.storeDown("Thread", {
+            section: "/work",
+            crumbs: [["Work", "/work"], ["Thread"]],
+          });
           return;
         }
         if (thread.value === undefined) {
-          sendHtml(
-            response,
-            404,
-            layout(
-              "No such thread",
-              `${pageHead({ title: "No such thread" })}${empty("Hephaestus has no record of this thread.")}`,
-              { section: "/work", shell, crumbs: [["Work", "/work"], ["Not found"]] },
-            ),
-          );
+          context.notFound("No such thread", "Hephaestus has no record of this thread.", {
+            section: "/work",
+            crumbs: [["Work", "/work"], ["Not found"]],
+          });
           return;
         }
         const record = thread.value;
@@ -1929,30 +1821,23 @@ export function workRoutes(factory: FactoryPages): Route[] {
                   return `<li${kind === "" ? "" : ` class="${kind}"`}><span class="n">${String(item.position)}</span><span class="who">${escapeHtml(item.type.replaceAll("_", " "))}${item.status === "completed" ? "" : `<br>${escapeHtml(item.status.replaceAll("_", " "))}`}</span><span class="what">${escapeHtml(item.text)}</span></li>`;
                 })
                 .join("")}</ol></div>`;
-        sendHtml(
-          response,
-          200,
-          layout(
-            record.title,
-            `${pageHead({
-              title: record.title,
-              lede: `${threadStatus(record)}${DOT}${escapeHtml(
-                `${workerLabels(factory).get(record.environmentId) ?? record.environmentId}, ${providerName(record.providerInstanceId)}, ${record.model}${effortText(record.effort)}`,
-              )}${DOT}config v${String(record.configVersion)}`,
-            })}${section({
-              title: "Transcript",
-              count: items.value.length,
-              right: `<span class="muted">Started ${when(record.createdAt, now())}</span>`,
-              body: transcript,
-            })}`,
-            {
-              section: "/work",
-              shell,
-              crumbs,
-              // An ended transcript changes no more, and a reload would lose the reader's place in it.
-              ...(isRunning(record) ? { refreshSeconds: RELOAD_SECONDS } : {}),
-            },
-          ),
+        context.render(
+          record.title,
+          section({
+            title: "Transcript",
+            count: items.value.length,
+            right: `<span class="muted">Started ${when(record.createdAt, now())}</span>`,
+            body: transcript,
+          }),
+          {
+            lede: `${threadStatus(record)}${DOT}${escapeHtml(
+              `${workerLabels(factory).get(record.environmentId) ?? record.environmentId}, ${providerName(record.providerInstanceId)}, ${record.model}${effortText(record.effort)}`,
+            )}${DOT}config v${String(record.configVersion)}`,
+            section: "/work",
+            crumbs,
+            // An ended transcript changes no more, and a reload would lose the reader's place in it.
+            ...(isRunning(record) ? { refreshSeconds: RELOAD_SECONDS } : {}),
+          },
         );
       },
     },
