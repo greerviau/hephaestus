@@ -9,6 +9,10 @@ npm run test:container   # needs Docker; boots systemd in a privileged container
 npm run test:hermes      # needs Docker; runs the Hermes integration test against a real Hermes
 ```
 
+## Architecture ratchet
+
+`test/architecture.test.ts` reads every file under `src/` and counts the patterns that AGENTS.md's design rules forbid, such as `SELECT *`, `setInterval` outside the loop runner, or an export no other file in `src/` or `test/` imports. Each rule holds an allowed count per file, and a file it does not list may have none. A count above its baseline fails the test with the rule, the file, the count, the baseline, and what was found: fix the code. A count below its baseline also fails, so the fix is kept: lower that file's baseline in the same change.
+
 ## Query plan guard
 
 `npm test` loads `test/setup.ts`, which wraps node:sqlite's `prepare` for the whole run. The first time a statement from `src/` is prepared, the guard asks SQLite for its query plan, with every parameter unbound and so null. A test fails when the plan scans a table that grows with history, as `LARGE_TABLES` in `test/query-plan-guard.ts` lists them, through no index or through a whole index. Its failure gives the SQL and the plan. A scan of a partial index passes, since it reads only the rows the index holds. Statements tests prepare themselves are not checked, and the service never loads the guard.
