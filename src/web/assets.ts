@@ -1,8 +1,8 @@
-import type { ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { BRAND_FILES, brandPath, readBrandFile } from "./brand.js";
 import { CHART_TIP_SCRIPT, CHART_TIP_SCRIPT_PATH } from "./chart-tip.js";
 import { STYLESHEET_PATH } from "./html.js";
-import { send } from "./http.js";
+import { contentTag, sendAsset } from "./http.js";
 import { LAZY_SCRIPT, LAZY_SCRIPT_PATH } from "./lazy.js";
 import { LIGHTBOX_SCRIPT, LIGHTBOX_SCRIPT_PATH } from "./lightbox.js";
 import { LIVE_SCRIPT, LIVE_SCRIPT_PATH } from "./live.js";
@@ -18,7 +18,7 @@ export interface Asset {
   contentType: string;
   /** Called when the asset is first served; the result is kept. */
   body: () => string | Buffer;
-  /** An image the browser may keep for a day. Scripts and styles are fetched fresh. */
+  /** An image the browser may keep for a day. Scripts and styles are revalidated by ETag. */
   image?: true;
 }
 
@@ -49,17 +49,24 @@ export const ASSETS: ReadonlyMap<string, Asset> = new Map([
   ]),
 ]);
 
-const bodies = new Map<string, string | Buffer>();
+const bodies = new Map<string, { body: string | Buffer; etag: string }>();
 
 /** Answers a GET or HEAD for the asset at `path`. False when no asset is there. */
-export function serveAsset(response: ServerResponse, path: string, method: string): boolean {
+export function serveAsset(
+  request: Pick<IncomingMessage, "method" | "headers">,
+  response: ServerResponse,
+  path: string,
+  method: string,
+): boolean {
   const asset = ASSETS.get(path);
   if (asset === undefined || (method !== "GET" && method !== "HEAD")) return false;
-  let body = bodies.get(path);
-  if (body === undefined) {
-    body = asset.body();
-    bodies.set(path, body);
+  let served = bodies.get(path);
+  if (served === undefined) {
+    const body = asset.body();
+    served = { body, etag: contentTag(body) };
+    bodies.set(path, served);
   }
+  const { body, etag } = served;
   if (asset.image === true) {
     response.writeHead(200, {
       "content-type": asset.contentType,
@@ -68,7 +75,7 @@ export function serveAsset(response: ServerResponse, path: string, method: strin
     });
     response.end(method === "HEAD" ? undefined : body);
   } else {
-    send(response, 200, asset.contentType, body);
+    sendAsset(request, response, asset.contentType, body, etag);
   }
   return true;
 }

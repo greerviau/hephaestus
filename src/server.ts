@@ -78,7 +78,7 @@ export function createDashboardServer({
       return;
     }
     // Assets hold nothing private, and the login page needs them before a session exists.
-    if (serveAsset(response, path, method)) return;
+    if (serveAsset(request, response, path, method)) return;
     if (path === "/login" && method === "GET") {
       send(response, 200, HTML, loginPage(themeOf(request), returnTo(url)));
       return;

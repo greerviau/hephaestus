@@ -5,7 +5,7 @@ import { Sessions } from "../../src/auth.js";
 import { SESSION_COOKIE, createDashboardServer } from "../../src/server.js";
 import { type Database, openStore } from "../../src/store.js";
 import { ASSETS } from "../../src/web/assets.js";
-import { MAX_FORM_BYTES, type Route } from "../../src/web/http.js";
+import { MAX_FORM_BYTES, contentTag, redirect, type Route } from "../../src/web/http.js";
 
 let db: Database;
 let server: Server;
@@ -60,6 +60,13 @@ const routes: Route[] = [
       render("Reads", `${store.banner}<p>${String(kept)} ${String(lost)}</p>`, {
         lede: "Two reads.",
       });
+    },
+  },
+  {
+    method: "POST",
+    path: /^\/moved$/,
+    handle: ({ response }) => {
+      redirect(response, "/clean");
     },
   },
   {
@@ -189,5 +196,76 @@ describe("static assets", () => {
 
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("");
+  });
+});
+
+describe("asset caching", () => {
+  const path = "/assets/live.js";
+
+  async function tagOf(assetPath: string): Promise<string> {
+    const response = await fetch(`${base}${assetPath}`);
+    const tag = response.headers.get("etag");
+    expect(tag).not.toBeNull();
+    return tag ?? "";
+  }
+
+  it("serves scripts and the stylesheet with an ETag the browser revalidates", async () => {
+    for (const [assetPath, asset] of ASSETS) {
+      if (asset.image === true) continue;
+      const response = await fetch(`${base}${assetPath}`);
+
+      expect(response.headers.get("cache-control")).toBe("no-cache");
+      expect(response.headers.get("etag")).toMatch(/^"[A-Za-z0-9_-]+"$/);
+    }
+  });
+
+  it("answers a request that names the asset's ETag with 304 and no body", async () => {
+    const tag = await tagOf(path);
+    const response = await fetch(`${base}${path}`, { headers: { "if-none-match": tag } });
+
+    expect(response.status).toBe(304);
+    expect(await response.text()).toBe("");
+    expect(response.headers.get("etag")).toBe(tag);
+    expect(response.headers.get("cache-control")).toBe("no-cache");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
+  });
+
+  it("answers 304 when the ETag is weak or one of a list", async () => {
+    const tag = await tagOf(path);
+
+    for (const header of [`W/${tag}`, `"other", ${tag}`, "*"]) {
+      const response = await fetch(`${base}${path}`, { headers: { "if-none-match": header } });
+      expect(response.status).toBe(304);
+    }
+  });
+
+  it("sends the body again when the ETag is stale", async () => {
+    const response = await fetch(`${base}${path}`, {
+      headers: { "if-none-match": '"stale", W/"older"' },
+    });
+
+    expect(response.status).toBe(200);
+    expect((await response.text()).length).toBeGreaterThan(0);
+  });
+
+  it("gives each asset an ETag of its own content", async () => {
+    expect(await tagOf(path)).not.toBe(await tagOf("/assets/pending.js"));
+    expect(contentTag("a")).toBe(contentTag(Buffer.from("a")));
+    expect(contentTag("a")).not.toBe(contentTag("b"));
+  });
+
+  it("keeps pages and redirects out of the cache", async () => {
+    const page = await fetch(`${base}/clean`, { headers: { cookie } });
+    const moved = await fetch(`${base}/moved`, {
+      method: "POST",
+      headers: { cookie, origin: base },
+      redirect: "manual",
+    });
+
+    expect(page.headers.get("cache-control")).toBe("no-store");
+    expect(page.headers.get("etag")).toBeNull();
+    expect(moved.status).toBe(303);
+    expect(moved.headers.get("cache-control")).toBe("no-store");
   });
 });

@@ -1,9 +1,17 @@
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { MAX_CONFIG_BYTES } from "../config/document.js";
 import type { LayoutOptions, Shell } from "./html.js";
 import type { Read } from "./factory.js";
 
 export const HTML = "text/html; charset=utf-8";
+
+const SECURITY_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "content-security-policy":
+    "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; form-action 'self'",
+};
 
 export function send(
   response: ServerResponse,
@@ -14,12 +22,45 @@ export function send(
   response.writeHead(status, {
     "content-type": contentType,
     "cache-control": "no-store",
-    "x-content-type-options": "nosniff",
-    "x-frame-options": "DENY",
-    "content-security-policy":
-      "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; form-action 'self'",
+    ...SECURITY_HEADERS,
   });
   response.end(body);
+}
+
+/** A strong ETag made from a hash of `body`'s bytes. */
+export function contentTag(body: string | Buffer): string {
+  return `"${createHash("sha256").update(body).digest("base64url")}"`;
+}
+
+/** Whether an If-None-Match header names `etag`, compared weakly as a GET's check is. */
+function namesTag(header: string | undefined, etag: string): boolean {
+  if (header === undefined) return false;
+  return header
+    .split(",")
+    .map((tag) => tag.trim().replace(/^W\//, ""))
+    .some((tag) => tag === "*" || tag === etag);
+}
+
+/**
+ * A script or stylesheet. The browser keeps it but asks again on each use, so
+ * a new build's asset shows at once, and a request that still holds `etag`
+ * gets 304 with no body.
+ */
+export function sendAsset(
+  request: Pick<IncomingMessage, "method" | "headers">,
+  response: ServerResponse,
+  contentType: string,
+  body: string | Buffer,
+  etag: string,
+): void {
+  const headers = { "cache-control": "no-cache", etag, ...SECURITY_HEADERS };
+  if (namesTag(request.headers["if-none-match"], etag)) {
+    response.writeHead(304, headers);
+    response.end();
+    return;
+  }
+  response.writeHead(200, { ...headers, "content-type": contentType });
+  response.end(request.method === "HEAD" ? undefined : body);
 }
 
 /**
