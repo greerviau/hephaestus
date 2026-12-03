@@ -1830,6 +1830,28 @@ describe("Pipeline", () => {
     expect(h.t3.sends.at(-1)?.message).toContain("conflicts with `main`");
   });
 
+  it("collects found not fixed items from an implement result whose PR is already merged", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "Add the flag to the CLI.");
+    h.github.prs.set(
+      5,
+      pr(5, SHA, {
+        state: "MERGED",
+        mergeSha: MERGE,
+        body: "Closes #5.\n\n## Found, not fixed\n\n- src/old.ts:4 leaks a timer\n",
+      }),
+    );
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(id).prNumber).toBe(5);
+    expect(h.tasks.openNotes(id).notFixed).toMatchObject({
+      headSha: SHA,
+      items: ["src/old.ts:4 leaks a timer"],
+    });
+  });
+
   it("takes a merged PR with its marker for its own merge, and sends an unknown outcome to the owner", async () => {
     const h = harness();
     const id = admitted(h);

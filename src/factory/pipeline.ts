@@ -2071,6 +2071,7 @@ export class Pipeline {
     const pr = await this.options.github.pullRequest(task.repo, parsed.pr ?? 0);
     const wrong = this.foreignPullRequest(task, pr);
     if (wrong !== undefined) return this.escalate(task, "lead", wrong, done);
+    this.tasks.recordNotFixed(task.id, pr.headSha, parseFoundNotFixed(pr.body));
     if (pr.state === "MERGED") return this.mergedPullRequest(task, pr, done);
     if (pr.state !== "OPEN") {
       return this.escalate(
@@ -2088,7 +2089,6 @@ export class Pipeline {
         done,
       );
     }
-    this.tasks.recordNotFixed(task.id, pr.headSha, parseFoundNotFixed(pr.body));
     const fields = {
       prNumber: pr.number,
       headSha: pr.headSha,
@@ -3367,7 +3367,6 @@ ${RESULT_FENCE}
 If you cannot finish, end with \`{"status": "blocked", "reason": "<why>"}\` in the same block instead.`;
 }
 
-/** What the implement thread is sent when the reviewer asks for changes: the blocking findings, then the optional ones. */
 function changesMessage(review: ReviewResult): string {
   const optional =
     review.advisory === ""
