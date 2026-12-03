@@ -45,10 +45,6 @@ export const ALLOWED_SCANS = new Map<string, string>([
     "A chart of merges over a time range across all tasks.",
   ],
   [
-    "SELECT c.id, c.repo, c.started_at AS startedAt, c.rounds + c.earlier_rounds AS rounds, d.doneAt, m.at AS mergedAt, u.threads, u.cost, u.input, u.output FROM (SELECT task_id, MIN(at) AS doneAt FROM task_events WHERE kind = 'stage:Done' GROUP BY task_id) d JOIN tasks c ON c.id = d.task_id LEFT JOIN merges m ON m.repo = c.repo AND m.pr_number = c.pr_number LEFT JOIN (SELECT task_id, COUNT(*) AS threads, SUM(cost_usd) AS cost, SUM(input_tokens) AS input, SUM(output_tokens) AS output FROM factory_threads WHERE kind IN ('implement', 'review') GROUP BY task_id) u ON u.task_id = CAST(c.id AS TEXT) WHERE (@repo IS NULL OR c.repo = @repo) AND d.doneAt >= @since AND d.doneAt <= @until ORDER BY d.doneAt",
-    "A plot of every finished task over a time range.",
-  ],
-  [
     "SELECT e.id, e.task_id AS taskId, e.at, e.kind, e.detail, c.title, c.repo, c.issue_number AS issueNumber FROM task_events e JOIN tasks c ON c.id = e.task_id WHERE @repo IS NULL OR c.repo = @repo ORDER BY e.id DESC LIMIT @limit",
     "The Activity page reads events newest first and stops at the limit.",
   ],

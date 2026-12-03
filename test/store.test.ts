@@ -925,6 +925,15 @@ describe("schema indexes", () => {
       "factory_threads",
     ],
     [
+      "the engineer and reviewer usage of a set of tasks",
+      `SELECT task_id AS taskId, COUNT(*) AS threads, SUM(cost_usd) AS cost,
+         SUM(input_tokens) AS input, SUM(output_tokens) AS output
+       FROM factory_threads
+       WHERE task_id IN (SELECT value FROM json_each(?)) AND kind IN ('implement', 'review')
+       GROUP BY task_id`,
+      "factory_threads",
+    ],
+    [
       "the pending launches",
       "SELECT * FROM factory_launches WHERE status = 'pending' ORDER BY created_at, client_request_id",
       "factory_launches",

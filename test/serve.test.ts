@@ -107,15 +107,14 @@ describe("serviceLoops", () => {
 
   it("starts no request-thread pass while the last one runs", async () => {
     const slow = hold();
-    const link = vi.fn(slow.pass);
-    const progress = vi.fn(() => Promise.resolve());
-    start({ ...parts(), requests: { link, progress } });
+    const tick = vi.fn(slow.pass);
+    start({ ...parts(), requests: { tick } });
 
     await vi.advanceTimersByTimeAsync(5 * 30_000);
-    expect(link).toHaveBeenCalledTimes(1);
+    expect(tick).toHaveBeenCalledTimes(1);
     slow.finish();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(progress).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(tick).toHaveBeenCalledTimes(2);
   });
 
   it("runs the startup passes at once and the rest after their interval", () => {

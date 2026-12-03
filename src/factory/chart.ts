@@ -1,5 +1,5 @@
 import type { Database } from "../store.js";
-import { parseWindow, type StatsWindow } from "./stats.js";
+import { doneTasks, parseWindow, type StatsWindow } from "./stats.js";
 
 export const CHART_METRICS = ["merges_per_day", "tasks_by_stage", "review_rounds"] as const;
 export type ChartMetric = (typeof CHART_METRICS)[number];
@@ -29,26 +29,6 @@ interface Scope {
   where: string;
 }
 
-/** The first Done event of each task, which is when it was done. */
-function doneInWindow(
-  db: Database,
-  scope: Scope,
-): { id: number; rounds: number; prNumber: number | null; repo: string }[] {
-  return db
-    .prepare(
-      `SELECT c.id, c.rounds + c.earlier_rounds AS rounds, c.pr_number AS prNumber, c.repo
-       FROM tasks c JOIN task_events e ON e.task_id = c.id AND e.kind = 'stage:Done'
-       WHERE (@repo IS NULL OR c.repo = @repo)
-       GROUP BY c.id HAVING MIN(e.at) >= @since AND MIN(e.at) <= @until ORDER BY c.id`,
-    )
-    .all({ repo: scope.repo, since: scope.window.since, until: scope.window.until }) as {
-    id: number;
-    rounds: number;
-    prNumber: number | null;
-    repo: string;
-  }[];
-}
-
 /** The days from the window's start to its end as UTC `MM-DD` labels, with their ISO dates. */
 function days(window: StatsWindow): { key: string; label: string }[] {
   const out: { key: string; label: string }[] = [];
@@ -72,9 +52,8 @@ function mergesPerDay(db: Database, scope: Scope): ChartResult {
     day: string;
   }[];
   // A Done task with no merge record cannot be placed on a day, so it is counted, not drawn.
-  const merged = db.prepare("SELECT 1 FROM merges WHERE repo = ? AND pr_number = ?");
-  const leftOut = doneInWindow(db, scope).filter(
-    (task) => task.prNumber === null || merged.get(task.repo, task.prNumber) === undefined,
+  const leftOut = doneTasks(db, scope.window, scope.repo).filter(
+    (task) => task.mergedAt === null,
   ).length;
   const label = scope.window.label;
   if (merges.length === 0) {
@@ -134,7 +113,7 @@ function tasksByStage(db: Database, scope: Scope): ChartResult {
 }
 
 function reviewRounds(db: Database, scope: Scope): ChartResult {
-  const done = doneInWindow(db, scope);
+  const done = doneTasks(db, scope.window, scope.repo);
   if (done.length === 0) {
     return {
       kind: "no-data",

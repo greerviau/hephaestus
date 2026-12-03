@@ -409,15 +409,15 @@ export interface ChartSpec {
   bars: readonly ChartBar[];
 }
 
-/** A PNG of one bar series, with a title, a value axis, and a caption. */
-export function renderChart(spec: ChartSpec): Buffer {
-  return renderPlot({
+/** One bar series as a figure, with its title and caption. */
+export function barFigure(spec: ChartSpec): PlotFigure {
+  return {
     title: spec.title,
     caption: spec.caption,
     mark: "bar",
     x: { kind: "category", labels: spec.bars.map((bar) => bar.label) },
     series: [{ name: "", points: spec.bars.map((bar, i) => ({ x: i, y: bar.value })) }],
-  });
+  };
 }
 
 /** Where chart PNGs are written unless a caller names another folder. */
@@ -430,14 +430,14 @@ const MAX_CHARTS = 20;
  * Writes a chart PNG into `dir`, first removing the oldest charts so the folder never holds more
  * than `MAX_CHARTS`. The PNG gets its name only once it is whole, so a failed write leaves no image.
  */
-export function writeChart(dir: string, metric: string, png: Buffer): string {
+function writeChart(dir: string, name: string, png: Buffer): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const charts = readdirSync(dir)
     .filter((name) => name.endsWith(".png"))
     .map((name) => ({ path: join(dir, name), at: statSync(join(dir, name)).mtimeMs }))
     .sort((a, b) => b.at - a.at);
   for (const old of charts.slice(MAX_CHARTS - 1)) unlinkSync(old.path);
-  const path = join(dir, `${metric}-${randomBytes(6).toString("hex")}.png`);
+  const path = join(dir, `${name}-${randomBytes(6).toString("hex")}.png`);
   const partial = `${path}.part`;
   try {
     writeFileSync(partial, png, { mode: 0o600 });
@@ -447,4 +447,16 @@ export function writeChart(dir: string, metric: string, png: Buffer): string {
     throw error;
   }
   return path;
+}
+
+/** A chart drawn and written as a PNG, with the reply text whose `MEDIA:` line attaches it. */
+export interface DeliveredChart {
+  path: string;
+  report: string;
+}
+
+/** Draws a figure, writes its PNG into `dir` named after `name`, and gives the text that attaches it. */
+export function deliverChart(dir: string, name: string, figure: PlotFigure): DeliveredChart {
+  const path = writeChart(dir, name, renderPlot(figure));
+  return { path, report: `${figure.title}. ${figure.caption}\nMEDIA:${path}` };
 }
