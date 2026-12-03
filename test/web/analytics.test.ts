@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
+import { ZONE_COOKIE } from "../../src/web/times.js";
 import type { Harness } from "../factory/harness.js";
 import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -42,9 +43,8 @@ describe("Analytics", () => {
     expect(status).toBe(200);
     expect(page).toContain('<ul class="totals">');
     expect(page).toContain("<li><b>2</b><span>PRs</span></li>");
-    expect(page).toContain(
-      "<li><b>2</b><span>Reviews</span><span>Times a PR entered review</span></li>",
-    );
+    expect(page).toContain("<li><b>2</b><span>Review rounds</span></li>");
+    expect(page).not.toContain("Times a PR entered review");
     expect(page).toContain("<li><b>2</b><span>Merged</span></li>");
     expect(page).toContain(
       "<li><b>4.0 h</b><span>Median cycle time</span><span>p90 4.0 h, 2 tasks</span></li>",
@@ -63,7 +63,7 @@ describe("Analytics", () => {
     expect(page).toContain("Nov 23");
   });
 
-  it("counts a PR that entered review three times as one PR and three reviews", async () => {
+  it("counts a PR that entered review three times as one PR and three review rounds", async () => {
     dashboard = await startDashboard();
     const h = dashboard.h;
     h.setClock(NOW - 86_400_000);
@@ -78,7 +78,7 @@ describe("Analytics", () => {
     const page = main((await dashboard.get("/analytics?days=7")).html);
 
     expect(page).toContain("<li><b>1</b><span>PRs</span></li>");
-    expect(page).toContain("<li><b>3</b><span>Reviews</span>");
+    expect(page).toContain("<li><b>3</b><span>Review rounds</span>");
     expect(page).toContain('data-tip="Nov 24\nPRs 1"');
   });
 
@@ -125,30 +125,30 @@ describe("Analytics", () => {
       '<div class="table-region" tabindex="0" role="region" aria-label="Daily numbers">',
     );
     expect(page).toContain(
-      '<tr><th scope="col">Day</th><th scope="col" class="r">Merged</th><th scope="col" class="r">Reverted</th><th scope="col" class="r">Abandoned</th><th scope="col" class="r">PRs</th><th scope="col" class="r">Reviews</th><th scope="col" class="r">Escalations</th><th scope="col" class="r">Cycle</th></tr>',
+      '<tr><th scope="col">Day</th><th scope="col" class="r">Merged</th><th scope="col" class="r">Reverted</th><th scope="col" class="r">Abandoned</th><th scope="col" class="r">Review rounds</th><th scope="col" class="r">At the merge gate</th><th scope="col" class="r">Escalations</th><th scope="col" class="r">Median hours</th></tr>',
     );
     expect(page).toContain(
-      '<tr><th scope="row">Nov 23</th><td class="r">1</td><td class="r">0</td><td class="r">0</td><td class="r">1</td><td class="r">1</td><td class="r">0</td><td class="r">4.0 h</td></tr>',
+      '<tr><th scope="row">Nov 23</th><td class="r">1</td><td class="r">0</td><td class="r">0</td><td class="r">1</td><td class="r">1</td><td class="r">0</td><td class="r">4.0</td></tr>',
     );
     expect(page).toContain('<th scope="row">Nov 25</th><td class="r">0</td>');
     expect(page.match(/<th scope="row">/g)).toHaveLength(7);
     expect(page.indexOf("Nov 25</th>")).toBeLessThan(page.indexOf("Nov 23</th>"));
     expect(page).toMatch(
-      /<th scope="row">Nov 25<\/th>(<td class="r">0<\/td>){6}<td class="r">No reading<\/td>/,
+      /<th scope="row">Nov 25<\/th>(<td class="r">0<\/td>){6}<td class="r"><\/td>/,
     );
   });
 
-  it("offers the period as a segmented control", async () => {
+  it("offers the period as a segmented control in the page head", async () => {
     dashboard = await startDashboard();
 
     const page = main((await dashboard.get("/analytics?days=7")).html);
 
-    expect(page).toContain('<div class="seg" role="group" aria-label="Period">');
+    expect(page).toContain('<div class="acts"><div class="seg" role="group" aria-label="Period">');
     expect(page).toContain('<a href="/analytics">30 days</a>');
     expect(page).toContain('<a href="/analytics?days=7" aria-current="true">7 days</a>');
     expect(page).toContain('<a href="/analytics?days=90">90 days</a>');
-    expect(page).toContain("Days are UTC");
-    expect(page).not.toContain("<select");
+    expect(page.indexOf("7 days</a>")).toBeLessThan(page.indexOf("30 days</a>"));
+    expect(page).not.toContain("UTC");
   });
 
   it("charts the project the sidebar picker is set to", async () => {
@@ -163,7 +163,22 @@ describe("Analytics", () => {
     const page = main(await response.text());
 
     expect(page).toContain("<li><b>1</b><span>PRs</span></li>");
-    expect(page).toContain("<li><b>1</b><span>Reviews</span>");
+    expect(page).toContain("<li><b>1</b><span>Review rounds</span>");
+  });
+
+  it("counts days in the viewer's zone", async () => {
+    dashboard = await startDashboard();
+    shipped(dashboard.h, "octo/app", 1);
+
+    // NOW is noon UTC on Nov 25, which is already Nov 26 at UTC+14.
+    const response = await fetch(`${dashboard.base}/analytics?days=7`, {
+      headers: { cookie: `${dashboard.cookie}; ${ZONE_COOKIE}=Pacific%2FKiritimati` },
+    });
+    const page = main(await response.text());
+
+    expect(page.match(/<th scope="row">/g)).toHaveLength(7);
+    expect(page).toContain('<th scope="row">Nov 26</th>');
+    expect(page).not.toContain('<th scope="row">Nov 19</th>');
   });
 
   it("does not reload itself", async () => {

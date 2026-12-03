@@ -422,10 +422,12 @@ textarea.config { min-height: 420px; font-size: 13px; }
 .code-big { font-size: 24px; font-weight: 700; letter-spacing: 0.08em; padding: 8px 16px; border: 1px dashed var(--ctl); border-radius: var(--r); display: inline-block; background: var(--sunk); }
 
 /* charts */
-.totals { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 0 0 32px; padding: 0; list-style: none; }
+/* each total as wide as its label, so a sub-label stays on one line at desktop width */
+.totals { display: grid; grid-template-columns: repeat(7, minmax(max-content, 1fr)); align-items: start; gap: 16px 24px; margin: 8px 0 32px; padding: 0; list-style: none; }
 .totals li { display: grid; align-content: start; }
 .totals b { font-size: 18px; font-weight: 700; }
 .totals span { color: var(--muted); font-size: 13px; }
+.totals span + span { font-size: 12px; white-space: nowrap; }
 .legend { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 13px; color: var(--ink-2); margin: 16px 0 8px; padding: 0; list-style: none; }
 .legend li { display: inline-flex; gap: 8px; align-items: center; }
 .key { width: 12px; height: 12px; border-radius: 2px; flex: none; display: inline-block; }
@@ -537,6 +539,8 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
 .tri .keys { margin: 0; padding: 0 32px 12px; font-size: 13px; color: var(--muted); max-width: none; }
 .head .acts .tabsel { margin: 0; }
 @media (max-width: 1240px) {
+  .totals { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .totals span + span { white-space: normal; }
   .tri { grid-template-columns: 360px minmax(0, 1fr); }
   .tri .keys { display: none; }
   .tri .dacts:has(+ .keys) { padding-bottom: 12px; }
@@ -604,7 +608,7 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   ol.track .link { margin: 0 6px; min-width: 8px; }
   ol.track .link i { min-width: 4px; }
   .shell { grid-template-columns: minmax(0, 1fr); }
-  .top { display: flex; justify-content: space-between; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 30; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 30; }
   aside.side:not(:popover-open) { display: none; }
   aside.side:popover-open { position: fixed; inset: 0 auto 0 0; width: min(320px, 100vw); max-height: none; background: var(--bg); border-right: 1px solid var(--line); box-shadow: var(--shadow); }
   aside.side::backdrop { display: block; background: rgba(0,0,0,0.6); }
@@ -636,6 +640,7 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .acts-bar > .grp, .acts-bar .tabsel { display: contents; }
   .acts-bar select, .acts-bar input[type="search"] { width: 100%; }
   .acts-bar:has(select[name="role"]) input[type="search"] { grid-column: 1 / -1; }
+  .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 28px; }
   .act { grid-template-columns: 48px minmax(0, 1fr); }
   .act .tag { display: none; }
   .acts-list.calls .act .ag { display: inline; }
@@ -647,6 +652,10 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .head.scoped:has(> .acts) > .acts { grid-column: 2; grid-row: 1; }
   .head.scoped:has(> .acts) .scope { grid-column: 1 / -1; grid-row: 2; }
   .head.scoped:has(> .acts) > .sub { grid-column: 1 / -1; }
+  /* a period control is too wide to share the title's line, so the project picker takes it */
+  .head.scoped:has(> .acts > .seg) { grid-template-columns: auto minmax(0, 1fr); }
+  .head.scoped:has(> .acts > .seg) .scope { grid-column: 2; grid-row: 1; }
+  .head.scoped:has(> .acts > .seg) > .acts { grid-column: 1 / -1; grid-row: 2; }
   .show-m { display: block; }
   .show-m-i { display: inline; }
   nav.tabs:has(+ .tabsel), .seg:has(+ .tabsel) { display: none; }

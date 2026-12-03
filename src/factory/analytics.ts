@@ -1,7 +1,8 @@
 import type { Database } from "../store.js";
+import { dayIn } from "../time.js";
 
 export interface DailyCounts {
-  /** UTC day, `YYYY-MM-DD`. */
+  /** The day, `YYYY-MM-DD`, in the zone the numbers were asked for. */
   day: string;
   /** Distinct PRs that first reached the merge gate in the window on this day. */
   prs: number;
@@ -29,10 +30,6 @@ export interface Analytics {
   cycleHours: { median: number | null; p90: number | null; count: number };
 }
 
-function dayOf(iso: string): string {
-  return iso.slice(0, 10);
-}
-
 function percentile(sorted: number[], p: number): number | null {
   if (sorted.length === 0) return null;
   const index = Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1);
@@ -41,26 +38,29 @@ function percentile(sorted: number[], p: number): number | null {
 
 /**
  * Throughput, merges, reverts, cycle time, and escalations over the last
- * `days` UTC days, for one factory project or all of them, read from the
- * task log and the merge record.
+ * `days` days in `zone` (UTC by default), for one factory project or all of
+ * them, read from the task log and the merge record.
  */
 export function analytics(
   db: Database,
-  options: { repo?: string; days?: number; now?: Date } = {},
+  options: { repo?: string; days?: number; now?: Date; zone?: string } = {},
 ): Analytics {
   const span = options.days ?? 30;
-  const now = options.now ?? new Date();
-  const start = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (span - 1)),
-  );
-  const since = start.toISOString();
+  const zone = options.zone ?? "UTC";
+  const dayOf = (iso: string): string => dayIn(iso, zone);
+  // Calendar days step in UTC from today's date in the zone, so a zone's DST change moves no day.
+  const today = Date.parse(`${dayIn((options.now ?? new Date()).getTime(), zone)}T00:00:00Z`);
+  const first = today - (span - 1) * 86_400_000;
+  // No zone is more than 14 hours ahead of UTC, so reading from a day early covers the first day;
+  // the rows before it fall on no day in the window and are skipped.
+  const since = new Date(first - 86_400_000).toISOString();
   const repoFilter = options.repo === undefined ? "" : " AND c.repo = ?";
   const repoArgs = options.repo === undefined ? [] : [options.repo];
 
   const days: DailyCounts[] = [];
   const byDay = new Map<string, DailyCounts>();
   for (let i = 0; i < span; i++) {
-    const day = new Date(start.getTime() + i * 86_400_000).toISOString().slice(0, 10);
+    const day = new Date(first + i * 86_400_000).toISOString().slice(0, 10);
     const counts: DailyCounts = {
       day,
       prs: 0,
@@ -129,7 +129,7 @@ export function analytics(
       day: dayOf(row.doneAt),
       hours: (Date.parse(row.doneAt) - Date.parse(row.startedAt)) / 3_600_000,
     }))
-    .filter(({ hours }) => Number.isFinite(hours) && hours >= 0);
+    .filter(({ day, hours }) => byDay.has(day) && Number.isFinite(hours) && hours >= 0);
   const hours = cycles.map((cycle) => cycle.hours).sort((a, b) => a - b);
   for (const counts of days) {
     const that = cycles

@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { dayFormat } from "../time.js";
 import { cookie } from "./http.js";
 
 export const TIMES_SCRIPT_PATH = "/assets/times.js";
@@ -72,22 +73,6 @@ export const TIMES_SCRIPT = `(function () {
 })();
 `;
 
-const formats = new Map<string, Intl.DateTimeFormat>();
-
-function dayFormat(zone: string): Intl.DateTimeFormat {
-  let format = formats.get(zone);
-  if (format === undefined) {
-    format = new Intl.DateTimeFormat("en-CA", {
-      timeZone: zone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    });
-    formats.set(zone, format);
-  }
-  return format;
-}
-
 /** Whether `zone` is an IANA zone this runtime knows. */
 function knownZone(zone: string): boolean {
   try {
@@ -109,10 +94,4 @@ export function zoneOf(request: Pick<IncomingMessage, "headers">): string {
     return "UTC";
   }
   return zone.length <= 64 && knownZone(zone) ? zone : "UTC";
-}
-
-/** The day, as YYYY-MM-DD, that `at` falls on in `zone`. */
-export function dayIn(at: string | number, zone: string): string {
-  const time = typeof at === "number" ? at : Date.parse(at);
-  return dayFormat(zone).format(new Date(time));
 }

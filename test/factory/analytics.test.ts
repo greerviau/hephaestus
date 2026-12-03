@@ -118,4 +118,42 @@ describe("analytics", () => {
     expect(lib.totals).toMatchObject({ prs: 2, reviews: 2 });
     expect(day(lib, "2026-11-23")).toMatchObject({ prs: 1, reviews: 0 });
   });
+
+  it("groups days in the zone it is given", () => {
+    let clock = Date.parse("2026-11-19T03:00:00Z");
+    const db = openStore(":memory:");
+    const tasks = new TaskStore(db, () => new Date(clock));
+    const early = tasks.create({ repo: "octo/app", issueNumber: 1, title: "early" }).id;
+    tasks.transition(early, "Escalated", "to the owner");
+    clock = Date.parse("2026-11-21T02:00:00Z");
+    const late = tasks.create({ repo: "octo/app", issueNumber: 2, title: "late" }).id;
+    tasks.transition(late, "Escalated", "to the owner");
+
+    const now = new Date("2026-11-25T12:00:00Z");
+    const utc = analytics(db, { days: 7, now });
+    const york = analytics(db, { days: 7, now, zone: "America/New_York" });
+
+    expect(utc.days.map((day) => day.day)).toEqual([
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-21",
+      "2026-11-22",
+      "2026-11-23",
+      "2026-11-24",
+      "2026-11-25",
+    ]);
+    expect(utc.totals.escalations).toBe(2);
+    expect(utc.days.find((day) => day.day === "2026-11-21")?.escalations).toBe(1);
+    // 03:00 UTC on the 19th is the evening of the 18th in New York, before the window.
+    expect(york.totals.escalations).toBe(1);
+    expect(york.days.find((day) => day.day === "2026-11-20")?.escalations).toBe(1);
+    expect(york.days.at(-1)?.day).toBe("2026-11-25");
+
+    // A task done in the margin read before the window counts toward no cycle time.
+    clock = Date.parse("2026-11-19T01:00:00Z");
+    tasks.update(early, { startedAt: "2026-11-18T20:00:00.000Z" });
+    tasks.transition(early, "Done", "checks passed");
+    expect(analytics(db, { days: 7, now, zone: "America/New_York" }).cycleHours.count).toBe(0);
+    expect(analytics(db, { days: 7, now }).cycleHours.count).toBe(1);
+  });
 });

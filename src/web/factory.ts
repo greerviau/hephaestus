@@ -99,7 +99,7 @@ export interface FactoryPages {
   events: ThreadEvents;
   mcp: Pick<FactoryMcp, "calls" | "evidence">;
   store: ConfigStore;
-  analytics: (options: { repo?: string; days: number }) => Analytics;
+  analytics: (options: { repo?: string; days: number; zone: string }) => Analytics;
   workers?: Pick<WorkerManager, "views">;
   environments: EnvironmentSource;
   /** Deploys versions to every worker in the background; an approval starts one. */

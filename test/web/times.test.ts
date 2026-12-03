@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { TIMES_SCRIPT, ZONE_COOKIE, dayIn, zoneOf } from "../../src/web/times.js";
+import { dayIn } from "../../src/time.js";
+import { TIMES_SCRIPT, ZONE_COOKIE, zoneOf } from "../../src/web/times.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 
 function request(cookie?: string): { headers: { cookie?: string } } {

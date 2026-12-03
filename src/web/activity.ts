@@ -3,7 +3,8 @@ import type { RecentEvent } from "../factory/tasks.js";
 import { notice, stageName, REPLANNING, type FactoryPages } from "./factory.js";
 import { dayLabel, empty, escapeHtml, segmented, statusText, tabSelect, when } from "./html.js";
 import type { Route } from "./http.js";
-import { dayIn, zoneOf } from "./times.js";
+import { dayIn } from "../time.js";
+import { zoneOf } from "./times.js";
 import { eventDetail, eventTitle, isBad } from "./work.js";
 
 const LIMIT = 200;
