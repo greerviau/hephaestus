@@ -176,7 +176,7 @@ describe("Factory tab", () => {
     expect(html).toContain('name="cron.improver.nightly.time" value="03:00"');
     expect(html).toContain('<label for="f-threads">Threads in total</label>');
     expect(html).toContain("Deploy now");
-    expect(html).toContain(`Builds on v${String(id)}.`);
+    expect(html).toContain(`Save as v${String(id + 1)} on v${String(id)}</button>`);
     expect(html).not.toContain('name="claude.model"');
   });
 
@@ -193,39 +193,31 @@ describe("Factory tab", () => {
 
     const { html } = await dashboard.get("/settings");
 
-    expect(html).toContain("<legend>Research</legend>");
-    expect(html).toMatch(/<select id="f-research-access" name="research.access">/);
-    expect(html).toContain('<option value="allowlist" selected>Allowlist only</option>');
-    expect(html).toContain('<option value="open">Open</option>');
+    expect(html).toContain("<legend>Internet research for the chat agent</legend>");
+    expect(html).toMatch(/name="research.access" value="allowlist"[^>]* checked>/);
+    expect(html).toContain('name="research.access" value="open" data-label="Research mode">');
     expect(html).toContain(">github.com\ndocs.python.org</textarea>");
-    expect(html).toContain("github.com covers api.github.com, but not githubusercontent.com");
+    expect(html).toContain("github.com covers api.github.com, not githubusercontent.com");
     expect(html).toContain('name="research.fetchesPerConversation" min="0" step="1" value="7"');
     expect(html).toContain('name="research.fetchesPerDay" min="0" step="1" value="70"');
-    expect(html).toContain(
-      "or source.<br>Off: the chat agent cannot search or fetch anything.<br>Allowlist only:",
-    );
-    expect(html).toContain("Open: no limit on where it goes.</");
-    expect(html).not.toContain("Risk of open");
-    expect(html).not.toContain("reaches local and private network addresses");
-    expect(html).not.toContain("Research is open");
+    expect(html).toContain('<span>Off</span><span class="hint">No search or fetch.</span>');
+    expect(html).toContain('<span>Open</span><span class="hint">No limit on where it goes.</span>');
     expect(html).not.toMatch(/name="research.private"[^>]*checked/);
   });
 
-  it("shows research as off for a config without it, and warns while it is open", async () => {
+  it("shows research as off for a config without it, and warns while open is chosen", async () => {
     await start();
-    expect((await dashboard.get("/settings")).html).toContain(
-      '<option value="off" selected>Off</option>',
+    expect((await dashboard.get("/settings")).html).toMatch(
+      /name="research.access" value="off"[^>]* checked>/,
     );
-    expect((await dashboard.get("/settings")).html).not.toContain("Research is open");
-    const readOnly = sampleConfig();
-    readOnly.factory.research = { access: "read-only" };
-    const readOnlyId = deployVersion(readOnly);
-    expect((await dashboard.get("/settings")).html).not.toContain("Research is open");
     const open = sampleConfig();
     open.factory.research = { access: "open" };
-    deployVersion(open, readOnlyId);
+    deployVersion(open);
     const { html } = await dashboard.get("/settings");
-    expect(html).toContain("Research is open");
+    expect(html).toContain('<div class="open-risk"><div class="box warn">');
+    expect(STYLESHEET).toContain(
+      '.research:has(input[name="research.access"][value="open"]:checked) .open-risk { display: block; }',
+    );
     expect(html).toContain(
       "Open also reaches local and private network addresses, such as this dashboard, Hermes, and other services on the Hephaestus host&#39;s network.",
     );
@@ -295,7 +287,7 @@ describe("Factory tab", () => {
 
     const { html } = await dashboard.get("/settings");
 
-    expect(html).toContain("<legend>Resource alerts</legend>");
+    expect(html).toContain("<h2>Resource alerts</h2>");
     expect(html).toContain(
       'name="resourceAlerts.host.diskPercent" min="0" max="100" step="1" value="85"',
     );
@@ -308,7 +300,7 @@ describe("Factory tab", () => {
     expect(html).toContain(
       'name="resourceAlerts.workers.cpuPercent" min="0" max="1000" step="1" value="300"',
     );
-    expect(html).toContain("0 turns it off.");
+    expect(html).toContain("0 turns an alert off");
   });
 
   it("saves resource alert thresholds as a version, and keeps none for a form left at the defaults", async () => {
@@ -439,9 +431,11 @@ describe("Factory tab", () => {
 
     const { html } = await dashboard.get("/settings");
     // Accounts on Machines links here.
-    expect(html).toContain('<fieldset class="sec" id="reserves"><legend>Usage reserves</legend>');
+    expect(html).toContain(
+      '<section class="sec" id="reserves"><div class="sec-head"><h2>Usage reserves</h2>',
+    );
     expect(html).toMatch(
-      /<input type="number" id="f-reserve-accounts-work-5h" name="accounts\.work\.reserveFiveHourPercent" min="0" max="100" step="1" value="30" placeholder="40" aria-label="Claude account work 5-hour reserve \(%\)">/,
+      /<input type="number" id="f-reserve-accounts-work-reserveFiveHourPercent" name="accounts\.work\.reserveFiveHourPercent" min="0" max="100" step="1" value="30" placeholder="40" aria-label="Claude account work 5-hour reserve \(%\)">/,
     );
     expect(html).toContain(
       'name="accounts.work.reserveWeeklyPercent" min="0" max="100" step="1" value=""',
@@ -546,16 +540,11 @@ describe("Factory tab", () => {
         "providerReserves.claude.reserveFiveHourPercent",
         "30",
         "40",
-        "Claude default 5-hour reserve (%)",
+        "Claude 5-hour reserve (%)",
       ),
     );
     expect(html).toContain(
-      field(
-        "providerReserves.codex.reserveWeeklyPercent",
-        "",
-        "25",
-        "Codex default Weekly reserve (%)",
-      ),
+      field("providerReserves.codex.reserveWeeklyPercent", "", "25", "Codex Weekly reserve (%)"),
     );
     // An account falls back to its provider's default.
     expect(html).toContain(
@@ -568,23 +557,28 @@ describe("Factory tab", () => {
     );
     // A worker's line for both providers shows each one's next reserve where they differ.
     expect(html).toContain(
-      field("workers.w1.reserveWeeklyPercent", "", "5/25", "w1 Weekly reserve (%)"),
+      field("workers.w1.reserveWeeklyPercent", "", "5/25", "w1 (Both) Weekly reserve (%)"),
     );
     expect(html).toContain(
-      field("workers.env-2.reserveFiveHourPercent", "", "30/40", "w2 5-hour reserve (%)"),
+      field("workers.env-2.reserveFiveHourPercent", "", "30/40", "w2 (Both) 5-hour reserve (%)"),
     );
     // A worker's line for one provider falls back to its line for both, then on down.
     expect(html).toContain(
-      field("workers.w1.claude.reserveFiveHourPercent", "", "20", "w1 Claude 5-hour reserve (%)"),
+      field("workers.w1.claude.reserveFiveHourPercent", "", "20", "w1 (Claude) 5-hour reserve (%)"),
     );
     expect(html).toContain(
-      field("workers.w1.claude.reserveWeeklyPercent", "", "5", "w1 Claude Weekly reserve (%)"),
+      field("workers.w1.claude.reserveWeeklyPercent", "", "5", "w1 (Claude) Weekly reserve (%)"),
     );
     expect(html).toContain(
-      field("workers.w1.codex.reserveWeeklyPercent", "0", "25", "w1 Codex Weekly reserve (%)"),
+      field("workers.w1.codex.reserveWeeklyPercent", "0", "25", "w1 (Codex) Weekly reserve (%)"),
     );
     expect(html).toContain(
-      field("workers.env-2.codex.reserveFiveHourPercent", "", "40", "w2 Codex 5-hour reserve (%)"),
+      field(
+        "workers.env-2.codex.reserveFiveHourPercent",
+        "",
+        "40",
+        "w2 (Codex) 5-hour reserve (%)",
+      ),
     );
 
     const bad = await dashboard.post("/settings/factory", {
@@ -663,10 +657,10 @@ describe("Factory tab", () => {
 
     const { html } = await dashboard.get("/settings");
     expect(html).toContain(
-      'name="workers.env-1.reserveFiveHourPercent" min="0" max="100" step="1" value="10" placeholder="40" aria-label="w1 (env-1) 5-hour reserve (%)"',
+      'name="workers.env-1.reserveFiveHourPercent" min="0" max="100" step="1" value="10" placeholder="40" aria-label="w1 (env-1) (Both) 5-hour reserve (%)"',
     );
     expect(html).toContain(
-      'name="workers.w1.reserveWeeklyPercent" min="0" max="100" step="1" value="90" placeholder="25" aria-label="w1 (w1) Weekly reserve (%)"',
+      'name="workers.w1.reserveWeeklyPercent" min="0" max="100" step="1" value="90" placeholder="25" aria-label="w1 (w1) (Both) Weekly reserve (%)"',
     );
 
     const response = await dashboard.post("/settings/factory", {
@@ -783,173 +777,117 @@ async function nightlyRow(job: { schedule: string; enabled?: boolean }): Promise
   const { html } = await dashboard.get("/settings");
   const at = html.indexOf('id="f-cron-improver-nightly"');
   expect(at).toBeGreaterThan(-1);
-  return html.slice(html.lastIndexOf('<div class="setting">', at), html.indexOf("</fieldset>", at));
+  return html.slice(html.lastIndexOf('<div class="setting">', at), html.indexOf("</section>", at));
 }
 
 describe("scheduleSummary", () => {
   const NOVEMBER = Date.parse("2026-11-29T12:00:00Z");
   const JULY = Date.parse("2026-07-01T12:00:00Z");
+  const daily = (schedule: string) => ({ name: "nightly", schedule, prompt: "" });
+  const zones = (host: string, now: number, viewer = "UTC") => ({ host, viewer, now });
 
-  it("gives a daily time in UTC alone on a host set to UTC", () => {
+  it("gives a daily time alone when the viewer's clock reads as the host's", () => {
+    expect(scheduleSummary(daily("30 2 * * *"), zones("UTC", NOVEMBER))).toBe(
+      "Every day at 02:30.",
+    );
+    expect(scheduleSummary(daily("30 2 * * *"), zones("Etc/UTC", NOVEMBER))).toBe(
+      "Every day at 02:30.",
+    );
     expect(
-      scheduleSummary({ name: "nightly", schedule: "30 2 * * *", prompt: "" }, "UTC", NOVEMBER),
-    ).toBe("Runs every day at 02:30 UTC.");
+      scheduleSummary(daily("30 2 * * *"), zones("Europe/London", NOVEMBER, "Europe/Lisbon")),
+    ).toBe("Every day at 02:30.");
   });
 
   it.each([
-    ["America/New_York", "in November", NOVEMBER, "07:30 UTC"],
-    ["America/New_York", "in July", JULY, "06:30 UTC"],
-    ["Asia/Kolkata", "in November", NOVEMBER, "21:00 UTC"],
-    ["Pacific/Auckland", "in July", JULY, "14:30 UTC"],
-  ])(
-    "converts 02:30 on a host in %s %s to %s and names the host zone",
-    (zone, _season, now, utc) => {
-      expect(
-        scheduleSummary({ name: "nightly", schedule: "30 2 * * *", prompt: "" }, zone, now),
-      ).toBe(`Runs every day at ${utc}, 02:30 host time (${zone}).`);
-    },
-  );
+    ["America/New_York", "in November", NOVEMBER, "07:30"],
+    ["America/New_York", "in July", JULY, "06:30"],
+    ["Asia/Kolkata", "in November", NOVEMBER, "21:00"],
+    ["Pacific/Auckland", "in July", JULY, "14:30"],
+    ["Europe/London", "in July", JULY, "01:30"],
+  ])("adds a UTC viewer's time to 02:30 on a host in %s %s", (zone, _season, now, yours) => {
+    expect(scheduleSummary(daily("30 2 * * *"), zones(zone, now))).toBe(
+      `Every day at 02:30, ${yours} your time.`,
+    );
+  });
 
   it("uses the host's offset at the next run, not the one in force now", () => {
     // Midnight EST on the day New York moves its clocks forward at 02:00.
     const beforeChange = Date.parse("2026-03-08T05:00:00Z");
-    expect(
-      scheduleSummary(
-        { name: "nightly", schedule: "30 3 * * *", prompt: "" },
-        "America/New_York",
-        beforeChange,
-      ),
-    ).toBe("Runs every day at 07:30 UTC, 03:30 host time (America/New_York).");
-  });
-
-  it("treats a zone that keeps UTC's clock all year as UTC", () => {
-    expect(
-      scheduleSummary({ name: "nightly", schedule: "30 2 * * *", prompt: "" }, "Etc/UTC", NOVEMBER),
-    ).toBe("Runs every day at 02:30 UTC.");
-  });
-
-  it("names a zone that matches UTC only in winter", () => {
-    expect(
-      scheduleSummary(
-        { name: "nightly", schedule: "30 2 * * *", prompt: "" },
-        "Europe/London",
-        JULY,
-      ),
-    ).toBe("Runs every day at 01:30 UTC, 02:30 host time (Europe/London).");
+    expect(scheduleSummary(daily("30 3 * * *"), zones("America/New_York", beforeChange))).toBe(
+      "Every day at 03:30, 07:30 your time.",
+    );
   });
 
   it("picks the first of a repeated hour when the host's clocks go back", () => {
     // Midnight CEST on the night Berlin's 02:00 to 03:00 comes twice.
     const beforeChange = Date.parse("2026-10-24T22:00:00Z");
-    expect(
-      scheduleSummary(
-        { name: "nightly", schedule: "30 2 * * *", prompt: "" },
-        "Europe/Berlin",
-        beforeChange,
-      ),
-    ).toBe("Runs every day at 00:30 UTC, 02:30 host time (Europe/Berlin).");
-  });
-
-  it("gives a time the host's clocks jump over the run time Hermes computes", () => {
-    // Midnight EST on the day New York's 02:00 to 03:00 does not happen; Hermes runs at 03:30 EDT.
-    const beforeChange = Date.parse("2026-03-08T05:00:00Z");
-    expect(
-      scheduleSummary(
-        { name: "nightly", schedule: "30 2 * * *", prompt: "" },
-        "America/New_York",
-        beforeChange,
-      ),
-    ).toBe("Runs every day at 07:30 UTC, 02:30 host time (America/New_York).");
-  });
-
-  it("gives the next day's run once the first pass of a repeated time is over, as Hermes does", () => {
-    // 01:31 EDT on the night New York's 01:00 to 02:00 comes twice: Hermes skips the second 01:30
-    // and, a day off with the offset changed, runs the next one at 02:30 EST.
-    const afterFirst = Date.parse("2026-11-01T05:31:00Z");
-    expect(
-      scheduleSummary(
-        { name: "nightly", schedule: "30 1 * * *", prompt: "" },
-        "America/New_York",
-        afterFirst,
-      ),
-    ).toBe("Runs every day at 07:30 UTC, 01:30 host time (America/New_York).");
-  });
-
-  it("gives a custom cron schedule's next run in UTC and says which zone it is read in", () => {
-    const job = { name: "nightly", schedule: "0 9 * * 1", prompt: "" };
-    expect(scheduleSummary(job, "UTC", NOVEMBER)).toBe(
-      "Runs on the custom schedule 0 9 * * 1, read in UTC. Next run Mon Nov 30 09:00 UTC.",
-    );
-    expect(scheduleSummary(job, "America/New_York", NOVEMBER)).toBe(
-      "Runs on the custom schedule 0 9 * * 1, read in host time (America/New_York). Next run Mon Nov 30 14:00 UTC.",
+    expect(scheduleSummary(daily("30 2 * * *"), zones("Europe/Berlin", beforeChange))).toBe(
+      "Every day at 02:30, 00:30 your time.",
     );
   });
 
-  it("names no zone for an every form, which does not depend on one", () => {
+  it("says a weekly schedule in words with its expression, and its next run while it is on", () => {
+    const summary = scheduleSummary(daily("0 9 * * 1"), zones("America/New_York", NOVEMBER));
+    expect(summary).toMatch(
+      /^Mondays at 09:00, a custom schedule \(<code>0 9 \* \* 1<\/code>\)\. Next run <time datetime="2026-11-30T14:00:00.000Z"/,
+    );
     expect(
-      scheduleSummary(
-        { name: "nightly", schedule: "every 12h", prompt: "" },
-        "Asia/Kolkata",
-        NOVEMBER,
-      ),
-    ).toBe("Runs on the custom schedule every 12h.");
+      scheduleSummary({ ...daily("0 9 * * MON,THU"), enabled: false }, zones("UTC", NOVEMBER)),
+    ).toBe("Mondays and Thursdays at 09:00, a custom schedule (<code>0 9 * * MON,THU</code>).");
   });
 
-  it("gives the next run in UTC for cron fields that use names", () => {
-    expect(
-      scheduleSummary(
-        { name: "nightly", schedule: "0 9 * * MON", prompt: "" },
-        "America/New_York",
-        NOVEMBER,
-      ),
-    ).toBe(
-      "Runs on the custom schedule 0 9 * * MON, read in host time (America/New_York). Next run Mon Nov 30 14:00 UTC.",
+  it("says a monthly schedule in words, and gives a schedule it has no words for as its expression", () => {
+    const off = (schedule: string) => ({ ...daily(schedule), enabled: false });
+    expect(scheduleSummary(off("15 4 1 * *"), zones("UTC", NOVEMBER))).toBe(
+      "Day 1 of each month at 04:15, a custom schedule (<code>15 4 1 * *</code>).",
+    );
+    expect(scheduleSummary(off("0 */6 * * *"), zones("UTC", NOVEMBER))).toBe(
+      "A custom schedule (<code>0 */6 * * *</code>).",
     );
   });
 
-  it.each(["constructor", "__proto__"])(
-    "reads a schedule named like an object property, %s, as one it cannot read",
+  it("gives an every form as its expression, with no time of day", () => {
+    expect(scheduleSummary(daily("every 12h"), zones("Asia/Kolkata", NOVEMBER))).toBe(
+      "A custom schedule (<code>every 12h</code>).",
+    );
+  });
+
+  it.each(["constructor", "__proto__", "0 9 * * FUNDAY"])(
+    "gives a schedule it cannot read, %s, as its expression with no next run",
     (schedule) => {
-      expect(scheduleSummary({ name: "nightly", schedule, prompt: "" }, "UTC", NOVEMBER)).toBe(
-        `Runs on the custom schedule ${schedule}, read in UTC.`,
+      expect(scheduleSummary(daily(schedule), zones("UTC", NOVEMBER))).toBe(
+        `A custom schedule (<code>${schedule}</code>).`,
       );
     },
   );
 
-  it("says which zone a cron schedule it cannot read is read in, and gives no next run", () => {
-    expect(
-      scheduleSummary(
-        { name: "nightly", schedule: "0 9 * * FUNDAY", prompt: "" },
-        "America/New_York",
-        NOVEMBER,
-      ),
-    ).toBe("Runs on the custom schedule 0 9 * * FUNDAY, read in host time (America/New_York).");
+  it("escapes the expression", () => {
+    expect(scheduleSummary(daily("every <2h>"), zones("UTC", NOVEMBER))).toBe(
+      "A custom schedule (<code>every &lt;2h&gt;</code>).",
+    );
   });
 });
 
 describe("Factory tab schedules", () => {
-  it("shows a daily job as an on switch, a time of day, and a summary in UTC", async () => {
+  it("shows a daily job as an on switch, a 24-hour time, and its time of day", async () => {
     const row = await onHostZone("UTC", () => nightlyRow({ schedule: "30 2 * * *" }));
 
     expect(row).toContain(
       '<input type="checkbox" name="cron.improver.nightly.on" value="1" checked>',
     );
     expect(row).toContain(
-      '<input type="time" id="f-cron-improver-nightly" name="cron.improver.nightly.time" value="02:30"',
+      '<input type="text" class="w-72" id="f-cron-improver-nightly" name="cron.improver.nightly.time" value="02:30" inputmode="numeric"',
     );
     expect(row).toContain('name="cron.improver.nightly.custom" value=""');
-    expect(row).toContain("Runs every day at 02:30 UTC.");
+    expect(row).toContain("Every day at 02:30.");
     expect(row).not.toContain('value="30 2 * * *"');
   });
 
-  it("gives a daily job's time in UTC and names the host zone on a host set to another zone", async () => {
-    const { row, zone } = await onHostZone("Asia/Kolkata", async () => ({
-      row: await nightlyRow({ schedule: "30 2 * * *" }),
-      zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    }));
+  it("adds the viewer's time to a daily job on a host set to another zone", async () => {
+    const row = await onHostZone("Asia/Kolkata", () => nightlyRow({ schedule: "30 2 * * *" }));
 
     expect(row).toContain('name="cron.improver.nightly.time" value="02:30"');
-    expect(row).toContain(`Runs every day at 21:00 UTC, 02:30 host time (${zone}).`);
+    expect(row).toContain("Every day at 02:30, 21:00 your time.");
   });
 
   it.each([
@@ -961,24 +899,24 @@ describe("Factory tab schedules", () => {
     const row = await onHostZone("UTC", () => nightlyRow({ schedule }));
 
     expect(row).toContain(`name="cron.improver.nightly.time" value="${time}"`);
-    expect(row).toContain(`Runs every day at ${time} UTC.`);
+    expect(row).toContain(`Every day at ${time}.`);
   });
 
-  it("shows any other schedule in the custom field, open, and summarizes it", async () => {
+  it("shows any other schedule in words, with the custom field and a time of day under Edit", async () => {
     const row = await onHostZone("UTC", () => nightlyRow({ schedule: "every 12h" }));
 
+    expect(row).toContain("A custom schedule (<code>every 12h</code>).");
+    expect(row).toContain('<details class="fold inline"><summary>Edit</summary>');
     expect(row).toContain('name="cron.improver.nightly.custom" value="every 12h"');
     expect(row).toContain('name="cron.improver.nightly.time" value=""');
-    expect(row).toContain('<details class="fold" open>');
-    expect(row).toContain("Runs on the custom schedule every 12h.");
   });
 
-  it("shows a job that is off unticked, keeps its time, and says it does not run", async () => {
+  it("shows a job that is off unticked, keeps its time, and gives no next run", async () => {
     const row = await nightlyRow({ schedule: "0 0 * * *", enabled: false });
 
     expect(row).toContain('<input type="checkbox" name="cron.improver.nightly.on" value="1">');
     expect(row).toContain('name="cron.improver.nightly.time" value="00:00"');
-    expect(row).toContain("Off: this job does not run.");
+    expect(row).not.toContain("Next run");
   });
 
   async function saveNightly(fields: Record<string, string>): Promise<Response> {
@@ -1014,7 +952,7 @@ describe("Factory tab schedules", () => {
     const { html } = await onHostZone("UTC", () => dashboard.get("/settings"));
     const shown = time.padStart(5, "0");
     expect(html).toContain(`name="cron.improver.nightly.time" value="${shown}"`);
-    expect(html).toContain(`Runs every day at ${shown} UTC.`);
+    expect(html).toContain(`Every day at ${shown}.`);
   });
 
   it("saves a job turned off, with its time kept", async () => {
@@ -2187,7 +2125,7 @@ describe("JSON tab", () => {
     const id = deployVersion(big);
 
     const page = (await dashboard.get("/settings/json")).html;
-    const start_ = page.indexOf('spellcheck="false">') + 19;
+    const start_ = page.indexOf('aria-label="Config">') + 20;
     const text = page.slice(start_, page.indexOf("</textarea>", start_));
     const unescaped = text
       .replace(/&quot;/g, '"')
@@ -2535,9 +2473,9 @@ describe("Saving a config that did not change", () => {
   });
 
   it.each([
-    ["/settings", "Save settings"],
-    ["/settings/models", "Save coding models"],
-    ["/settings/agents/lead", "Save instructions"],
+    ["/settings", "Save as v2 on v1"],
+    ["/settings/models", "Save as v2 on v1"],
+    ["/settings/agents/lead", "Save as v2 on v1"],
     ["/settings/json", "Save as a draft"],
   ])("marks the save button on %s to wait for a change", async (path, label) => {
     await start();
@@ -2560,7 +2498,7 @@ describe("Saving a config that did not change", () => {
     const html = await refused.text();
 
     expect(refused.status).toBe(400);
-    expect(html).toMatch(/<button type="submit" class="primary">Save settings<\/button>/);
+    expect(html).toMatch(/<button type="submit" class="primary">Save as v2 on v1<\/button>/);
   });
 
   it("serves the script that turns a save button off until something changes", async () => {

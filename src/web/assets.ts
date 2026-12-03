@@ -6,6 +6,7 @@ import { contentTag, sendAsset } from "./http.js";
 import { LAZY_SCRIPT, LAZY_SCRIPT_PATH } from "./lazy.js";
 import { LIGHTBOX_SCRIPT, LIGHTBOX_SCRIPT_PATH } from "./lightbox.js";
 import { LIVE_SCRIPT, LIVE_SCRIPT_PATH } from "./live.js";
+import { OVERRIDES_SCRIPT, OVERRIDES_SCRIPT_PATH } from "./overrides.js";
 import { PENDING_SCRIPT, PENDING_SCRIPT_PATH } from "./pending.js";
 import { PROJECT_FILTER_SCRIPT, PROJECT_FILTER_SCRIPT_PATH } from "./project-filter.js";
 import { PROVIDER_CHOICE_SCRIPT, PROVIDER_CHOICE_SCRIPT_PATH } from "./provider-choice.js";
@@ -45,6 +46,7 @@ export const ASSETS: ReadonlyMap<string, Asset> = new Map([
   [PROVIDER_CHOICE_SCRIPT_PATH, code(SCRIPT, PROVIDER_CHOICE_SCRIPT)],
   [TRIAGE_SCRIPT_PATH, code(SCRIPT, TRIAGE_SCRIPT)],
   [TIMES_SCRIPT_PATH, code(SCRIPT, TIMES_SCRIPT)],
+  [OVERRIDES_SCRIPT_PATH, code(SCRIPT, OVERRIDES_SCRIPT)],
   ...Object.entries(BRAND_FILES).map(([name, contentType]): [string, Asset] => [
     brandPath(name),
     { contentType, body: () => readBrandFile(name), image: true },

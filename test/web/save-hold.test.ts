@@ -62,7 +62,7 @@ async function held(): Promise<{
 
 /** The save bar's HTML: the submit button and what follows it in its row. */
 function saveBarOf(html: string): string {
-  return /<div class="savebar">.*?<\/div>/.exec(html)?.[0] ?? "";
+  return /<div class="savebar[^"]*">.*?<\/div>/.exec(html)?.[0] ?? "";
 }
 
 describe("the save hold", () => {
@@ -116,9 +116,9 @@ describe("a settings page while its save deploys", () => {
     expect(during).toContain("Version 2 is saved and deploying.");
     const bar = saveBarOf(during);
     expect(bar).toContain(
-      `<button type="submit" class="primary" disabled title="${HOLD}">Save settings</button>`,
+      `<button type="submit" class="primary" disabled title="${HOLD}">Save as v3 on v2</button>`,
     );
-    expect(bar).toContain(`<span class="hint" role="status">${HOLD}</span>`);
+    expect(bar).toContain(`<span class="grow" data-unsaved role="status">${HOLD}</span>`);
     expect(bar).not.toContain("data-unchanged");
 
     // A reload asks the host again, so it shows the same.
@@ -134,7 +134,7 @@ describe("a settings page while its save deploys", () => {
     const open = saveBarOf(after);
     expect(open).toContain('<button type="submit" class="primary" data-unchanged=');
     expect(open).not.toContain("disabled");
-    expect(open).toContain("Builds on v2.");
+    expect(open).toContain("Save as v3 on v2</button>");
   });
 
   it("refuses a save posted while the deploy runs, keeps what was typed, and creates no version", async () => {
@@ -187,8 +187,8 @@ describe("a settings page while its save deploys", () => {
     });
 
     for (const [path, label] of [
-      ["/settings/models", "Save coding models"],
-      ["/settings/agents/threads", "Save instructions"],
+      ["/settings/models", "Save as v3 on v2"],
+      ["/settings/agents/threads", "Save as v3 on v2"],
       ["/projects/octo/app", "Save policy"],
     ] as const) {
       const html = (await dashboard.get(path)).html;

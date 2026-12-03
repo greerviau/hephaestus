@@ -10,7 +10,6 @@ import {
   escapeHtml,
   icon,
   input,
-  saveBar,
   tabs,
 } from "./html.js";
 import { redirect, type PageOptions, type Route, type RouteContext } from "./http.js";
@@ -33,6 +32,9 @@ const REPO_DIALOG = "config-repo";
 const REPO_PATH = "/settings/repo";
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REPO_HINT = "As owner/name. Created, private, on the first deploy.";
+
+/** What the pages that change the chat and planning model say about when a change applies. */
+export const AT_ONCE = "Applies at once, outside config versions.";
 
 export const STALE =
   "The config changed since the page was loaded. Check what you changed and save again.";
@@ -244,47 +246,51 @@ export function unchangedAttributes(
 }
 
 /**
- * The foot of a form that saves a config version: its button, the Deploy now
- * choice, and `hint`. While a deploy runs or waits, the button is off and the
- * hint gives the save hold instead. `label` and `hint` are escaped.
+ * The one save bar of a page that saves a config version: what is unsaved, which the page's
+ * script fills in, the Deploy now choice, Discard, and the button. It sticks to the foot of the
+ * window. While a deploy runs or waits, the button is off and the bar gives the save hold
+ * instead. `label` and `hint` are escaped.
  */
 export function configSaveBar(options: {
   label: string;
   hold: string | undefined;
   deploy: string;
-  hint: string;
+  hint?: string;
   attributes?: string;
+  /** The What changed field's value, which becomes the version's message; no field when absent. */
+  message?: string;
 }): string {
   const { label, hold } = options;
   const button =
     hold === undefined
       ? `<button type="submit" class="primary"${options.attributes ?? ""}>${escapeHtml(label)}</button>`
       : `<button type="submit" class="primary" disabled title="${escapeHtml(hold)}">${escapeHtml(label)}</button>`;
-  const hint =
-    hold === undefined
-      ? `<span class="hint">${escapeHtml(options.hint)}</span>`
-      : `<span class="hint" role="status">${escapeHtml(hold)}</span>`;
-  return saveBar(`${button}${options.deploy}${hint}`);
+  const status = escapeHtml(hold ?? options.hint ?? "");
+  const message =
+    options.message === undefined
+      ? ""
+      : `<input type="text" class="message" name="message" value="${escapeHtml(options.message)}" placeholder="What changed" aria-label="What changed">`;
+  return `<div class="savebar sticky"><span class="grow" data-unsaved role="status">${status}</span>${message}${options.deploy}<button type="reset" class="link">Discard</button>${button}</div>`;
 }
 
 /**
- * The foot of a form that saves a config version built from `base`. `label` is
- * escaped. `fresh` is false for a form whose rendered values already differ
- * from `base`, such as a new skill file, which saving creates.
+ * The save bar of a form that saves a config version built from `base`. Its button names the
+ * version the save creates and the one it builds on, and `message` adds the What changed field.
+ * `fresh` is false for a form whose rendered
+ * values already differ from `base`, such as a new skill file, which saving creates.
  */
 export function versionSaveBar(
-  factory: Pick<FactoryPages, "deploys">,
-  label: string,
+  factory: Pick<FactoryPages, "deploys" | "store">,
   base: ConfigVersion,
   submitted: URLSearchParams | undefined,
-  fresh = true,
+  options: { fresh?: boolean; message?: string } = {},
 ): string {
   return configSaveBar({
-    label,
+    label: `Save as v${String(factory.store.nextId())} on v${String(base.id)}`,
     hold: saveHold(factory.deploys),
     deploy: deployChoice(submitted),
-    hint: `Builds on v${String(base.id)}.`,
-    attributes: fresh ? unchangedAttributes(base, submitted) : "",
+    attributes: options.fresh === false ? "" : unchangedAttributes(base, submitted),
+    ...(options.message === undefined ? {} : { message: options.message }),
   });
 }
 

@@ -375,9 +375,9 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         choices === ""
           ? `<p class="hint">No skills yet. Add one on <a href="${AGENTS}">Agents</a>.</p>`
           : choices
-      }</div></fieldset>${input("message", "What changed", {
-        value: typed?.get("message") ?? "",
-      })}${versionSaveBar(factory, "Save instructions", current, typed)}</form>${
+      }</div></fieldset>${versionSaveBar(factory, current, typed, {
+        message: typed?.get("message") ?? "",
+      })}</form>${
         stale
           ? typedText(
               typed,
@@ -519,9 +519,10 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         "skill-text",
         file,
         editing === undefined ? (isNew ? "" : (files[file] ?? "")) : formText(editing, "text"),
-      )}${input("message", "What changed", {
-        value: sent?.get("message") ?? "",
-      })}${versionSaveBar(factory, "Save skill", current, sent, !isNew)}</form>${stale ? typedText(sent) : ""}${dialogs}`,
+      )}${versionSaveBar(factory, current, sent, {
+        fresh: !isNew,
+        message: sent?.get("message") ?? "",
+      })}</form>${stale ? typedText(sent) : ""}${dialogs}`,
       {
         status: refused === undefined ? 200 : 400,
         crumbs: crumbs(name),

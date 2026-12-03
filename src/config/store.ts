@@ -183,6 +183,14 @@ export class ConfigStore {
     return rows.map(toVersion);
   }
 
+  /** The number the next saved version gets, for a save button that names it. */
+  nextId(): number {
+    const { id } = this.db.prepare("SELECT MAX(id) AS id FROM config_versions").get() as {
+      id: number | null;
+    };
+    return (id ?? 0) + 1;
+  }
+
   count(): number {
     return (this.db.prepare("SELECT COUNT(*) AS n FROM config_versions").get() as { n: number }).n;
   }

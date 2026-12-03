@@ -486,11 +486,13 @@ export interface SectionOptions {
   body: string;
   /** More classes on the section, such as its place in a one-column layout. */
   className?: string;
+  /** The section's id, for a link to it. */
+  id?: string;
 }
 
 /** A page section: an h2 over a hairline, with an optional count and right-side content. */
 export function section(options: SectionOptions): string {
-  return `<section class="sec${options.className === undefined ? "" : ` ${options.className}`}"><div class="sec-head"><h2>${escapeHtml(options.title)}${options.count === undefined ? "" : `<span class="n${options.you === true ? " you" : ""}">${String(options.count)}</span>`}</h2>${options.right ?? ""}</div>${options.body}</section>`;
+  return `<section class="sec${options.className === undefined ? "" : ` ${options.className}`}"${options.id === undefined ? "" : ` id="${escapeHtml(options.id)}"`}><div class="sec-head"><h2>${escapeHtml(options.title)}${options.count === undefined ? "" : `<span class="n${options.you === true ? " you" : ""}">${String(options.count)}</span>`}</h2>${options.right ?? ""}</div>${options.body}</section>`;
 }
 
 export type StatusTone = "run" | "you" | "wait" | "done" | "off" | "bad" | "back";
