@@ -15,7 +15,9 @@ export const ZONE_COOKIE = "hephaestus_tz";
  * browser's zone, with no zone suffix, and puts the full date, time, and
  * zone name in its title. `data-local="day"` shows the date alone and
  * `data-local="hm"` the time alone; otherwise a time from today shows alone
- * and any other shows with its date, as "Nov 28 12:00". It keeps the
+ * and any other shows with its date, as "Nov 28 12:00". A time the clock
+ * shows twice, in the hour repeated when daylight saving ends, adds the
+ * zone's short name, as "Nov 1 01:00 EDT" and "Nov 1 01:00 EST". It keeps the
  * browser's zone in a cookie for the server, and watches the page, so times
  * a live refresh or a swapped pane brings in are rewritten too.
  */
@@ -48,6 +50,27 @@ export const TIMES_SCRIPT = `(function () {
     }
   }
 
+  function offset(ms) {
+    return -new Date(ms).getTimezoneOffset() * 60000;
+  }
+
+  // The clock goes back by the offset's drop, so the moment that drop later or earlier reads the same.
+  function repeated(ms) {
+    var here = offset(ms);
+    var later = here - offset(ms + 3 * 3600000);
+    if (later > 0 && offset(ms + later) === here - later) return true;
+    var earlier = offset(ms - 3 * 3600000) - here;
+    return earlier > 0 && offset(ms - earlier) === here + earlier;
+  }
+
+  function zoneName(at) {
+    try {
+      var parts = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" }).formatToParts(at);
+      for (var i = 0; i < parts.length; i++) if (parts[i].type === "timeZoneName") return parts[i].value;
+    } catch (e) {}
+    return "";
+  }
+
   function show(el, now) {
     var at = new Date(el.getAttribute("datetime"));
     if (isNaN(at.getTime())) return;
@@ -55,7 +78,12 @@ export const TIMES_SCRIPT = `(function () {
     var hm = pad(at.getHours()) + ":" + pad(at.getMinutes());
     var day = MONTHS[at.getMonth()] + " " + at.getDate();
     var today = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
-    el.textContent = mode === "day" ? day : mode === "hm" ? hm : today ? hm : day + " " + hm;
+    var text = mode === "day" ? day : mode === "hm" ? hm : today ? hm : day + " " + hm;
+    if (mode !== "day" && repeated(at.getTime())) {
+      var name = zoneName(at);
+      if (name) text += " " + name;
+    }
+    el.textContent = text;
     el.title = full(at);
     el.setAttribute("data-shown", "");
   }

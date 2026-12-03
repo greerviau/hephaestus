@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { dayIn } from "../../src/time.js";
 import { TIMES_SCRIPT, ZONE_COOKIE, zoneOf } from "../../src/web/times.js";
@@ -50,5 +51,59 @@ describe("the times script", () => {
   it("stores the browser's zone in the cookie the server reads", () => {
     expect(TIMES_SCRIPT).toContain(`"${ZONE_COOKIE}=" + encodeURIComponent(zone)`);
     expect(TIMES_SCRIPT).toContain("time[data-local]");
+  });
+});
+
+describe("the times script in the browser", () => {
+  /** Runs the script in `zone` over times at `isos`, each with its data-local mode, and gives their text. */
+  function shown(zone: string, times: [string, string][]): string[] {
+    const saved = process.env.TZ;
+    process.env.TZ = zone;
+    try {
+      const elements = times.map(([iso, mode]) => {
+        const attributes = new Map([
+          ["datetime", iso],
+          ["data-local", mode],
+        ]);
+        return {
+          textContent: "",
+          title: "",
+          getAttribute: (name: string) => attributes.get(name) ?? null,
+          setAttribute: (name: string, value: string) => attributes.set(name, value),
+        };
+      });
+      runInNewContext(TIMES_SCRIPT, {
+        document: {
+          cookie: "",
+          documentElement: {},
+          querySelectorAll: () => elements,
+        },
+        window: {},
+      });
+      return elements.map((element) => element.textContent);
+    } finally {
+      if (saved === undefined) delete process.env.TZ;
+      else process.env.TZ = saved;
+    }
+  }
+
+  it("names the zone on a time in the hour repeated when daylight saving ends, and only there", () => {
+    expect(
+      shown("America/New_York", [
+        ["2026-11-01T05:00:00.000Z", ""],
+        ["2026-11-01T06:00:00.000Z", ""],
+        ["2026-11-01T06:30:00.000Z", "hm"],
+        ["2026-11-01T07:00:00.000Z", ""],
+        ["2026-11-01T04:00:00.000Z", ""],
+        ["2026-11-01T06:00:00.000Z", "day"],
+      ]),
+    ).toEqual([
+      "Nov 1 01:00 EDT",
+      "Nov 1 01:00 EST",
+      "01:30 EST",
+      "Nov 1 02:00",
+      "Nov 1 00:00",
+      "Nov 1",
+    ]);
   });
 });

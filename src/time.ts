@@ -53,13 +53,46 @@ function clockParts(ms: number, zone: string): Record<string, number> {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** "Nov 24 12:00" in `zone`, or "Nov 24" with `dayOnly`, for text a script cannot rewrite, such as a chart's. */
+const nameFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** The zone's short name at `ms`, such as "EST", or its offset, such as "GMT+5:30", where it has no name. */
+function zoneName(ms: number, zone: string): string {
+  let format = nameFormats.get(zone);
+  if (format === undefined) {
+    format = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "short" });
+    nameFormats.set(zone, format);
+  }
+  return (
+    format.formatToParts(new Date(ms)).find((part) => part.type === "timeZoneName")?.value ?? ""
+  );
+}
+
+const AROUND_MS = 3 * 3_600_000;
+
+/**
+ * Whether the clock in `zone` shows the same time at another moment too, as
+ * in the hour repeated when daylight saving ends. The clock goes back by the
+ * offset's drop, so the moment that drop later or earlier reads the same.
+ */
+function repeatedTime(ms: number, zone: string): boolean {
+  const offset = zoneOffsetMs(ms, zone);
+  const later = offset - zoneOffsetMs(ms + AROUND_MS, zone);
+  if (later > 0 && zoneOffsetMs(ms + later, zone) === offset - later) return true;
+  const earlier = zoneOffsetMs(ms - AROUND_MS, zone) - offset;
+  return earlier > 0 && zoneOffsetMs(ms - earlier, zone) === offset + earlier;
+}
+
+/**
+ * "Nov 24 12:00" in `zone`, or "Nov 24" with `dayOnly`, for text a script
+ * cannot rewrite, such as a chart's. A time the clock shows twice carries the
+ * zone's name, as "Nov 1 01:00 EDT" and "Nov 1 01:00 EST".
+ */
 export function zoneLabel(ms: number, zone: string, dayOnly = false): string {
   const { month = 1, day = 1, hour = 0, minute = 0 } = clockParts(ms, zone);
   const date = `${MONTHS[month - 1] ?? ""} ${String(day)}`;
-  return dayOnly
-    ? date
-    : `${date} ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  if (dayOnly) return date;
+  const time = `${date} ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  return repeatedTime(ms, zone) ? `${time} ${zoneName(ms, zone)}` : time;
 }
 
 /** How far the clock in `zone` is ahead of UTC at `ms`. */
