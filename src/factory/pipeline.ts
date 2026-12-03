@@ -28,6 +28,9 @@ import {
   DOCS_RULES,
   FRONTEND_EVIDENCE,
   FRONTEND_EVIDENCE_CHECK,
+  OWNER_RULES,
+  PERFORMANCE_RULES,
+  SCOPE_CHECK,
   THREAD_RULES,
   branchRule,
 } from "../config/shipped.js";
@@ -3327,7 +3330,11 @@ ${DOCS_RULES}
 
 ${DELETION_RULES}
 
-1. Make the change with tests, following the repository's conventions. Read its \`CONTRIBUTING.md\`, \`CODING-STANDARDS.md\`, and \`GLOSSARY.md\` first when they exist, and use the glossary's terms as written.
+${OWNER_RULES}
+
+${PERFORMANCE_RULES}
+
+1. Make the change with tests, following the repository's conventions. Read its \`AGENTS.md\`, \`CONTRIBUTING.md\`, \`CODING-STANDARDS.md\`, and \`GLOSSARY.md\` first when they exist, and use the glossary's terms as written.
 2. Commit, push \`${branch}\` to origin, and open a pull request from it against \`${base}\`${issue === undefined ? "" : ` whose body contains \`Closes #${String(issue.number)}\``}.
    ${branchRule(branch)}
    When the issue has acceptance criteria, add a \`## Acceptance criteria\` section to the PR body that lists each criterion with the code and the test that cover it, one line each.
@@ -3389,6 +3396,8 @@ ${FRONTEND_EVIDENCE_CHECK}
 ${DOCS_CHECK}
 
 ${DELETION_CHECK}
+
+${SCOPE_CHECK}
 
 When a skill you loaded disagrees with this message about what blocks, follow this message.`;
   return `You are a factory reviewer. Review pull request #${String(pr.number)} in ${task.repo}: ${pr.url}
