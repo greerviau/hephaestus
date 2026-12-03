@@ -847,6 +847,21 @@ describe("Pipeline", () => {
     expect(h.tasks.get(other).reason).toMatch(/put on hold/);
   });
 
+  it("sends a block the lead made during GitHub's rate limit to the owner, since only Hermes giving up counts as the limit's", async () => {
+    const h = harness();
+    const id = admitted(h);
+    h.tasks.update(id, { hermesTaskId: "t_1" });
+    h.github.rateLimit = new Date(Date.parse("2026-11-25T11:58:00Z"));
+    h.hermes.parked.set("t_1", "Waiting on task 5 to merge.");
+
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "owner" });
+    expect(h.tasks.get(id).reason).toMatch(/put on hold/);
+    expect(h.board.filter((line) => line.includes("hand back"))).toEqual([]);
+    expect(h.tasks.events(id).some((event) => event.kind === "rate-limited")).toBe(false);
+  });
+
   it("takes a started task off the lead's queue on the board before any thread runs", async () => {
     // The worker has a free task slot but no free thread, so a started task waits for a thread.
     const h = harness((config) => {

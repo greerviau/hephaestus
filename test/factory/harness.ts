@@ -165,9 +165,9 @@ export class FakeGitHub {
   }
   /** Issue numbers read with their comments, in order. */
   reads: number[] = [];
-  /** One issue with the comments in `comments`, as the issues API gives it. */
   /** Makes every read of an issue with its comments fail with this error. */
   readFailure: Error | undefined;
+  /** One issue with the comments in `comments`, as the issues API gives it. */
   readIssue(repo: string, number: number): Promise<IssueDetail> {
     if (this.readFailure !== undefined) return Promise.reject(this.readFailure);
     const issue = this.issues.get(number);
