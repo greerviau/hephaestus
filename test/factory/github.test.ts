@@ -499,27 +499,33 @@ describe("GitHub", () => {
   });
 
   it("times out the intake reads, and bounds every other call, writes included", async () => {
-    const timeouts: (number | undefined)[] = [];
-    const exec: CommandRun = (_file, args, _cwd, timeoutMs) => {
-      timeouts.push(timeoutMs);
-      if (args[1] === "create") return Promise.resolve("https://github.com/octo/app/issues/42\n");
-      if (args.includes("number=7")) return Promise.resolve(issueAnswer(openNode(7)));
-      if (args[1] === "graphql") return Promise.resolve(openPage([], false));
-      return Promise.resolve("[]");
-    };
-    const github = new GitHub("gh", exec);
-    await github.openIssues("octo/app");
-    await github.issue("octo/app", 7, INTAKE_READ_TIMEOUT_MS);
-    await github.issue("octo/app", 7);
-    await github.createIssue("octo/app", "t", "b");
-    await github.reopenIssue("octo/app", 7, "again");
-    expect(timeouts).toEqual([
-      INTAKE_READ_TIMEOUT_MS,
-      INTAKE_READ_TIMEOUT_MS,
-      GH_TIMEOUT_MS,
-      GH_TIMEOUT_MS,
-      GH_TIMEOUT_MS,
-    ]);
+    // A clock that ticks between the open-issue read's deadline and its check shortens its timeout.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-01-01T00:00:00Z"));
+    try {
+      const timeouts: (number | undefined)[] = [];
+      const exec: CommandRun = (_file, args, _cwd, timeoutMs) => {
+        timeouts.push(timeoutMs);
+        if (args[1] === "create") return Promise.resolve("https://github.com/octo/app/issues/42\n");
+        if (args.includes("number=7")) return Promise.resolve(issueAnswer(openNode(7)));
+        if (args[1] === "graphql") return Promise.resolve(openPage([], false));
+        return Promise.resolve("[]");
+      };
+      const github = new GitHub("gh", exec);
+      await github.openIssues("octo/app");
+      await github.issue("octo/app", 7, INTAKE_READ_TIMEOUT_MS);
+      await github.issue("octo/app", 7);
+      await github.createIssue("octo/app", "t", "b");
+      await github.reopenIssue("octo/app", 7, "again");
+      expect(timeouts).toEqual([
+        INTAKE_READ_TIMEOUT_MS,
+        INTAKE_READ_TIMEOUT_MS,
+        GH_TIMEOUT_MS,
+        GH_TIMEOUT_MS,
+        GH_TIMEOUT_MS,
+      ]);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("bounds the merge, the revert, and the comment calls", async () => {
