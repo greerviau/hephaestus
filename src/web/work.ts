@@ -7,7 +7,7 @@ import {
   type Provider,
   type TaskEvent,
 } from "../factory/tasks.js";
-import type { TrackedIssue } from "../factory/intake.js";
+import { treeTops, type TrackedIssue } from "../factory/intake.js";
 import { reserveName, type UsageHold, type UsageRead } from "../factory/usage.js";
 import {
   DEFAULT_PARK_HOURS,
@@ -415,13 +415,9 @@ function issueTrees(factory: FactoryPages, inProject: (item: { repo: string }) =
   const admitted = factory.intake
     .issues(["admitted"])
     .filter((issue) => issue.container && !issue.closed);
-  const key = (ref: { repo: string; number: number }): string =>
-    `${ref.repo.toLowerCase()}#${String(ref.number)}`;
   // Only those the picker shows, so a part in the picked project under another project's
   // container issue heads its own tree.
-  const shown = admitted.filter(inProject);
-  const open = new Set(shown.map(key));
-  const tops = shown.filter((issue) => issue.parent === null || !open.has(key(issue.parent)));
+  const tops = treeTops(admitted.filter(inProject));
   if (tops.length === 0) return "";
   const body = tops
     .map((top) => {

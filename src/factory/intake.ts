@@ -64,7 +64,8 @@ interface Candidate {
   container: number;
 }
 
-function refKey(ref: { repo: string; number: number }): string {
+/** How the factory names an issue in its maps and sets: GitHub ignores the case of a repo's name. */
+export function issueKey(ref: { repo: string; number: number }): string {
   return `${ref.repo.toLowerCase()}#${String(ref.number)}`;
 }
 
@@ -149,15 +150,54 @@ export function isOutside(issue: TrackedIssue): boolean {
   return issue.provenance === "external" && issue.state === "awaiting-owner" && !issue.closed;
 }
 
+/** {@link isOutside} as SQL on the issues table, for queries that pick outside issues in the database. */
+export const OUTSIDE_SQL = "provenance = 'external' AND state = 'awaiting-owner' AND closed = 0";
+
 /**
- * The outside issues that head a waiting issue tree: those whose parent is not itself among
- * them. Triage lists each tree once, under its top issue.
+ * An outside issue that heads a waiting issue tree, as SQL on the issues table: its parent is not
+ * an outside issue too. {@link treeTops} of the outside issues gives the same issues.
  */
-export function waitingTops(outside: readonly TrackedIssue[]): TrackedIssue[] {
-  const key = (ref: { repo: string; number: number }): string =>
-    `${ref.repo.toLowerCase()}#${String(ref.number)}`;
-  const waiting = new Set(outside.map(key));
-  return outside.filter((issue) => issue.parent === null || !waiting.has(key(issue.parent)));
+export const WAITING_TOP_SQL = `${OUTSIDE_SQL} AND NOT EXISTS (SELECT 1 FROM issues p
+  WHERE p.repo = issues.parent_repo COLLATE NOCASE AND p.number = issues.parent_number
+    AND p.provenance = 'external' AND p.state = 'awaiting-owner' AND p.closed = 0)`;
+
+/**
+ * The issues of a set that head a tree within it: those whose parent is not itself in the set.
+ * Triage lists each waiting tree once, under its top issue, and Work each container tree.
+ */
+export function treeTops<T extends TrackedIssue>(issues: readonly T[]): T[] {
+  const keys = new Set(issues.map(issueKey));
+  return issues.filter((issue) => issue.parent === null || !keys.has(issueKey(issue.parent)));
+}
+
+/**
+ * The top of the tree an issue is in, going up its parent links while `find` gives the parent:
+ * the issue itself when `find` gives none.
+ */
+export function topOf(
+  issue: TrackedIssue,
+  find: (parent: IssueRef) => TrackedIssue | undefined,
+): TrackedIssue {
+  let top = issue;
+  for (let depth = 0; depth < MAX_TREE_DEPTH && top.parent !== null; depth++) {
+    const above = find(top.parent);
+    if (above === undefined) break;
+    top = above;
+  }
+  return top;
+}
+
+/** One issue a walk down a tree reaches, with the issues under it, read only when asked for. */
+interface TreeNode {
+  ref: IssueRef;
+  /** The issue above, as the walk reached it; undefined under the issue the walk starts from. */
+  above: TreeNode | undefined;
+  depth: number;
+  tracked: TrackedIssue | undefined;
+  sub: SubIssue | undefined;
+  /** The title intake last read: from the sub-issue list that holds it when one does. */
+  title: string;
+  children: () => IssueChild[];
 }
 
 /** What admission does on the Hermes board; absent when the factory Hermes root is not set up. */
@@ -759,7 +799,7 @@ export class Intake {
     );
     for (const candidate of chosen) {
       try {
-        const issue = found.get(`${repo.toLowerCase()}#${String(candidate.number)}`);
+        const issue = found.get(issueKey({ repo, number: candidate.number }));
         const state = issue?.state;
         if (state === "OPEN") seenOpen.add(candidate.number);
         // The open list leaves this issue out, so its own read keeps its links current.
@@ -960,7 +1000,7 @@ export class Intake {
          state, state_reason, container) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (let level = 0; level <= MAX_TREE_DEPTH && parents.length > 0; level++) {
-      for (const parent of parents) read.add(refKey(parent));
+      for (const parent of parents) read.add(issueKey(parent));
       let lists: Map<string, SubIssue[]>;
       try {
         lists = await this.options.github.subIssueLists(parents);
@@ -971,9 +1011,9 @@ export class Intake {
       const next: IssueRef[] = [];
       transaction(this.db, () => {
         for (const parent of parents) {
-          const list = lists.get(refKey(parent));
+          const list = lists.get(issueKey(parent));
           if (list === undefined) continue;
-          fresh.add(refKey(parent));
+          fresh.add(issueKey(parent));
           replace.run(parent.repo, parent.number);
           list.forEach((sub, position) => {
             const repo = projectKey(projects, sub.repo) ?? sub.repo;
@@ -990,7 +1030,7 @@ export class Intake {
               sub.container ? 1 : 0,
             );
             // Closed ones too, so a tree keeps the leaf issues of a part that is finished.
-            if (sub.container && !read.has(refKey({ repo, number: sub.number }))) {
+            if (sub.container && !read.has(issueKey({ repo, number: sub.number }))) {
               next.push({ repo, number: sub.number });
             }
           });
@@ -1008,7 +1048,7 @@ export class Intake {
     );
     transaction(this.db, () => {
       for (const parent of kept)
-        if (!read.has(refKey(parent))) drop.run(parent.repo, parent.number);
+        if (!read.has(issueKey(parent))) drop.run(parent.repo, parent.number);
     });
     return fresh;
   }
@@ -1038,7 +1078,7 @@ export class Intake {
     const finished = (subs: readonly SubIssue[]): boolean =>
       subs.length > 0 && subs.every((sub) => sub.state === "CLOSED");
     const listKey = (subs: readonly SubIssue[]): string =>
-      JSON.stringify(subs.map((sub) => [refKey(sub), sub.state, sub.stateReason]));
+      JSON.stringify(subs.map((sub) => [issueKey(sub), sub.state, sub.stateReason]));
     for (let round = 0; round <= MAX_TREE_DEPTH; round++) {
       const open = (
         this.db
@@ -1052,21 +1092,21 @@ export class Intake {
           .all() as (IssueRef & { closedList: string | null })[]
       ).filter(
         (issue) =>
-          fresh.has(refKey(issue)) &&
-          !tried.has(refKey(issue)) &&
+          fresh.has(issueKey(issue)) &&
+          !tried.has(issueKey(issue)) &&
           projectFor(projects, issue.repo) !== undefined,
       );
       let closed = 0;
       for (const container of open) {
         const listed = this.subIssues(container.repo, container.number);
         if (!finished(listed) || listKey(listed) === container.closedList) continue;
-        tried.add(refKey(container));
+        tried.add(issueKey(container));
         const label = `${container.repo}#${String(container.number)}`;
         let subs: SubIssue[];
         let changed: boolean;
         try {
           subs =
-            (await this.options.github.subIssueLists([container])).get(refKey(container)) ?? [];
+            (await this.options.github.subIssueLists([container])).get(issueKey(container)) ?? [];
           if (!finished(subs)) continue;
           const reason = subs.some((sub) => sub.stateReason === "COMPLETED")
             ? "completed"
@@ -1142,9 +1182,9 @@ export class Intake {
       const tracked = this.issue(sub.repo, sub.number);
       if (tracked === undefined) {
         found.push({ sub });
-      } else if (tracked.parent !== null && refKey(tracked.parent) === refKey(parent)) {
+      } else if (tracked.parent !== null && issueKey(tracked.parent) === issueKey(parent)) {
         found.push({ tracked, sub });
-        used.add(refKey(tracked));
+        used.add(issueKey(tracked));
       }
     }
     const rest = (
@@ -1156,7 +1196,7 @@ export class Intake {
         .all(repo, number) as Row[]
     )
       .map(toIssue)
-      .filter((issue) => !used.has(refKey(issue)));
+      .filter((issue) => !used.has(issueKey(issue)));
     return [...found, ...rest.map((tracked) => ({ tracked }))];
   }
 
@@ -1170,17 +1210,13 @@ export class Intake {
   tree(repo: string, number: number): IssueTreeMember[] {
     const projects = this.options.config()?.projects;
     const members: IssueTreeMember[] = [];
-    const seen = new Set([refKey({ repo, number })]);
-    const walk = (parent: IssueRef, depth: number, untracked: boolean): void => {
-      if (depth > MAX_TREE_DEPTH) return;
-      for (const child of this.children(parent.repo, parent.number)) {
-        const ref = "tracked" in child ? child.tracked : child.sub;
-        if (seen.has(refKey(ref))) continue;
-        seen.add(refKey(ref));
-        const tracked = "tracked" in child ? child.tracked : undefined;
-        let status: TreeStatus;
-        if (tracked !== undefined) {
-          status = untracked
+    this.walk(repo, number, ({ ref, above, depth, tracked, sub, title }) => {
+      let status: TreeStatus;
+      if (tracked !== undefined) {
+        // The walk goes below an issue intake does not track only when it is a container issue
+        // outside the factory's projects.
+        status =
+          above !== undefined && above.tracked === undefined
             ? "own-tree"
             : isOutside(tracked)
               ? "waiting"
@@ -1189,33 +1225,27 @@ export class Intake {
                 : tracked.state === "awaiting-owner"
                   ? "filed"
                   : tracked.state;
-        } else {
-          const { sub } = child as { sub: SubIssue };
-          status =
-            sub.state === "CLOSED"
-              ? "closed"
-              : projectFor(projects, sub.repo) === undefined
-                ? "not-workable"
-                : "not-read";
-        }
-        const open = child.sub !== undefined ? child.sub.state === "OPEN" : !tracked?.closed;
-        members.push({
-          repo: ref.repo,
-          number: ref.number,
-          parent: { repo: parent.repo, number: parent.number },
-          depth,
-          title: child.sub?.title ?? ref.title,
-          body: child.sub?.body ?? tracked?.body ?? "",
-          state: open ? "OPEN" : "CLOSED",
-          status,
-        });
-        if (status === "waiting") walk(ref, depth + 1, false);
-        else if (status === "not-workable" && child.sub?.container === true) {
-          walk(ref, depth + 1, true);
-        }
+      } else {
+        status =
+          sub?.state === "CLOSED"
+            ? "closed"
+            : projectFor(projects, ref.repo) === undefined
+              ? "not-workable"
+              : "not-read";
       }
-    };
-    walk({ repo, number }, 1, false);
+      const open = sub !== undefined ? sub.state === "OPEN" : !tracked?.closed;
+      members.push({
+        repo: ref.repo,
+        number: ref.number,
+        parent: { ...(above?.ref ?? { repo, number }) },
+        depth,
+        title,
+        body: sub?.body ?? tracked?.body ?? "",
+        state: open ? "OPEN" : "CLOSED",
+        status,
+      });
+      return status === "waiting" || (status === "not-workable" && sub?.container === true);
+    });
     return members;
   }
 
@@ -1227,14 +1257,14 @@ export class Intake {
    */
   private ancestorText(repo: string, number: number): IssueAncestor[] {
     const found: IssueAncestor[] = [];
-    const seen = new Set([refKey({ repo, number })]);
+    const seen = new Set([issueKey({ repo, number })]);
     const listed = this.db.prepare(
       `SELECT parent_repo, parent_number, title, body FROM sub_issues
        WHERE repo = ? COLLATE NOCASE AND number = ? LIMIT 1`,
     );
     let parent = this.issue(repo, number)?.parent ?? null;
-    while (parent !== null && found.length < MAX_TREE_DEPTH && !seen.has(refKey(parent))) {
-      seen.add(refKey(parent));
+    while (parent !== null && found.length < MAX_TREE_DEPTH && !seen.has(issueKey(parent))) {
+      seen.add(issueKey(parent));
       const tracked = this.issue(parent.repo, parent.number);
       const row = listed.get(parent.repo, parent.number) as
         { parent_repo: string; parent_number: number; title: string; body: string } | undefined;
@@ -1262,30 +1292,61 @@ export class Intake {
    */
   leaves(repo: string, number: number): TreeLeaf[] {
     const found: TreeLeaf[] = [];
-    const seen = new Set([refKey({ repo, number })]);
-    const walk = (parent: IssueRef, depth: number): void => {
-      if (depth > MAX_TREE_DEPTH) return;
-      for (const child of this.children(parent.repo, parent.number)) {
+    this.walk(repo, number, ({ ref, tracked, sub, title, children }) => {
+      if (children().length > 0) return true;
+      found.push({
+        repo: ref.repo,
+        number: ref.number,
+        title,
+        closed: sub !== undefined ? sub.state === "CLOSED" : (tracked?.closed ?? false),
+        taskId: tracked?.taskId ?? null,
+      });
+      return false;
+    });
+    return found;
+  }
+
+  /**
+   * Walks the tree under an issue depth first, in the order {@link children} gives, reaching each
+   * issue once and no deeper than {@link MAX_TREE_DEPTH}. The walk goes below an issue when
+   * `visit` returns true for it, and reads each issue's children at most once.
+   */
+  private walk(repo: string, number: number, visit: (node: TreeNode) => boolean): void {
+    const seen = new Set([issueKey({ repo, number })]);
+    const down = (above: TreeNode | undefined, children: IssueChild[], depth: number): void => {
+      for (const child of children) {
         const tracked = "tracked" in child ? child.tracked : undefined;
-        const ref = tracked ?? child.sub;
-        if (ref === undefined || seen.has(refKey(ref))) continue;
-        seen.add(refKey(ref));
-        if (this.children(ref.repo, ref.number).length > 0) {
-          walk(ref, depth + 1);
-          continue;
-        }
-        found.push({
-          repo: ref.repo,
-          number: ref.number,
+        const ref = "tracked" in child ? child.tracked : child.sub;
+        if (seen.has(issueKey(ref))) continue;
+        seen.add(issueKey(ref));
+        let below: IssueChild[] | undefined;
+        const node: TreeNode = {
+          ref: { repo: ref.repo, number: ref.number },
+          above,
+          depth,
+          tracked,
+          sub: child.sub,
           title: child.sub?.title ?? ref.title,
-          closed:
-            child.sub !== undefined ? child.sub.state === "CLOSED" : (tracked?.closed ?? false),
-          taskId: tracked?.taskId ?? null,
-        });
+          children: () => (below ??= this.children(ref.repo, ref.number)),
+        };
+        if (visit(node) && depth < MAX_TREE_DEPTH) down(node, node.children(), depth + 1);
       }
     };
-    walk({ repo, number }, 1);
-    return found;
+    down(undefined, this.children(repo, number), 1);
+  }
+
+  /**
+   * The top issue of the waiting tree an issue is in, going up through outside issues that wait:
+   * the issue itself when its parent is not one.
+   */
+  waitingTop(repo: string, number: number): IssueRef {
+    const issue = this.issue(repo, number);
+    if (issue === undefined) return { repo, number };
+    const top = topOf(issue, (parent) => {
+      const above = this.issue(parent.repo, parent.number);
+      return above !== undefined && isOutside(above) ? above : undefined;
+    });
+    return { repo: top.repo, number: top.number };
   }
 
   /** The issues above an issue, closest parent first, as the parent links intake keeps say. */
