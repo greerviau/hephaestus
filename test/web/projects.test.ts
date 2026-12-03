@@ -366,6 +366,107 @@ describe("Projects", () => {
     });
   });
 
+  it("turns a project's design survey on with its schedule and cap, off by default", async () => {
+    const live = await startDashboard({ github, deploy: markDeployed });
+    dashboard = live;
+    const latest = (): number => live.store.current()?.id ?? 0;
+
+    const page = (await dashboard.get("/projects/octo/app")).html;
+    expect(page).toContain('action="/projects/survey"');
+    expect(page).toContain('<input type="checkbox" name="enabled" value="on">');
+    expect(page).toContain('value="0 3 * * 1"');
+    expect(dashboard.store.current()?.document.projects["octo/app"]?.survey).toBeUndefined();
+
+    const saved = await dashboard.post("/projects/survey", {
+      repo: "octo/app",
+      parentId: String(latest()),
+      enabled: "on",
+      schedule: " 30 4 * * 2 ",
+      maxIssues: "5",
+      deploy: "on",
+    });
+    expect(saved.headers.get("location")).toMatch(/^\/projects\?change=survey&saved=\d+$/);
+    expect(dashboard.store.current()?.message).toBe("Turn on the design survey of octo/app");
+    expect(dashboard.store.current()?.document.projects["octo/app"]?.survey).toEqual({
+      enabled: true,
+      schedule: "30 4 * * 2",
+      maxIssues: 5,
+    });
+    expect((await dashboard.get("/projects/octo/app")).html).toContain(
+      '<input type="checkbox" name="enabled" value="on" checked>',
+    );
+
+    for (const [schedule, maxIssues, error] of [
+      ["every day", "3", "Give the schedule as five cron fields"],
+      ["0 3 * * 1", "0", "Give the issues per run as a whole number from 1 to 20."],
+      ["0 3 * * 1", "21", "Give the issues per run as a whole number from 1 to 20."],
+    ] as const) {
+      const refused = await dashboard.post("/projects/survey", {
+        repo: "octo/app",
+        parentId: String(latest()),
+        enabled: "on",
+        schedule,
+        maxIssues,
+        deploy: "on",
+      });
+      expect(refused.status).toBe(400);
+      expect(await refused.text()).toContain(error);
+    }
+    expect(dashboard.store.current()?.document.projects["octo/app"]?.survey?.maxIssues).toBe(5);
+
+    await dashboard.post("/projects/survey", {
+      repo: "octo/app",
+      parentId: String(latest()),
+      schedule: "0 3 * * 1",
+      maxIssues: "3",
+      deploy: "on",
+    });
+    expect(dashboard.store.current()?.message).toBe("Turn off the design survey of octo/app");
+    expect(dashboard.store.current()?.document.projects["octo/app"]).toEqual({
+      policy: { preset: "standard", overrides: {} },
+    });
+  });
+
+  it("shows when a project's survey runs next and what its last run filed", async () => {
+    const live = await startDashboard({
+      github,
+      deploy: markDeployed,
+      surveys: {
+        status: () => ({
+          nextRunAt: "2026-12-07T03:00:00.000Z",
+          running: false,
+          last: {
+            id: 1,
+            repo: "octo/app",
+            maxIssues: 3,
+            calls: 12,
+            filed: [41, 42],
+            startedAt: "2026-11-30T03:00:00.000Z",
+            endedAt: "2026-11-30T03:10:00.000Z",
+            durationMs: 600_000,
+            outcome: "finished",
+            error: null,
+          },
+        }),
+      },
+    });
+    dashboard = live;
+    expect((await dashboard.get("/projects/octo/app")).html).not.toContain("Next run");
+    await dashboard.post("/projects/survey", {
+      repo: "octo/app",
+      parentId: String(live.store.current()?.id ?? 0),
+      enabled: "on",
+      schedule: "0 3 * * 1",
+      maxIssues: "3",
+      deploy: "on",
+    });
+    await live.deploysSettled();
+    const { html } = await dashboard.get("/projects/octo/app");
+    expect(html).toContain("Next run <time");
+    expect(html).toContain('<a href="https://github.com/octo/app/issues/41">#41</a>');
+    expect(html).toContain('<a href="https://github.com/octo/app/issues/42">#42</a>');
+  });
+
   it("shows in the sidebar when the approved version could not be deployed", async () => {
     dashboard = await startDashboard({
       github,

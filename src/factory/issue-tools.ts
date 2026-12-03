@@ -286,7 +286,7 @@ export const ISSUE_TOOLS = [
           `how many issues to return, 1 to ${String(MAX_LISTED_ISSUES)}; default ${String(DEFAULT_LISTED_ISSUES)}`,
         ),
     },
-    roles: ["communicator", "lead"],
+    roles: ["communicator", "lead", "surveyor"],
     readOnly: true,
     run: ({ repo, search, labels, limit }, { issues }) => issues.list(repo, search, labels, limit),
   }),
@@ -294,7 +294,7 @@ export const ISSUE_TOOLS = [
     name: "read_issue",
     description: `Read one issue of a factory project: its title, body, state, labels, up to 100 comments, oldest first, its parent issue, and its sub-issues, each with its number, title, and state. It reads only. ${ISSUES_ONLY}`,
     shape: { repo, issue_number: issueNumber },
-    roles: ["communicator", "lead", "screener"],
+    roles: ["communicator", "lead", "screener", "surveyor"],
     readOnly: true,
     // The screener reads strangers' issues, so their text comes marked as written outside the factory.
     run: ({ repo, issue_number }, { role, issues, screener }) =>

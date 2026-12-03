@@ -144,9 +144,35 @@ export interface TreeLeaf extends IssueRef {
   taskId: number | null;
 }
 
-/** An outside issue that waits for the owner: what Triage lists and the screener reads. */
-export function isOutside(issue: TrackedIssue): boolean {
-  return issue.provenance === "external" && issue.state === "awaiting-owner" && !issue.closed;
+/** What a survey finding's record holds as `filedBy`: the role that files it. */
+export const SURVEY_FILER = "surveyor";
+
+/** A factory-filed issue the design survey filed, which waits for the owner instead of being admitted. */
+export function isSurveyFinding(issue: Pick<TrackedIssue, "provenance" | "filedBy">): boolean {
+  return issue.provenance === "factory" && issue.filedBy === SURVEY_FILER;
+}
+
+/**
+ * An issue that waits for the owner on Triage: an outside issue or a survey finding. Triage
+ * lists these, and the screener reads them.
+ */
+export function waitsOnTriage(issue: TrackedIssue): boolean {
+  return (
+    (issue.provenance === "external" || isSurveyFinding(issue)) &&
+    issue.state === "awaiting-owner" &&
+    !issue.closed
+  );
+}
+
+/** {@link waitsOnTriage} as SQL over `issues`, under the alias `table` when one is given. */
+export function waitsOnTriageSql(table?: string): string {
+  const column = (name: string): string => (table === undefined ? name : `${table}.${name}`);
+  return `(${column("provenance")} = 'external' OR (${column("provenance")} = 'factory' AND ${column("filed_by")} = '${SURVEY_FILER}')) AND ${column("state")} = 'awaiting-owner' AND ${column("closed")} = 0`;
+}
+
+/** A title as filing compares it with open issues: in lower case, with its spacing collapsed. */
+function titleKey(title: string): string {
+  return title.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 /**
@@ -329,75 +355,109 @@ export class Intake {
     holdMerge = false,
     parent?: number,
   ): Promise<TrackedIssue & { linked?: boolean }> {
+    return this.serial(() =>
+      this.file(role, repo, title, body, attachments, attachmentRoots, holdMerge, parent),
+    );
+  }
+
+  /**
+   * Files a survey finding, which waits for the owner on Triage instead of being admitted. It
+   * refuses a title that an open issue of the project already has, in any case or spacing.
+   */
+  fileFinding(repo: string, title: string, body: string): Promise<TrackedIssue> {
     return this.serial(async () => {
-      // The config's spelling, so the same repo under another casing shares its record.
       repo = projectKey(this.options.config()?.projects, repo) ?? repo;
       this.policy(repo);
-      if (parent !== undefined) await this.options.github.checkParent(repo, parent);
-      let stored: StoredAttachment[] = [];
-      if (attachments.length > 0) {
-        const files = await readAttachments(attachments, attachmentRoots);
-        const commits = await this.options.github.storeAttachments(repo, files);
-        stored = files.map((attachment, index) => ({ attachment, commit: commits[index] ?? "" }));
-        body = withAttachments(repo, body, stored);
-      }
-      // An earlier filing of this title whose reply was lost may have created the issue already.
-      if (this.pendingTitle(repo, title)) {
-        const open = await this.options.github.openIssues(repo);
-        const found = await this.settlePending(repo, open, title);
-        if (found !== undefined) {
-          const earlier = this.issue(repo, found);
-          if (earlier !== undefined) return earlier;
-        }
-      }
-      // Kept until the issue is recorded, so one GitHub creates though its reply is lost is
-      // still found as factory-filed on the next poll.
-      this.db
-        .prepare(
-          `INSERT OR REPLACE INTO pending_issues (repo, title, body, filed_by, attachments, hold_merge, created_at, parent)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          repo,
-          title,
-          body,
-          role,
-          JSON.stringify(
-            stored.map(({ attachment, commit }): PendingAttachment => ({
-              path: attachment.path,
-              name: attachment.name,
-              commit,
-              sha256: attachment.sha256,
-              bytes: attachment.data.length,
-            })),
-          ),
-          holdMerge ? 1 : 0,
-          this.now().toISOString(),
-          parent ?? null,
+      const key = titleKey(title);
+      const open = (await this.options.github.openIssues(repo)).find(
+        (issue) => titleKey(issue.title) === key,
+      );
+      if (open !== undefined) {
+        throw new Error(
+          `Open issue #${String(open.number)} already has this title, so nothing was filed.`,
         );
-      const number = await this.options.github.createIssue(repo, title, body);
-      transaction(this.db, () => {
-        this.record({
-          repo,
-          number,
-          title,
-          author: "hephaestus",
-          provenance: "factory",
-          filedBy: role,
-          holdMerge,
-        });
-        // Before admission gives the issue a task, so no engineer starts without them.
-        recordAttachments(this.db, repo, number, stored);
-        this.keepParentToLink(repo, number, parent ?? null);
-        this.dropPending(repo, title);
-      });
-      // Before admission, so the task gets the parent's text.
-      const linked = (await this.linkParent(repo, number)) !== undefined;
-      await this.admitFiled(repo, number, { title, body });
-      const issue = this.issue(repo, number);
-      if (issue === undefined) throw new Error(`Issue ${repo}#${String(number)} was not recorded.`);
-      return parent === undefined ? issue : { ...issue, linked };
+      }
+      return this.file(SURVEY_FILER, repo, title, body);
     });
+  }
+
+  private async file(
+    role: string,
+    repo: string,
+    title: string,
+    body: string,
+    attachments: readonly string[] = [],
+    attachmentRoots: readonly string[] = [],
+    holdMerge = false,
+    parent?: number,
+  ): Promise<TrackedIssue & { linked?: boolean }> {
+    // The config's spelling, so the same repo under another casing shares its record.
+    repo = projectKey(this.options.config()?.projects, repo) ?? repo;
+    this.policy(repo);
+    if (parent !== undefined) await this.options.github.checkParent(repo, parent);
+    let stored: StoredAttachment[] = [];
+    if (attachments.length > 0) {
+      const files = await readAttachments(attachments, attachmentRoots);
+      const commits = await this.options.github.storeAttachments(repo, files);
+      stored = files.map((attachment, index) => ({ attachment, commit: commits[index] ?? "" }));
+      body = withAttachments(repo, body, stored);
+    }
+    // An earlier filing of this title whose reply was lost may have created the issue already.
+    if (this.pendingTitle(repo, title)) {
+      const open = await this.options.github.openIssues(repo);
+      const found = await this.settlePending(repo, open, title);
+      if (found !== undefined) {
+        const earlier = this.issue(repo, found);
+        if (earlier !== undefined) return earlier;
+      }
+    }
+    // Kept until the issue is recorded, so one GitHub creates though its reply is lost is
+    // still found as factory-filed on the next poll.
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO pending_issues (repo, title, body, filed_by, attachments, hold_merge, created_at, parent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        repo,
+        title,
+        body,
+        role,
+        JSON.stringify(
+          stored.map(({ attachment, commit }): PendingAttachment => ({
+            path: attachment.path,
+            name: attachment.name,
+            commit,
+            sha256: attachment.sha256,
+            bytes: attachment.data.length,
+          })),
+        ),
+        holdMerge ? 1 : 0,
+        this.now().toISOString(),
+        parent ?? null,
+      );
+    const number = await this.options.github.createIssue(repo, title, body);
+    transaction(this.db, () => {
+      this.record({
+        repo,
+        number,
+        title,
+        author: "hephaestus",
+        provenance: "factory",
+        filedBy: role,
+        holdMerge,
+      });
+      // Before admission gives the issue a task, so no engineer starts without them.
+      recordAttachments(this.db, repo, number, stored);
+      this.keepParentToLink(repo, number, parent ?? null);
+      this.dropPending(repo, title);
+    });
+    // Before admission, so the task gets the parent's text.
+    const linked = (await this.linkParent(repo, number)) !== undefined;
+    await this.admitFiled(repo, number, { title, body });
+    const issue = this.issue(repo, number);
+    if (issue === undefined) throw new Error(`Issue ${repo}#${String(number)} was not recorded.`);
+    return parent === undefined ? issue : { ...issue, linked };
   }
 
   /**
@@ -1182,7 +1242,7 @@ export class Intake {
         if (tracked !== undefined) {
           status = untracked
             ? "own-tree"
-            : isOutside(tracked)
+            : waitsOnTriage(tracked)
               ? "waiting"
               : tracked.closed
                 ? "closed"
@@ -1454,7 +1514,7 @@ export class Intake {
   private async admitFiled(repo: string, number: number, text: IssueText): Promise<void> {
     const issue = this.issue(repo, number);
     if (issue === undefined || issue.provenance !== "factory") return;
-    if (issue.state !== "awaiting-owner") return;
+    if (issue.state !== "awaiting-owner" || isSurveyFinding(issue)) return;
     // The project was removed while GitHub filed the issue; it waits for the owner instead.
     if (projectFor(this.options.config()?.projects, repo) === undefined) return;
     await this.admit(issue, text);

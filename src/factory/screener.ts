@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { type Database, transaction } from "../store.js";
 import { z } from "zod";
-import { isOutside, type Intake, type IssueTreeMember } from "./intake.js";
+import { waitsOnTriage, type Intake, type IssueTreeMember } from "./intake.js";
 import type { TaskStore } from "./tasks.js";
 import { tool } from "./tool.js";
 
@@ -332,7 +332,7 @@ export class Screener {
     const { tag, wrap } = untrustedWrapper();
     const outside = this.options.intake
       .issues(["awaiting-owner"])
-      .filter((issue) => isOutside(issue) && same(issue.repo, run.repo))
+      .filter((issue) => waitsOnTriage(issue) && same(issue.repo, run.repo))
       .sort((a, b) => a.number - b.number);
     return {
       repo: run.repo,

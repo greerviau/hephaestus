@@ -33,6 +33,7 @@ function parts(): LoopParts {
     pipeline: { tick: vi.fn(done) },
     intake: { poll: vi.fn(done) },
     suggestions: { sweep: vi.fn(done) },
+    surveys: { tick: vi.fn(done) },
     resourceAlerts: { check: vi.fn() },
     workers: { tick: vi.fn(done) },
     reports: { tick: vi.fn(done) },
@@ -103,6 +104,21 @@ describe("serviceLoops", () => {
       new Error("GitHub is down"),
     );
     error.mockRestore();
+  });
+
+  it("starts no survey pass while a survey runs, and checks for due surveys every minute", async () => {
+    const slow = hold();
+    const tick = vi.fn(slow.pass);
+    start({ ...parts(), surveys: { tick } });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(tick).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(tick).toHaveBeenCalledTimes(1);
+
+    slow.finish();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(tick).toHaveBeenCalledTimes(2);
   });
 
   it("starts no request-thread pass while the last one runs", async () => {

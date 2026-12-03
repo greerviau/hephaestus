@@ -361,6 +361,8 @@ describe("FactoryProfiles.sync", () => {
       "-p improver config set model.provider anthropic",
       "-p screener config set model.default claude-sonnet-5",
       "-p screener config set model.provider anthropic",
+      "-p surveyor config set model.default claude-sonnet-5",
+      "-p surveyor config set model.provider anthropic",
     ]);
   });
 

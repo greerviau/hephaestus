@@ -3,7 +3,13 @@ import type { Database } from "../store.js";
 import type { FactoryConfig } from "../config/document.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
 import type { GitHub } from "./github.js";
-import { MAX_TREE_DEPTH, isOutside, type Intake, type IssueTreeMember } from "./intake.js";
+import {
+  MAX_TREE_DEPTH,
+  waitsOnTriage,
+  waitsOnTriageSql,
+  type Intake,
+  type IssueTreeMember,
+} from "./intake.js";
 import { SCREENER_CALL_LIMIT, type Screener, type Suggestion } from "./screener.js";
 
 /** How long one screener run may take before Hephaestus stops it. */
@@ -51,16 +57,16 @@ interface IssueRow {
   question_comments: number | null;
 }
 
-/** An outside issue that waits for the owner, as SQL; Triage lists the same issues. */
-const OUTSIDE = "provenance = 'external' AND state = 'awaiting-owner' AND closed = 0";
+/** An issue that waits for the owner on Triage, as SQL. */
+const OUTSIDE = waitsOnTriageSql();
 
 /**
- * An outside issue that heads a waiting issue tree, as SQL: its parent is not an outside issue
- * that waits too. Each tree is suggested for once, on this issue, as Triage lists it.
+ * An issue that heads a waiting issue tree, as SQL: its parent does not wait on Triage too. Each
+ * tree is suggested for once, on this issue, as Triage lists it.
  */
 const TOP = `${OUTSIDE} AND NOT EXISTS (SELECT 1 FROM issues p
   WHERE p.repo = issues.parent_repo COLLATE NOCASE AND p.number = issues.parent_number
-    AND p.provenance = 'external' AND p.state = 'awaiting-owner' AND p.closed = 0)`;
+    AND ${waitsOnTriageSql("p")})`;
 
 /**
  * Identifies an issue's title, body, and comments, the text a suggestion is made from. GitHub
@@ -240,7 +246,7 @@ export class Suggestions {
       const parent = this.options.intake.issue(top.repo, top.number)?.parent;
       if (parent === null || parent === undefined) break;
       const above = this.options.intake.issue(parent.repo, parent.number);
-      if (above === undefined || !isOutside(above)) break;
+      if (above === undefined || !waitsOnTriage(above)) break;
       top = { repo: above.repo, number: above.number };
     }
     return top;

@@ -8,8 +8,9 @@ import {
 import { metricsProblems, type MetricsConfig } from "./metrics.js";
 import { researchProblems, type ResearchConfig } from "./research.js";
 import { resourceAlertsProblems, type ResourceAlertsConfig } from "./resource-alerts.js";
+import { surveyProblems, type SurveyConfig } from "./survey.js";
 
-export const ROLE_NAMES = ["communicator", "lead", "improver", "screener"] as const;
+export const ROLE_NAMES = ["communicator", "lead", "improver", "screener", "surveyor"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
 
 /** What each role is for, as the config pages describe it; the tools each role has are `ROLE_TOOLS`. */
@@ -40,6 +41,12 @@ export const ROLES: Record<
     job: "issue screening",
     does: "Reads each outside issue with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail. It only reads; the owner decides.",
     startedBy: "Hephaestus, for one outside issue at a time",
+  },
+  surveyor: {
+    title: "Surveyor",
+    job: "design surveys",
+    does: "Surveys the default branch of a project for design drift across modules and files each finding as an issue that waits for the owner on Triage. It only reads the code.",
+    startedBy: "Hephaestus, on the survey schedule of each project that turns it on",
   },
 };
 
@@ -74,6 +81,8 @@ export interface ProjectConfig {
    * registered. Absent or blank means `t3ProjectTitle`'s default.
    */
   t3Title?: string;
+  /** The project's design survey. Absent means off. */
+  survey?: SurveyConfig;
 }
 
 export interface ModelChoice {
@@ -547,6 +556,7 @@ export function validateConfig(value: unknown): FactoryConfig {
         `projects.${repo}.t3Title must be text of at most ${String(MAX_T3_TITLE)} characters`,
       );
     }
+    problems.push(...surveyProblems(`projects.${repo}.survey`, entry?.survey));
     const policy = object(`projects.${repo}.policy`, entry?.policy);
     if (policy === undefined) continue;
     if (!PRESET_NAMES.includes(policy.preset as never)) {

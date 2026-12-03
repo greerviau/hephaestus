@@ -136,7 +136,7 @@ describe("Triage", () => {
     const { html } = await dashboard.get("/triage");
 
     expect(html).toContain(
-      "Issues opened on GitHub outside Hephaestus land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
+      "Issues opened on GitHub outside Hephaestus, and the findings of a project's design survey, land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
     );
     expect(html).not.toContain('class="tri');
   });
@@ -163,7 +163,7 @@ describe("Triage", () => {
     const html = await response.text();
 
     expect(listed(html)).toEqual([]);
-    expect(html).toContain("Issues opened on GitHub outside Hephaestus land here");
+    expect(html).toContain("Issues opened on GitHub outside Hephaestus, and the findings");
   });
 
   it("puts Triage in the sidebar with the count of issues that wait", async () => {

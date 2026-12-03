@@ -4,7 +4,7 @@ import type { Task, TaskStore } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
 import { read, workerNeedsOwner, type FactoryPages, type Read } from "./factory.js";
 import type { StoreReads } from "./http.js";
-import { isOutside, waitingTops } from "../factory/intake.js";
+import { waitsOnTriage, waitingTops } from "../factory/intake.js";
 
 type Notification = ReturnType<TaskStore["notifications"]>[number];
 
@@ -67,8 +67,8 @@ export function ownerItems(sources: OwnerSources): OwnerItems {
   const issues = sources.issues.ok ? sources.issues.value : [];
   return {
     tasks: tasks.filter((item) => item.stage === "Escalated" && item.escalatedTo === "owner"),
-    issues: issues.filter((issue) => !isOutside(issue)),
-    outside: waitingTops(issues.filter(isOutside)),
+    issues: issues.filter((issue) => !waitsOnTriage(issue)),
+    outside: waitingTops(issues.filter(waitsOnTriage)),
     proposals: sources.proposals.ok ? sources.proposals.value : [],
     workers: sources.workers.ok ? sources.workers.value.filter(workerNeedsOwner) : [],
     // An escalation is listed from its task's state; its notification stays in Activity.
