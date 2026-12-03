@@ -7,7 +7,7 @@ import { ConfigStore } from "../../src/config/store.js";
 import { GitHub } from "../../src/factory/github.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
 import { MAX_DIFF_CHARS, PR_TOOLS } from "../../src/factory/pr-tools.js";
-import type { CommandRun } from "../../src/workers/config-repo.js";
+import type { CommandRun } from "../../src/exec.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { harness, SHA, SHA2 } from "./harness.js";
 

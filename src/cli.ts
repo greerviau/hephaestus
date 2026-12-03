@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
 import { checkoutOf, lockUpdate, serviceProgram, update } from "./update.js";
 import { updateBranchOf } from "./update-branch.js";
+import { runSync } from "./exec.js";
 import { accessSync, constants, existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,7 +57,7 @@ const NPM_PIN = "npm@11.6.2";
 function npmFor(node: string): string[] {
   const local = join(dirname(node), "npm");
   const npm = existsSync(local) ? local : "npm";
-  const version = spawnSync(npm, ["--version"], { encoding: "utf8", env: pathWith(node) });
+  const version = runSync(npm, ["--version"], { env: pathWith(node) });
   const major = Number(/^(\d+)\./.exec(version.stdout)?.[1] ?? 0);
   return major >= 11 ? [npm] : [npm, "exec", "--yes", `--package=${NPM_PIN}`, "--", "npm"];
 }
@@ -348,20 +348,14 @@ async function main(argv: string[]): Promise<number> {
           run: (command, args) => {
             // git's answers are read; npm's and the sync's output goes to the terminal as it runs.
             const quiet = command === git;
-            const result = spawnSync(command, quiet ? ["-C", root, ...args] : args, {
+            const { error, ...result } = runSync(command, quiet ? ["-C", root, ...args] : args, {
               cwd: root,
               env,
-              encoding: "utf8",
-              stdio: quiet ? ["ignore", "pipe", "pipe"] : "inherit",
+              inherit: !quiet,
             });
             // A command that cannot start fails like one that ran and failed, so update can roll back.
-            if (result.error) return { status: 127, stdout: "", stderr: result.error.message };
-            // With inherited output there is nothing to read back.
-            return {
-              status: result.status ?? 1,
-              stdout: typeof result.stdout === "string" ? result.stdout : "",
-              stderr: typeof result.stderr === "string" ? result.stderr : "",
-            };
+            if (error) return { status: 127, stdout: "", stderr: error.message };
+            return result;
           },
           restart: async () => {
             try {
