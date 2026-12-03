@@ -49,6 +49,14 @@ export const RATE_LIMIT_BACKOFF_MS: readonly number[] = [10_000, 30_000, 60_000]
 
 const RATE_LIMIT_TEXT = /rate limit|abuse detection|\(HTTP 429\)/i;
 
+/**
+ * Text only GitHub's rate-limit refusals carry: Hephaestus's own error after every retry, and gh's
+ * wording for the primary and secondary limits. Another service's limit, such as a model
+ * provider's, says none of it.
+ */
+export const GITHUB_RATE_LIMIT_TEXT =
+  /GitHub's API rate limit|API rate limit exceeded for|secondary rate limit/i;
+
 /** GitHub kept refusing a call for its rate limit after every retry. */
 export class GitHubRateLimitError extends Error {
   constructor(

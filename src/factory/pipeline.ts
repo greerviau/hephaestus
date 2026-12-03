@@ -63,6 +63,7 @@ import {
 import { createHash } from "node:crypto";
 import {
   AlreadyMergedError,
+  GITHUB_RATE_LIMIT_TEXT,
   MergeConflictError,
   MergeRefusedError,
   MergeOutcomeUnknownError,
@@ -178,7 +179,7 @@ const PARKED_READ_MS = 60_000;
 /** Why a task the lead parked on the board waits for the owner. It reaches chat, so it names no role. */
 const HELD_REASON =
   "It was put on hold on the Hermes board instead of being started; the task's history has the reason given";
-/** A task Hermes gave up on this soon after GitHub last refused a call for its rate limit counts as stopped by it. */
+/** How far back a lead's tool call for a task, failed on GitHub's rate limit, counts as why Hermes gave up on it. */
 const RATE_LIMIT_WINDOW_MS = 30 * 60_000;
 /** A task stopped by GitHub's rate limit goes back for planning once the limit has not been hit for this long. */
 const RATE_LIMIT_COOLDOWN_MS = 5 * 60_000;
@@ -1085,21 +1086,35 @@ export class Pipeline {
         const task = this.tasks.get(id);
         // A task that changed since the read, such as one sent back to the lead, may be unparked.
         if (task.version !== version) return;
-        if (hold.gaveUp && this.rateLimited(hold.reason)) await this.retryRateLimited(task, hold);
-        else await this.hold(task, hold.reason);
+        if (hold.gaveUp && this.rateLimited(task, hold.reason)) {
+          await this.retryRateLimited(task, hold);
+        } else {
+          await this.hold(task, hold.reason);
+        }
       });
     }
   }
 
   /**
-   * Whether a task Hermes gave up on was stopped by GitHub's rate limit: its last error says so,
-   * or GitHub refused a call for it shortly before. Hermes gives up on every task at its first
-   * failure when several runs fail alike in one dispatch, as runs stopped by one limit do.
+   * Whether a task Hermes gave up on was stopped by GitHub's rate limit, by evidence of this task
+   * alone: Hermes's last error for it carries GitHub's rate-limit text, or one of the lead's tool
+   * calls for this task or its issue in the last {@link RATE_LIMIT_WINDOW_MS} failed on GitHub's
+   * rate limit after every retry. Hermes gives up on every task at its first failure when several
+   * runs fail alike in one dispatch, as runs stopped by one limit do.
    */
-  private rateLimited(reason: string): boolean {
-    if (/rate limit/i.test(reason)) return true;
-    const last = this.options.github.rateLimitedAt();
-    return last !== undefined && this.now().getTime() - last.getTime() < RATE_LIMIT_WINDOW_MS;
+  private rateLimited(task: Task, reason: string): boolean {
+    if (GITHUB_RATE_LIMIT_TEXT.test(reason)) return true;
+    const since = new Date(this.now().getTime() - RATE_LIMIT_WINDOW_MS).toISOString();
+    const failed = this.options.db
+      .prepare(
+        `SELECT result FROM mcp_calls
+         WHERE role = 'lead' AND ok = 0 AND at >= ? AND json_valid(arguments) AND (
+           json_extract(arguments, '$.task_id') = ?
+           OR (json_extract(arguments, '$.repo') = ? COLLATE NOCASE
+               AND json_extract(arguments, '$.issue_number') = ?))`,
+      )
+      .all(since, task.id, task.repo, task.issueNumber) as { result: string }[];
+    return failed.some((call) => /GitHub's API rate limit was reached/.test(call.result));
   }
 
   /**

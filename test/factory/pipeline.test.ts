@@ -29,6 +29,23 @@ import {
   type Harness,
 } from "./harness.js";
 
+/** Records a lead tool call that failed, as the MCP server logs it. */
+function leadCallFailed(
+  h: Harness,
+  args: Record<string, unknown>,
+  error: string,
+  at: string,
+): void {
+  h.db
+    .prepare(
+      "INSERT INTO mcp_calls (role, tool, arguments, ok, result, at) VALUES ('lead', 'read_issue', ?, 0, ?, ?)",
+    )
+    .run(JSON.stringify(args), JSON.stringify({ error }), at);
+}
+
+const GITHUB_LIMIT =
+  "GitHub's API rate limit was reached, and the call still failed after 3 retries over 100 seconds: gh: API rate limit exceeded for user ID 1. (HTTP 403)";
+
 function admitted(h: Harness): number {
   h.github.issues.set(5, {
     number: 5,
@@ -853,6 +870,13 @@ describe("Pipeline", () => {
     const crash =
       "Hermes stopped retrying the task after repeated failures. The last one: pid 4 exited with code 1";
     h.github.rateLimit = new Date(Date.parse("2026-11-25T11:58:00Z"));
+    // The lead's read of this task's issue failed on GitHub's rate limit.
+    leadCallFailed(
+      h,
+      { repo: "octo/app", issue_number: 5 },
+      GITHUB_LIMIT,
+      "2026-11-25T11:58:00.000Z",
+    );
     h.hermes.parked.set("t_1", crash);
     h.hermes.gaveUp.add("t_1");
 
@@ -879,28 +903,77 @@ describe("Pipeline", () => {
     expect(h.tasks.notifications()).toHaveLength(1);
   });
 
-  it("counts a failure whose error names a rate limit as GitHub's, and sends other failures straight to the owner", async () => {
-    const h = harness();
-    const named = admitted(h);
-    h.tasks.update(named, { hermesTaskId: "t_named" });
-    h.hermes.parked.set(
-      "t_named",
-      "Hermes stopped retrying the task after repeated failures. The last one: API rate limit exceeded",
-    );
-    h.hermes.gaveUp.add("t_named");
-    const other = h.tasks.create({ repo: "octo/app", issueNumber: 5, title: "Other" }).id;
-    h.tasks.update(other, { hermesTaskId: "t_other" });
-    h.hermes.parked.set("t_other", "Hermes stopped retrying the task after repeated failures.");
-    h.hermes.gaveUp.add("t_other");
+  it("counts only this task's own GitHub rate-limit evidence, whatever else hit a limit lately", async () => {
+    const gaveUp = "Hermes stopped retrying the task after repeated failures. The last one:";
+    const cases: {
+      name: string;
+      error: string;
+      call?: Record<string, unknown>;
+      github: boolean;
+    }[] = [
+      {
+        name: "gh's rate-limit refusal in Hermes's error",
+        error: `${gaveUp} gh: API rate limit exceeded for user ID 1. (HTTP 403)`,
+        github: true,
+      },
+      {
+        name: "a lead call naming the task that failed on GitHub's limit",
+        error: `${gaveUp} pid 4 exited with code 1`,
+        call: { task_id: 0 },
+        github: true,
+      },
+      {
+        name: "a model provider's rate limit",
+        error: `${gaveUp} Error code: 429 - Rate limit reached for gpt-5 in organization org-1 on requests per min (RPM).`,
+        github: false,
+      },
+      {
+        name: "GitHub refusing the token",
+        error: `${gaveUp} gh: Bad credentials (HTTP 401)`,
+        github: false,
+      },
+      {
+        name: "a lead call for another issue that failed on GitHub's limit",
+        error: `${gaveUp} pid 4 exited with code 1`,
+        call: { repo: "octo/app", issue_number: 99 },
+        github: false,
+      },
+    ];
+    for (const each of cases) {
+      const h = harness();
+      const id = admitted(h);
+      h.tasks.update(id, { hermesTaskId: "t_1" });
+      // GitHub refused some call for its rate limit 10 minutes ago, which alone says nothing of this task.
+      h.github.rateLimit = new Date(Date.parse("2026-11-25T11:50:00Z"));
+      if (each.call !== undefined) {
+        const args = "task_id" in each.call ? { task_id: id } : each.call;
+        leadCallFailed(h, args, GITHUB_LIMIT, "2026-11-25T11:50:00.000Z");
+      }
+      h.hermes.parked.set("t_1", each.error);
+      h.hermes.gaveUp.add("t_1");
 
-    await h.pipeline.tick();
+      await h.pipeline.tick();
 
-    expect(h.tasks.get(named)).toMatchObject({ stage: "Admitted" });
-    expect(h.board.filter((line) => line.includes("hand back"))).toEqual([
-      `t_named hand back: ${RATE_LIMIT_NOTE}`,
-    ]);
-    expect(h.tasks.get(other)).toMatchObject({ stage: "Escalated", escalatedTo: "owner" });
-    expect(h.tasks.get(other).reason).toMatch(/put on hold/);
+      const handedBack = h.board.filter((line) => line.includes("hand back"));
+      const limited = h.tasks.events(id).filter((event) => event.kind === "rate-limited");
+      if (each.github) {
+        expect(h.tasks.get(id), each.name).toMatchObject({ stage: "Admitted" });
+        expect(handedBack, each.name).toEqual([`t_1 hand back: ${RATE_LIMIT_NOTE}`]);
+        expect(limited, each.name).toHaveLength(1);
+      } else {
+        expect(h.tasks.get(id), each.name).toMatchObject({
+          stage: "Escalated",
+          escalatedTo: "owner",
+        });
+        expect(h.tasks.get(id).reason, each.name).toMatch(/put on hold/);
+        expect(h.tasks.get(id).reason, each.name).not.toMatch(/rate limit/i);
+        expect(handedBack, each.name).toEqual([]);
+        expect(limited, each.name).toHaveLength(0);
+        expect(h.tasks.events(id).find((event) => event.kind === "held")?.detail, each.name).toBe(
+          each.error,
+        );
+      }
+    }
   });
 
   it("sends a block the lead made during GitHub's rate limit to the owner, since only Hermes giving up counts as the limit's", async () => {
