@@ -381,7 +381,7 @@ const FACTORY_TOOLS = [
       if (task_id !== undefined) {
         return { ...summary(tasks.get(task_id)), events: tasks.events(task_id).slice(-20) };
       }
-      const config = store.list().find((version) => version.state === "deployed")?.document;
+      const config = store.deployed()?.document;
       const projects = Object.keys(config?.projects ?? {}).map((repo) => ({
         repo,
         open_factory_issues_awaiting_work: intake.awaitingWork(repo),
@@ -699,7 +699,7 @@ const FACTORY_TOOLS = [
     roles: ["improver"],
     readOnly: true,
     run: (_args, { store }) => {
-      const deployed = store.list().find((version) => version.state === "deployed");
+      const deployed = store.deployed();
       if (deployed === undefined) throw new Error("No config version is deployed.");
       return {
         version: deployed.id,
@@ -749,7 +749,7 @@ const FACTORY_TOOLS = [
           throw new Error(`Evidence ${item.thread_id} is not a factory thread.`);
         }
       }
-      const deployed = store.list().find((version) => version.state === "deployed");
+      const deployed = store.deployed();
       if (deployed === undefined) throw new Error("No config version is deployed.");
       const unloaded = unloadedNewSkills(config, deployed.document);
       if (unloaded.length > 0) {
@@ -892,11 +892,11 @@ export class FactoryMcp {
     this.changes = new ChatChanges({ ...options, now: this.now });
     this.issues = new ProjectIssues(
       options.issues,
-      () => options.store.list().find((version) => version.state === "deployed")?.document.projects,
+      () => options.store.deployed()?.document.projects,
     );
     this.pulls = new ProjectPulls(
       options.pulls,
-      () => options.store.list().find((version) => version.state === "deployed")?.document.projects,
+      () => options.store.deployed()?.document.projects,
       (repo, number, headSha) => {
         // A task's revert PR is reviewed under the task too.
         const task = options.tasks
@@ -918,11 +918,7 @@ export class FactoryMcp {
     this.reports =
       options.reports ??
       new ScheduledReports({ db: options.db, now: this.now, chartDir: options.chartDir });
-    const projects = (): string[] =>
-      Object.keys(
-        options.store.list().find((version) => version.state === "deployed")?.document.projects ??
-          {},
-      );
+    const projects = (): string[] => Object.keys(options.store.deployed()?.document.projects ?? {});
     // One reader for the server's life, so its short cache outlives each stateless request.
     this.projectContext =
       options.projectDocs === undefined
@@ -932,8 +928,7 @@ export class FactoryMcp {
       options.projectCode === undefined
         ? undefined
         : new ProjectCode(options.projectCode, projects);
-    const deployedConfig = () =>
-      options.store.list().find((version) => version.state === "deployed")?.document;
+    const deployedConfig = () => options.store.deployed()?.document;
     this.research = new WebResearch({
       db: options.db,
       settings: () => researchSettings(deployedConfig()?.factory.research),

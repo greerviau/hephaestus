@@ -37,7 +37,7 @@ export function shellSource(factory: FactoryPages): ShellSource {
     const projects = factoryProjects(factory);
     const project = chosen(cookie(request, PROJECT_COOKIE), projects);
     // The count on Home is Home's own list of what needs the owner, for the project it shows.
-    const needs = ownerItems(ownerSources(factory, project), project);
+    const needs = ownerItems(ownerSources(factory, project));
     const version = factory.version?.();
     const { updating: locked } = factory;
     const status =

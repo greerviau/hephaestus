@@ -950,12 +950,24 @@ export class TaskStore {
       .run(this.now().toISOString(), taskId, text, kind);
   }
 
-  notifications(): { id: number; at: string; taskId: number | null; text: string; kind: string }[] {
+  /** Undismissed notifications, newest first. With `repo`, those about no task or one of its tasks. */
+  notifications(
+    repo?: string,
+  ): { id: number; at: string; taskId: number | null; text: string; kind: string }[] {
     return this.db
       .prepare(
-        "SELECT id, at, task_id AS taskId, text, kind FROM notifications WHERE dismissed = 0 ORDER BY id DESC",
+        `SELECT id, at, task_id AS taskId, text, kind FROM notifications
+         WHERE dismissed = 0
+           AND (@repo IS NULL OR task_id IS NULL OR task_id IN (SELECT id FROM tasks WHERE repo = @repo))
+         ORDER BY id DESC`,
       )
-      .all() as { id: number; at: string; taskId: number | null; text: string; kind: string }[];
+      .all({ repo: repo ?? null }) as {
+      id: number;
+      at: string;
+      taskId: number | null;
+      text: string;
+      kind: string;
+    }[];
   }
 
   /**

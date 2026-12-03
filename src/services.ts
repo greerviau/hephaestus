@@ -88,8 +88,7 @@ export function factoryEngine(
     hermesPath !== undefined && existsSync(paths.hermes)
       ? new FactoryBoard({ root: paths.hermes, run: hermesRunner(hermesPath, paths.hermes) })
       : undefined;
-  const deployed = (): ConfigVersion | undefined =>
-    store.list().find((version) => version.state === "deployed");
+  const deployed = (): ConfigVersion | undefined => store.deployed();
   const usage = new UsageMonitor({
     config: () => deployed()?.document,
     readers: { claude: claudeReader(), codex: codexReader() },

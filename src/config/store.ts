@@ -163,6 +163,26 @@ export class ConfigStore {
     );
   }
 
+  /** The deployed version, or undefined before the first deploy. */
+  deployed(): ConfigVersion | undefined {
+    return this.one("SELECT * FROM config_versions WHERE state = 'deployed'");
+  }
+
+  /** The newest version in any state. */
+  latest(): ConfigVersion | undefined {
+    return this.one("SELECT * FROM config_versions ORDER BY id DESC LIMIT 1");
+  }
+
+  /** Draft proposals, which wait for the owner on Self-improvement, newest first. */
+  draftProposals(): ConfigVersion[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM config_versions WHERE state = 'draft' AND author IN (${PROPOSERS.map(() => "?").join(", ")}) ORDER BY id DESC`,
+      )
+      .all(...PROPOSERS) as Row[];
+    return rows.map(toVersion);
+  }
+
   count(): number {
     return (this.db.prepare("SELECT COUNT(*) AS n FROM config_versions").get() as { n: number }).n;
   }
@@ -172,13 +192,15 @@ export class ConfigStore {
    * approved one, else the newest version that was not rejected.
    */
   current(): ConfigVersion | undefined {
-    const row = (this.db.prepare("SELECT * FROM config_versions WHERE state = 'deployed'").get() ??
-      this.db
-        .prepare("SELECT * FROM config_versions WHERE state = 'approved' ORDER BY id DESC LIMIT 1")
-        .get() ??
-      this.db
-        .prepare("SELECT * FROM config_versions WHERE state != 'rejected' ORDER BY id DESC LIMIT 1")
-        .get()) as Row | undefined;
+    return (
+      this.deployed() ??
+      this.one("SELECT * FROM config_versions WHERE state = 'approved' ORDER BY id DESC LIMIT 1") ??
+      this.one("SELECT * FROM config_versions WHERE state != 'rejected' ORDER BY id DESC LIMIT 1")
+    );
+  }
+
+  private one(sql: string): ConfigVersion | undefined {
+    const row = this.db.prepare(sql).get() as Row | undefined;
     return row === undefined ? undefined : toVersion(row);
   }
 

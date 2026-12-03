@@ -1,4 +1,3 @@
-import { isProposal } from "./config/store.js";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Database } from "./store.js";
@@ -235,16 +234,12 @@ export interface ExtraAlert {
 }
 
 /** A chat alert for each proposal that waits for the owner, linked to the page that approves it. */
-export function proposalAlerts(
-  versions: readonly { id: number; author: string; state: string }[],
-): ExtraAlert[] {
-  return versions
-    .filter((version) => isProposal(version) && version.state === "draft")
-    .map((version) => ({
-      key: `proposal-${String(version.id)}`,
-      text: `Config version ${String(version.id)} is proposed and waits for your approval on Self-improvement.`,
-      path: `proposals/${String(version.id)}`,
-    }));
+export function proposalAlerts(proposals: readonly { id: number }[]): ExtraAlert[] {
+  return proposals.map((version) => ({
+    key: `proposal-${String(version.id)}`,
+    text: `Config version ${String(version.id)} is proposed and waits for your approval on Self-improvement.`,
+    path: `proposals/${String(version.id)}`,
+  }));
 }
 
 export interface MessagingOptions {
