@@ -349,6 +349,26 @@ const CAUSES: readonly [prefix: string, cause: (rest: string) => string][] = [
   [PAST_CHECKS.deployUnparseable, (rest) => `Deploy requirements unreadable: ${rest}.`],
 ];
 
+/** The short cause a merge the gate gives the owner names in the task page's callout title. */
+const MERGE_CAUSES: readonly [prefix: string, cause: string][] = [
+  [PAST_CHECKS.escalationPath, "escalation path touched"],
+  [PAST_CHECKS.deployRequirements, "deploy requirements to approve"],
+  [PAST_CHECKS.deployMissing, "no deploy requirements section"],
+  [PAST_CHECKS.deployUnparseable, "deploy requirements unreadable"],
+  [PAST_CHECKS.filesIncomplete, "file list incomplete"],
+  [PAST_CHECKS.held, "you held it"],
+  [PAST_CHECKS.ownerApproves, "the policy asks you"],
+];
+
+/** What a task that waits for the owner waits on, as the task page's callout names it. */
+export function decisionTitle(task: Task): string {
+  if (task.ownerQuestion) return "The lead has a question";
+  if (task.ownerAction === null) return NEEDS_DECISION;
+  const reason = task.reason ?? "";
+  const cause = MERGE_CAUSES.find(([prefix]) => reason.startsWith(prefix))?.[1];
+  return `${task.ownerAction === "revert-merge" ? "Revert" : "Merge"} waits for you${cause === undefined ? "" : `: ${cause}`}`;
+}
+
 /**
  * Why a task waits for the owner, cause first: the fact the owner decides on,
  * then what it waits for. A reason the gate words otherwise reads as it is.
@@ -360,8 +380,13 @@ function causeLine(task: Task): string {
   for (const [prefix, cause] of CAUSES) {
     if (reason.startsWith(`${prefix}: `)) return cause(reason.slice(prefix.length + 2));
   }
-  const sentence = `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
-  return /[.?!]$/.test(sentence) ? sentence : `${sentence}.`;
+  return asSentence(reason);
+}
+
+/** Text the pipeline recorded, as a sentence: capitalized, and ending in a stop. */
+export function asSentence(text: string): string {
+  const sentence = `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+  return sentence === "" || /[.?!]$/.test(sentence) ? sentence : `${sentence}.`;
 }
 
 /**

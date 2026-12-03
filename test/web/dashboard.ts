@@ -222,6 +222,9 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
   };
 }
 
+/** The merge gate's reason for a PR that touches an escalation path. */
+export const ESCALATION_PATH = "the PR touches an escalation path: .github/workflows/ci.yml";
+
 /** A task escalated to the owner, waiting for approval to merge PR 5 at SHA. */
 export function escalatedTask(h: Harness): number {
   const id = h.tasks.create({ repo: "octo/app", issueNumber: 7, title: "Fix <the> parser" }).id;
@@ -232,9 +235,9 @@ export function escalatedTask(h: Harness): number {
   });
   h.tasks.transition(id, "Reviewing", "PR #5 at 1111111", { prNumber: 5, headSha: SHA });
   h.tasks.transition(id, "Merging", "approved");
-  h.tasks.transition(id, "Escalated", "the PR touches .github/workflows/ci.yml", {
+  h.tasks.transition(id, "Escalated", `to the owner: ${ESCALATION_PATH}`, {
     escalatedTo: "owner",
-    reason: "The PR touches .github/workflows/ci.yml",
+    reason: ESCALATION_PATH,
     ownerAction: "merge",
   });
   h.github.prs.set(5, pr(5, SHA));

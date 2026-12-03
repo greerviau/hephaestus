@@ -397,9 +397,11 @@ describe("Work", () => {
     ]);
     expect(queuedPage).toContain("1st in the queue. The factory is paused.");
     expect(queuedPage).toContain(`href="/work/${String(queued)}/abandon`);
-    // The stage and repo stay in the head as one metadata line.
-    expect(queuedPage.match(/<p class="sub">/g)).toHaveLength(1);
-    expect(queuedPage).toMatch(/<p class="sub">[^]*Queued[^]*<code>octo\/app<\/code><\/p>/);
+    // The tracker names the stage, and the facts line under the title names the repo.
+    expect(queuedPage).not.toContain('<p class="sub">');
+    expect(queuedPage).toContain(
+      '<div class="facts"><span><span class="k">repo</span>octo/app</span></div>',
+    );
 
     const deferredPage = (await dashboard.get(`/work/${String(deferred)}`)).html;
     expect(steps(deferredPage)[0]).toBe("now hold:Admitted");
@@ -408,7 +410,7 @@ describe("Work", () => {
 
     await h.pipeline.abandon(deferred, "not needed");
     const abandonedPage = (await dashboard.get(`/work/${String(deferred)}`)).html;
-    expect(abandonedPage).toContain("not needed");
+    expect(abandonedPage).toContain("Not needed.");
     expect(abandonedPage).not.toContain("Until a task finishes");
   });
 
@@ -469,8 +471,9 @@ describe("Work", () => {
 
     expect(html).toContain('<div class="grp">Tasks</div>');
     expect(html).toContain(`<a class="title" href="/work/${String(task)}">`);
-    expect(html).toContain(`task ${String(task)} &middot; octo/app &middot; The PR touches`);
-    expect(html).toContain("The PR touches .github/workflows/ci.yml");
+    expect(html).toContain(
+      `task ${String(task)} &middot; octo/app &middot; Escalation path touched: .github/workflows/ci.yml waits for your approval.`,
+    );
     expect(html).toContain(`action="/work/${String(task)}/approve-merge"`);
     expect(html).toContain(`Merge PR #5 at ${SHA.slice(0, 7)}`);
     expect(html).toContain(
@@ -1030,50 +1033,50 @@ describe("Task page", () => {
     const { status, html } = await dashboard.get(`/work/${id}`);
 
     expect(status).toBe(200);
-    expect(html).toContain('<h1 id="page-title">#7 Fix &lt;the&gt; parser</h1>');
     expect(html).toContain(
       `<a href="/work">Work</a><span aria-hidden="true">/</span><span>Task ${id}</span>`,
     );
-    expect(html).toContain("Needs your decision");
+    expect(html).toContain("Merge waits for you: escalation path touched");
     expect(html).not.toContain("Waiting for you");
-    expect(html).toContain("The PR touches .github/workflows/ci.yml");
+    expect(html).toContain("The PR touches an escalation path: .github/workflows/ci.yml.");
     expect(html).toContain(`action="/work/${id}/approve-merge"`);
     expect(html).toContain(`Merge PR #5 at ${SHA.slice(0, 7)}`);
     expect(html).toContain(`href="/work/${id}/lead?back=%2Fwork%2F${id}">Send to lead</a>`);
     expect(html).toContain(
-      `<a class="btn danger" href="/work/${id}/abandon?back=%2Fwork%2F${id}">Abandon</a>`,
+      `<a class="danger" href="/work/${id}/abandon?back=%2Fwork%2F${id}">Abandon</a>`,
     );
     expect(html).toContain('href="https://github.com/octo/app/pull/5"');
     expect(html).toContain('href="https://github.com/octo/app/issues/7"');
-    expect(html).toContain(">#7<");
     expect(html).not.toContain("octo/app#7");
-    expect(html).toContain("w1");
-    expect(html).toContain('<ol class="tl">');
+    expect(html).toContain('<span class="k">worker</span>w1');
+    expect(html).toContain('<ul class="hist">');
     expect(html).toContain("work started");
     expect(html).toContain('content="10;url=/work/');
+    // The gate escalates a merge only once the head's checks pass, so the task sits on Merging.
     expect(steps(html)).toEqual([
       "past:Admitted",
       "past:Queued",
       "past:Implementing",
       "past:Reviewing",
-      "now hold:Testing",
-      ":Merging",
+      "past:Testing",
+      "now hold:Merging",
       ":Verifying",
       ":Done",
     ]);
   });
 
-  it("folds the details an owner rarely needs, and the lead's brief", async () => {
+  it("keeps the branch in Details and the brief open while the task runs", async () => {
     dashboard = await startDashboard();
     const task = runningTask(dashboard.h);
     dashboard.h.tasks.update(task, { brief: "Goal: add a <cache>.", branch: "factory/x-task-1" });
 
     const { html } = await dashboard.get(`/work/${String(task)}`);
 
-    expect(html).toContain("<summary>More details</summary>");
-    expect(html).toContain("factory/x-task-1");
+    expect(html).not.toContain("<summary>More details</summary>");
+    expect(html).toContain('<dd class="br" title="factory/x-task-1">factory/x-task-1</dd>');
+    expect(html).toContain('<dt>Config</dt><dd><a href="/settings/versions/1">v1</a></dd>');
     expect(html).toContain("Codex");
-    expect(html).toContain("<summary>The lead&#39;s brief</summary>");
+    expect(html).toContain("<h2>The lead&#39;s brief</h2>");
     expect(html).toContain("Goal: add a &lt;cache&gt;.");
     expect(html).not.toContain("Review rounds");
   });
@@ -1089,8 +1092,10 @@ describe("Task page", () => {
     expect(html).toContain("w1, Codex, gpt-5.5");
     expect(html).toContain("Running");
     expect(html).not.toContain("/approve-merge");
-    expect(html).toContain('<details class="menu"');
-    expect(html).toContain(`<a href="/work/${id}/abandon?back=%2Fwork%2F${id}">Abandon</a>`);
+    expect(html).toContain('<span class="cacts"><details class="menu"');
+    expect(html).toContain(
+      `<a class="danger" href="/work/${id}/abandon?back=%2Fwork%2F${id}">Abandon</a>`,
+    );
     expect(html).not.toContain("First attempt");
     expect(html).not.toContain('class="track-note"');
     expect(html).not.toContain(">Proof<");
@@ -1107,21 +1112,19 @@ describe("Task page", () => {
     ]);
   });
 
-  it("keeps the same gap under the tracker at every stage, with or without a note", async () => {
+  it("keeps the same gap under the tracker at every stage", async () => {
     dashboard = await startDashboard();
     const pages = [runningTask(dashboard.h), doneTask(dashboard.h), escalatedTask(dashboard.h)];
 
     for (const task of pages) {
       const { html } = await dashboard.get(`/work/${String(task)}`);
-      // The tracker and its note sit in one block, so the space below it does not
-      // depend on whether the stage has a note.
+      // The tracker and the one-line form a narrow page shows instead sit in one block.
       expect(html).toMatch(
-        /<div class="tracker"><ol class="track"[^>]*>.*?<\/ol>(<p class="track-note">.*?<\/p>)?<\/div>/s,
+        /<div class="tracker"><ol class="track"[^>]*>.*?<\/ol><div class="track-m">.*?<\/div><\/div>/s,
       );
     }
     expect(STYLESHEET).toContain(".tracker { margin-bottom: 24px; }");
     expect(STYLESHEET).toContain("ol.track { list-style: none; margin: 0;");
-    expect(STYLESHEET).toContain(".track-note { max-width: none; margin: 8px 0 0;");
   });
 
   it("shows Testing until the gate's wait says the head's checks passed, then Merging", async () => {
@@ -1147,16 +1150,18 @@ describe("Task page", () => {
     expect(html).not.toContain('class="track-note"');
     expect(html).not.toContain("Sent back to Implementing 2 times.");
     expect(html).not.toContain("goes to the lead");
-    expect(html).toContain('Attempts<span class="n">3</span>');
-    expect(html).toContain("sent back 2 of 2 allowed");
-    expect(html).toContain("Attempt 1");
-    expect(html).toContain("the reviewer asked for changes");
-    expect(html).toContain("Changes requested");
-    expect(html).toContain("Attempt 2");
-    expect(html).toContain(MERGE_CONFLICT_DETAIL);
-    expect(html).toContain("Merge conflict");
-    expect(html).toContain("Attempt 3");
-    expect(html).toContain("Sent back to Implementing");
+    expect(html).toContain('<span class="k">sent back</span>2 of 2 allowed');
+    // The rounds that ended in a send-back sit under Proof, the review they came from.
+    const proof = /<h2>Proof<\/h2>.*?<\/section>/s.exec(html)?.[0] ?? "";
+    expect(proof).toContain("Attempt 1");
+    expect(proof).toContain("the reviewer asked for changes");
+    expect(proof).toContain("Changes requested");
+    expect(proof).toContain("Attempt 2");
+    expect(proof).toContain(MERGE_CONFLICT_DETAIL);
+    expect(proof).toContain("Merge conflict");
+    expect(proof).not.toContain("Attempt 3");
+    expect(html).not.toContain(">Attempts<");
+    expect(html).toContain('<span class="what t-bad">Sent back</span>');
     expect(steps(html)[3]).toBe("now:Reviewing");
   });
 
@@ -1171,9 +1176,10 @@ describe("Task page", () => {
 
     const { html } = await dashboard.get(`/work/${String(task)}`);
 
-    expect(html).toContain('Attempts<span class="n">2</span>');
-    expect(html).not.toContain("Attempt 3");
-    expect(html).not.toContain("Merge conflict");
+    const proof = /<h2>Proof<\/h2>.*?<\/section>/s.exec(html)?.[0] ?? "";
+    expect(proof).toContain("Attempt 1");
+    expect(proof).not.toContain("Attempt 2");
+    expect(proof).not.toContain("Merge conflict");
   });
 
   it("names the instance that reviewed, even when it is the author's own provider", async () => {
@@ -1221,10 +1227,12 @@ describe("Task page", () => {
 
     const open = /<h2>Findings left open.*?<\/section>/s.exec(html)?.[0] ?? "";
     expect(open).toContain('<span class="n">3</span>');
-    expect(open).toContain("Review findings that did not block, at head");
     expect(open).toContain("1. src/app.ts:9 &lt;the comment&gt; restates the code");
-    expect(open).toContain("Found, not fixed, as the PR body lists it at head");
-    expect(open).toContain("<li>src/old.ts:4 leaks a timer</li><li>docs/a.md is stale</li>");
+    expect(open).toContain(`from the review of ${SHA2.slice(0, 7)}`);
+    expect(open).toContain("src/old.ts:4 leaks a timer");
+    expect(open).toContain("docs/a.md is stale");
+    expect(open).toContain(`Found, not fixed, in the PR body at ${SHA2.slice(0, 7)}`);
+    expect(open.match(/<li class="row">/g)).toHaveLength(3);
   });
 
   it("shows no findings left open for a task whose reviews gave none", async () => {
@@ -1259,8 +1267,7 @@ describe("Task page", () => {
     ]);
     expect(html.match(/Complete: /g)).toHaveLength(8);
     expect(html).not.toContain('aria-current="step"');
-    expect(html).toContain("<strong>Complete.</strong>");
-    expect(html).toContain(`Merged as <code title="${MERGE}">${MERGE.slice(0, 7)}</code>`);
+    expect(html).toContain(`merged as <code title="${MERGE}">${MERGE.slice(0, 7)}</code>`);
     expect(html).not.toContain("sent back");
     expect(html).toContain(">Proof<");
     expect(html).toContain('<span class="title">Review</span>');
@@ -1367,7 +1374,9 @@ describe("Task page", () => {
 
     const { html } = await dashboard.get(`/work/${String(task)}`);
 
-    expect(html).toContain("Merged outside Hephaestus");
+    expect(html).toContain(
+      `Merged outside Hephaestus as <code title="${MERGE}">${MERGE.slice(0, 7)}</code>.`,
+    );
     expect(html).not.toContain("Passed");
     expect(steps(html).at(-1)).toBe("done:Done");
   });
@@ -1489,7 +1498,7 @@ describe("Task page", () => {
 
     const { html } = await dashboard.get(`/work/${String(task)}`);
 
-    expect(html).toContain("<strong>Stopped at Merging.</strong>");
+    expect(html).toContain('<div class="track-m">Stopped at <b>Merging</b></div>');
     expect(steps(html).slice(4, 6)).toEqual(["past:Testing", "now stop:Merging"]);
   });
 
@@ -1500,7 +1509,7 @@ describe("Task page", () => {
 
     const { html } = await dashboard.get(`/work/${String(task)}`);
 
-    expect(html).toContain("<strong>Stopped at Testing.</strong>");
+    expect(html).toContain('<div class="track-m">Stopped at <b>Testing</b></div>');
     expect(steps(html).slice(4, 6)).toEqual(["now stop:Testing", ":Merging"]);
   });
 
@@ -1527,7 +1536,7 @@ describe("Task page", () => {
 
     await h.pipeline.abandon(task, "The owner abandoned it: blocked for good");
     const { html } = await dashboard.get(`/work/${String(task)}`);
-    expect(html).toContain("<strong>Stopped at Merging.</strong>");
+    expect(html).toContain('<div class="track-m">Stopped at <b>Merging</b></div>');
   });
 
   it("names a move to another model after a usage limit in the task's history", async () => {
@@ -1541,11 +1550,13 @@ describe("Task page", () => {
     );
 
     const html = main((await dashboard.get(`/work/${String(task)}`)).html);
-    expect(html).toContain("<strong>Thread moved to another model after the usage limit</strong>");
+    expect(html).toContain(
+      '<span class="what">Thread moved to another model after the usage limit</span>',
+    );
     expect(html).toContain("from claude-opus-5-5 on hephaestus-claude to gpt-6.2-sol");
   });
 
-  it("says what an escalated task waits on, the same way in its status, callout, and history", async () => {
+  it("says what an escalated task waits on, the same way in its callout and history", async () => {
     dashboard = await startDashboard();
     const { h } = dashboard;
     const task = mergingTask(h);
@@ -1555,22 +1566,17 @@ describe("Task page", () => {
     });
 
     const replanning = main((await dashboard.get(`/work/${String(task)}`)).html);
-    expect(replanning).toMatch(
-      /class="st t-wait">(?:(?!<\/span>).)*(?:<\/span>)?Replanning<\/span>/,
-    );
     expect(replanning).toContain("<span>Replanning</span></div>");
-    expect(replanning).toContain("<strong>Sent for replanning</strong>");
+    expect(replanning).toContain('<span class="what">Replanning</span>');
     expect(replanning).not.toContain("With the lead");
     expect(replanning).not.toContain("Moved to Escalated");
     expect(replanning).not.toContain("to the lead: no PR");
 
     await h.pipeline.escalateToOwner(task, "pick a <fix>");
     const owner = main((await dashboard.get(`/work/${String(task)}`)).html);
-    expect(owner).toMatch(
-      /class="st t-you">(?:(?!<\/span>).)*(?:<\/span>)?Needs your decision<\/span>/,
-    );
-    expect(owner).toContain("<span>Needs your decision</span></div>");
-    expect(owner).toContain("<strong>Needs your decision</strong>");
+    expect(owner).toContain("<span>The lead has a question</span></div>");
+    expect(owner).toContain("Pick a &lt;fix&gt;.");
+    expect(owner).toContain('<span class="what t-you">Needs you</span>');
     expect(owner).not.toContain("Escalated to you");
     expect(owner).not.toContain("Waiting for you");
   });
@@ -1581,7 +1587,7 @@ describe("Task page", () => {
 
     const page = (await dashboard.get(`/work/${String(task)}`)).html;
     expect(page).toContain("worker one, Codex, gpt-5.5");
-    expect(page).toContain("<dt>Worker</dt><dd>worker one</dd>");
+    expect(page).toContain('<span class="k">worker</span>worker one');
     expect(page).not.toContain("w1, Codex");
 
     const thread = (await dashboard.get("/threads/w1/t-impl")).html;
@@ -1603,7 +1609,7 @@ describe("Task page", () => {
     }
   });
 
-  it("shows where an abandoned task stopped, and offers no actions", async () => {
+  it("shows where an abandoned task stopped, and offers only to request it again", async () => {
     dashboard = await startDashboard();
     const task = dashboard.h.tasks.create({ repo: "octo/app", issueNumber: 1, title: "Old" }).id;
     dashboard.h.tasks.transition(task, "Queued", "the lead queued the work");
@@ -1614,8 +1620,10 @@ describe("Task page", () => {
 
     expect(html).not.toContain(`action="/work/${String(task)}/`);
     expect(html).not.toContain("/abandon");
-    expect(html).toContain("<strong>Stopped at Implementing.</strong> Nothing was merged.");
-    expect(html).toContain("not needed");
+    expect(html).toContain('<div class="track-m">Stopped at <b>Implementing</b></div>');
+    expect(html).toContain("<span>Abandoned</span></div><p>Not needed.</p>");
+    expect(html).toContain("None: the task stopped before a merge.");
+    expect(html).toContain(">Request it again</a>");
     expect(steps(html).slice(0, 4)).toEqual([
       "past:Admitted",
       "past:Queued",
@@ -2279,8 +2287,11 @@ describe("Park", () => {
 
     const { html } = await dashboard.get(`/work/${id}`);
 
-    expect(html).toContain("Parked");
-    expect(html).toContain("Comes back to you at 2026-11-26 12:00 UTC: Which format?");
+    expect(html).toContain('<span>Parked by you until <time datetime="2026-11-26T12:00:00.000Z"');
+    expect(html).toContain("<p>Which format?</p>");
+    expect(html).toContain(
+      '<span class="k">comes back</span><time datetime="2026-11-26T12:00:00.000Z"',
+    );
     expect(html).toContain(`href="/work/${id}/unpark?back=`);
     expect(html).toContain(`href="/work/${id}/abandon?back=`);
     expect(html).toContain("factory/0123abcd-task-1");
@@ -2634,5 +2645,206 @@ describe("Work with issue trees", () => {
     expect(section).not.toContain("#1 Epic");
     // Its open sub-issue that has sub-issues of its own now heads what is left of the tree.
     expect(section).toContain("#2 Part");
+  });
+});
+
+describe("Task page layout", () => {
+  /** The side column of the task page: Threads, Merge, and Details. */
+  function side(html: string): string {
+    const start = html.indexOf('<div class="side-col">');
+    return start === -1 ? "" : html.slice(start);
+  }
+  function mainCol(html: string): string {
+    const start = html.indexOf('<div class="main-col">');
+    const end = html.indexOf('<div class="side-col">');
+    return start === -1 ? "" : html.slice(start, end);
+  }
+
+  it("leads the title with the issue number, linked, and keeps the facts on one line", async () => {
+    dashboard = await startDashboard({ workers: [worker()] });
+    const id = escalatedTask(dashboard.h);
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    expect(html).toContain(
+      '<h1 id="page-title"><a class="inum" href="https://github.com/octo/app/issues/7" target="_blank" rel="noopener noreferrer" title="Issue #7 on GitHub">#7<span class="sr-only"> (opens in a new tab)</span></a> Fix &lt;the&gt; parser</h1>',
+    );
+    const facts = /<div class="facts">.*?<\/div>/s.exec(html)?.[0] ?? "";
+    expect(facts).toContain('<span class="k">repo</span>octo/app');
+    expect(facts).toContain('<span class="k">worker</span>worker one');
+    expect(facts).toContain('<span class="k">PR</span>');
+    expect(facts).toContain("#5");
+    // The stage is the tracker's alone: no status line repeats it.
+    expect(html).not.toContain('<p class="sub">');
+    expect(html).toContain('<div class="track-m">Stage 6 of 8: <b>Merging</b></div>');
+  });
+
+  it("leaves a fact out when the task has none", async () => {
+    dashboard = await startDashboard();
+    const id = dashboard.h.tasks.create({ repo: "octo/app", issueNumber: 3, title: "New" }).id;
+
+    const facts = /<div class="facts">.*?<\/div>/s.exec(
+      (await dashboard.get(`/work/${String(id)}`)).html,
+    )?.[0];
+
+    expect(facts).toContain("octo/app");
+    expect(facts).not.toContain("PR");
+    expect(facts).not.toContain("worker");
+  });
+
+  it("names the cause in the callout, which holds only the decision; Abandon sits in the menu", async () => {
+    dashboard = await startDashboard();
+    const id = escalatedTask(dashboard.h);
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    const box = /<div class="box warn">.*?<\/div><\/div>/s.exec(html)?.[0] ?? "";
+    expect(box).toContain("Merge waits for you: escalation path touched");
+    expect(box).toContain(`Merge PR #5 at ${SHA.slice(0, 7)}`);
+    expect(box).toContain(">Send to lead</a>");
+    expect(box).not.toContain("Abandon");
+    expect(box).not.toContain("Park");
+    const crumbs = /<nav class="crumbs".*?<\/nav>/s.exec(html)?.[0] ?? "";
+    expect(crumbs).toContain(`href="/work/${String(id)}/abandon?back=`);
+  });
+
+  it("holds the answer field and a primary Send to lead in a question's callout", async () => {
+    dashboard = await startDashboard();
+    const id = questionTask(dashboard.h);
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    const box = /<div class="box warn">.*?<\/form><\/div><\/div>/s.exec(html)?.[0] ?? "";
+    expect(box).toContain("The lead has a question");
+    expect(box).toContain("Which format?");
+    expect(box).toContain(`action="/work/${String(id)}/send-to-lead"`);
+    expect(box).toMatch(/<textarea[^>]*name="note"/);
+    expect(box).toContain('<button type="submit" class="primary">Send to lead</button>');
+    // Park waits only on a question, so the menu holds it with Abandon.
+    const crumbs = /<nav class="crumbs".*?<\/nav>/s.exec(html)?.[0] ?? "";
+    expect(crumbs).toContain(`/work/${String(id)}/park?back=`);
+    expect(crumbs).toContain(`/work/${String(id)}/abandon?back=`);
+  });
+
+  it("puts Proof and History in the main column, and Threads, Merge, and Details at the side", async () => {
+    dashboard = await startDashboard();
+    const id = escalatedTask(dashboard.h);
+    dashboard.h.tasks.update(id, { branch: "factory/0123abcd-task-1" });
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    expect(html).toContain('<div class="cols-main">');
+    expect(mainCol(html)).toContain("<h2>Proof</h2>");
+    expect(mainCol(html)).toContain("<h2>History</h2>");
+    const right = side(html);
+    expect(right.indexOf("<h2>Threads")).toBeLessThan(right.indexOf("<h2>Merge"));
+    expect(right.indexOf("<h2>Merge")).toBeLessThan(right.indexOf("<h2>Details"));
+    expect(right).toContain("None yet.");
+    expect(right).toContain(
+      '<dd class="br" title="factory/0123abcd-task-1">factory/0123abcd-task-1</dd>',
+    );
+    // While it waits for the owner's merge approval, Merge says why instead of offering a hold.
+    expect(right).not.toContain("Hold for my approval");
+    expect(right).toContain("Waits for your approval");
+  });
+
+  it("lists History one line each: time, stage, and note", async () => {
+    dashboard = await startDashboard();
+    const id = escalatedTask(dashboard.h);
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    expect(html).toMatch(
+      /<ul class="hist"><li><span class="tm"><time [^>]*>[^<]*<\/time><\/span><span><span class="what t-you">Needs you<\/span><span class="note">/,
+    );
+    expect(html).toContain(
+      '<span class="what">Queued</span><span class="note">the lead queued the work</span>',
+    );
+  });
+
+  it("keeps the brief in one place: a fold, open as a section while the task runs, or a line before one exists", async () => {
+    dashboard = await startDashboard();
+    const waiting = escalatedTask(dashboard.h);
+    dashboard.h.tasks.update(waiting, { brief: "Fix the parser and prove it." });
+    const running = runningTask(dashboard.h);
+    dashboard.h.tasks.update(running, { brief: "Add the cache." });
+    const fresh = dashboard.h.tasks.create({ repo: "octo/app", issueNumber: 3, title: "New" }).id;
+
+    const folded = mainCol((await dashboard.get(`/work/${String(waiting)}`)).html);
+    expect(folded).toMatch(
+      /^<div class="main-col"><details class="fold brief"><summary>The lead&#39;s brief<\/summary>/,
+    );
+    expect(folded).toContain("Fix the parser and prove it.");
+
+    const open = mainCol((await dashboard.get(`/work/${String(running)}`)).html);
+    expect(open).toMatch(
+      /^<div class="main-col"><section class="sec brief"><div class="sec-head"><h2>The lead&#39;s brief<\/h2>/,
+    );
+
+    const none = mainCol((await dashboard.get(`/work/${String(fresh)}`)).html);
+    expect(none).toContain("No brief yet: the lead writes it when it queues the task.");
+  });
+
+  it("lists the PR's checks first under Proof once the gate is past them", async () => {
+    dashboard = await startDashboard();
+    const id = escalatedTask(dashboard.h);
+    const proof =
+      /<h2>Proof<\/h2>.*?<\/ul>/s.exec((await dashboard.get(`/work/${String(id)}`)).html)?.[0] ??
+      "";
+
+    expect(proof).toMatch(
+      /<ul class="rows"><li class="row"><div class="main"><span class="title">Checks on the PR<\/span>.*?Passed/s,
+    );
+  });
+
+  it("shows one row per finding left open, with where it came from", async () => {
+    dashboard = await startDashboard();
+    const id = escalatedTask(dashboard.h);
+    dashboard.h.tasks.recordReview({
+      taskId: id,
+      headSha: SHA,
+      reviewer: "codex",
+      author: "claude",
+      verdict: "approve",
+      threadId: "t-rev",
+      advisory: "- release.yml still pins checkout to v3\n- The nightly workflow is left as is",
+    });
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    const open = /<h2>Findings left open.*?<\/section>/s.exec(html)?.[0] ?? "";
+    expect(open).toContain('<span class="n">2</span>');
+    expect(open).toContain("release.yml still pins checkout to v3");
+    expect(open).toContain("The nightly workflow is left as is");
+    expect(open.match(/<li class="row">/g)).toHaveLength(2);
+    expect(open).toContain(`from the review of ${SHA.slice(0, 7)}`);
+  });
+
+  it("leads a parked or abandoned task with what happened, who did it, and what comes next", async () => {
+    dashboard = await startDashboard();
+    const parked = questionTask(dashboard.h);
+    await dashboard.post(`/work/${String(parked)}/park`, {
+      hours: "4",
+      note: "",
+      version: String(dashboard.h.tasks.get(parked).version),
+    });
+    const dropped = runningTask(dashboard.h);
+    await dashboard.post(`/work/${String(dropped)}/abandon`, {
+      reason: "the design changed",
+      version: String(dashboard.h.tasks.get(dropped).version),
+    });
+
+    const park = (await dashboard.get(`/work/${String(parked)}`)).html;
+    expect(park).toMatch(
+      /<div class="box info"><div class="box-title"><svg[^]*?<span>Parked by you until <time/,
+    );
+    expect(park).toMatch(/>Resume now</);
+
+    const abandon = (await dashboard.get(`/work/${String(dropped)}`)).html;
+    expect(abandon).toContain("<span>Abandoned by you</span>");
+    expect(abandon).toContain("The design changed.");
+    expect(abandon).toContain(
+      'href="/work/new?repo=octo%2Fapp&amp;title=Add%20a%20cache">Request it again</a>',
+    );
   });
 });

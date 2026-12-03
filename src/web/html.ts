@@ -484,11 +484,13 @@ export interface SectionOptions {
   right?: string | undefined;
   /** Safe HTML. */
   body: string;
+  /** More classes on the section, such as its place in a one-column layout. */
+  className?: string;
 }
 
 /** A page section: an h2 over a hairline, with an optional count and right-side content. */
 export function section(options: SectionOptions): string {
-  return `<section class="sec"><div class="sec-head"><h2>${escapeHtml(options.title)}${options.count === undefined ? "" : `<span class="n${options.you === true ? " you" : ""}">${String(options.count)}</span>`}</h2>${options.right ?? ""}</div>${options.body}</section>`;
+  return `<section class="sec${options.className === undefined ? "" : ` ${options.className}`}"><div class="sec-head"><h2>${escapeHtml(options.title)}${options.count === undefined ? "" : `<span class="n${options.you === true ? " you" : ""}">${String(options.count)}</span>`}</h2>${options.right ?? ""}</div>${options.body}</section>`;
 }
 
 export type StatusTone = "run" | "you" | "wait" | "done" | "off" | "bad" | "back";
@@ -517,7 +519,17 @@ export function callout(
   html?: string,
   actions?: string,
 ): string {
-  return `<div class="box ${kind}"${kind === "err" ? ' role="alert"' : ""}><div class="box-title">${icon(CALLOUT_ICONS[kind])}<span>${escapeHtml(title)}</span></div>${html === undefined || html === "" ? "" : `<p>${html}</p>`}${actions === undefined || actions === "" ? "" : `<div class="acts">${actions}</div>`}</div>`;
+  return calloutHtml(kind, escapeHtml(title), html, actions);
+}
+
+/** A callout whose title is safe HTML, such as one that holds a time. */
+export function calloutHtml(
+  kind: "info" | "warn" | "err",
+  title: string,
+  html?: string,
+  actions?: string,
+): string {
+  return `<div class="box ${kind}"${kind === "err" ? ' role="alert"' : ""}><div class="box-title">${icon(CALLOUT_ICONS[kind])}<span>${title}</span></div>${html === undefined || html === "" ? "" : `<p>${html}</p>`}${actions === undefined || actions === "" ? "" : `<div class="acts">${actions}</div>`}</div>`;
 }
 
 /** An empty state. `html` must already be safe. */
@@ -696,13 +708,13 @@ export function segmented(
 }
 
 /** Content folded under a summary line. `summary` is escaped; `body` must already be safe. */
-export function fold(summary: string, body: string, open = false): string {
-  return `<details class="fold"${open ? " open" : ""}><summary>${escapeHtml(summary)}</summary><div class="fold-body">${body}</div></details>`;
+export function fold(summary: string, body: string, open = false, className?: string): string {
+  return `<details class="fold${className === undefined ? "" : ` ${className}`}"${open ? " open" : ""}><summary>${escapeHtml(summary)}</summary><div class="fold-body">${body}</div></details>`;
 }
 
 /** A menu entry: a link, a button that POSTs, or a button that opens a `dialog`. Labels are escaped. */
 export type MenuItem =
-  | { label: string; href: string }
+  | { label: string; href: string; danger?: boolean }
   | { label: string; action: string; fields?: Record<string, string>; danger?: boolean }
   | { label: string; dialog: string; danger?: boolean };
 
@@ -712,7 +724,7 @@ export function menu(items: readonly MenuItem[], label = "More actions"): string
   const entries = items
     .map((item) => {
       if ("href" in item) {
-        return `<a href="${escapeHtml(item.href)}">${escapeHtml(item.label)}</a>`;
+        return `<a${item.danger === true ? ' class="danger"' : ""} href="${escapeHtml(item.href)}">${escapeHtml(item.label)}</a>`;
       }
       if ("dialog" in item) {
         return dialogButton(

@@ -272,6 +272,9 @@ export function escalationReason(detail: string): string {
   return detail.replace(/^to the (?:owner|lead): /, "");
 }
 
+/** How the reason of a task the owner abandoned starts, before the owner's own words. */
+export const OWNER_ABANDONED = "The owner abandoned it: ";
+
 const AFTER_CHECKS: readonly string[] = [
   ...Object.values(PAST_CHECKS),
   ...Object.values(MERGE_STEP_REASONS),
@@ -1303,6 +1306,7 @@ export class Pipeline {
     });
   }
 
+  /** Abandons a task, refusing when it changed since `version` was read. */
   abandon(taskId: number, reason: string, version?: string): Promise<Task> {
     return this.withTask(taskId, () => {
       if (version !== undefined && version !== String(this.tasks.get(taskId).version)) {

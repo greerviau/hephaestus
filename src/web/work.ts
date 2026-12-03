@@ -15,13 +15,15 @@ import {
   checksPassedAtGate,
   MergeSettledError,
   escalationReason,
+  OWNER_ABANDONED,
   parkRefusal,
 } from "../factory/pipeline.js";
-import { utcMinute } from "../time.js";
 import type { Stage } from "../hermes/board.js";
 import type { StoredThread } from "../t3/events.js";
 import {
   STORE_ERROR,
+  asSentence,
+  decisionTitle,
   taskActions,
   taskLabel,
   failureNotice,
@@ -63,6 +65,7 @@ import {
   backTo,
   buttonLink,
   callout,
+  calloutHtml,
   empty,
   escapeHtml,
   externalLink,
@@ -70,7 +73,6 @@ import {
   gridRowList,
   icon,
   input,
-  keyValues,
   lookup,
   menu,
   postButton,
@@ -88,6 +90,7 @@ import {
   type GridColumn,
   type Row,
 } from "./html.js";
+import { dayIn, zoneOf } from "./times.js";
 import { holdStrips } from "./usage.js";
 import { evidenceRoutes, evidenceRow, evidenceScript } from "./evidence.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
@@ -189,15 +192,39 @@ function withShortShas(text: string): string {
   return escapeHtml(text).replace(/\b[0-9a-f]{40}\b/g, sha);
 }
 
-/** A task's events, newest first. */
-function history(events: TaskEvent[], now: number): string {
-  return `<ol class="tl">${[...events]
+/** What a History line names an event: the stage it moved to, or what happened, and its tone. */
+function historyWhat(event: TaskEvent): { what: string; tone: string } {
+  if (isSentBack(event)) return { what: "Sent back", tone: "bad" };
+  if (event.kind === "stage:Escalated") {
+    return event.detail.startsWith("to the owner: ")
+      ? { what: "Needs you", tone: "you" }
+      : { what: REPLANNING, tone: "" };
+  }
+  if (event.kind.startsWith("stage:")) {
+    const stage = event.kind.slice("stage:".length);
+    const tone =
+      stage === "Reverting" ? "bad" : stage === "Abandoned" || stage === "Parked" ? "off" : "";
+    return { what: stageName(stage), tone };
+  }
+  if (event.kind === "escalated:owner") return { what: "Needs you", tone: "you" };
+  return { what: eventTitle(event), tone: isBad(event) ? "bad" : "" };
+}
+
+/**
+ * A task's events, newest first, one line each. When any falls on another day
+ * than today in the viewer's zone, the time column is wide enough for dates.
+ */
+function history(events: TaskEvent[], now: number, zone: string): string {
+  const today = dayIn(now, zone);
+  const dated = events.some((event) => dayIn(event.at, zone) !== today);
+  return `<ul class="hist${dated ? " dated" : ""}">${[...events]
     .reverse()
-    .map(
-      (event) =>
-        `<li${isBad(event) ? ' class="bad"' : ""}><span class="t">${when(event.at, now)}</span><div><strong>${escapeHtml(eventTitle(event))}</strong>${eventDetail(event) === "" ? "" : `<span class="d">${withShortShas(eventDetail(event))}</span>`}</div></li>`,
-    )
-    .join("")}</ol>`;
+    .map((event) => {
+      const { what, tone } = historyWhat(event);
+      const note = eventDetail(event);
+      return `<li><span class="tm">${when(event.at, now)}</span><span><span class="what${tone === "" ? "" : ` t-${tone}`}">${escapeHtml(what)}</span>${note === "" ? "" : `<span class="note">${withShortShas(note)}</span>`}</span></li>`;
+    })
+    .join("")}</ul>`;
 }
 
 function isFinished(item: Task): boolean {
@@ -210,15 +237,6 @@ function needsOwner(item: Task): boolean {
 
 function isParked(item: Task): boolean {
   return item.stage === "Parked";
-}
-
-/** When a parked task comes back to the owner, and why it waits on them. */
-function parkText(item: Task): string {
-  const until =
-    item.deferUntil === null
-      ? "Comes back to you on the next pass"
-      : `Comes back to you at ${utcMinute(Date.parse(item.deferUntil))}`;
-  return item.reason === null ? until : `${until}: ${item.reason}`;
 }
 
 /** When a parked task comes back to the owner, in the viewer's zone, and why it waits on them. */
@@ -710,9 +728,14 @@ function tracker(
       return `<li class="${state}"${index === current && !done ? ' aria-current="step"' : ""}>${link}<span class="lbl">${mark}<span class="name">${name}</span></span></li>`;
     })
     .join("");
+  const step = shown[current] ?? "";
+  // Below the tracker's width the steps give way to one line that names the step.
+  const line = stopped
+    ? `Stopped at <b>${step}</b>`
+    : `Stage ${String(current + 1)} of ${String(shown.length)}: <b>${step}</b>`;
   return {
-    html: `<ol class="track" aria-label="Stage">${steps}</ol>`,
-    step: shown[current] ?? "",
+    html: `<ol class="track" aria-label="Stage">${steps}</ol><div class="track-m">${line}</div>`,
+    step,
   };
 }
 
@@ -723,57 +746,73 @@ function elapsed(from: string, to: string): string {
   return hours === 0 ? `${String(minutes)}m` : `${String(hours)}h ${String(minutes % 60)}m`;
 }
 
-/** The line under the tracker: how the task ended, or that it has not started. */
-function trackNote(item: Task, step: string, events: TaskEvent[], now: number): string {
-  const sentBack = item.rounds > 0 ? `, sent back ${times(item.rounds)}` : "";
+/**
+ * The facts line under the title: the repo, and the worker, PR, revert PR,
+ * send-backs, cycle time, and return time when the task has them.
+ */
+function facts(item: Task, labels: Map<string, string>, events: TaskEvent[], now: number): string {
+  const parts: [string, string][] = [["repo", escapeHtml(item.repo)]];
+  if (item.workerEnv !== null) {
+    parts.push(["worker", escapeHtml(labels.get(item.workerEnv) ?? item.workerEnv)]);
+  }
+  if (item.prNumber !== null) {
+    const commit = item.mergeSha === null ? "" : ` as ${sha(item.mergeSha)}`;
+    const merged = item.foreignMerge
+      ? ` merged outside Hephaestus${commit}`
+      : item.mergeSha !== null
+        ? ` merged${commit}`
+        : // While a task reverts, its head is the revert PR's.
+          item.headSha !== null && !item.reverting
+          ? ` at ${sha(item.headSha)}`
+          : "";
+    parts.push([
+      "PR",
+      `${externalLink(prUrl(item.repo, item.prNumber), `#${String(item.prNumber)}`)}${merged}`,
+    ]);
+  }
+  if (item.revertPr !== null) {
+    const head = item.reverting && item.headSha !== null ? ` at ${sha(item.headSha)}` : "";
+    parts.push([
+      "revert",
+      `${externalLink(prUrl(item.repo, item.revertPr), `#${String(item.revertPr)}`)}${head}`,
+    ]);
+  }
+  if (item.rounds > 0) {
+    const max = item.policy?.maxReviewRounds;
+    parts.push([
+      "sent back",
+      max === undefined ? times(item.rounds) : `${String(item.rounds)} of ${String(max)} allowed`,
+    ]);
+  }
   if (item.stage === "Done") {
     const done = events.findLast((event) => event.kind === "stage:Done");
     const took =
       done === undefined || item.startedAt === null ? "" : elapsed(item.startedAt, done.at);
-    const merged = item.foreignMerge
-      ? "Merged outside Hephaestus"
-      : item.mergeSha === null
-        ? "Finished"
-        : `Merged as ${sha(item.mergeSha)}`;
-    return `<strong>Complete.</strong> ${merged}${done === undefined ? "" : ` ${when(done.at, now)}`}${took === "" ? "" : `, ${took} after it started`}${sentBack}.`;
+    if (took !== "") parts.push(["cycle", took]);
   }
-  if (item.stage === "Abandoned") {
-    return `<strong>Stopped at ${step}.</strong>${item.mergeSha === null ? " Nothing was merged." : ""}`;
+  if (isParked(item) && item.deferUntil !== null) {
+    parts.push(["comes back", when(item.deferUntil, now)]);
   }
-  // A task under way gets no line: its review comments and Attempts already show any send-back.
-  return step === "Admitted" || step === "Queued" ? "Not started." : "";
-}
-
-function noteLine(note: string): string {
-  return note === "" ? "" : `<p class="track-note">${note}</p>`;
+  return `<div class="facts">${parts
+    .map(([key, value]) => `<span><span class="k">${key}</span>${value}</span>`)
+    .join("")}</div>`;
 }
 
 /**
- * The attempts of the current run: one for each time the task was sent back,
- * read from its events, and the one in progress. The count restarts where the
- * pipeline restarts it, when the lead restarts the work or a revert merges.
+ * The rounds of the current run that ended in a send-back, read from its
+ * events. The count restarts where the pipeline restarts it, when the lead
+ * restarts the work or a revert merges.
  */
-function attempts(item: Task, events: TaskEvent[], now: number): string {
-  if (item.rounds === 0) return "";
-  const sentBack = events.filter(isSentBack).slice(-item.rounds);
-  const rows = sentBack.map((event, index) => ({
-    title: `Attempt ${String(index + 1)}`,
-    sub: `${when(event.at, now)}${DOT}${withShortShas(event.detail)}`,
-    aside: statusText("back", lookup(SENT_BACK, event.detail) ?? "Sent back"),
-  }));
-  const max = item.policy?.maxReviewRounds;
-  return section({
-    title: "Attempts",
-    count: sentBack.length + 1,
-    right:
-      max === undefined
-        ? undefined
-        : `<span class="muted">sent back ${String(item.rounds)} of ${String(max)} allowed</span>`,
-    body: rowList([
-      ...rows,
-      { title: `Attempt ${String(sentBack.length + 1)}`, aside: stagePill(item) },
-    ]),
-  });
+function attemptRows(item: Task, events: TaskEvent[], now: number): Row[] {
+  if (item.rounds === 0) return [];
+  return events
+    .filter(isSentBack)
+    .slice(-item.rounds)
+    .map((event, index) => ({
+      title: `Attempt ${String(index + 1)}`,
+      sub: `${when(event.at, now)}${DOT}${withShortShas(event.detail)}`,
+      aside: statusText("back", lookup(SENT_BACK, event.detail) ?? "Sent back"),
+    }));
 }
 
 function checkName(id: string): string {
@@ -815,6 +854,8 @@ function proof(
   events: TaskEvent[],
   threads: StoredThread[],
   evidence: string,
+  step: string,
+  now: number,
 ): string {
   if (item.prNumber === null || item.headSha === null) return "";
   // The latest review thread names the instance that reviewed, which may be the author's own.
@@ -839,19 +880,45 @@ function proof(
     : item.mergeSha === null
       ? ""
       : `On merge commit ${sha(item.mergeSha)}${names.length === 0 ? "" : `: ${escapeHtml(names.join(", "))}`}.`;
+  // The tracker reads the gate's reason to put a task past its PR's checks, so Proof says the
+  // same. A PR merged outside Hephaestus never passed the gate.
+  const gatePassed = !item.foreignMerge && ["Merging", "Verifying", "Done"].includes(step);
   return section({
     title: "Proof",
+    className: "o1",
     right: `<span class="muted">for head ${sha(item.headSha)}</span>`,
     body: rowList([
+      ...(gatePassed ? [{ title: "Checks on the PR", aside: statusText("done", "Passed") }] : []),
       { title: "Review", sub: escapeHtml(reviewNote), aside: review },
+      ...attemptRows(item, events, now),
       { title: "Checks after the merge", sub: afterNote, aside: after },
     ]).replace(/<\/ul>$/, `${evidence}</ul>`),
   });
 }
 
 /**
+ * A review's findings that did not block, one per item: a line that starts
+ * the text or opens with a list mark starts an item, and an indented line
+ * continues the one before.
+ */
+function findingItems(text: string): string[] {
+  const items: string[] = [];
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue;
+    const last = items.length - 1;
+    if (/^\s/.test(line) && last >= 0 && !/^\s*(?:[-*]|\d+[.)])\s/.test(line)) {
+      items[last] = `${items[last] ?? ""} ${line.trim()}`;
+    } else {
+      items.push(line.trim().replace(/^[-*]\s+/, ""));
+    }
+  }
+  return items;
+}
+
+/**
  * The review findings that did not block and the PR body's "Found, not fixed" items, which
- * outlive the review that approved the task. Nothing when there are none.
+ * outlive the review that approved the task, one row each under where it came from. Nothing
+ * when there are none.
  */
 function openFindings(
   notes: Read<{ advisory: AdvisoryFindings[]; notFixed: NotFixed | undefined }>,
@@ -860,25 +927,30 @@ function openFindings(
   if (!notes.ok) {
     return section({
       title: "Findings left open",
+      className: "o1",
       body: empty("The findings left open could not be read."),
     });
   }
   const { advisory, notFixed } = notes.value;
-  if (advisory.length === 0 && notFixed === undefined) return "";
-  const reviews = advisory.map(
-    (note) =>
-      `<p class="muted">Review findings that did not block, at head ${sha(note.headSha)}, ${when(note.at, now)}</p><pre class="block">${escapeHtml(note.findings)}</pre>`,
-  );
-  const items =
-    notFixed === undefined
-      ? ""
-      : `<p class="muted">Found, not fixed, as the PR body lists it at head ${sha(notFixed.headSha)}</p><ul>${notFixed.items
-          .map((item) => `<li>${escapeHtml(item)}</li>`)
-          .join("")}</ul>`;
+  const rows: Row[] = [
+    ...advisory.flatMap((note) =>
+      findingItems(note.findings).map((finding) => ({
+        title: finding,
+        sub: `from the review of ${shortSha(note.headSha)}, ${when(note.at, now)}`,
+      })),
+    ),
+    ...(notFixed?.items ?? []).map((finding) => ({
+      title: finding,
+      sub: `Found, not fixed, in the PR body at ${shortSha(notFixed?.headSha ?? "")}`,
+    })),
+  ];
+  if (rows.length === 0) return "";
   return section({
     title: "Findings left open",
-    count: advisory.length + (notFixed?.items.length ?? 0),
-    body: `<div style="padding:16px 8px 0">${reviews.join("")}${items}</div>`,
+    className: "o1 findings",
+    count: rows.length,
+    right: '<span class="muted">did not block</span>',
+    body: rowList(rows),
   });
 }
 
@@ -904,37 +976,73 @@ function issueChangedCallout(item: Task, back: string): string {
   )}</div>`;
 }
 
-/** The callout under the tracker: what the task waits on, and the owner's actions when it waits on them. */
+/** Where Request it again opens the request form, filled in with the task's repo and title. */
+function requestAgainHref(item: Task): string {
+  return `/work/new?repo=${encodeURIComponent(item.repo)}&title=${encodeURIComponent(item.title)}`;
+}
+
+/** The answer to the lead's question, sent with the task's version so a stale page is refused. */
+function answerForm(item: Task, back: string): string {
+  return `<form class="answer" method="post" action="/work/${String(item.id)}/send-to-lead"><input type="hidden" name="back" value="${escapeHtml(back)}"><input type="hidden" name="version" value="${String(item.version)}">${textarea(
+    "note",
+    "Your answer",
+    { rows: 3, maxlength: MAX_NOTE },
+  )}<button type="submit" class="primary">Send to lead</button></form>`;
+}
+
+/**
+ * The callout under the tracker: what the task waits on, and the owner's
+ * decision when it waits on them. A parked or abandoned task leads with what
+ * happened, who did it, and what comes next. Abandon and Park sit in the menu.
+ */
 function taskCallout(
   item: Task,
   back: string,
   place: number | undefined,
   handoff: HandoffState | undefined,
+  now: number,
 ): string {
   const id = String(item.id);
-  const reason = withShortShas(item.reason ?? "");
+  const reason = withShortShas(asSentence(item.reason ?? ""));
   if (needsOwner(item)) {
     const actions = taskActions(item);
     const failed = handoffFailedText(handoff);
+    const text = failed === "" ? reason : `${reason}<br>${failed}`;
+    const title = decisionTitle(item);
+    if (handoff === "sending")
+      return callout("warn", title, text, statusText("run", "Sending to lead"));
+    if (item.ownerQuestion && actions.sendToLead) {
+      return callout("warn", title, text, answerForm(item, back));
+    }
     return callout(
       "warn",
-      NEEDS_DECISION,
-      failed === "" ? reason : `${reason}<br>${failed}`,
-      handoff === "sending"
-        ? statusText("run", "Sending to lead")
-        : `${mergeButton(item, back)}${actions.sendToLead ? buttonLink(formHref(`/work/${id}/lead`, back), "Send to lead") : ""}${actions.park ? buttonLink(formHref(`/work/${id}/park`, back), "Park") : ""}${actions.abandon ? buttonLink(formHref(`/work/${id}/abandon`, back), "Abandon", { variant: "danger" }) : ""}`,
+      title,
+      text,
+      `${mergeButton(item, back)}${actions.sendToLead ? buttonLink(formHref(`/work/${id}/lead`, back), "Send to lead") : ""}`,
     );
   }
   if (isParked(item)) {
-    return callout(
+    return calloutHtml(
       "info",
-      "Parked",
-      withShortShas(parkText(item)),
-      `${buttonLink(formHref(`/work/${id}/unpark`, back), "Resume", { variant: "primary" })}${buttonLink(formHref(`/work/${id}/abandon`, back), "Abandon", { variant: "danger" })}`,
+      item.deferUntil === null
+        ? "Parked by you until the next pass"
+        : `Parked by you until ${when(item.deferUntil, now)}`,
+      reason,
+      buttonLink(formHref(`/work/${id}/unpark`, back), "Resume now", { variant: "primary" }),
+    );
+  }
+  if (item.stage === "Abandoned") {
+    const why = item.reason ?? "";
+    const byOwner = why.startsWith(OWNER_ABANDONED);
+    const reverted = item.revertPr !== null && item.mergeSha !== null;
+    return callout(
+      reverted ? "err" : "info",
+      `${reverted ? "Reverted, then abandoned" : "Abandoned"}${byOwner ? " by you" : ""}`,
+      withShortShas(asSentence(byOwner ? why.slice(OWNER_ABANDONED.length) : why)),
+      buttonLink(requestAgainHref(item), "Request it again"),
     );
   }
   if (item.stage === "Escalated") return callout("info", REPLANNING, reason);
-  if (item.stage === "Abandoned") return callout("info", "Abandoned", reason);
   if (item.stage === "Admitted" && item.deferReason !== null) {
     return callout("info", "Deferred", escapeHtml(deferText(item)));
   }
@@ -950,76 +1058,83 @@ function taskCallout(
   return "";
 }
 
+/** The menu at the title: Park while a question waits on the owner, and Abandon on any unfinished task. */
+function taskMenu(item: Task, back: string): string {
+  const id = String(item.id);
+  const actions = taskActions(item);
+  return menu([
+    ...(actions.park && needsOwner(item)
+      ? [{ label: "Park", href: formHref(`/work/${id}/park`, back) }]
+      : []),
+    ...(actions.abandon
+      ? [{ label: "Abandon", href: formHref(`/work/${id}/abandon`, back), danger: true }]
+      : []),
+  ]);
+}
+
+/** The lead's brief in one place on every stage: open while the work is under way, else folded. */
+function brief(item: Task): string {
+  if (item.brief === null) {
+    return '<p class="brief-none">No brief yet: the lead writes it when it queues the task.</p>';
+  }
+  const text = `<p class="brief-text">${escapeHtml(item.brief)}</p>`;
+  return (item.stage === "Queued" || item.stage === "Implementing") && item.prNumber === null
+    ? section({ title: "The lead's brief", className: "brief", body: text })
+    : fold("The lead's brief", text, false, "brief");
+}
+
 /** Each worker's label by its environment ID. A worker with no label on record keeps its ID. */
 function workerLabels(factory: FactoryPages): Map<string, string> {
   const workers = read("workers", () => factory.workers?.views() ?? []);
   return new Map((workers.ok ? workers.value : []).map((view) => [view.environmentId, view.label]));
 }
 
-/** Whether the owner holds the task's PR for their approval, with the button that changes it. */
-function mergeHold(item: Task): string {
+/**
+ * How the task merges: why it waits while the owner decides, how it merged,
+ * or the project's policy and the hold that changes it.
+ */
+function mergeState(item: Task): string {
+  if (needsOwner(item) && item.ownerAction !== null) {
+    return `<span class="muted">Waits for your approval: ${withShortShas(item.reason ?? "")}</span>`;
+  }
+  if (item.mergeSha !== null || item.foreignMerge) {
+    const commit = item.mergeSha === null ? "" : ` as ${sha(item.mergeSha)}`;
+    const how = item.foreignMerge ? `Merged outside Hephaestus${commit}` : `Merged${commit}`;
+    const revert =
+      item.revertPr === null
+        ? ""
+        : `; revert ${externalLink(prUrl(item.repo, item.revertPr), `PR #${String(item.revertPr)}`)}`;
+    return `<span class="muted">${how}${revert}.</span>`;
+  }
+  if (isFinished(item)) return '<span class="muted">None: the task stopped before a merge.</span>';
   const state = item.holdMerge
     ? statusText("you", "Held for your merge approval")
-    : '<span class="muted">Merges under the project&#39;s policy</span>';
-  if (isFinished(item)) return state;
+    : '<span class="muted">Merges under the project&#39;s policy.</span>';
   const button = postButton(
     `/work/${String(item.id)}/hold-merge`,
     item.holdMerge ? "Let it merge under the policy" : "Hold for my approval",
     { fields: { hold: item.holdMerge ? "off" : "on", back: `/work/${String(item.id)}` } },
   );
-  return `${state} ${button}`;
+  return `${state}${button}`;
 }
 
-function details(item: Task, labels: Map<string, string>, now: number): string {
-  const head = item.headSha === null ? "" : ` at ${sha(item.headSha)}`;
-  const main: [string, string][] = [
-    [
-      "Pull request",
-      item.prNumber === null
-        ? '<span class="muted">None yet</span>'
-        : // While a task reverts, its head is the revert PR's.
-          `${externalLink(prUrl(item.repo, item.prNumber), `#${String(item.prNumber)}`)}${item.reverting ? "" : head}`,
-    ],
-  ];
-  if (item.revertPr !== null) {
-    main.push([
-      "Revert PR",
-      `${externalLink(prUrl(item.repo, item.revertPr), `#${String(item.revertPr)}`)}${item.reverting ? head : ""}`,
-    ]);
+/** The task's branch, times, and the config its latest thread ran under. */
+function details(item: Task, threads: readonly StoredThread[], now: number): string {
+  const rows: string[] = [];
+  if (item.branch !== null) {
+    rows.push(
+      `<dt>Branch</dt><dd class="br" title="${escapeHtml(item.branch)}">${escapeHtml(item.branch)}</dd>`,
+    );
   }
-  if (item.issueNumber !== null) {
-    main.push([
-      "Issue",
-      externalLink(issueUrl(item.repo, item.issueNumber), `#${String(item.issueNumber)}`),
-    ]);
+  if (item.startedAt !== null) rows.push(`<dt>Started</dt><dd>${when(item.startedAt, now)}</dd>`);
+  rows.push(`<dt>Updated</dt><dd>${when(item.updatedAt, now)}</dd>`);
+  const config = threads.at(-1)?.configVersion;
+  if (config !== undefined) {
+    rows.push(
+      `<dt>Config</dt><dd><a href="/settings/versions/${String(config)}">v${String(config)}</a></dd>`,
+    );
   }
-  main.push([
-    "Worker",
-    escapeHtml(
-      item.workerEnv === null ? "Not chosen" : (labels.get(item.workerEnv) ?? item.workerEnv),
-    ),
-  ]);
-  main.push(["Merge", mergeHold(item)]);
-  if (item.mergeSha !== null) {
-    main.push([
-      "Merge commit",
-      `${sha(item.mergeSha)}${item.foreignMerge ? ", merged outside Hephaestus" : ""}`,
-    ]);
-  }
-  const more: [string, string][] = [
-    ["Branch", item.branch === null ? "-" : `<code>${escapeHtml(item.branch)}</code>`],
-    [
-      "Implementer",
-      item.implementer === null ? "-" : escapeHtml(providerName(`hephaestus-${item.implementer}`)),
-    ],
-    ["Started", item.startedAt === null ? "-" : when(item.startedAt, now)],
-    ["Updated", when(item.updatedAt, now)],
-  ];
-  return `<div style="padding:16px 8px 0">${keyValues(main)}${fold("More details", keyValues(more))}${
-    item.brief === null
-      ? ""
-      : fold("The lead's brief", `<pre class="block">${escapeHtml(item.brief)}</pre>`)
-  }</div>`;
+  return `<dl class="kv det">${rows.join("")}</dl>`;
 }
 
 function taskCrumbs(id: number, last?: string): Crumb[] {
@@ -1568,9 +1683,10 @@ export function workRoutes(factory: FactoryPages): Route[] {
         show(
           context,
           200,
+          // Request it again on an abandoned task fills in its repo and title.
           requestPage(backTo(context.url.searchParams.get("back"), "/work"), {
-            repo: context.shell?.project ?? "",
-            title: "",
+            repo: context.url.searchParams.get("repo") ?? context.shell?.project ?? "",
+            title: (context.url.searchParams.get("title") ?? "").slice(0, MAX_TITLE),
             body: "",
           }),
         );
@@ -1760,7 +1876,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         let key: NoticeKey = "abandoned";
         try {
           if (version === "") throw new Error("The version is empty.");
-          await factory.pipeline.abandon(id, `The owner abandoned it: ${typed}`, version);
+          await factory.pipeline.abandon(id, `${OWNER_ABANDONED}${typed}`, version);
         } catch (error) {
           key = failureNotice(error, "abandon-failed");
         }
@@ -1843,15 +1959,16 @@ export function workRoutes(factory: FactoryPages): Route[] {
           held === undefined
             ? undefined
             : tracker(item, held, events.ok ? events.value : undefined);
-        const actions = taskActions(item);
         const handoffs = handoffsFor(factory.pipeline);
+        const log = events.ok ? events.value : [];
+        const threadList = threads.ok ? threads.value : [];
 
         const threadRows = !threads.ok
           ? empty("Threads could not be read.")
-          : threads.value.length === 0
-            ? empty("No thread has started for this task.")
+          : threadList.length === 0
+            ? empty("None yet.")
             : rowList(
-                threads.value.map((thread) => ({
+                threadList.map((thread) => ({
                   title: thread.kind === "review" ? "Review" : "Implement",
                   href: threadHref(thread),
                   wholeRow: true,
@@ -1861,42 +1978,39 @@ export function workRoutes(factory: FactoryPages): Route[] {
                   aside: threadStatus(thread),
                 })),
               );
+        const main = `${brief(item)}${proof(item, approved, log, threadList, evidenceRow(factory, item), track?.step ?? "", now())}${openFindings(notes, now())}${section(
+          {
+            title: "History",
+            className: "o3",
+            body: !events.ok
+              ? empty("The task's history could not be read.")
+              : log.length === 0
+                ? empty("Nothing has happened yet.")
+                : history(log, now(), zoneOf(context.request)),
+          },
+        )}`;
+        const side = `${section({
+          title: "Threads",
+          className: "o2",
+          count: threads.ok ? threadList.length : undefined,
+          body: threadRows,
+        })}${section({
+          title: "Merge",
+          className: "o4",
+          body: `<div class="merge-state">${mergeState(item)}</div>`,
+        })}${section({ title: "Details", className: "o5", body: details(item, threadList, now()) })}`;
 
         context.render(
           taskLabel(item),
-          `${notice(url)}${store.banner}${
-            track === undefined
-              ? ""
-              : `<div class="tracker">${track.html}${noteLine(trackNote(item, track.step, events.ok ? events.value : [], now()))}</div>`
-          }${taskCallout(item, back, place, handoffs.state(item))}${issueChangedCallout(item, back)}<div class="cols">${section(
-            {
-              title: "Details",
-              body: details(item, labels, now()),
-            },
-          )}${section({
-            title: "Threads",
-            count: threads.ok ? threads.value.length : undefined,
-            body: threadRows,
-          })}</div>${proof(item, approved, events.ok ? events.value : [], threads.ok ? threads.value : [], evidenceRow(factory, item))}${openFindings(notes, now())}${events.ok ? attempts(item, events.value, now()) : ""}${section(
-            {
-              title: "History",
-              body: !events.ok
-                ? empty("The task's history could not be read.")
-                : events.value.length === 0
-                  ? empty("Nothing has happened yet.")
-                  : history(events.value, now()),
-            },
-          )}${evidenceScript(factory, item)}`,
+          `${facts(item, labels, log, now())}${notice(url)}${store.banner}${
+            track === undefined ? "" : `<div class="tracker">${track.html}</div>`
+          }${taskCallout(item, back, place, handoffs.state(item), now())}${issueChangedCallout(item, back)}<div class="cols-main"><div class="main-col">${main}</div><div class="side-col">${side}</div></div>${evidenceScript(factory, item)}`,
           {
-            lede: `${stagePill(item)}${DOT}<code>${escapeHtml(item.repo)}</code>`,
-            // A task that waits for you has Abandon in its callout instead.
-            ...(actions.abandon && !needsOwner(item) && !isParked(item)
-              ? {
-                  actions: menu([
-                    { label: "Abandon", href: formHref(`/work/${String(id)}/abandon`, back) },
-                  ]),
-                }
-              : {}),
+            headingHtml:
+              item.issueNumber === null
+                ? escapeHtml(taskLabel(item))
+                : `<a class="inum" href="${escapeHtml(issueUrl(item.repo, item.issueNumber))}" target="_blank" rel="noopener noreferrer" title="Issue #${String(item.issueNumber)} on GitHub">#${String(item.issueNumber)}<span class="sr-only"> (opens in a new tab)</span></a> ${escapeHtml(item.title)}`,
+            crumbActions: taskMenu(item, back),
             section: "/work",
             crumbs: taskCrumbs(id),
             refreshSeconds:
