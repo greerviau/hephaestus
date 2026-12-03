@@ -1,4 +1,4 @@
-import type { Intake } from "../factory/intake.js";
+import { issueKey, type Intake } from "../factory/intake.js";
 
 /** Where one issue's admission stands: under way, or ended in a failure the owner has not retried. */
 export type AdmissionState = "admitting" | "failed";
@@ -8,10 +8,6 @@ export const ADMIT_WAIT_MS = 500;
 
 /** How often a page that shows an admission under way fetches itself again. */
 export const ADMITTING_RELOAD_SECONDS = 2;
-
-function key(repo: string, number: number): string {
-  return `${repo.toLowerCase()}#${String(number)}`;
-}
 
 /**
  * Runs the owner's admissions in the background. Admitting reads the issue on
@@ -29,7 +25,7 @@ export class BackgroundAdmissions {
 
   /** Starts the admission unless it already runs; resolves true once it succeeded, false once it failed. */
   start(repo: string, number: number): Promise<boolean> {
-    const id = key(repo, number);
+    const id = issueKey({ repo, number });
     const current = this.running.get(id);
     if (current !== undefined) return current;
     this.states.set(id, "admitting");
@@ -50,12 +46,12 @@ export class BackgroundAdmissions {
   }
 
   state(repo: string, number: number): AdmissionState | undefined {
-    return this.states.get(key(repo, number));
+    return this.states.get(issueKey({ repo, number }));
   }
 
   /** Drops a failure the owner has already been told about. */
   forget(repo: string, number: number): void {
-    const id = key(repo, number);
+    const id = issueKey({ repo, number });
     if (!this.running.has(id)) this.states.delete(id);
   }
 

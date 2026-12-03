@@ -2,7 +2,10 @@
 # systemd user manager.
 FROM node:22-bookworm
 
-RUN apt-get update \
+# A slow or failing mirror or registry is retried instead of failing the build.
+ENV npm_config_fetch_retries=5 npm_config_fetch_timeout=60000
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries \
+  && apt-get update \
   && apt-get install -y --no-install-recommends systemd systemd-sysv dbus dbus-user-session curl \
   && rm -rf /var/lib/apt/lists/* \
   && npm install -g npm@11.6.2 \
