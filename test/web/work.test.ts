@@ -4,6 +4,7 @@ import { decideMerge } from "../../src/factory/gate.js";
 import { PRESETS } from "../../src/config/policy.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { STYLESHEET } from "../../src/web/style.js";
+import { MAX_FORM_BYTES } from "../../src/web/http.js";
 import { MERGE_STEP_REASONS, checksPassedAtGate } from "../../src/factory/pipeline.js";
 import type { WorkerView } from "../../src/workers/manager.js";
 import type { FactoryConfig } from "../../src/config/document.js";
@@ -1166,21 +1167,20 @@ describe("Request work", () => {
     expect(dashboard.h.intake.issues()).toHaveLength(0);
   });
 
-  it("says a request larger than the form reader takes is too long, not that it is empty", async () => {
+  it("says a request larger than the form reader takes is too large, not that it is empty", async () => {
     dashboard = await startDashboard();
 
     const response = await dashboard.post("/work/issues/file", {
       repo: "octo/app",
       title: "A title",
-      body: "x".repeat(200_000),
+      body: "x".repeat(MAX_FORM_BYTES),
       back: "/work?tab=all",
     });
     const html = await response.text();
 
     expect(response.status).toBe(413);
-    expect(html).toContain("The request is too long");
+    expect(html).toContain("The form is too large to read");
     expect(html).not.toContain("Say what to do.");
-    expect(html).toContain('<textarea id="body" name="body"');
     expect(dashboard.h.intake.issues()).toHaveLength(0);
   });
 
@@ -2045,7 +2045,7 @@ describe("Send to lead", () => {
     expect(dashboard.h.tasks.get(task).escalatedTo).toBe("lead");
   });
 
-  it("says a note larger than the form reader takes is too long, not that it is empty", async () => {
+  it("says a note far over its limit is too long, not that it is empty", async () => {
     dashboard = await startDashboard();
     const task = escalatedTask(dashboard.h);
 
@@ -2055,7 +2055,7 @@ describe("Send to lead", () => {
     });
     const html = await response.text();
 
-    expect(response.status).toBe(413);
+    expect(response.status).toBe(422);
     expect(html).toContain("The note is too long. It takes 2000 characters.");
     expect(html).not.toContain("Write a note for the lead.");
     expect(dashboard.h.tasks.get(task).escalatedTo).toBe("owner");
@@ -2272,18 +2272,18 @@ describe("Abandon", () => {
     expect(html).toContain("Task abandoned");
   });
 
-  it("says a reason larger than the form reader takes is too long, not that it is empty", async () => {
+  it("says a reason larger than the form reader takes is too large, not that it is empty", async () => {
     dashboard = await startDashboard();
     const task = runningTask(dashboard.h);
 
     const response = await dashboard.post(`/work/${String(task)}/abandon`, {
-      reason: "x".repeat(100_000),
+      reason: "x".repeat(MAX_FORM_BYTES),
       version: String(dashboard.h.tasks.get(task).version),
     });
     const html = await response.text();
 
     expect(response.status).toBe(413);
-    expect(html).toContain("The reason is too long. It takes 2000 characters.");
+    expect(html).toContain("The form is too large to read");
     expect(html).not.toContain("Say why you abandon it.");
     expect(dashboard.h.tasks.get(task).stage).toBe("Implementing");
   });

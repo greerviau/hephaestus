@@ -1,40 +1,21 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Database } from "./store.js";
 import { SESSION_TTL_MS, Sessions, readPasswordHash, verifyPassword } from "./auth.js";
-import {
-  STYLESHEET_PATH,
-  callout,
-  empty,
-  escapeHtml,
-  field,
-  layout,
-  page,
-  pageHead,
-} from "./web/html.js";
+import { callout, escapeHtml, field, page } from "./web/html.js";
 import {
   HTML,
   cookie,
   readBody,
   redirect,
   send,
-  sendHtml,
   sendJson,
   type Route,
-  type RouteContext,
   type ShellSource,
 } from "./web/http.js";
-import { CHART_TIP_SCRIPT, CHART_TIP_SCRIPT_PATH } from "./web/chart-tip.js";
-import { LAZY_SCRIPT, LAZY_SCRIPT_PATH } from "./web/lazy.js";
-import { LIGHTBOX_SCRIPT, LIGHTBOX_SCRIPT_PATH } from "./web/lightbox.js";
-import { LIVE_SCRIPT, LIVE_SCRIPT_PATH } from "./web/live.js";
-import { PENDING_SCRIPT, PENDING_SCRIPT_PATH } from "./web/pending.js";
-import { UNCHANGED_SCRIPT, UNCHANGED_SCRIPT_PATH } from "./web/unchanged.js";
-import { PROJECT_FILTER_SCRIPT, PROJECT_FILTER_SCRIPT_PATH } from "./web/project-filter.js";
-import { PROVIDER_CHOICE_SCRIPT, PROVIDER_CHOICE_SCRIPT_PATH } from "./web/provider-choice.js";
-import { TRIAGE_SCRIPT, TRIAGE_SCRIPT_PATH } from "./web/triage.js";
-import { STYLESHEET } from "./web/style.js";
+import { serveAsset } from "./web/assets.js";
+import { routeContext } from "./web/context.js";
 import { themeOf, type Theme } from "./web/theme.js";
-import { LOGO_PATH, brandFile } from "./web/brand.js";
+import { LOGO_PATH } from "./web/brand.js";
 
 export const SESSION_COOKIE = "hephaestus_session";
 export const INSTANCE_HEADER = "x-hephaestus-instance";
@@ -96,57 +77,8 @@ export function createDashboardServer({
       send(response, 403, "text/plain; charset=utf-8", "Cross-origin request refused\n");
       return;
     }
-    // The stylesheet holds nothing private, and the login page needs it before a session exists.
-    if (path === STYLESHEET_PATH && (method === "GET" || method === "HEAD")) {
-      send(response, 200, "text/css; charset=utf-8", STYLESHEET);
-      return;
-    }
-    if (path === LIVE_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
-      send(response, 200, "text/javascript; charset=utf-8", LIVE_SCRIPT);
-      return;
-    }
-    if (path === PENDING_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
-      send(response, 200, "text/javascript; charset=utf-8", PENDING_SCRIPT);
-      return;
-    }
-    if (path === UNCHANGED_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
-      send(response, 200, "text/javascript; charset=utf-8", UNCHANGED_SCRIPT);
-      return;
-    }
-    if (path === LAZY_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
-      send(response, 200, "text/javascript; charset=utf-8", LAZY_SCRIPT);
-      return;
-    }
-    if (path === LIGHTBOX_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
-      send(response, 200, "text/javascript; charset=utf-8", LIGHTBOX_SCRIPT);
-      return;
-    }
-    if (path === CHART_TIP_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
-      send(response, 200, "text/javascript; charset=utf-8", CHART_TIP_SCRIPT);
-      return;
-    }
-    if (path === PROJECT_FILTER_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
-      send(response, 200, "text/javascript; charset=utf-8", PROJECT_FILTER_SCRIPT);
-      return;
-    }
-    if (path === PROVIDER_CHOICE_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
-      send(response, 200, "text/javascript; charset=utf-8", PROVIDER_CHOICE_SCRIPT);
-      return;
-    }
-    if (path === TRIAGE_SCRIPT_PATH && (method === "GET" || method === "HEAD")) {
-      send(response, 200, "text/javascript; charset=utf-8", TRIAGE_SCRIPT);
-      return;
-    }
-    const brand = method === "GET" || method === "HEAD" ? brandFile(path) : undefined;
-    if (brand !== undefined) {
-      response.writeHead(200, {
-        "content-type": brand.contentType,
-        "cache-control": "public, max-age=86400",
-        "x-content-type-options": "nosniff",
-      });
-      response.end(method === "HEAD" ? undefined : brand.body);
-      return;
-    }
+    // Assets hold nothing private, and the login page needs them before a session exists.
+    if (serveAsset(response, path, method)) return;
     if (path === "/login" && method === "GET") {
       send(response, 200, HTML, loginPage(themeOf(request), returnTo(url)));
       return;
@@ -186,33 +118,21 @@ export function createDashboardServer({
       sendJson(response, 200, { authenticated: true });
       return;
     }
-    let shown: RouteContext["shell"];
-    let asked = false;
-    // A route that only redirects never asks, so the store is not read for it.
-    const shellOnce = (): RouteContext["shell"] => {
-      if (!asked) {
-        shown = shell?.(request, url);
-        asked = true;
-      }
-      return shown;
-    };
+    const shellOf = (): ReturnType<ShellSource> | undefined => shell?.(request, url);
     for (const route of routes) {
       if (route.method !== method) continue;
       const match = route.path.exec(path);
       if (match === null) continue;
-      await route.handle({
-        request,
-        response,
-        url,
-        params: match.slice(1),
-        get shell() {
-          return shellOnce();
-        },
-      });
+      await route.handle(routeContext(request, response, url, match.slice(1), shellOf));
       return;
     }
     if (path.startsWith("/api/")) sendJson(response, 404, { error: "not found" });
-    else sendHtml(response, 404, layout("Not found", notFound(), { shell: shellOnce() }));
+    else {
+      routeContext(request, response, url, [], shellOf).notFound(
+        "Not found",
+        'This page does not exist. <a href="/">Back to home</a>',
+      );
+    }
   }
 
   async function login(
@@ -364,8 +284,4 @@ function loginPage(theme: Theme, next: string, error?: string): string {
     undefined,
     theme,
   );
-}
-
-function notFound(): string {
-  return `${pageHead({ title: "Not found" })}${empty('This page does not exist. <a href="/">Back to home</a>')}`;
 }

@@ -13,8 +13,8 @@ import { WORKER_USAGE_MS } from "../workers/manager.js";
 import { line, tableFold } from "./charts.js";
 import { CHART_TIP_SCRIPT_TAG } from "./chart-tip.js";
 import type { FactoryPages } from "./factory.js";
-import { callout, empty, escapeHtml, layout, pageHead, section, segmented } from "./html.js";
-import { sendHtml, sendJson, type Route } from "./http.js";
+import { callout, empty, escapeHtml, section, segmented } from "./html.js";
+import { sendJson, type Route } from "./http.js";
 
 /** The stored samples and the settings they were taken with. */
 export interface MetricHistory {
@@ -217,26 +217,14 @@ export function historyRoutes(factory: Pick<FactoryPages, "metrics" | "workers" 
     {
       method: "GET",
       path: /^\/workers\/([^/]+)\/history$/,
-      handle: ({ response, url, shell, params }) => {
+      handle: ({ render, notFound, url, params }) => {
         const environmentId = pathPart(params[0]);
         const worker = factory.workers
           ?.views()
           .find((view) => view.environmentId === environmentId);
         const crumbs = [["Workers", "/workers"]] as const;
         if (worker === undefined) {
-          sendHtml(
-            response,
-            404,
-            layout(
-              "Worker history",
-              `${pageHead({ title: "Worker history" })}${empty("No such worker.")}`,
-              {
-                section: "/workers",
-                shell,
-                crumbs,
-              },
-            ),
-          );
+          notFound("Worker history", "No such worker.", { section: "/workers", crumbs });
           return;
         }
         const path = `/workers/${encodeURIComponent(environmentId)}`;
@@ -250,23 +238,16 @@ export function historyRoutes(factory: Pick<FactoryPages, "metrics" | "workers" 
           href: (period) =>
             period === DEFAULT_PERIOD ? `${path}/history` : `${path}/history?period=${period}`,
         });
-        sendHtml(
-          response,
-          200,
-          layout(
-            `${worker.label} history`,
-            `${pageHead({ title: "Resource history", lede: `CPU, memory, and disk of ${escapeHtml(worker.label)}.` })}${body}`,
-            {
-              section: "/workers",
-              shell,
-              crumbs: [
-                ...crumbs,
-                [worker.label, `/workers?open=${encodeURIComponent(environmentId)}`],
-                ["Resource history"],
-              ],
-            },
-          ),
-        );
+        render(`${worker.label} history`, body, {
+          heading: "Resource history",
+          lede: `CPU, memory, and disk of ${escapeHtml(worker.label)}.`,
+          section: "/workers",
+          crumbs: [
+            ...crumbs,
+            [worker.label, `/workers?open=${encodeURIComponent(environmentId)}`],
+            ["Resource history"],
+          ],
+        });
       },
     },
     {

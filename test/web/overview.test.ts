@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { WorkerView } from "../../src/workers/manager.js";
 import { MERGE, SHA, implementResult, pr, reviewResult } from "../factory/harness.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
+import { MAX_FORM_BYTES } from "../../src/web/http.js";
 import { sampleConfig } from "../config/fixtures.js";
 import {
   atOneThreadLimit,
@@ -392,12 +393,12 @@ describe("Home", () => {
 
     const response = await dashboard.post("/factory/pause", {
       back: "/",
-      junk: "x".repeat(20_000),
+      junk: "x".repeat(MAX_FORM_BYTES),
     });
 
-    expect(response.headers.get("location")).toBe("/?notice=too-large");
+    expect(response.status).toBe(413);
+    expect(await response.text()).toContain("The form is too large to read");
     expect(dashboard.h.pipeline.paused()).toBe(false);
-    expect((await dashboard.get("/?notice=too-large")).html).toContain("The form was too large");
   });
 
   it("reloads itself every 10 seconds", async () => {
