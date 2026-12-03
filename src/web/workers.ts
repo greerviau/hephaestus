@@ -306,17 +306,18 @@ export function workersRoutes(options: MachinesOptions): Route[] {
       handle: async (context) => {
         const { url, request } = context;
         const answer = await readEnvironments(source, t3WaitMs);
-        if (answer.state === "loading") {
-          machinesPage(context, 200, loading("Asking T3 for the linked machines..."), {
-            refreshSeconds: LOADING_RELOAD_SECONDS,
-          });
-          return;
-        }
-        if (answer.state === "error") {
-          machinesPage(context, 502, t3Callout(answer.reason), { refreshSeconds: RELOAD_SECONDS });
-          return;
-        }
-        const { environments } = answer.value;
+        // The host and its accounts are read here, not through T3, so they show whatever T3 answers.
+        const t3 =
+          answer.state === "loading"
+            ? {
+                status: 200,
+                box: loading("Asking T3 for the linked machines..."),
+                refreshSeconds: LOADING_RELOAD_SECONDS,
+              }
+            : answer.state === "error"
+              ? { status: 502, box: t3Callout(answer.reason), refreshSeconds: RELOAD_SECONDS }
+              : { status: 200, box: "", refreshSeconds: RELOAD_SECONDS };
+        const environments = answer.state === "ok" ? answer.value.environments : [];
         let views: Map<string, WorkerView>;
         try {
           views = new Map(
@@ -337,6 +338,10 @@ export function workersRoutes(options: MachinesOptions): Route[] {
           return;
         }
         const host = options.host?.();
+        if (host === undefined && answer.state !== "ok") {
+          machinesPage(context, t3.status, t3.box, { refreshSeconds: t3.refreshSeconds });
+          return;
+        }
         if (environments.length === 0 && host === undefined) {
           machinesPage(
             context,
@@ -411,12 +416,14 @@ export function workersRoutes(options: MachinesOptions): Route[] {
         const held = usage === undefined ? 0 : usage.holds().length;
         const counts = [
           ...(host === undefined ? [] : ["the host"]),
-          ...(workers === undefined
-            ? [plural(environments.length, "linked machine")]
-            : [
-                ...(workerCount === 0 ? [] : [plural(workerCount, "worker")]),
-                ...(others === 0 ? [] : [plural(others, "linked machine")]),
-              ]),
+          ...(answer.state !== "ok"
+            ? []
+            : workers === undefined
+              ? [plural(environments.length, "linked machine")]
+              : [
+                  ...(workerCount === 0 ? [] : [plural(workerCount, "worker")]),
+                  ...(others === 0 ? [] : [plural(others, "linked machine")]),
+                ]),
         ].join(", ");
         const lede = `${escapeHtml(counts)}${
           accounts === ""
@@ -425,9 +432,9 @@ export function workersRoutes(options: MachinesOptions): Route[] {
         }`;
         machinesPage(
           context,
-          200,
-          `<div class="mach">${machineHead()}${rows.join("")}</div><p class="foot muted">CPU load: 5-minute average as a percent of cores. Amber: within ${String(NEAR_ALERT)} points of its alert.</p>${accounts}`,
-          { refreshSeconds: RELOAD_SECONDS, lede },
+          t3.status,
+          `${t3.box}<div class="mach">${machineHead()}${rows.join("")}</div><p class="foot muted">CPU load: 5-minute average as a percent of cores. Amber: within ${String(NEAR_ALERT)} points of its alert.</p>${accounts}`,
+          { refreshSeconds: t3.refreshSeconds, lede },
         );
       },
     },

@@ -211,6 +211,35 @@ describe("Machines rows", () => {
     expect(host).toContain('<a href="/host/history?period=7d">7 and 30 days, and the table</a>');
   });
 
+  it("shows the host while T3 cannot be reached, under the callout that says so", async () => {
+    dashboard = await startDashboard({
+      environments: { environments: () => Promise.reject(new Error("T3 unavailable")) },
+    });
+
+    const response = await dashboard.get("/machines?open=host");
+    const page = response.html.slice(response.html.indexOf('<main id="main"'));
+
+    expect(response.status).toBe(502);
+    expect(page.indexOf("T3 could not be reached")).toBeGreaterThan(-1);
+    expect(page.indexOf("T3 could not be reached")).toBeLessThan(page.indexOf(">anvil<"));
+    expect(body(page, "anvil")).toContain("<dt>Services</dt>");
+    expect(summary(page, "anvil")).toContain("Active");
+  });
+
+  it("shows the host while T3 has not answered yet", async () => {
+    dashboard = await startDashboard({
+      environments: { environments: () => new Promise(() => undefined) },
+      t3WaitMs: 20,
+    });
+
+    const response = await dashboard.get("/machines");
+    const page = response.html.slice(response.html.indexOf('<main id="main"'));
+
+    expect(response.status).toBe(200);
+    expect(page).toContain("Asking T3 for the linked machines...");
+    expect(summary(page, "anvil")).toContain("host &middot; Ubuntu 26.04");
+  });
+
   it("sends the old Host page to the host's row", async () => {
     const { workers, links } = machines();
     dashboard = await startDashboard({
