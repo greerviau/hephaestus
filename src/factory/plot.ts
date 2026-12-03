@@ -1,6 +1,6 @@
 import type { Database } from "../store.js";
 import { SERIES_COLORS, type PlotFigure, type PlotPoint } from "./chart-image.js";
-import { parseWindow, type StatsWindow } from "./stats.js";
+import { doneTasks, parseWindow, type StatsWindow } from "./stats.js";
 
 export const PLOT_DATASETS = ["tasks", "merges", "threads", "stage_changes"] as const;
 export type PlotDataset = (typeof PLOT_DATASETS)[number];
@@ -97,47 +97,43 @@ const tokenSum = (input: number | null, output: number | null): number | null =>
 function load(db: Database, dataset: PlotDataset, window: StatsWindow, repo: string | null): Row[] {
   const params = { repo, since: window.since, until: window.until };
   switch (dataset) {
-    case "tasks":
-      return (
-        db
-          .prepare(
-            `SELECT c.id, c.repo, c.started_at AS startedAt, c.rounds + c.earlier_rounds AS rounds, d.doneAt, m.at AS mergedAt,
-               u.threads, u.cost, u.input, u.output
-             FROM (SELECT task_id, MIN(at) AS doneAt FROM task_events WHERE kind = 'stage:Done'
-                   GROUP BY task_id) d
-             JOIN tasks c ON c.id = d.task_id
-             LEFT JOIN merges m ON m.repo = c.repo AND m.pr_number = c.pr_number
-             LEFT JOIN (SELECT task_id, COUNT(*) AS threads, SUM(cost_usd) AS cost,
-                          SUM(input_tokens) AS input, SUM(output_tokens) AS output
-                        FROM factory_threads WHERE kind IN ('implement', 'review') GROUP BY task_id) u
-               ON u.task_id = CAST(c.id AS TEXT)
-             WHERE (@repo IS NULL OR c.repo = @repo) AND d.doneAt >= @since AND d.doneAt <= @until
-             ORDER BY d.doneAt`,
-          )
-          .all(params) as {
-          id: number;
-          repo: string;
-          startedAt: string | null;
-          rounds: number;
-          doneAt: string;
-          mergedAt: string | null;
-          threads: number | null;
-          cost: number | null;
-          input: number | null;
-          output: number | null;
-        }[]
-      ).map((row) => ({
-        done_at: row.doneAt,
-        started_at: row.startedAt,
-        merged_at: row.mergedAt,
-        task: `#${String(row.id)}`,
-        project: row.repo,
-        cycle_time_hours: hoursBetween(row.startedAt, row.doneAt),
-        review_rounds: row.rounds,
-        cost_usd: row.cost,
-        tokens: tokenSum(row.input, row.output),
-        threads: row.threads ?? 0,
-      }));
+    case "tasks": {
+      const done = doneTasks(db, window, repo);
+      const usage = new Map(
+        (
+          db
+            .prepare(
+              `SELECT task_id AS taskId, COUNT(*) AS threads, SUM(cost_usd) AS cost,
+                 SUM(input_tokens) AS input, SUM(output_tokens) AS output
+               FROM factory_threads
+               WHERE task_id IN (SELECT value FROM json_each(?)) AND kind IN ('implement', 'review')
+               GROUP BY task_id`,
+            )
+            .all(JSON.stringify(done.map((task) => String(task.id)))) as {
+            taskId: string;
+            threads: number;
+            cost: number | null;
+            input: number | null;
+            output: number | null;
+          }[]
+        ).map((row) => [row.taskId, row]),
+      );
+      return done.map((task) => {
+        const used = usage.get(String(task.id));
+        return {
+          done_at: task.doneAt,
+          started_at: task.startedAt,
+          merged_at: task.mergedAt,
+          task: `#${String(task.id)}`,
+          project: task.repo,
+          cycle_time_hours: hoursBetween(task.startedAt, task.doneAt),
+          review_rounds: task.rounds,
+          cost_usd: used?.cost ?? null,
+          tokens: tokenSum(used?.input ?? null, used?.output ?? null),
+          threads: used?.threads ?? 0,
+        };
+      });
+    }
     case "merges":
       return (
         db

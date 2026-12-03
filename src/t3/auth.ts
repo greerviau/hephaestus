@@ -1,6 +1,6 @@
-import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import type { SecretsFile } from "../config/secrets.js";
+import { exec } from "../exec.js";
 import type { Credential } from "./connection.js";
 
 export interface T3Token {
@@ -141,19 +141,16 @@ export type CliRun = (args: string[]) => Promise<string>;
  */
 export const t3Runner =
   (executable = "t3", t3Home?: string): CliRun =>
-  (args) =>
-    new Promise((resolve, reject) => {
-      const env = t3Home === undefined ? process.env : { ...process.env, T3CODE_HOME: t3Home };
-      execFile(executable, args, { timeout: 30_000, env }, (error, stdout) => {
-        if (error)
-          reject(
-            new Error(`t3 ${args.slice(0, 3).join(" ")} failed: ${error.message}`, {
-              cause: error,
-            }),
-          );
-        else resolve(stdout);
+  async (args) => {
+    try {
+      const env = t3Home === undefined ? undefined : { T3CODE_HOME: t3Home };
+      return (await exec(executable, args, { timeoutMs: 30_000, env })).stdout;
+    } catch (error) {
+      throw new Error(`t3 ${args.slice(0, 3).join(" ")} failed: ${(error as Error).message}`, {
+        cause: error,
       });
-    });
+    }
+  };
 
 /** Mints a 5-minute pairing code on the local T3 server for one sign-in. */
 export async function mintPairingCode(run: CliRun, label: string): Promise<string> {

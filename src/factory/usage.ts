@@ -1,8 +1,8 @@
-import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { FactoryConfig, UsageAccount, UsageReserves } from "../config/document.js";
+import { start, stop } from "../exec.js";
 import { utcMinute } from "../time.js";
 import type { Provider } from "./tasks.js";
 
@@ -237,14 +237,12 @@ export function codexReader(command: readonly string[] = ["codex", "app-server"]
   return (home) =>
     new Promise((resolve, reject) => {
       const [file = "codex", ...args] = command;
-      const child = spawn(file, args, {
-        env: { ...process.env, CODEX_HOME: home },
-        stdio: ["pipe", "pipe", "ignore"],
-      });
+      const child = start(file, args, { env: { CODEX_HOME: home } });
+      child.stderr.resume();
       const finish = (error: Error | undefined, windows?: UsageWindow[]): void => {
         clearTimeout(timer);
         lines.close();
-        child.kill();
+        stop(child);
         if (error === undefined) resolve(windows ?? []);
         else reject(error);
       };
@@ -257,7 +255,6 @@ export function codexReader(command: readonly string[] = ["codex", "app-server"]
       child.on("error", (error) => {
         finish(error);
       });
-      child.stdin.on("error", () => undefined);
       const lines = createInterface({ input: child.stdout });
       lines.on("line", (line) => {
         let message: Record<string, unknown> | undefined;

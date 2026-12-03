@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { basename } from "node:path";
+import { runSync } from "./exec.js";
 
 /** First line of every unit Hephaestus writes. Uninstall removes only units that carry it. */
 export const UNIT_MARKER = "# Written by `hephaestus install`. `hephaestus uninstall` removes it.";
@@ -63,9 +63,9 @@ export interface RunResult {
 export type Run = (command: string, args: string[]) => RunResult;
 
 export const runCommand: Run = (command, args) => {
-  const result = spawnSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  if (result.error) throw result.error;
-  return { status: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+  const { error, ...result } = runSync(command, args);
+  if (error) throw error;
+  return result;
 };
 
 /** `systemctl is-active` answers that confirm no service process is running. */

@@ -1,4 +1,4 @@
-import { commandRunner, type CommandRun } from "../workers/config-repo.js";
+import { commandRunner, type CommandRun } from "../exec.js";
 import { ATTACHMENT_BRANCH, blobSha, type Attachment } from "./attachments.js";
 import { issueKey } from "./intake.js";
 import {

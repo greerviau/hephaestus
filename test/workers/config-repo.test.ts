@@ -3,12 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  ConfigRepo,
-  commandRunner,
-  versionFiles,
-  type CommandRun,
-} from "../../src/workers/config-repo.js";
+import { commandRunner, type CommandRun } from "../../src/exec.js";
+import { ConfigRepo, versionFiles } from "../../src/workers/config-repo.js";
 import { sampleConfig } from "../config/fixtures.js";
 
 let dir: string;
@@ -105,31 +101,6 @@ Use \`"status": "blocked"\` with a \`"reason"\` when you could not finish. A rev
 
     config.instructions.factory = "# Factory thread instructions\n";
     expect(versionFiles(3, config)["claude/CLAUDE.md"]).toBe("");
-  });
-});
-
-describe("commandRunner", () => {
-  it("writes the input to the command's stdin, byte for byte, however large", async () => {
-    // Bytes that are not valid text, and more than a pipe holds, so a short or lossy write shows.
-    const bytes = Buffer.alloc(3 * 1024 * 1024);
-    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 7) % 256;
-    const payload = JSON.stringify({ message: "Attach b.png", content: bytes.toString("base64") });
-    const echoed = await commandRunner("cat", ["-"], undefined, undefined, payload);
-    expect(echoed).toBe(payload);
-    expect(
-      Buffer.from((JSON.parse(echoed) as { content: string }).content, "base64").equals(bytes),
-    ).toBe(true);
-  });
-
-  it("leaves stdin empty when there is no input, and still reports a command's failure", async () => {
-    expect(await commandRunner("cat", ["-"])).toBe("");
-    await expect(
-      commandRunner("sh", ["-c", "cat >/dev/null; echo no >&2; exit 3"], undefined, undefined, "x"),
-    ).rejects.toThrow(/failed: no/);
-    // A command that exits without reading its input must not turn into a write error.
-    await expect(
-      commandRunner("true", [], undefined, undefined, "x".repeat(1 << 20)),
-    ).resolves.toBe("");
   });
 });
 

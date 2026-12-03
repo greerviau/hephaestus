@@ -2,7 +2,7 @@ import type { Database } from "../store.js";
 import { PLATFORMS, PLATFORM_NAMES, type PlatformName } from "../messaging.js";
 import { utcMinute } from "../time.js";
 import { CHART_METRICS, chartData, type ChartMetric } from "./chart.js";
-import { CHART_DIR, renderChart, writeChart } from "./chart-image.js";
+import { barFigure, CHART_DIR, deliverChart } from "./chart-image.js";
 import { factoryStats, formatFactoryStats, formatUsageStats, usageStats } from "./stats.js";
 
 export const REPORT_KINDS = ["factory_stats", "usage_stats", "chart"] as const;
@@ -311,12 +311,12 @@ export class ScheduledReports {
     }
     const chart = chartData(db, { ...options, metric: request.metric ?? CHART_METRICS[0] });
     if (chart.kind === "no-data") return { text: chart.message, attachments: false };
-    const path = writeChart(
+    const { report } = deliverChart(
       this.options.chartDir ?? CHART_DIR,
       request.metric ?? CHART_METRICS[0],
-      renderChart(chart),
+      barFigure(chart),
     );
-    return { text: `${chart.title}. ${chart.caption}\nMEDIA:${path}`, attachments: true };
+    return { text: report, attachments: true };
   }
 
   /** Saves a report; its request is checked by making it once, so a bad window is refused now. */

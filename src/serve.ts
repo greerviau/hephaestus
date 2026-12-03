@@ -66,7 +66,7 @@ export interface LoopParts {
   reports: Pick<ScheduledReports, "tick">;
   /** Absent when no chat is set up. */
   messaging?: Pick<Messaging, "sendAlerts"> | undefined;
-  requests?: Pick<RequestThreads, "link" | "progress"> | undefined;
+  requests?: Pick<RequestThreads, "tick"> | undefined;
   backups: { store: ConfigStore; dir: string };
 }
 
@@ -150,14 +150,7 @@ export function serviceLoops(parts: LoopParts): Loop[] {
           {
             failure: "Posting request progress failed",
             every: 30_000,
-            pass: async () => {
-              try {
-                await requests.link();
-              } catch (error) {
-                console.error("Finding request threads failed", error);
-              }
-              await requests.progress();
-            },
+            pass: () => requests.tick(),
           },
         ]),
     backupLoop(parts.backups.store, parts.backups.dir),

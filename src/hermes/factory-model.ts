@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { ROLE_NAMES } from "../config/document.js";
+import { start, stop } from "../exec.js";
 import { jsonLine, lastJsonLine, type HermesRun } from "./cli.js";
 
 /** One provider as Hermes's own model picker lists it. */
@@ -252,10 +252,10 @@ interface Outcome {
 /** Runs `hermes hephaestus login` with HERMES_HOME set to the factory root. */
 export function spawnLogin(hermesPath: string, root: string): (provider: string) => LoginProcess {
   return (provider) => {
-    const child = spawn(hermesPath, ["hephaestus", "login", "--provider", provider], {
-      env: { ...process.env, HERMES_HOME: root, HERMES_KANBAN_HOME: root, NO_COLOR: "1" },
-      stdio: ["ignore", "pipe", "pipe"],
+    const child = start(hermesPath, ["hephaestus", "login", "--provider", provider], {
+      env: { HERMES_HOME: root, HERMES_KANBAN_HOME: root, NO_COLOR: "1" },
     });
+    child.stdin.end();
     const lines = createInterface({ input: child.stdout });
     child.stderr.resume();
     const done = new Promise<number>((resolve) => {
@@ -272,7 +272,7 @@ export function spawnLogin(hermesPath: string, root: string): (provider: string)
       },
       done,
       stop: () => {
-        child.kill("SIGTERM");
+        stop(child);
       },
     };
   };

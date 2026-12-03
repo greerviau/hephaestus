@@ -43,6 +43,39 @@ function round(value: number, places = 1): number {
   return Math.round(value * factor) / factor;
 }
 
+/** A task done in a window, as stats, charts, and plots count it. */
+export interface DoneTask {
+  id: number;
+  repo: string;
+  prNumber: number | null;
+  startedAt: string | null;
+  /** When the task reached Done for the first time. */
+  doneAt: string;
+  /** Review rounds over the task's whole life, across escalation and restart. */
+  rounds: number;
+  /** When its PR's merge was recorded, or null when no merge is recorded. */
+  mergedAt: string | null;
+}
+
+/**
+ * The tasks whose first Done falls in the window, in the order they were done. A task is done
+ * once, so a later Done after a revert does not move it.
+ */
+export function doneTasks(db: Database, window: StatsWindow, repo: string | null): DoneTask[] {
+  return db
+    .prepare(
+      `SELECT c.id, c.repo, c.pr_number AS prNumber, c.started_at AS startedAt, d.doneAt,
+         c.rounds + c.earlier_rounds AS rounds, m.at AS mergedAt
+       FROM (SELECT task_id, MIN(at) AS doneAt FROM task_events WHERE kind = 'stage:Done'
+             GROUP BY task_id) d
+       JOIN tasks c ON c.id = d.task_id
+       LEFT JOIN merges m ON m.repo = c.repo AND m.pr_number = c.pr_number
+       WHERE (@repo IS NULL OR c.repo = @repo) AND d.doneAt >= @since AND d.doneAt <= @until
+       ORDER BY d.doneAt, c.id`,
+    )
+    .all({ repo, since: window.since, until: window.until }) as DoneTask[];
+}
+
 export interface FactoryStats {
   window: StatsWindow;
   repo: string | null;
@@ -84,20 +117,7 @@ export function factoryStats(
     )
     .all({ repo }) as { stage: string; n: number }[];
 
-  // A task is done once; the first Done event is when.
-  const done = db
-    .prepare(
-      `SELECT c.id, c.rounds + c.earlier_rounds AS rounds, c.started_at AS startedAt, MIN(e.at) AS doneAt
-       FROM tasks c JOIN task_events e ON e.task_id = c.id AND e.kind = 'stage:Done'
-       WHERE (@repo IS NULL OR c.repo = @repo)
-       GROUP BY c.id HAVING MIN(e.at) >= @since AND MIN(e.at) <= @until`,
-    )
-    .all({ repo, since: window.since, until: window.until }) as {
-    id: number;
-    rounds: number;
-    startedAt: string | null;
-    doneAt: string;
-  }[];
+  const done = doneTasks(db, window, repo);
   const cycles = done
     .filter((row) => row.startedAt !== null)
     .map((row) => (Date.parse(row.doneAt) - Date.parse(row.startedAt ?? "")) / 3_600_000)

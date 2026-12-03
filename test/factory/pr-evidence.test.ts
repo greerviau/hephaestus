@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { GitHub } from "../../src/factory/github.js";
 import { PullRequestEvidence, extractEvidence } from "../../src/factory/pr-evidence.js";
-import type { CommandRun } from "../../src/workers/config-repo.js";
+import type { CommandRun } from "../../src/exec.js";
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9, 9]);

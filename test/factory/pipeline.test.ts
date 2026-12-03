@@ -1519,14 +1519,14 @@ describe("Pipeline", () => {
     let removeDuringMirror = false;
     const h = harness();
     const id = admitted(h);
+    h.tasks.update(id, { hermesTaskId: "hm-1" });
     await toReview(h, id);
     h.config.projects["octo/app"] = { policy: { preset: "strict", overrides: {} } };
     h.github.commits.set(SHA, checks("success", ["ci"]));
-    const board = h.pipeline as unknown as { mirror: (...args: unknown[]) => Promise<void> };
-    const mirror = board.mirror.bind(h.pipeline);
-    board.mirror = async (...args: unknown[]) => {
+    const setStage = h.hermesBoard.setStage.bind(h.hermesBoard);
+    h.hermesBoard.setStage = async (task, stage, threadId) => {
       if (removeDuringMirror) delete h.config.projects["octo/app"];
-      return mirror(...args);
+      return setStage(task, stage, threadId);
     };
     removeDuringMirror = true;
     h.finish("t2", reviewResult("approve", SHA));
