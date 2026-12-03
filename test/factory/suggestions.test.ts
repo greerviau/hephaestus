@@ -5,6 +5,7 @@ import {
   Suggestions,
   issueTextHash,
 } from "../../src/factory/suggestions.js";
+import { GitHubRateLimitError } from "../../src/factory/github.js";
 import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
 import { harness, type Harness } from "./harness.js";
 
@@ -20,7 +21,7 @@ const SUGGESTION = {
   addressed_to_agent: false,
 };
 
-type Behavior = "submit" | "silent" | "timeout" | "limit" | "crash" | "late";
+type Behavior = "submit" | "silent" | "timeout" | "limit" | "crash" | "late" | "rateLimited";
 
 /**
  * A Hermes that stands in for `hermes -p screener chat -q`: it acts through the same Screener the
@@ -58,6 +59,13 @@ function fakeHermes(screener: Screener): {
         throw new HermesTimeoutError("hermes -p screener timed out");
       }
       if (behavior === "crash") throw new Error("hermes -p screener failed: model refused");
+      if (behavior === "rateLimited") {
+        // A read GitHub's rate limit stopped, as the MCP server marks it, and then the run gives up.
+        screener.charge();
+        screener.scope({});
+        screener.markRateLimited();
+        return "GitHub would not answer, so I stopped.";
+      }
       if (behavior === "limit") {
         for (let index = 0; index < SCREENER_CALL_LIMIT; index += 1) {
           screener.charge();
@@ -211,6 +219,7 @@ describe("Suggestions", () => {
       limit: /limit of 30 tool calls/,
       silent: /ended without a suggestion/,
       crash: /model refused/,
+      rateLimited: /GitHub's API rate limit stopped the run's reads/,
     };
     for (const [behavior, reason] of Object.entries(reasons)) {
       const { h, hermes, suggestions, screener } = setUp();
@@ -236,6 +245,23 @@ describe("Suggestions", () => {
       expect(hermes.calls, behavior).toHaveLength(2);
       expect(suggestions.state("octo/app", 7).kind).toBe("ready");
     }
+  });
+
+  it("says GitHub's rate limit stopped the issue's read when it did, and runs no screener", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    await h.intake.poll();
+    h.github.readFailure = new GitHubRateLimitError("gh: API rate limit exceeded");
+
+    await suggestions.sweep();
+    await suggestions.suggestAgain("octo/app", 7);
+
+    const state = suggestions.state("octo/app", 7);
+    expect(state.kind).toBe("failed");
+    expect(state.kind === "failed" ? state.reason : "").toMatch(
+      /GitHub's API rate limit was reached, so Hephaestus could not read the issue/,
+    );
+    expect(hermes.calls).toHaveLength(0);
   });
 
   it("keeps the owner's request made while the issue's run is going, and runs it after", async () => {

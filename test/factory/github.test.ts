@@ -7,7 +7,11 @@ import {
   MergeConflictError,
   MergeRefusedError,
   GitHub,
+  GitHubRateLimitError,
+  GH_CONCURRENCY,
   GH_TIMEOUT_MS,
+  RATE_LIMIT_BACKOFF_MS,
+  isRateLimited,
   INTAKE_READ_TIMEOUT_MS,
   OPEN_ISSUES_LIMIT,
   foldChecks,
@@ -1519,5 +1523,195 @@ describe("GitHub.evidence", () => {
     expect(
       await new GitHub("gh", gh.exec).evidence("octo/app", "hephaestus/evidence/none", "t1"),
     ).toBeUndefined();
+  });
+});
+
+describe("GitHub rate limits and concurrency", () => {
+  /** A failure shaped as the command runner gives it: its message holds every argument, and gh's stderr is on its cause. */
+  const ghFailure = (args: string[], stderr: string): Error =>
+    new Error(`gh ${args.join(" ")} failed: ${stderr || "Command failed"}`, {
+      cause: Object.assign(new Error(`Command failed: gh ${args.join(" ")}`), {
+        stderr,
+        stdout: "",
+      }),
+    });
+  const limited = () =>
+    Promise.reject(
+      ghFailure(["api", "search/code"], "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n"),
+    );
+
+  it("runs at most GH_CONCURRENCY gh calls at once, and starts each waiting call as one ends", async () => {
+    let running = 0;
+    let most = 0;
+    const finish: (() => void)[] = [];
+    const exec: CommandRun = () => {
+      running += 1;
+      most = Math.max(most, running);
+      return new Promise((resolve) => {
+        finish.push(() => {
+          running -= 1;
+          resolve("https://github.com/octo/app/issues/1\n");
+        });
+      });
+    };
+    const github = new GitHub("gh", exec);
+    const calls = Array.from({ length: GH_CONCURRENCY * 3 }, () =>
+      github.createIssue("octo/app", "t", "b"),
+    );
+    for (let ended = 0; ended < calls.length; ended++) {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(running).toBeLessThanOrEqual(GH_CONCURRENCY);
+      finish.shift()?.();
+    }
+    expect(await Promise.all(calls)).toHaveLength(GH_CONCURRENCY * 3);
+    expect(most).toBe(GH_CONCURRENCY);
+  });
+
+  it("retries a call GitHub refused for its rate limit with growing waits, and then succeeds", async () => {
+    const waits: number[] = [];
+    let attempts = 0;
+    const exec: CommandRun = () => {
+      attempts += 1;
+      return attempts <= 2 ? limited() : Promise.resolve(JSON.stringify({ items: [] }));
+    };
+    const github = new GitHub("gh", exec, {
+      sleep: (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      },
+    });
+
+    expect(await github.searchCode("octo/app", "merge")).toEqual([]);
+    expect(waits).toEqual(RATE_LIMIT_BACKOFF_MS.slice(0, 2));
+    expect(waits[1]).toBeGreaterThan(waits[0] ?? 0);
+    expect(github.rateLimitedAt()).toBeDefined();
+  });
+
+  it("gives up after a bounded number of retries with an error that names the rate limit", async () => {
+    const waits: number[] = [];
+    let attempts = 0;
+    const exec: CommandRun = () => {
+      attempts += 1;
+      return limited();
+    };
+    const github = new GitHub("gh", exec, {
+      sleep: (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      },
+    });
+
+    const failed = await github.searchCode("octo/app", "merge").catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(GitHubRateLimitError);
+    expect(isRateLimited(failed)).toBe(true);
+    expect(isRateLimited(new Error("wrapped", { cause: failed }))).toBe(true);
+    expect(String(failed)).toMatch(/GitHub's API rate limit/);
+    expect(attempts).toBe(RATE_LIMIT_BACKOFF_MS.length + 1);
+    expect(waits).toEqual(RATE_LIMIT_BACKOFF_MS);
+  });
+
+  it("recognizes secondary rate limits and HTTP 429, and retries no other failure", async () => {
+    for (const message of [
+      "gh: You have exceeded a secondary rate limit. (HTTP 403)",
+      "gh: Too Many Requests (HTTP 429)",
+    ]) {
+      let attempts = 0;
+      const exec: CommandRun = () => {
+        attempts += 1;
+        return attempts === 1
+          ? Promise.reject(ghFailure(["api"], message))
+          : Promise.resolve("https://github.com/octo/app/issues/3\n");
+      };
+      const github = new GitHub("gh", exec, { sleep: () => Promise.resolve() });
+      expect(await github.createIssue("octo/app", "t", "b")).toBe(3);
+    }
+    let attempts = 0;
+    const exec: CommandRun = () => {
+      attempts += 1;
+      return Promise.reject(ghFailure(["api"], "gh: Not Found (HTTP 404)"));
+    };
+    const github = new GitHub("gh", exec, { sleep: () => Promise.resolve() });
+    await expect(github.createIssue("octo/app", "t", "b")).rejects.toThrow(/Not Found/);
+    expect(attempts).toBe(1);
+    expect(github.rateLimitedAt()).toBeUndefined();
+  });
+
+  it("judges a failure by gh's stderr alone, so arguments that name a rate limit retry nothing", async () => {
+    const waits: number[] = [];
+    let attempts = 0;
+    const exec: CommandRun = (_file, args) => {
+      attempts += 1;
+      return Promise.reject(ghFailure(args, "gh: Server Error (HTTP 502)"));
+    };
+    const github = new GitHub("gh", exec, {
+      sleep: (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      },
+    });
+
+    await expect(
+      github.createIssue("octo/app", "GitHub API rate limits cause failed tasks", "body"),
+    ).rejects.toThrow(/HTTP 502/);
+    expect(attempts).toBe(1);
+    expect(waits).toEqual([]);
+    expect(github.rateLimitedAt()).toBeUndefined();
+  });
+
+  it("fails a GraphQL read refused for the rate limit after every retry with an error that names it", async () => {
+    const exec: CommandRun = (_file, args) =>
+      Promise.reject(ghFailure(args, "gh: API rate limit exceeded for user ID 1. (HTTP 403)"));
+    const github = new GitHub("gh", exec, { sleep: () => Promise.resolve() });
+
+    const failed = await github.readIssue("octo/app", 1).catch((error: unknown) => error);
+
+    expect(isRateLimited(failed)).toBe(true);
+    expect(String(failed)).toMatch(/GitHub's API rate limit was reached.*API rate limit exceeded/);
+  });
+
+  it("makes no more gh calls in retry() once the rate limit's own retries are spent", async () => {
+    let viewerReads = 0;
+    const exec: CommandRun = (_file, args) => {
+      if (args.includes("user")) {
+        viewerReads += 1;
+        return Promise.reject(
+          ghFailure(args, "gh: API rate limit exceeded for user ID 1. (HTTP 403)"),
+        );
+      }
+      if (args.some((arg) => arg.includes("/commits/"))) {
+        return Promise.resolve("Merged by Hephaestus for task 1.\n");
+      }
+      return Promise.resolve("someone\n");
+    };
+    const github = new GitHub("gh", exec, { sleep: () => Promise.resolve() });
+
+    expect(
+      await github.mergedWith("octo/app", "abc", "Merged by Hephaestus for task 1.", 7),
+    ).toBeUndefined();
+    expect(viewerReads).toBe(RATE_LIMIT_BACKOFF_MS.length + 1);
+  });
+
+  it("does not hold a call slot while it waits to retry", async () => {
+    let release: () => void = () => undefined;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let searches = 0;
+    const exec: CommandRun = (_file, args) => {
+      if (args.some((arg) => arg.startsWith("search/code"))) {
+        searches += 1;
+        return searches <= GH_CONCURRENCY ? limited() : Promise.resolve('{"items":[]}');
+      }
+      return Promise.resolve("https://github.com/octo/app/issues/5\n");
+    };
+    const github = new GitHub("gh", exec, { sleep: () => waiting });
+    const searchesDone = Promise.all(
+      Array.from({ length: GH_CONCURRENCY }, () => github.searchCode("octo/app", "x")),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    // Every slot's call is waiting out the limit, and another call still runs.
+    expect(await github.createIssue("octo/app", "t", "b")).toBe(5);
+    release();
+    await searchesDone;
   });
 });

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Database } from "../store.js";
 import type { FactoryConfig } from "../config/document.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
-import type { GitHub } from "./github.js";
+import { isRateLimited, type GitHub } from "./github.js";
 import {
   WAITING_SQL,
   WAITING_TOP_SQL,
@@ -14,6 +14,9 @@ import { SCREENER_CALL_LIMIT, type Screener, type Suggestion } from "./screener.
 
 /** How long one screener run may take before Hephaestus stops it. */
 export const SUGGESTION_TIMEOUT_MS = 5 * 60_000;
+
+/** What the owner can do about a run GitHub's rate limit stopped. */
+const AFTER_LIMIT = "Suggest again once the limit resets, usually within the hour.";
 
 /** The most of a failed run's error kept as its reason. */
 const MAX_REASON = 300;
@@ -344,7 +347,13 @@ export class Suggestions {
     } catch (error) {
       console.error(`Reading ${row.repo}#${String(row.number)} for its suggestion failed`, error);
       const id = screener.open(row.repo, row.number, row.text_hash);
-      screener.close(id, "failed", "Hephaestus could not read the issue from GitHub.");
+      screener.close(
+        id,
+        "failed",
+        isRateLimited(error)
+          ? `GitHub's API rate limit was reached, so Hephaestus could not read the issue. ${AFTER_LIMIT}`
+          : "Hephaestus could not read the issue from GitHub.",
+      );
       return;
     }
     const tree = this.treeOf(row);
@@ -367,6 +376,10 @@ export class Suggestions {
           : `The run failed: ${(error instanceof Error ? error.message : String(error)).slice(0, MAX_REASON)}`;
     }
     const run = screener.run(id);
+    // A run whose reads the limit stopped fails for that, however it then ended.
+    if (run?.submitted !== true && run?.rateLimited === true) {
+      failure = `GitHub's API rate limit stopped the run's reads of GitHub, so it made no suggestion. ${AFTER_LIMIT}`;
+    }
     if (failure !== undefined) {
       screener.close(id, "failed", failure);
     } else if (run?.submitted === true) {

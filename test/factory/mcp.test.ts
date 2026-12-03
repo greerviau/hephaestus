@@ -383,6 +383,29 @@ describe("FactoryMcp", () => {
     await c.close();
   });
 
+  it("keeps the board task the plugin adds to a call in the call's record, though the tool's schema drops it", async () => {
+    const { url, mcp } = await start();
+    const c = await client(url, TOKENS.lead);
+    await c.callTool({ name: "get_status", arguments: { kanban_task: "t_7" } });
+    await c.callTool({
+      name: "read_issue",
+      arguments: { repo: "someone/else", issue_number: 3, kanban_task: "t_7" },
+    });
+    await c.callTool({ name: "get_status", arguments: {} });
+
+    const [plain, failed, ok] = mcp.calls();
+    expect(ok).toMatchObject({ tool: "get_status", ok: true });
+    expect(JSON.parse(ok?.arguments ?? "{}")).toEqual({ kanban_task: "t_7" });
+    expect(failed).toMatchObject({ tool: "read_issue", ok: false });
+    expect(JSON.parse(failed?.arguments ?? "{}")).toEqual({
+      repo: "someone/else",
+      issue_number: 3,
+      kanban_task: "t_7",
+    });
+    expect(JSON.parse(plain?.arguments ?? "{}")).toEqual({});
+    await c.close();
+  });
+
   it("records a call with null arguments", async () => {
     const { url, mcp } = await start();
     await fetch(url, {

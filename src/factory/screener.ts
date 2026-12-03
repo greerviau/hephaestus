@@ -58,6 +58,8 @@ export interface ScreenerRun {
   sourceHash: string | null;
   calls: number;
   submitted: boolean;
+  /** Whether GitHub's rate limit stopped one of the run's reads. */
+  rateLimited: boolean;
   startedAt: string;
   endedAt: string | null;
   durationMs: number | null;
@@ -92,6 +94,7 @@ interface RunRow {
   source_hash: string | null;
   calls: number;
   submitted: number;
+  rate_limited: number;
   started_at: string;
   ended_at: string | null;
   duration_ms: number | null;
@@ -125,6 +128,7 @@ function toRun(row: RunRow): ScreenerRun {
     sourceHash: row.source_hash,
     calls: row.calls,
     submitted: row.submitted === 1,
+    rateLimited: row.rate_limited === 1,
     startedAt: row.started_at,
     endedAt: row.ended_at,
     durationMs: row.duration_ms,
@@ -271,6 +275,11 @@ export class Screener {
    */
   charge(): void {
     this.db.prepare("UPDATE screener_runs SET calls = calls + 1 WHERE ended_at IS NULL").run();
+  }
+
+  /** Marks the open run as one GitHub's rate limit stopped a read of. */
+  markRateLimited(): void {
+    this.db.prepare("UPDATE screener_runs SET rate_limited = 1 WHERE ended_at IS NULL").run();
   }
 
   /**

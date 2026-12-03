@@ -36,6 +36,83 @@ export class MergeOutcomeUnknownError extends Error {
   }
 }
 
+/**
+ * The most gh calls that run at once. Hermes runs, the pipeline, and intake share one client, and
+ * many parallel calls trip GitHub's rate limits, code search's 10 a minute first.
+ */
+export const GH_CONCURRENCY = 4;
+
+/**
+ * The waits before each retry of a call GitHub refused for its rate limit. gh does not show the
+ * reset time, and code search's limit and the secondary limits clear within a minute or so.
+ */
+export const RATE_LIMIT_BACKOFF_MS: readonly number[] = [10_000, 30_000, 60_000];
+
+const RATE_LIMIT_TEXT = /rate limit|abuse detection|\(HTTP 429\)/i;
+
+/**
+ * Text only GitHub's rate-limit refusals carry: Hephaestus's own error after every retry, and gh's
+ * wording for the primary and secondary limits. Another service's limit, such as a model
+ * provider's, says none of it.
+ */
+export const GITHUB_RATE_LIMIT_TEXT =
+  /GitHub's API rate limit|API rate limit exceeded for|secondary rate limit/i;
+
+/** GitHub kept refusing a call for its rate limit after every retry. */
+export class GitHubRateLimitError extends Error {
+  constructor(
+    /** gh's own message, on one line and short enough to show. */
+    readonly githubMessage: string,
+    options?: ErrorOptions,
+  ) {
+    super(
+      `GitHub's API rate limit was reached, and the call still failed after ${String(RATE_LIMIT_BACKOFF_MS.length)} retries over ${String(RATE_LIMIT_BACKOFF_MS.reduce((sum, ms) => sum + ms, 0) / 1000)} seconds: ${githubMessage}`,
+      options,
+    );
+  }
+}
+
+/** Whether the error, or an error it wraps, is GitHub's rate limit after every retry. */
+export function isRateLimited(error: unknown): boolean {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (cause instanceof GitHubRateLimitError) return true;
+  }
+  return false;
+}
+
+/**
+ * gh's own stderr from a command runner failure, on one line. The runner's message also holds
+ * every argument, which can be any text, such as an issue title that names a rate limit.
+ */
+function ghStderr(error: unknown): string {
+  const stderr = (error as { cause?: { stderr?: unknown } } | undefined)?.cause?.stderr;
+  const message = typeof stderr === "string" ? stderr.replace(/\s+/g, " ").trim() : "";
+  return message.length > MESSAGE_LIMIT ? `${message.slice(0, MESSAGE_LIMIT - 3)}...` : message;
+}
+
+/** Lets one caller at a time take each of a fixed number of slots, in the order they asked. */
+class Slots {
+  private free: number;
+  private readonly waiting: (() => void)[] = [];
+
+  constructor(count: number) {
+    this.free = count;
+  }
+
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    if (this.free > 0) this.free -= 1;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    try {
+      return await work();
+    } finally {
+      // A waiting caller takes the slot over, so the count of running calls never goes above it.
+      const next = this.waiting.shift();
+      if (next === undefined) this.free += 1;
+      else next();
+    }
+  }
+}
+
 async function retry<T>(work: () => Promise<T>, attempts = 3): Promise<T> {
   let last: unknown;
   for (let i = 0; i < attempts; i++) {
@@ -43,6 +120,8 @@ async function retry<T>(work: () => Promise<T>, attempts = 3): Promise<T> {
       return await work();
     } catch (error) {
       last = error;
+      // gh already waited out the rate limit; another round would only wait again.
+      if (isRateLimited(error)) throw error;
       await new Promise((resolve) => setTimeout(resolve, 500 * (i + 1)));
     }
   }
@@ -551,17 +630,50 @@ interface RestPull {
  * Hephaestus reads checks itself, so the merge gate works without branch protection.
  */
 export class GitHub {
+  private readonly slots = new Slots(GH_CONCURRENCY);
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly now: () => Date;
+  private lastRateLimit: Date | undefined;
+
   constructor(
     private readonly ghPath: string,
     private readonly exec: CommandRun = commandRunner,
-  ) {}
+    options: { sleep?: (ms: number) => Promise<void>; now?: () => Date } = {},
+  ) {
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.now = options.now ?? (() => new Date());
+  }
 
   /** The gh account's login, read once. */
   private viewer: Promise<string> | undefined;
 
-  /** Every call is bounded, by {@link GH_TIMEOUT_MS} unless the caller passes a shorter limit. */
-  private gh(args: string[], timeoutMs = GH_TIMEOUT_MS, input?: string): Promise<string> {
-    return this.exec(this.ghPath, args, undefined, timeoutMs, input);
+  /** When GitHub last refused a call for its rate limit, or undefined when it has not since start. */
+  rateLimitedAt(): Date | undefined {
+    return this.lastRateLimit;
+  }
+
+  /**
+   * A rate-limited call is retried, writes too, since GitHub refuses it before acting on it; the
+   * waits release their slot, so a limit on one call never stalls the others.
+   */
+  private async gh(args: string[], timeoutMs = GH_TIMEOUT_MS, input?: string): Promise<string> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.slots.run(() =>
+          this.exec(this.ghPath, args, undefined, timeoutMs, input),
+        );
+      } catch (error) {
+        const stderr = ghStderr(error);
+        if (!RATE_LIMIT_TEXT.test(stderr)) throw error;
+        this.lastRateLimit = this.now();
+        const wait = RATE_LIMIT_BACKOFF_MS[attempt];
+        if (wait === undefined) throw new GitHubRateLimitError(stderr, { cause: error });
+        console.error(
+          `GitHub's API rate limit refused a gh call; trying again in ${String(wait / 1000)}s`,
+        );
+        await this.sleep(wait);
+      }
+    }
   }
 
   private async json<T>(args: string[], timeoutMs?: number): Promise<T> {
@@ -825,6 +937,8 @@ export class GitHub {
     try {
       output = await this.gh(args, timeoutMs);
     } catch (error) {
+      // GitHub answered nothing to read, and the error already says why.
+      if (isRateLimited(error)) throw error;
       failure = error;
       output = (error as { cause?: { stdout?: unknown } }).cause?.stdout as string;
     }

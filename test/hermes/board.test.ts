@@ -363,6 +363,15 @@ describe("FactoryBoard", () => {
         status: "blocked",
         events: [block("Old reason."), { kind: "unblocked" }, { kind: "gave_up", payload: {} }],
       },
+      t_crashed: {
+        status: "blocked",
+        events: [
+          {
+            kind: "gave_up",
+            payload: { failures: 1, error: "pid 12 exited with code 1 ---- 'rate limit hit'" },
+          },
+        ],
+      },
       // Hermes reads the status and the events apart, so an unblock can land between them.
       t_unblocking: {
         status: "blocked",
@@ -387,9 +396,20 @@ describe("FactoryBoard", () => {
     const ids = Object.keys(tasks);
     expect(await b.outsideBlocks([...ids, "t_missing"])).toEqual(
       new Map([
-        ["t_lead", "Waiting on task 5 to merge."],
-        ["t_triage", "Waiting on task 5."],
-        ["t_gave_up", "Hermes stopped retrying the task after repeated failures."],
+        ["t_lead", { reason: "Waiting on task 5 to merge.", gaveUp: false }],
+        ["t_triage", { reason: "Waiting on task 5.", gaveUp: false }],
+        [
+          "t_gave_up",
+          { reason: "Hermes stopped retrying the task after repeated failures.", gaveUp: true },
+        ],
+        [
+          "t_crashed",
+          {
+            reason:
+              "Hermes stopped retrying the task after repeated failures. The last one: pid 12 exited with code 1 ---- 'rate limit hit'",
+            gaveUp: true,
+          },
+        ],
       ]),
     );
     // One process reads every task.

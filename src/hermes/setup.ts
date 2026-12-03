@@ -27,17 +27,28 @@ const GATEWAY_TOOLS_KEY = "hermes_gateway_tools";
 /** The chat profile, whose turns run the plugin's channel metadata hook. */
 const CHAT_ROLE: RoleName = "communicator";
 
-/** What the gateway loads only when it starts: the roles' MCP tools and the plugin's hooks. */
+/**
+ * The most lead runs the factory board's dispatcher starts at once. Each run reads GitHub through
+ * Hephaestus, so an admitted batch of issues run all at once trips GitHub's rate limits.
+ */
+export const LEAD_RUNS = 3;
+
+/**
+ * What the gateway loads only when it starts: the roles' MCP tools, the plugin's hooks, and the
+ * board dispatcher's settings.
+ */
 function gatewayLoads(): string {
-  return createHash("sha256").update(`${roleToolsDigest()}\0${pluginDigest()}`).digest("hex");
+  return createHash("sha256")
+    .update(`${roleToolsDigest()}\0${pluginDigest()}\0kanban.max_spawn=${String(LEAD_RUNS)}`)
+    .digest("hex");
 }
 
-/** Whether this build offers the roles MCP tools or a plugin the running factory gateway has not loaded. */
+/** Whether this build offers the roles MCP tools, a plugin, or dispatcher settings the running factory gateway has not loaded. */
 export function gatewayToolsChanged(db: Database): boolean {
   return getMeta(db, GATEWAY_TOOLS_KEY) !== gatewayLoads();
 }
 
-/** Records that the factory gateway has loaded this build's MCP tools and plugin. */
+/** Records that the factory gateway has loaded this build's MCP tools, plugin, and dispatcher settings. */
 export function recordGatewayTools(db: Database): void {
   setMeta(db, GATEWAY_TOOLS_KEY, gatewayLoads());
 }
@@ -71,6 +82,7 @@ export async function syncFactoryHermes(options: SyncOptions): Promise<void> {
   // reviewer spawned for tasks sitting in `review`.
   await run(["config", "set", "kanban.auto_decompose", "false"]);
   await run(["config", "set", "kanban.review_dispatch", "false"]);
+  await run(["config", "set", "kanban.max_spawn", String(LEAD_RUNS)]);
   await new FactoryBoard(hermes).ensure();
   await installModelPlugin(hermes);
 
@@ -91,12 +103,14 @@ export async function syncFactoryHermes(options: SyncOptions): Promise<void> {
   }));
   // After the profile sync, which can replace the profile's files.
   await installModelPlugin(hermes, CHAT_ROLE);
+  // Kanban workers load plugins from the lead's home; the plugin names each call's board task.
+  await installModelPlugin(hermes, "lead");
 
   if (!existsSync(options.gatewayUnitPath)) {
     options.service.install(gatewayUnitFile(options.hermesPath, paths.hermes));
   } else if (gatewayToolsChanged(options.db) && options.service.active()) {
-    // Hermes lists the MCP tools only when the gateway starts, and keeps them across a
-    // reconnect, so a gateway from before an update that added a tool never offers it.
+    // Hermes lists the MCP tools and reads the dispatcher's settings only when the gateway starts,
+    // so a gateway from before an update that changed them never uses the new ones.
     options.service.restart();
   } else {
     // A start that failed after the unit was written is retried here.

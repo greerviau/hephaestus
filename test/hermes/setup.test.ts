@@ -15,12 +15,15 @@ import { ROLE_NAMES } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { recordShippedInstructions } from "../../src/hermes/profiles.js";
 import {
+  LEAD_RUNS,
   applyShippedInstructions,
   recordGatewayTools,
   syncFactoryHermes,
 } from "../../src/hermes/setup.js";
 import { setMeta } from "../../src/meta.js";
 import { roleToolsDigest } from "../../src/factory/mcp.js";
+import { pluginDigest } from "../../src/hermes/plugin.js";
+import { createHash } from "node:crypto";
 import { resolvePaths, type Paths } from "../../src/paths.js";
 import type { ServiceManager } from "../../src/service.js";
 import { openStore } from "../../src/store.js";
@@ -96,6 +99,7 @@ describe("syncFactoryHermes", () => {
       expect.arrayContaining([
         "config set kanban.auto_decompose false",
         "config set kanban.review_dispatch false",
+        `config set kanban.max_spawn ${String(LEAD_RUNS)}`,
         "kanban boards create --name=Factory -- factory",
         "plugins enable hephaestus",
       ]),
@@ -107,6 +111,8 @@ describe("syncFactoryHermes", () => {
     );
     // Chat turns load plugins from the chat profile's own home, so the channel metadata hook goes there too.
     expect(hermes.lines()).toContain("-p communicator plugins enable hephaestus");
+    // Kanban workers run in the lead's home, and the plugin names each of their calls' board task.
+    expect(hermes.lines()).toContain("-p lead plugins enable hephaestus");
     const chatPlugin = join(paths.hermes, "profiles", "communicator", "plugins", "hephaestus");
     expect(readFileSync(join(chatPlugin, "__init__.py"), "utf8")).toContain(
       'register_hook("pre_llm_call"',
@@ -186,6 +192,22 @@ describe("syncFactoryHermes when the factory's MCP tools change", () => {
     await syncFactoryHermes(options);
     // A build from before the plugin counted recorded only the tools, so its gateway lacks the plugin's hooks.
     setMeta(options.db, "hermes_gateway_tools", roleToolsDigest());
+
+    await syncFactoryHermes(options);
+    await syncFactoryHermes(options);
+    expect(gateway.restarts).toBe(1);
+    close();
+  });
+
+  it("restarts a running gateway that read older dispatcher settings, once", async () => {
+    const { options, gateway, close } = setup(false);
+    await syncFactoryHermes(options);
+    // A gateway started before the lead-run cap loaded these tools and this plugin, with no cap.
+    setMeta(
+      options.db,
+      "hermes_gateway_tools",
+      createHash("sha256").update(`${roleToolsDigest()}\0${pluginDigest()}`).digest("hex"),
+    );
 
     await syncFactoryHermes(options);
     await syncFactoryHermes(options);

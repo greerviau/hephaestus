@@ -1,3 +1,4 @@
+import { isRateLimited } from "./github.js";
 import { trackingLine } from "../request-threads.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { homedir } from "node:os";
@@ -1055,13 +1056,24 @@ export class FactoryMcp {
       response.end(JSON.stringify({ error: "the body is not JSON" }));
       return;
     }
+    // The Hermes board task a lead run is on, which the plugin adds to each call it makes.
+    const kanbanTasks = new Map<string | number, string>();
     // A call the SDK refuses before any handler runs, such as a tool this role lacks, is recorded here.
     for (const message of Array.isArray(body) ? (body as unknown[]) : [body]) {
       const call = message as {
+        id?: unknown;
         method?: unknown;
         params?: { name?: unknown; arguments?: unknown };
       };
       if (call.method !== "tools/call") continue;
+      const kanbanTask = (call.params?.arguments as { kanban_task?: unknown } | undefined)
+        ?.kanban_task;
+      if (
+        typeof kanbanTask === "string" &&
+        (typeof call.id === "string" || typeof call.id === "number")
+      ) {
+        kanbanTasks.set(call.id, kanbanTask);
+      }
       if (role === "screener") this.screener.charge();
       if (role === "surveyor") this.survey.charge();
       const name = typeof call.params?.name === "string" ? call.params.name : "";
@@ -1084,7 +1096,7 @@ export class FactoryMcp {
       }
     }
     // Stateless: a server and transport per request, so no session state outlives a call.
-    const server = this.server(role);
+    const server = this.server(role, kanbanTasks);
     const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
     response.on("close", () => {
       void transport.close();
@@ -1174,14 +1186,18 @@ export class FactoryMcp {
     ).map((row) => ({ ...row, ok: row.ok === 1 }));
   }
 
-  private server(role: RoleName): McpServer {
+  private server(role: RoleName, kanbanTasks: ReadonlyMap<string | number, string>): McpServer {
     const server = new McpServer({ name: "hephaestus", version: "1.0.0" });
     const context = this.context(role);
     for (const each of TOOLS as readonly AnyTool[]) {
       if (!each.roles.includes(role)) continue;
       const handler = async (
         args: Record<string, unknown>,
+        extra: { requestId: string | number },
       ): Promise<ReturnType<typeof text> & { isError?: boolean }> => {
+        // The tool's schema drops the board task, so the record gets it back from the request.
+        const kanbanTask = kanbanTasks.get(extra.requestId);
+        const recorded = kanbanTask === undefined ? args : { ...args, kanban_task: kanbanTask };
         try {
           // The screener and the surveyor are answered only within their open run; see their scope.
           const scoped =
@@ -1191,11 +1207,12 @@ export class FactoryMcp {
                 ? this.survey.scope(args)
                 : args;
           const result = await each.run(scoped, context);
-          this.record(role, each.name, args, true, result);
+          this.record(role, each.name, recorded, true, result);
           return text(result);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          this.record(role, each.name, args, false, { error: message });
+          if (role === "screener" && isRateLimited(error)) this.screener.markRateLimited();
+          this.record(role, each.name, recorded, false, { error: message });
           return { ...text({ error: message }), isError: true };
         }
       };

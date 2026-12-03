@@ -643,6 +643,8 @@ const MIGRATIONS: string[] = [
      schedule TEXT NOT NULL,
      next_run_at TEXT NOT NULL
    );`,
+  // Whether GitHub's rate limit stopped one of a screener run's reads, which says why it failed.
+  "ALTER TABLE screener_runs ADD COLUMN rate_limited INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const depths = new WeakMap<Database, number>();

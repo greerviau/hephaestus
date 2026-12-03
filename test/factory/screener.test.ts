@@ -4,7 +4,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { ConfigStore } from "../../src/config/store.js";
-import type { IssueDetail, LinkedIssue } from "../../src/factory/github.js";
+import {
+  GitHubRateLimitError,
+  type IssueDetail,
+  type LinkedIssue,
+} from "../../src/factory/github.js";
+import type { CodeMatch } from "../../src/factory/project-code.js";
 import type { IssueApi } from "../../src/factory/issue-tools.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
 import { SCREENER_CALL_LIMIT, Screener } from "../../src/factory/screener.js";
@@ -30,7 +35,11 @@ const SCREENER_TOOLS = [
 
 let server: Server | undefined;
 
+/** What the code search answers; a test may make it fail. */
+let search: () => Promise<CodeMatch[]> = () => Promise.resolve([]);
+
 afterEach(async () => {
+  search = () => Promise.resolve([]);
   const running = server;
   if (running) await new Promise((resolve) => running.close(resolve));
   server = undefined;
@@ -90,7 +99,7 @@ async function start(): Promise<Started> {
           type: "dir" as const,
           entries: [{ path: `${repo}.ts`, type: "file" as const, size: 1 }],
         }),
-      searchCode: () => Promise.resolve([]),
+      searchCode: () => search(),
     },
   });
   server = mcp.listen(0);
@@ -292,6 +301,23 @@ describe("the screener's tools", () => {
     );
 
     expect(screener.run(run)?.calls).toBe(2);
+  });
+
+  it("marks the open run when GitHub's rate limit stops one of its reads", async () => {
+    const { call, screener, h } = await start();
+    await outside(h, 7);
+    const run = screener.open("octo/app", 7);
+    expect((await call("search_project_code", { repo: "octo/app", query: "merge" })).error).toBe(
+      false,
+    );
+    expect(screener.run(run)?.rateLimited).toBe(false);
+
+    search = () => Promise.reject(new GitHubRateLimitError("gh: API rate limit exceeded"));
+    const failed = await call("search_project_code", { repo: "octo/app", query: "merge" });
+
+    expect(failed.error).toBe(true);
+    expect(String(failed.value.error)).toMatch(/GitHub's API rate limit/);
+    expect(screener.run(run)?.rateLimited).toBe(true);
   });
 
   it("refuses an issue GitHub gives from another repo or number, as after a transfer", async () => {

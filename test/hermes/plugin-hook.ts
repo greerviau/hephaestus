@@ -125,3 +125,52 @@ export function contextOf(outcome: Outcome, index = 0): string {
   if (result === null || result === undefined) throw new Error("no context was given");
   return result.context;
 }
+
+const TOOL_DRIVER = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("hephaestus_plugin", sys.argv[1])
+plugin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(plugin)
+class Context:
+    hooks = {}
+    def register_cli_command(self, *args, **kwargs):
+        pass
+    def register_hook(self, name, callback):
+        self.hooks[name] = callback
+context = Context()
+plugin.register(context)
+hook = context.hooks["pre_tool_call"]
+print(json.dumps([hook(tool_name=name, args={"repo": "octo/app"}, task_id="", session_id="s")
+                  for name in json.load(sys.stdin)]))
+`;
+
+/**
+ * Runs the real plugin's pre_tool_call hook for each tool name, in a Python process whose
+ * environment is `env` on top of the test's, and gives what the hook returned for each.
+ */
+export function runToolHook(names: string[], env: Record<string, string>): unknown[] {
+  const dir = mkdtempSync(join(tmpdir(), "hephaestus-tool-hook-"));
+  try {
+    for (const [path, text] of Object.entries(STUBS)) {
+      mkdirSync(join(dir, "stubs", path, ".."), { recursive: true });
+      writeFileSync(join(dir, "stubs", path), text);
+    }
+    writeFileSync(join(dir, "driver.py"), TOOL_DRIVER);
+    const base = { ...process.env };
+    delete base.HERMES_KANBAN_TASK;
+    const output = execFileSync(PYTHON ?? "python3", [join(dir, "driver.py"), PLUGIN], {
+      input: JSON.stringify(names),
+      env: {
+        ...base,
+        ...env,
+        PYTHONPATH: join(dir, "stubs"),
+        PYTHONDONTWRITEBYTECODE: "1",
+        STUB_ENV: "{}",
+      },
+      encoding: "utf8",
+    });
+    return JSON.parse(output) as unknown[];
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
