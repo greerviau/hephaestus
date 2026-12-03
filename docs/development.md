@@ -9,6 +9,12 @@ npm run test:container   # needs Docker; boots systemd in a privileged container
 npm run test:hermes      # needs Docker; runs the Hermes integration test against a real Hermes
 ```
 
+## Query plan guard
+
+`npm test` loads `test/setup.ts`, which wraps node:sqlite's `prepare` for the whole run. The first time a statement from `src/` is prepared, the guard asks SQLite for its query plan, with every parameter unbound and so null. A test fails when the plan scans a table that grows with history, as `LARGE_TABLES` in `test/query-plan-guard.ts` lists them, through no index or through a whole index. Its failure gives the SQL and the plan. A scan of a partial index passes, since it reads only the rows the index holds. Statements tests prepare themselves are not checked, and the service never loads the guard.
+
+Fix a caught statement with an index it can use. A statement that must scan, such as a chart over every task, goes on `ALLOWED_SCANS` in the same file, keyed by its SQL with whitespace collapsed, with the reason it scans.
+
 ## Integration tests
 
 `HEPHAESTUS_T3_INTEGRATION=1 HEPHAESTUS_T3_WORKER=<environment id> npx vitest run test/t3/integration.test.ts` runs one short thread on a real worker through this host's T3, then archives it and revokes its session.
