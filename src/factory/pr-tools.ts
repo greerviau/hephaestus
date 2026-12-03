@@ -151,9 +151,10 @@ export class ProjectPulls {
     repo: string,
     number: number,
     path: string | undefined,
+    options: { mergedOnly?: boolean } = {},
   ): Promise<Record<string, unknown>> {
     const target = this.target(repo);
-    const { pr, files } = await target.api.pullRequestFiles(target.repo, number);
+    const { pr, files } = await target.api.pullRequestFiles(target.repo, number, options);
     const fullDiff = `${pr.url}/files`;
     const chosen =
       path === undefined
@@ -173,6 +174,7 @@ export class ProjectPulls {
       pr: pr.number,
       url: pr.url,
       head_sha: pr.headSha,
+      ...(options.mergedOnly === true ? { merged_at: pr.mergedAt } : {}),
       files: listed.map((file) => ({
         path: file.path,
         ...(file.previousPath === null ? {} : { previous_path: file.previousPath }),
@@ -249,6 +251,11 @@ const PULLS_ONLY =
 
 const COMMUNICATOR = ["communicator"] as const;
 
+const filePath = z
+  .string()
+  .optional()
+  .describe("one changed file's path, to read only that file's diff; leave it out for all");
+
 /**
  * The tools for reading the pull requests of factory projects from a chat, and commenting on them.
  * The descriptions say when to use each, because they are all the agent reads.
@@ -265,17 +272,19 @@ export const PR_TOOLS = [
   tool({
     name: "read_pull_request_diff",
     description: `List the files a pull request of a factory project changes, with their additions and deletions, and give its diff. Pass path to read one file's diff. A diff over ${String(MAX_DIFF_CHARS)} characters is cut: then truncated is true and truncated_note says so and gives the link to the full diff; tell the person the diff was cut. It reads only. ${PULLS_ONLY}`,
-    shape: {
-      repo,
-      pr_number: prNumber,
-      path: z
-        .string()
-        .optional()
-        .describe("one changed file's path, to read only that file's diff; leave it out for all"),
-    },
+    shape: { repo, pr_number: prNumber, path: filePath },
     roles: COMMUNICATOR,
     readOnly: true,
     run: ({ repo, pr_number, path }, { pulls }) => pulls.diff(repo, pr_number, path),
+  }),
+  tool({
+    name: "read_merged_pull_request_diff",
+    description: `List the files a merged pull request of a factory project changes, with their additions and deletions, and give its diff, to look for defects that passed review. Pass path to read one file's diff. A diff over ${String(MAX_DIFF_CHARS)} characters is cut: then truncated is true and truncated_note says so. It reads only, and refuses a pull request that has not merged. ${PULLS_ONLY}`,
+    shape: { repo, pr_number: prNumber, path: filePath },
+    roles: ["improver"],
+    readOnly: true,
+    run: ({ repo, pr_number, path }, { pulls }) =>
+      pulls.diff(repo, pr_number, path, { mergedOnly: true }),
   }),
   tool({
     name: "list_pull_request_comments",

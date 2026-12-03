@@ -15,6 +15,7 @@ import { LIMIT_CONTINUED, LimitRecovery, NO_LIMIT, limitKey, type Selection } fr
 import {
   DELETION_CHECK,
   DELETION_RULES,
+  DESIGN_CHECK,
   DOCS_CHECK,
   DOCS_RULES,
   FRONTEND_EVIDENCE,
@@ -3571,6 +3572,8 @@ ${DOCS_CHECK}
 ${DELETION_CHECK}
 
 ${SCOPE_CHECK}
+
+${DESIGN_CHECK}
 
 When a skill you loaded disagrees with this message about what blocks, follow this message.`;
   return `You are a factory reviewer. Review pull request #${String(pr.number)} in ${task.repo}: ${pr.url}

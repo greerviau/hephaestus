@@ -1436,18 +1436,26 @@ export class GitHub {
   }
 
   /**
-   * A pull request's number, URL, and head commit, with its changed files and their diff hunks;
-   * GitHub lists at most 3000 files.
+   * A pull request's number, URL, head commit, and merge time, with its changed files and their
+   * diff hunks; GitHub lists at most 3000 files. `mergedOnly` refuses an unmerged one before the
+   * files are read.
    */
   async pullRequestFiles(
     repo: string,
     number: number,
+    options: { mergedOnly?: boolean } = {},
   ): Promise<{
-    pr: Pick<PullRequestDetail, "number" | "url" | "headSha">;
+    pr: Pick<PullRequestDetail, "number" | "url" | "headSha" | "mergedAt">;
     files: PullRequestFile[];
   }> {
     const pull = await this.pullOnly(repo, number);
-    const pr = { number: pull.number, url: pull.html_url, headSha: pull.head.sha };
+    const mergedAt = pull.merged_at ?? null;
+    if (options.mergedOnly === true && pull.merged !== true && mergedAt === null) {
+      throw new Error(
+        `Pull request ${repo}#${String(number)} has not merged; this tool reads merged pull requests only.`,
+      );
+    }
+    const pr = { number: pull.number, url: pull.html_url, headSha: pull.head.sha, mergedAt };
     const files = await this.pages<{
       filename: string;
       previous_filename?: string;
