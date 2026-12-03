@@ -30,6 +30,14 @@ The repo needs Node 22.13 or later and npm 11 or later, as `package.json` requir
 
 ## Design rules
 
+### Owners
+
+Each shared concept below has one module that owns it. Before you write logic for one of these concepts, find its owner and extend it, instead of writing another copy in the module you are changing. A change that creates a new owner for a concept adds it to this list in the same PR.
+
+- Factory thread records and their activity live in `ThreadEvents` in `src/t3/events.ts`. Starting or continuing a factory thread goes through `FactoryThreads` in `src/t3/threads.ts`, which records each launch before it calls T3.
+- Task rows, their stage, and their event log live in `TaskStore` in `src/factory/tasks.ts`. A stage change goes through `TaskStore.transition`, which refuses any change `TRANSITIONS` does not list. The "stage diagram" tests in `test/factory/tasks.test.ts` walk that table.
+- The database schema and its migrations live in `src/store.ts`, and a write that must be atomic uses its `transaction`.
+- Running `hermes` against the factory's Hermes home goes through the runner `hermesRunner` in `src/hermes/cli.ts` builds, besides `spawnLogin` in `src/hermes/factory-model.ts`, which spawns `hermes hephaestus login` itself because it streams the login's output line by line, which the runner cannot do.
 - A dashboard route renders its page, reads its form, and reads the store through its request context (`RouteContext` in `src/web/http.ts`, built in `src/web/context.ts`): `render`, `notFound`, `storeDown`, `form`, and `store`. Page modules do not call `layout`, `pageHead`, or `readBody`, and do not unwrap store reads to track a failure banner by hand.
 - Serve a static asset by listing it in `ASSETS` in `src/web/assets.ts`; the server serves every asset there, so adding one needs no change to `src/server.ts`.
 - Add or change a factory MCP tool only through its one definition, made with `tool` in `src/factory/tool.ts` and listed in `TOOLS` in `src/factory/mcp.ts`: its name, argument schema, handler, roles, and read-only flag live there, and the server's registration, `ROLE_TOOLS`, the config pages' tool lists, and the Hermes tools digest all derive from it.
@@ -37,6 +45,16 @@ The repo needs Node 22.13 or later and npm 11 or later, as `package.json` requir
 - Usage-limit recovery lives in `LimitRecovery` in `src/factory/limits.ts`. It alone reads and writes a task's `limitUntil`, `limitRun`, and `limitedModels`, and keeps the per-thread timers for limited threads. The pipeline calls it when a thread result arrives and on each pass, and a stage change that drops the limited thread spreads `NO_LIMIT` instead of setting the fields.
 - The config store in `src/config/store.ts` owns version selection. Read one version with `deployed`, `latest`, or `current`, and draft proposals with `draftProposals`; do not filter `list()` by state outside the store, since it parses every version. `test/config/version-selection.test.ts` checks this.
 - The GitHub client in `src/factory/github.ts` is the only code that runs `gh`, besides `src/workers/config-repo.ts`, which creates the config repo and lets git sign in through `gh`. Add a GitHub read or write to the client, which holds the one not-found check, comment post, and paginated list read, and bounds every call.
+
+### Performance rules
+
+These rules apply to code that runs on a schedule, such as a service loop's pass, or once per request, such as a dashboard route or an MCP tool.
+
+- A new query that looks rows up by a key uses an index. Add the query to the "schema indexes" test in `test/store.test.ts`, which fails when SQLite plans a table scan or a temporary sort for it.
+- Do not run a query or a `gh` or `hermes` call once per row inside a loop when one batched call can do the work. Read the rows together, then work on them in memory.
+- Work per pass scales with active work, not with history. A pass reads unfinished tasks, running threads, and pending launches, not every row ever written.
+- Polling of an outside service, such as GitHub, T3, or Hermes, is throttled while nothing changes, so a quiet factory does not call it on every pass.
+- On a table with large text columns, such as issue bodies or thread items, a read lists the columns it needs instead of `SELECT *`. The test "selects a task's script only in the read that launches it" in `test/workers/manager.test.ts` checks this for `worker_tasks`.
 
 ## Code and docs
 

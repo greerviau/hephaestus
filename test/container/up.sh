@@ -9,7 +9,14 @@ name=${1:-hephaestus-test-$$}
 tag="hephaestus-test:$name"
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
-docker build --quiet --tag "$tag" --file "$root/test/container/Dockerfile" "$root" >/dev/null
+# The build's log goes to stderr only when it fails, so a failed step shows its own error.
+log=$(mktemp)
+if ! docker build --progress=plain --tag "$tag" --file "$root/test/container/Dockerfile" "$root" >"$log" 2>&1; then
+  cat "$log" >&2
+  rm -f "$log"
+  exit 1
+fi
+rm -f "$log"
 
 ready=no
 cleanup() {
