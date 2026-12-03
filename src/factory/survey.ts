@@ -302,11 +302,30 @@ export class DesignSurveys {
 
   /** The next run is set again before each run, so a run a restart cuts off does not run again. */
   async tick(): Promise<void> {
+    // Settings are read again before each launch, since a run is long and the owner may turn a
+    // queued survey off, remove its project, or change its schedule or cap meanwhile.
+    for (;;) {
+      const due = this.nextDue();
+      if (due === undefined) return;
+      const hermes = this.options.hermes();
+      if (hermes === undefined) return;
+      this.schedule(due.repo, due.schedule, this.now().getTime());
+      await this.run(due.repo, due.maxIssues, hermes);
+      // A run longer than the schedule's gap would otherwise leave the next one already due.
+      this.schedule(due.repo, due.schedule, this.now().getTime());
+    }
+  }
+
+  /**
+   * Brings the schedule rows in line with the deployed config and returns the first project whose
+   * survey is due, with its settings as deployed now.
+   */
+  private nextDue(): { repo: string; schedule: string; maxIssues: number } | undefined {
     const projects = this.options.config()?.projects ?? {};
     const schedules = this.schedules();
     const on = new Set<string>();
-    const due: { repo: string; schedule: string; maxIssues: number }[] = [];
     const now = this.now().getTime();
+    let due: { repo: string; schedule: string; maxIssues: number } | undefined;
     for (const [repo, project] of Object.entries(projects)) {
       const settings = surveySettings(project.survey);
       if (!settings.enabled) continue;
@@ -314,8 +333,8 @@ export class DesignSurveys {
       const row = schedules.get(repo.toLowerCase());
       if (row === undefined || row.schedule !== settings.schedule) {
         this.schedule(repo, settings.schedule, now);
-      } else if (Date.parse(row.next_run_at) <= now) {
-        due.push({ repo, schedule: settings.schedule, maxIssues: settings.maxIssues });
+      } else if (due === undefined && Date.parse(row.next_run_at) <= now) {
+        due = { repo, schedule: settings.schedule, maxIssues: settings.maxIssues };
       }
     }
     for (const repo of schedules.keys()) {
@@ -323,14 +342,7 @@ export class DesignSurveys {
         this.options.db.prepare("DELETE FROM survey_schedules WHERE repo = ?").run(repo);
       }
     }
-    for (const { repo, schedule, maxIssues } of due) {
-      const hermes = this.options.hermes();
-      if (hermes === undefined) return;
-      this.schedule(repo, schedule, now);
-      await this.run(repo, maxIssues, hermes);
-      // A run longer than the schedule's gap would otherwise leave the next one already due.
-      this.schedule(repo, schedule, this.now().getTime());
-    }
+    return due;
   }
 
   private async run(repo: string, maxIssues: number, hermes: HermesRun): Promise<void> {

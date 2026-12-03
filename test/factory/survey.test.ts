@@ -582,6 +582,81 @@ describe("DesignSurveys", () => {
     expect(hermes).toHaveBeenCalledTimes(1);
   });
 
+  describe("with a second project queued behind a running survey", () => {
+    /** Runs a tick with octo/app and octo/lib both due, applying `change` during octo/app's run. */
+    async function queued(
+      change: (config: Harness["config"]) => void,
+    ): Promise<{ prompts: string[]; survey: DesignSurveys }> {
+      const h = harness((config) => {
+        config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+        for (const repo of ["octo/app", "octo/lib"]) {
+          const project = config.projects[repo];
+          if (project !== undefined) project.survey = { enabled: true, schedule: "0 3 * * *" };
+        }
+      });
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const prompts: string[] = [];
+      let release = (): void => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const hermes = vi.fn<HermesRun>(async (args) => {
+        prompts.push(args[4] ?? "");
+        if (prompts.length === 1) await gate;
+        return "";
+      });
+      const { surveys: survey } = surveys(h, hermes, clock);
+      await survey.tick();
+      clock.now = new Date("2026-12-07T03:00:00Z");
+      const ticking = survey.tick();
+      await vi.waitFor(() => {
+        expect(prompts).toHaveLength(1);
+      });
+      change(h.config);
+      release();
+      await ticking;
+      return { prompts, survey };
+    }
+
+    it("launches nothing for a project whose survey was turned off meanwhile", async () => {
+      const { prompts, survey } = await queued((config) => {
+        const project = config.projects["octo/lib"];
+        if (project !== undefined) project.survey = { enabled: false };
+      });
+      expect(prompts).toEqual(["Survey octo/app. File at most 3 findings."]);
+      expect(survey.status("octo/lib").nextRunAt).toBeUndefined();
+    });
+
+    it("launches nothing for a project removed meanwhile", async () => {
+      const { prompts } = await queued((config) => {
+        delete config.projects["octo/lib"];
+      });
+      expect(prompts).toEqual(["Survey octo/app. File at most 3 findings."]);
+    });
+
+    it("waits for the new time of a project whose schedule changed meanwhile", async () => {
+      const { prompts, survey } = await queued((config) => {
+        const project = config.projects["octo/lib"];
+        if (project !== undefined) project.survey = { enabled: true, schedule: "0 5 * * *" };
+      });
+      expect(prompts).toEqual(["Survey octo/app. File at most 3 findings."]);
+      expect(survey.status("octo/lib").nextRunAt).toBe("2026-12-07T05:00:00.000Z");
+    });
+
+    it("runs a project with the cap it has when its run starts", async () => {
+      const { prompts } = await queued((config) => {
+        const project = config.projects["octo/lib"];
+        if (project !== undefined) {
+          project.survey = { enabled: true, schedule: "0 3 * * *", maxIssues: 5 };
+        }
+      });
+      expect(prompts).toEqual([
+        "Survey octo/app. File at most 3 findings.",
+        "Survey octo/lib. File at most 5 findings.",
+      ]);
+    });
+  });
+
   it("records a run that times out as failed and runs again at its next time", async () => {
     const h = harness((config) => {
       const project = config.projects["octo/app"];
