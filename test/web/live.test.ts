@@ -68,6 +68,8 @@ interface Harness {
   replaced: string[];
   /** Events the script sent to the document, by type. */
   events: string[];
+  /** The address bar, which a page script such as Triage's may move with pushState. */
+  location: { href: string };
 }
 
 function boot(options: Options): Harness {
@@ -80,6 +82,7 @@ function boot(options: Options): Harness {
     fetches: [],
     replaced: [],
     events: [],
+    location: { href: "http://dash/model?provider=x&notice=done" },
   };
   const regions = {
     main: region(harness, "main"),
@@ -112,12 +115,11 @@ function boot(options: Options): Harness {
       scrollTo: (x: number, y: number) => harness.scrolls.push([x, y]),
     },
     history: { replaceState: (_: unknown, __: string, url: string) => harness.replaced.push(url) },
-    location: {
-      href: "http://dash/model?provider=x&notice=done",
+    location: Object.assign(harness.location, {
       reload: () => {
         harness.reloads += 1;
       },
-    },
+    }),
     URL,
     setTimeout: (callback: () => void, ms: number) => harness.timers.push({ callback, ms }),
     fetch: (url: string) => {
@@ -227,6 +229,46 @@ describe("the live script", () => {
 
     expect(harness.side.scrollTop).toBe(120);
     expect(harness.timers).toHaveLength(1);
+  });
+
+  it("follows the address a page script moved to, and leaves it in the address bar", async () => {
+    const harness = boot({
+      responses: [answer({ main: "<p>y</p>", live: LIVE }, "http://dash/model?provider=y")],
+    });
+    harness.location.href = "http://dash/model?provider=y";
+
+    await tick(harness);
+
+    expect(harness.fetches).toEqual(["http://dash/model?provider=y"]);
+    expect(harness.main.innerHTML).toBe("<p>y</p>");
+    expect(harness.replaced).toEqual([]);
+  });
+
+  it("drops a fetch's answer when the address moved while it was out, and fetches the new one next", async () => {
+    let send: (() => void) | undefined;
+    const stale = answer({ main: "<p>x</p>", live: LIVE });
+    const harness = boot({
+      responses: [
+        () =>
+          new Promise((resolve) => {
+            send = () => {
+              resolve(stale());
+            };
+          }),
+        answer({ main: "<p>y</p>", live: LIVE }, "http://dash/model?provider=y"),
+      ],
+    });
+
+    await tick(harness);
+    harness.location.href = "http://dash/model?provider=y";
+    send?.();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(harness.main.innerHTML).toBe("<p>loading</p>");
+    expect(harness.replaced).toEqual([]);
+    await tick(harness);
+    expect(harness.fetches.at(-1)).toBe("http://dash/model?provider=y");
+    expect(harness.main.innerHTML).toBe("<p>y</p>");
   });
 
   it("uses the delay and address the fetched page names", async () => {
