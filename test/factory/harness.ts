@@ -755,8 +755,9 @@ export function reviewResult(
   verdict: "approve" | "changes",
   headSha: string,
   findings = "",
+  advisory = "",
 ): string {
-  return `\`\`\`hephaestus-result\n${JSON.stringify({ verdict, headSha, findings })}\n\`\`\``;
+  return `\`\`\`hephaestus-result\n${JSON.stringify({ verdict, headSha, findings, advisory })}\n\`\`\``;
 }
 
 /** A check summary: `names` ran, and every one finished unless the state is pending or none. */
