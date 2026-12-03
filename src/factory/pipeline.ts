@@ -2278,15 +2278,7 @@ export class Pipeline {
     const pr = await this.options.github.pullRequest(task.repo, task.prNumber);
     if (pr.state === "MERGED") {
       // A merge Hephaestus made, whose reply was lost, carries its marker.
-      const ours =
-        pr.mergeSha === null
-          ? false
-          : await this.options.github.mergedWith(
-              task.repo,
-              pr.mergeSha,
-              mergeMarker(task),
-              pr.number,
-            );
+      const ours = await this.mergedByHephaestus(task, pr);
       if (ours === undefined) {
         this.wait(task, MERGE_STEP_REASONS.readingBack);
         return;
@@ -2308,6 +2300,30 @@ export class Pipeline {
     // A conflicting head may never get its pull_request checks, so the conflict is named before
     // the gate waits on them.
     if (pr.mergeable === "CONFLICTING") return this.conflicted(task, pr);
+    const merge = await this.mergeOpen(task, pr, false);
+    if (merge === "conflict") return this.conflicted(task, pr);
+    if (merge === undefined) return;
+    if ("mergedOutside" in merge) {
+      return this.foreignMerge(task, merge.mergedOutside, { headSha: merge.headSha });
+    }
+    await this.recordOwnMerge(task, pr, merge.merged);
+  }
+
+  /**
+   * The merge step of an open PR, the task's own or its revert PR: decides the merge in code
+   * from the policy, the head commit's checks, and the reviews, then merges. Says how the merge
+   * went, or undefined when the task waits or went to the owner or the lead.
+   */
+  private async mergeOpen(
+    task: Task,
+    pr: PullRequest,
+    revert: boolean,
+  ): Promise<
+    { merged: string } | { mergedOutside: string | null; headSha: string } | "conflict" | undefined
+  > {
+    const ownerAction = revert ? "revert-merge" : "merge";
+    const what = `${revert ? "revert PR" : "PR"} #${String(pr.number)}`;
+    const ownerApproved = task.ownerApprovedSha === pr.headSha;
     const decision = decideMerge({
       policy: this.policy(task),
       checks: pr.checks,
@@ -2315,63 +2331,82 @@ export class Pipeline {
       files: pr.files,
       filesComplete: pr.filesComplete,
       checkIds: pr.checkNames,
-      approvedAtHead: this.tasks.approvedAt(task.id, pr.headSha),
-      ownerApprovedAtHead: task.ownerApprovedSha === pr.headSha,
-      body: pr.body,
-      holdMerge: task.holdMerge,
+      // The owner's approval of a revert's head stands in for its review.
+      approvedAtHead: this.tasks.approvedAt(task.id, pr.headSha) || (revert && ownerApproved),
+      ownerApprovedAtHead: ownerApproved,
+      // A revert only undoes a merge the gate let through, so it declares no deploy needs.
+      ...(revert ? {} : { body: pr.body, holdMerge: task.holdMerge }),
     });
     if (decision.action === "wait") {
-      if (decision.reason !== CHECKS_RUNNING && this.olderThan(task.headAt, CHECKS_DEADLINE_MS)) {
-        return this.escalate(
+      // Checks still running on the task's own PR keep it waiting; a stalled revert never does.
+      if (
+        (revert || decision.reason !== CHECKS_RUNNING) &&
+        this.olderThan(task.headAt, CHECKS_DEADLINE_MS)
+      ) {
+        await this.escalate(
           task,
           "owner",
-          pr.checks === "none"
-            ? "no checks ran on the head commit; set allowNoChecks in the project's policy if the repo has no CI"
-            : `after an hour, ${decision.reason}`,
-          { ownerAction: "merge" },
+          revert
+            ? `${what} has waited an hour: ${decision.reason}`
+            : pr.checks === "none"
+              ? "no checks ran on the head commit; set allowNoChecks in the project's policy if the repo has no CI"
+              : `after an hour, ${decision.reason}`,
+          { ownerAction },
         );
+        return undefined;
       }
-      if (decision.reason === CHECKS_RUNNING) this.waitOnChecks(task, decision.reason);
-      else this.wait(task, decision.reason);
-      return;
+      const reason = revert ? `revert PR: ${decision.reason}` : decision.reason;
+      if (decision.reason === CHECKS_RUNNING) this.waitOnChecks(task, reason);
+      else this.wait(task, reason);
+      return undefined;
     }
     if (decision.action === "escalate") {
-      return this.escalate(task, decision.to, decision.reason, {
-        ownerAction: decision.to === "owner" ? "merge" : null,
+      // Anything that holds up a revert goes to the owner, since the default branch is broken.
+      const to = revert ? "owner" : decision.to;
+      await this.escalate(task, to, revert ? `${what}: ${decision.reason}` : decision.reason, {
+        ownerAction: to === "owner" ? ownerAction : null,
       });
+      return undefined;
     }
     if (!this.olderThan(task.headAt, this.options.checksSettleMs ?? CHECKS_SETTLE_MS)) {
       // A fast check can finish before a slower one has even registered.
-      this.wait(task, MERGE_STEP_REASONS.settling);
-      return;
-    }
-    let mergeSha: string;
-    try {
-      mergeSha = await this.options.github.merge(
-        task.repo,
-        pr.number,
-        pr.headSha,
-        mergeMarker(task),
+      this.wait(
+        task,
+        revert ? "revert PR: letting every check register" : MERGE_STEP_REASONS.settling,
       );
+      return undefined;
+    }
+    try {
+      return {
+        merged: await this.options.github.merge(
+          task.repo,
+          pr.number,
+          pr.headSha,
+          mergeMarker(task),
+        ),
+      };
     } catch (error) {
       if (error instanceof AlreadyMergedError) {
         // Someone may have pushed a newer head and merged it after the gate read the PR.
-        return this.foreignMerge(task, error.mergeSha, { headSha: error.headSha ?? pr.headSha });
+        return { mergedOutside: error.mergeSha, headSha: error.headSha ?? pr.headSha };
       }
-      if (error instanceof MergeConflictError) return this.conflicted(task, pr);
-      if (error instanceof MergeRefusedError) return this.mergeRefused(task, pr, error);
+      if (error instanceof MergeConflictError) return "conflict";
+      if (error instanceof MergeRefusedError) {
+        await this.mergeRefused(task, pr, error, revert);
+        return undefined;
+      }
       if (error instanceof MergeOutcomeUnknownError) {
-        return this.escalate(
+        await this.escalate(
           task,
           "owner",
-          `${MERGE_STEP_REASONS.outcomeUnknown} PR #${String(pr.number)}, and Hephaestus could not read back whether it did; check the PR`,
+          `${MERGE_STEP_REASONS.outcomeUnknown} ${what}, and Hephaestus could not read back whether it did; check the PR`,
           // Approving resumes the merge step, which validates the merge if it happened.
-          { ownerAction: "merge" },
+          { ownerAction },
         );
+        return undefined;
       }
       throw error;
     }
-    await this.recordOwnMerge(task, pr, mergeSha);
   }
 
   /** A revert PR that conflicts with its base needs a person: a later change touched the same lines. */
@@ -2576,15 +2611,7 @@ export class Pipeline {
     }
     if (!this.tasks.hasMerge(task.repo, pr.number)) {
       // A merge Hephaestus made, whose record was lost, carries its marker.
-      const ours =
-        pr.mergeSha === null
-          ? false
-          : await this.options.github.mergedWith(
-              task.repo,
-              pr.mergeSha,
-              mergeMarker(task),
-              pr.number,
-            );
+      const ours = await this.mergedByHephaestus(task, pr);
       if (ours === undefined) {
         this.wait(task, "reading back whether the revert merge was Hephaestus's");
         return;
@@ -2674,61 +2701,13 @@ export class Pipeline {
       }
       task = this.tasks.update(task.id, done);
     }
-    const decision = decideMerge({
-      policy,
-      checks: pr.checks,
-      failedChecks: pr.failedChecks,
-      files: pr.files,
-      filesComplete: pr.filesComplete,
-      checkIds: pr.checkNames,
-      approvedAtHead:
-        !policy.requireReview || ownerApproved || this.tasks.approvedAt(task.id, pr.headSha),
-      ownerApprovedAtHead: ownerApproved,
-    });
-    if (decision.action === "wait") {
-      if (this.olderThan(task.headAt, CHECKS_DEADLINE_MS)) {
-        return this.escalate(
-          task,
-          "owner",
-          `revert PR #${String(pr.number)} has waited an hour: ${decision.reason}`,
-          { ownerAction: "revert-merge" },
-        );
-      }
-      if (decision.reason === CHECKS_RUNNING) {
-        this.waitOnChecks(task, `revert PR: ${decision.reason}`);
-      } else this.wait(task, `revert PR: ${decision.reason}`);
-      return;
-    }
-    if (decision.action === "escalate") {
-      return this.escalate(task, "owner", `revert PR #${String(pr.number)}: ${decision.reason}`, {
-        ownerAction: "revert-merge",
-      });
-    }
-    if (!this.olderThan(task.headAt, this.options.checksSettleMs ?? CHECKS_SETTLE_MS)) {
-      this.wait(task, "revert PR: letting every check register");
-      return;
-    }
-    try {
-      const mergeSha = await this.options.github.merge(
-        task.repo,
-        pr.number,
-        pr.headSha,
-        mergeMarker(task),
-      );
-      this.tasks.recordMerge(task.repo, pr.number, mergeSha, task.id, true);
-    } catch (error) {
-      if (error instanceof MergeOutcomeUnknownError) {
-        return this.escalate(
-          task,
-          "owner",
-          `GitHub may have merged revert PR #${String(pr.number)}, and Hephaestus could not read back whether it did; check the PR`,
-          { ownerAction: "revert-merge" },
-        );
-      }
-      if (error instanceof MergeConflictError) return this.revertConflicted(task, pr.number);
-      if (error instanceof MergeRefusedError) return this.mergeRefused(task, pr, error, true);
-      if (!(error instanceof AlreadyMergedError)) throw error;
-      this.tasks.recordForeignRevert(task.repo, pr.number, error.mergeSha ?? "", task.id);
+    const merge = await this.mergeOpen(task, pr, true);
+    if (merge === "conflict") return this.revertConflicted(task, pr.number);
+    if (merge === undefined) return;
+    if ("merged" in merge) {
+      this.tasks.recordMerge(task.repo, pr.number, merge.merged, task.id, true);
+    } else {
+      this.tasks.recordForeignRevert(task.repo, pr.number, merge.mergedOutside ?? "", task.id);
     }
     await this.finishRevert(task, pr.number);
   }
@@ -2930,15 +2909,7 @@ export class Pipeline {
     extra: Partial<Task> = {},
     handOn = true,
   ): Promise<void> {
-    const ours =
-      pr.mergeSha === null
-        ? false
-        : await this.options.github.mergedWith(
-            task.repo,
-            pr.mergeSha,
-            mergeMarker(task),
-            pr.number,
-          );
+    const ours = await this.mergedByHephaestus(task, pr);
     if (ours === undefined) {
       this.wait(task, MERGE_STEP_REASONS.readingBack);
       return;
@@ -2958,6 +2929,15 @@ export class Pipeline {
       ...NOT_ESCALATED,
       waiting: null,
     });
+  }
+
+  /**
+   * Whether Hephaestus made a merged PR's merge, from the marker its merge commit carries, or
+   * undefined while that cannot be read back.
+   */
+  private async mergedByHephaestus(task: Task, pr: MergeState): Promise<boolean | undefined> {
+    if (pr.mergeSha === null) return false;
+    return this.options.github.mergedWith(task.repo, pr.mergeSha, mergeMarker(task), pr.number);
   }
 
   private async escalate(
