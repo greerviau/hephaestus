@@ -1056,7 +1056,8 @@ export class Pipeline {
   /**
    * Sends each task waiting on the lead to the owner when the lead parked it with Hermes's own
    * block tool, instead of starting or escalating it, or Hermes parked it. Nothing else would
-   * move such a task, so it would wait on the lead for good. The board is read at most once a
+   * move such a task, so it would wait on the lead for good. A task Hermes gave up on during
+   * GitHub's rate limit goes back to the lead once before it goes to the owner. The board is read at most once a
    * minute, every task in one `hermes` process, and a board that cannot be read holds nothing.
    */
   private async escalateParkedCards(): Promise<void> {
