@@ -2608,6 +2608,17 @@ export class Pipeline {
       ) {
         return;
       }
+      if (review !== undefined) {
+        this.tasks.recordReview({
+          taskId: task.id,
+          headSha: review.headSha,
+          reviewer,
+          author: this.authorOf(task),
+          verdict: review.verdict,
+          threadId: task.reviewThread,
+          advisory: review.advisory,
+        });
+      }
       if (review?.verdict !== "approve" || review.headSha !== pr.headSha) {
         return this.escalate(
           task,
@@ -2616,15 +2627,6 @@ export class Pipeline {
           { ...done, ownerAction: "revert-merge" },
         );
       }
-      this.tasks.recordReview({
-        taskId: task.id,
-        headSha: review.headSha,
-        reviewer,
-        author: this.authorOf(task),
-        verdict: "approve",
-        threadId: task.reviewThread,
-        advisory: review.advisory,
-      });
       task = this.tasks.update(task.id, done);
     }
     const decision = decideMerge({

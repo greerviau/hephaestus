@@ -1225,6 +1225,29 @@ describe("Pipeline", () => {
     });
   });
 
+  it("keeps the advisory findings of a revert review that asks for changes", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("failure", ["ci"], ["ci"]));
+    await h.pipeline.tick();
+    await h.pipeline.tick();
+
+    h.finish(
+      `t${String(h.t3.launches.length)}`,
+      reviewResult("changes", SHA2, "1. reverts too much", "1. src/app.ts:2 stale comment"),
+    );
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "owner" });
+    expect(h.tasks.openNotes(id).advisory).toMatchObject([
+      { headSha: SHA2, findings: "1. src/app.ts:2 stale comment" },
+    ]);
+    expect(h.tasks.approvedAt(id, SHA2)).toBe(false);
+  });
+
   it("sends a revert PR that touches an escalation path to the owner", async () => {
     const h = harness((config) => {
       config.projects["octo/app"] = {
