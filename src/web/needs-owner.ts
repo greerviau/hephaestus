@@ -3,6 +3,7 @@ import type { TrackedIssue } from "../factory/intake.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
 import { read, workerNeedsOwner, type FactoryPages, type Read } from "./factory.js";
+import type { ShellCounts } from "./html.js";
 import type { StoreReads } from "./http.js";
 import { waitsOnTriage, treeTops } from "../factory/intake.js";
 
@@ -79,15 +80,20 @@ export function ownerItems(sources: OwnerSources): OwnerItems {
 }
 
 /**
- * How many things `ownerItems` finds, for Home's badge. The issues that wait on Triage are left out: Triage
- * has a badge of its own.
+ * The sidebar's badges from what `ownerItems` finds. Home's badge is the sum
+ * of Work's, Settings', and Machines', so nothing is counted twice; the issues
+ * that wait on Triage have Triage's badge alone, and notices count toward
+ * nothing.
  */
-export function ownerCount(items: OwnerItems): number {
-  return (
-    items.tasks.length +
-    items.issues.length +
-    items.proposals.length +
-    items.workers.length +
-    items.notifications.length
-  );
+export function ownerCounts(items: OwnerItems): ShellCounts {
+  const work = items.tasks.length + items.issues.length;
+  const settings = items.proposals.length;
+  const machines = items.workers.length;
+  return {
+    home: work + settings + machines,
+    work,
+    triage: items.outside.length,
+    settings,
+    machines,
+  };
 }

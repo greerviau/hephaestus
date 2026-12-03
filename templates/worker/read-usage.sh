@@ -4,7 +4,7 @@
 # It prints only usage percents and reset times, never a token.
 # Usage: read-usage.sh <Claude model for the one-token request>
 set -euo pipefail
-# The machine's facts for the Workers page. A failed read never stops this script.
+# The machine's facts for the Machines page. A failed read never stops this script.
 python3 - <<'PY' || true
 # @facts.py
 PY
@@ -44,7 +44,7 @@ def claude_token(entry):
                      if isinstance(e, dict) and e.get("name") == TOKEN), None)
     if variable is None:
         return None, ("T3's settings on this worker give the Factory Claude instance no %s; "
-                      "sign in Claude on the Workers page to store one" % TOKEN)
+                      "sign in Claude on the Machines page to store one" % TOKEN)
     if "secret" in variable or isinstance(variable.get("value"), dict):
         return None, "the Factory Claude instance takes its %s from a secret provider, which this read cannot use" % TOKEN
     token = variable.get("value")

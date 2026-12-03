@@ -142,7 +142,7 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
   function notFound(context: RouteContext): void {
     context.notFound("Not found", "This is not a proposal.", {
       heading: "No such proposal",
-      section: "/proposals",
+      section: "/settings",
       crumbs: [["Self-improvement", "/proposals"], ["Not found"]],
     });
   }
@@ -197,7 +197,7 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
                 body: rowList(
                   past.map((version) => ({
                     title: `v${String(version.id)} ${version.title}`,
-                    href: `/config/versions/${String(version.id)}`,
+                    href: `/settings/versions/${String(version.id)}`,
                     wholeRow: true,
                     sub: when(version.createdAt, now()),
                     aside: stateText(version),
@@ -206,7 +206,7 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
               });
 
         render("Self-improvement", `${notice(url)}${reads.banner}${waiting}${history}`, {
-          section: "/proposals",
+          section: "/settings",
         });
       },
     },
@@ -225,7 +225,7 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
         if (!loaded.ok) {
           context.render("Proposal", context.store.banner, {
             heading: `Proposal v${String(id)}`,
-            section: "/proposals",
+            section: "/settings",
             crumbs: [["Self-improvement", "/proposals"], [`v${String(id)}`]],
           });
           return;
@@ -282,7 +282,7 @@ export function improvementRoutes(factory: FactoryPages): Route[] {
           `${notice(url)}${description(version)}${section({ title: "Changes", count: diffBlocks(diff).length, body: changeDiffs(diff) })}${section(
             { title: "Evidence threads", count: evidence.length, body: threads },
           )}${dialogs}`,
-          { ...head, section: "/proposals", crumbs: [["Self-improvement", "/proposals"], [name]] },
+          { ...head, section: "/settings", crumbs: [["Self-improvement", "/proposals"], [name]] },
         );
       },
     },

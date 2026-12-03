@@ -78,7 +78,7 @@ const SETS: Record<InstructionSetName, { title: string; does: string }> = {
 /** An instruction set's line on the Agents tab: what the agent does, what starts it, and the model it runs on. */
 function agentLine(name: InstructionSetName): string {
   if (name === "threads") {
-    return `The engineer and the reviewer. Each task's implement and review threads run as T3 threads on workers, not on this host's Hermes. ${escapeHtml(SETS.threads.does)} Runs on <a href="/config/models">the coding models</a>.`;
+    return `The engineer and the reviewer. Each task's implement and review threads run as T3 threads on workers, not on this host's Hermes. ${escapeHtml(SETS.threads.does)} Runs on <a href="/settings/models">the coding models</a>.`;
   }
   const { does, startedBy } = ROLES[name];
   const tools = changeTools(name)
@@ -88,7 +88,7 @@ function agentLine(name: InstructionSetName): string {
 }
 
 const SEP = " &middot; ";
-const AGENTS = "/config/agents";
+const AGENTS = "/settings/agents";
 const SKILL_NAME = "[A-Za-z0-9][A-Za-z0-9_.-]*";
 const SKILL_FILE = "SKILL.md";
 const TEXT_LIMIT = `${String(MAX_SKILL_FILE_BYTES / 1024)} KB`;
@@ -107,7 +107,7 @@ function loadedBy(config: FactoryConfig, skill: string): string[] {
 }
 
 function skillHref(name: string, file: string = SKILL_FILE): string {
-  const path = `/config/skills/${encodeURIComponent(name)}`;
+  const path = `/settings/skills/${encodeURIComponent(name)}`;
   return file === SKILL_FILE ? path : `${path}?file=${encodeURIComponent(file)}`;
 }
 
@@ -217,24 +217,28 @@ function edit(run: () => FactoryConfig): { config: FactoryConfig } | { errors: s
 
 /** The Agents tab: each agent's instructions and the skills, with an editor for each. */
 export function agentsRoutes(factory: FactoryPages): Route[] {
-  const skill = `^/config/skills/(${SKILL_NAME})`;
+  const skill = `^/settings/skills/(${SKILL_NAME})`;
   return [
     {
       method: "GET",
-      path: /^\/config\/agents$/,
+      path: /^\/settings\/agents$/,
       handle: (context) => {
         list(context);
       },
     },
     {
       method: "GET",
-      path: /^\/config\/agents\/([a-z]+)$/,
+      path: /^\/settings\/agents\/([a-z]+)$/,
       handle: (context) => {
         showSet(context);
       },
     },
-    { method: "POST", path: /^\/config\/agents\/([a-z]+)$/, handle: (context) => saveSet(context) },
-    { method: "POST", path: /^\/config\/skills$/, handle: (context) => createSkill(context) },
+    {
+      method: "POST",
+      path: /^\/settings\/agents\/([a-z]+)$/,
+      handle: (context) => saveSet(context),
+    },
+    { method: "POST", path: /^\/settings\/skills$/, handle: (context) => createSkill(context) },
     {
       method: "GET",
       path: new RegExp(`${skill}$`),
@@ -260,7 +264,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
   }
 
   function crumbs(last: string): Crumb[] {
-    return [["Config", "/config"], ["Agents", AGENTS], [last]];
+    return [["Settings", "/settings"], ["Agents", AGENTS], [last]];
   }
 
   function list(context: RouteContext, refused?: Refused): void {
@@ -307,7 +311,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         required: false,
         hint: "One sentence agents read to decide whether to load it.",
       })}${versionChoice("new-skill", current)}`,
-      action: "/config/skills",
+      action: "/settings/skills",
       hold: saveHold(factory.deploys),
       fields: { parentId: String(current.id) },
       submit: "Create skill",
@@ -465,7 +469,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         current: path === file,
       })),
     );
-    const here = `/config/skills/${encodeURIComponent(name)}`;
+    const here = `/settings/skills/${encodeURIComponent(name)}`;
     const parent = { parentId: String(current.id) };
     const dialogs = [
       dialog({
@@ -617,7 +621,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
             message: form.get("message")?.trim() || `Add the skill ${name}`,
             base,
             form,
-            saved: `/config/skills/${encodeURIComponent(name)}`,
+            saved: `/settings/skills/${encodeURIComponent(name)}`,
           });
     if (errors !== undefined) list(context, { errors, form });
   }
@@ -648,7 +652,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
               (renaming ? `Rename the skill ${name} to ${to}` : `Delete the skill ${name}`),
             base,
             form,
-            saved: renaming ? `/config/skills/${encodeURIComponent(to)}` : AGENTS,
+            saved: renaming ? `/settings/skills/${encodeURIComponent(to)}` : AGENTS,
           });
     if (errors !== undefined) showSkill(context, { errors, form });
   }

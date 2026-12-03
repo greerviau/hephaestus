@@ -233,7 +233,7 @@ const positive = (value: number | undefined): value is number =>
   value !== undefined && Number.isFinite(value) && value > 0;
 
 /**
- * The host's numbers for the Host page, the metrics sampler, and resource alerts. Unlike
+ * The host's numbers for the Machines page, the metrics sampler, and resource alerts. Unlike
  * `hostHealth`, which the chat report reads, each one is null when it cannot be read, so the page
  * never shows a zero the system did not report.
  */

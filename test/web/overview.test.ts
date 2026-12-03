@@ -9,10 +9,12 @@ import {
   escalatedTask,
   externalIssue,
   linked,
+  readyWorker,
   runningTask,
+  setUp,
+  signInWorker,
   startDashboard,
   type Dashboard,
-  type DashboardOptions,
 } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
@@ -21,48 +23,6 @@ afterEach(async () => {
   await dashboard?.close();
   dashboard = undefined;
 });
-
-function signInWorker(): WorkerView {
-  return {
-    environmentId: "w1",
-    label: "worker one",
-    enabled: true,
-    home: "/home/w",
-    deployedVersion: 1,
-    deployedSha: "abc",
-    instances: {},
-    facts: null,
-    ownerLabels: [],
-    tasks: {},
-    claude: "unknown",
-    codex: "unknown",
-    runnable: [],
-    jobs: { implement: "claude", review: "codex" },
-    ready: false,
-    blocker: "Sign in Claude.",
-    ownerStep: true,
-  };
-}
-
-function readyWorker(): WorkerView {
-  return {
-    ...signInWorker(),
-    claude: "signed-in",
-    codex: "signed-in",
-    ready: true,
-    blocker: undefined,
-    ownerStep: false,
-  };
-}
-
-/** A factory with every setup step done, so Home shows its sections and not the checklist. */
-function setUp(): DashboardOptions {
-  return {
-    configRepo: "octo/hephaestus-config",
-    hermesModel: "claude-sonnet-5",
-    workers: [readyWorker()],
-  };
-}
 
 /** The page as the owner sees it with the sidebar's project picker set to `repo`. */
 async function getFor(running: Dashboard, repo: string): Promise<string> {
@@ -117,10 +77,10 @@ describe("Home", () => {
     expect(html).toContain('href="/proposals/2"');
     expect(html).toContain("worker one: the T3 link expires in 3 days");
     expect(html).toContain("Sign in Claude.");
-    expect(html).toContain('href="/workers"');
+    expect(html).toContain('href="/machines"');
     expect(html).toContain("Reverted PR #9 in octo/app");
     expect(html).toContain("/dismiss");
-    for (const old of ["/environments", "/improvement", "/pipeline", "/settings", "/messaging"]) {
+    for (const old of ["/environments", "/improvement", "/pipeline", "/messaging"]) {
       expect(html).not.toContain(`href="${old}`);
     }
   });
@@ -396,9 +356,6 @@ describe("Home", () => {
     expect(filtered).toContain("Reverted PR #2 in octo/app");
     expect(filtered).toContain("Something factory-wide happened");
     expect(filtered).toContain('<h2>Needs you<span class="n">2</span></h2>');
-    expect(filtered).toMatch(
-      /<span class="count">2<span class="sr-only"> need you<\/span><\/span>/,
-    );
   });
 
   it("does not act on a form larger than it reads", async () => {
@@ -532,11 +489,11 @@ describe("Home", () => {
     // Projects and the deployed config are done; the first step left is the next one.
     expect(fresh.split('<li class="done">').length - 1).toBe(2);
     expect(fresh).toContain(
-      '<li class="next"><div><strong>Name the config repo</strong><span class="subline">A private repo for config versions. Created if missing.</span></div><a class="btn primary" href="/config">Open config</a></li>',
+      '<li class="next"><div><strong>Name the config repo</strong><span class="subline">A private repo for config versions. Created if missing.</span></div><a class="btn primary" href="/settings">Open config</a></li>',
     );
-    expect(fresh).toContain('<a class="btn" href="/workers">Open workers</a>');
-    expect(fresh).toContain('<a class="btn" href="/config/models/planning">Open models</a>');
-    expect(fresh).toContain('<a href="/chat">connect a chat</a>');
+    expect(fresh).toContain('<a class="btn" href="/machines">Open workers</a>');
+    expect(fresh).toContain('<a class="btn" href="/settings/models/planning">Open models</a>');
+    expect(fresh).toContain('<a href="/settings/chat">connect a chat</a>');
     // Nothing waits and no task exists yet, so the checklist is the whole page.
     expect(fresh).not.toContain("Needs you");
     expect(fresh).not.toContain("In progress");

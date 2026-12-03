@@ -166,7 +166,10 @@ export function analyticsRoutes(factory: FactoryPages): Route[] {
             ? empty("Nothing to chart yet.")
             : `${totals(data.value)}${charts(data.value)}${CHART_TIP_SCRIPT_TAG}`;
         }
-        render("Analytics", `${store.banner}${filters}${body}`, { section: "/analytics" });
+        render("Analytics", `${store.banner}${filters}${body}`, {
+          section: "/analytics",
+          picker: true,
+        });
       },
     },
   ];

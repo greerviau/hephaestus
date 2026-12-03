@@ -33,7 +33,7 @@ const SHOWN = 20;
 const PICKED_UP = "Workers pick it up once their running threads finish.";
 
 function href(id: number): string {
-  return `/config/versions/${String(id)}`;
+  return `/settings/versions/${String(id)}`;
 }
 
 /** The Versions tab, each version's page, and the actions that move a version between states. */
@@ -42,21 +42,21 @@ export function versionRoutes(factory: FactoryPages): Route[] {
   return [
     {
       method: "GET",
-      path: /^\/config\/versions$/,
+      path: /^\/settings\/versions$/,
       handle: (context) => {
         list(context);
       },
     },
     {
       method: "GET",
-      path: /^\/config\/versions\/(\d+)$/,
+      path: /^\/settings\/versions\/(\d+)$/,
       handle: (context) => {
         show(context);
       },
     },
     {
       method: "POST",
-      path: /^\/config\/versions\/(\d+)\/(approve|reject|revert|deploy)$/,
+      path: /^\/settings\/versions\/(\d+)\/(approve|reject|revert|deploy)$/,
       handle: (context) => {
         act(context);
       },
@@ -92,8 +92,11 @@ export function versionRoutes(factory: FactoryPages): Route[] {
     configPage(
       context,
       "No such version",
-      empty('No such config version. <a href="/config/versions">Back to versions</a>'),
-      { status: 404, crumbs: [["Config", "/config/versions"], ["Not found"]] },
+      empty('No such config version. <a href="/settings/versions">Back to versions</a>'),
+      {
+        status: 404,
+        crumbs: [["Settings", "/settings"], ["Versions", "/settings/versions"], ["Not found"]],
+      },
     );
   }
 
@@ -115,7 +118,7 @@ export function versionRoutes(factory: FactoryPages): Route[] {
       "versions",
       rows.length === 0
         ? empty("No config version yet.")
-        : `${rowList(rows)}${older > 0 ? `<a class="more-link" href="/config/versions?all=1">Show ${String(older)} older</a>` : ""}`,
+        : `${rowList(rows)}${older > 0 ? `<a class="more-link" href="/settings/versions?all=1">Show ${String(older)} older</a>` : ""}`,
     );
   }
 
@@ -235,7 +238,7 @@ export function versionRoutes(factory: FactoryPages): Route[] {
         heading: `${v} ${version.title}`.trim(),
         lede: `${statusText(...STATES[version.state])}${SEP}by ${escapeHtml(version.author)}, ${when(version.createdAt, Date.now())}${built}`,
         ...(actions.length === 0 ? {} : { actions: actions.join("") }),
-        crumbs: [["Config", "/config/versions"], [v]],
+        crumbs: [["Settings", "/settings"], ["Versions", "/settings/versions"], [v]],
       },
     );
   }

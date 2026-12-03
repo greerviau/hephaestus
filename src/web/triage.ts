@@ -800,6 +800,8 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       {
         ...(filter === "" ? {} : { actions: filter }),
         section: "/triage",
+        picker: true,
+        wide: true,
         // A page with the reason field or a draft question open never reloads, so typed
         // text stays. One with a suggestion being read reloads to show it.
         ...(view.rejecting || showsDraft(view)

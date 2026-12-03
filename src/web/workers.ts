@@ -98,7 +98,7 @@ export function ownerReason(error: unknown): string {
 const LOADING_RELOAD_SECONDS = 5;
 const RELOAD_SECONDS = 10;
 
-const WORKERS_PATH = "/workers";
+const WORKERS_PATH = "/machines";
 
 function workersPage(
   context: RouteContext,
@@ -108,7 +108,7 @@ function workersPage(
 ): void {
   context.render("Workers", body, {
     status,
-    section: "/workers",
+    section: "/machines",
     ...(refreshSeconds === undefined ? {} : { refreshSeconds }),
   });
 }
@@ -204,7 +204,7 @@ export function workersRoutes(
           {
             // The steps take longer to read than the Workers page waits between reloads, so they have a page that stays put.
             method: "GET",
-            path: /^\/workers\/([^/]+)\/sign-in-claude$/,
+            path: /^\/machines\/([^/]+)\/sign-in-claude$/,
             handle: async (context) => {
               const environmentId = pathPart(context.params[0]);
               const environment = await linked(context, environmentId);
@@ -218,13 +218,13 @@ export function workersRoutes(
               context.render(
                 "Sign in Claude",
                 `<form method="post" action="${escapeHtml(actionPath(environmentId, "sign-in-claude"))}"><input type="hidden" name="back" value="${escapeHtml(back)}"><ol class="steps"><li>Press Start sign-in. Hephaestus starts a thread on the machine.</li><li>On any machine signed in to Claude, run <code>claude setup-token</code>.</li><li>In T3, open the thread "${CLAUDE_THREAD}" on ${escapeHtml(environment.label)} and paste the token there.</li><li>The Workers page shows Claude as signed in once the token is accepted.</li></ol><div class="savebar"><button type="submit" class="primary">Start sign-in</button>${buttonLink(back, "Cancel")}</div></form>`,
-                { lede: `On ${escapeHtml(environment.label)}.`, section: "/workers", crumbs },
+                { lede: `On ${escapeHtml(environment.label)}.`, section: "/machines", crumbs },
               );
             },
           },
           {
             method: "POST",
-            path: /^\/workers\/([^/]+)\/([a-z-]+)$/,
+            path: /^\/machines\/([^/]+)\/([a-z-]+)$/,
             handle: async (context) => {
               const { response, params } = context;
               const environmentId = pathPart(params[0]);
@@ -271,7 +271,7 @@ export function workersRoutes(
     ...workerRoutes,
     {
       method: "GET",
-      path: /^\/workers$/,
+      path: /^\/machines$/,
       handle: async (context) => {
         const { url } = context;
         const answer = await readEnvironments(source, t3WaitMs);

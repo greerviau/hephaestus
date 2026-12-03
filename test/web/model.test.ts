@@ -151,7 +151,7 @@ describe("Planning model page", () => {
   it("shows the current provider and model, and never names the factory's roles", async () => {
     dashboard = await startDashboard({ model: fakeModel() });
 
-    const { status, html } = await dashboard.get("/config/models/planning");
+    const { status, html } = await dashboard.get("/settings/models/planning");
 
     expect(status).toBe(200);
     expect(html).toContain("Anthropic");
@@ -159,42 +159,42 @@ describe("Planning model page", () => {
     expect(html).toContain('<option value="deepseek"');
     expect(html).not.toMatch(ROLE_NAME);
     expect(html).toContain("Planning and chat model</h1>");
-    expect(html).toContain('<a href="/config/models">Models</a>');
+    expect(html).toContain('<a href="/settings/models">Models</a>');
     expect(html).not.toContain('http-equiv="refresh"');
   });
 
   it("links to Config when the factory Hermes is not set up", async () => {
     dashboard = await startDashboard({ model: fakeModel({ ready: false }) });
 
-    expect((await dashboard.get("/config/models/planning")).html).toContain(
-      '<a href="/config/versions">Config</a>',
+    expect((await dashboard.get("/settings/models/planning")).html).toContain(
+      '<a href="/settings/versions">Settings</a>',
     );
   });
 
   it("asks to deploy first when the factory Hermes is not set up", async () => {
     dashboard = await startDashboard({ model: fakeModel({ ready: false }) });
 
-    const { html } = await dashboard.get("/config/models/planning");
+    const { html } = await dashboard.get("/settings/models/planning");
 
     expect(html).toContain("Deploy a config version");
-    expect(html).not.toContain('action="/config/models/planning/set"');
+    expect(html).not.toContain('action="/settings/models/planning/set"');
   });
 
   it("offers a key field for a provider that takes an API key, and saves the key", async () => {
     const model = fakeModel();
     dashboard = await startDashboard({ model });
 
-    const page = (await dashboard.get("/config/models/planning?provider=deepseek")).html;
-    expect(page).toContain('action="/config/models/planning/key"');
+    const page = (await dashboard.get("/settings/models/planning?provider=deepseek")).html;
+    expect(page).toContain('action="/settings/models/planning/key"');
     expect(page).toContain('type="password"');
     expect(page).toContain("DEEPSEEK_API_KEY");
 
-    const saved = await dashboard.post("/config/models/planning/key", {
+    const saved = await dashboard.post("/settings/models/planning/key", {
       provider: "deepseek",
       key: "sk-test",
     });
     expect(saved.headers.get("location")).toBe(
-      "/config/models/planning?provider=deepseek&notice=key",
+      "/settings/models/planning?provider=deepseek&notice=key",
     );
     expect(model.keys).toEqual([["deepseek", "sk-test"]]);
   });
@@ -203,7 +203,7 @@ describe("Planning model page", () => {
     const model = fakeModel();
     dashboard = await startDashboard({ model });
 
-    const response = await dashboard.post("/config/models/planning/key", {
+    const response = await dashboard.post("/settings/models/planning/key", {
       provider: "deepseek",
       key: "x".repeat(MAX_FORM_BYTES + 1),
     });
@@ -217,16 +217,16 @@ describe("Planning model page", () => {
     const model = fakeModel();
     dashboard = await startDashboard({ model });
 
-    expect((await dashboard.get("/config/models/planning?provider=openai-codex")).html).toContain(
-      'action="/config/models/planning/login"',
+    expect((await dashboard.get("/settings/models/planning?provider=openai-codex")).html).toContain(
+      'action="/settings/models/planning/login"',
     );
-    const started = await dashboard.post("/config/models/planning/login", {
+    const started = await dashboard.post("/settings/models/planning/login", {
       provider: "openai-codex",
     });
-    expect(started.headers.get("location")).toBe("/config/models/planning?provider=openai-codex");
+    expect(started.headers.get("location")).toBe("/settings/models/planning?provider=openai-codex");
     expect(model.logins).toEqual(["openai-codex"]);
 
-    const page = (await dashboard.get("/config/models/planning?provider=openai-codex")).html;
+    const page = (await dashboard.get("/settings/models/planning?provider=openai-codex")).html;
     expect(page).toContain("https://auth.example/device");
     expect(page).toContain("ABCD-1234");
     expect(page).toContain('http-equiv="refresh"');
@@ -235,25 +235,25 @@ describe("Planning model page", () => {
   it("says which host command signs in a provider the dashboard cannot", async () => {
     dashboard = await startDashboard({ model: fakeModel() });
 
-    const page = (await dashboard.get("/config/models/planning?provider=bedrock")).html;
+    const page = (await dashboard.get("/settings/models/planning?provider=bedrock")).html;
 
     expect(page).toContain("HERMES_HOME=~/.hephaestus/hermes hermes model");
-    expect(page).not.toContain('action="/config/models/planning/key"');
+    expect(page).not.toContain('action="/settings/models/planning/key"');
   });
 
   it("saves a model for the chosen provider", async () => {
     const model = fakeModel();
     dashboard = await startDashboard({ model });
 
-    const page = (await dashboard.get("/config/models/planning?provider=anthropic")).html;
+    const page = (await dashboard.get("/settings/models/planning?provider=anthropic")).html;
     expect(page).toContain('<option value="claude-opus-5-5">');
 
-    const saved = await dashboard.post("/config/models/planning/set", {
+    const saved = await dashboard.post("/settings/models/planning/set", {
       provider: "anthropic",
       model: "claude-opus-5-5",
     });
     expect(saved.headers.get("location")).toBe(
-      "/config/models/planning?provider=anthropic&notice=saved",
+      "/settings/models/planning?provider=anthropic&notice=saved",
     );
     expect(model.choices).toEqual([{ provider: "anthropic", model: "claude-opus-5-5" }]);
   });
@@ -262,7 +262,7 @@ describe("Planning model page", () => {
     const model = fakeModel();
     dashboard = await startDashboard({ model });
 
-    const page = (await dashboard.get("/config/models/planning?provider=anthropic")).html;
+    const page = (await dashboard.get("/settings/models/planning?provider=anthropic")).html;
     const control = /<select [^>]*name="model"[^>]*>(.*?)<\/select>/.exec(page);
     expect(control?.[0]).toContain('class="model"');
     expect(
@@ -274,7 +274,7 @@ describe("Planning model page", () => {
     expect(page).not.toContain("<datalist");
     expect(page).not.toContain('list="models"');
 
-    await dashboard.post("/config/models/planning/set", {
+    await dashboard.post("/settings/models/planning/set", {
       provider: "anthropic",
       model: "claude-opus-5-5",
     });
@@ -284,7 +284,7 @@ describe("Planning model page", () => {
   it("keeps a model field for a provider with no model list", async () => {
     dashboard = await startDashboard({ model: fakeModel() });
 
-    const page = (await dashboard.get("/config/models/planning?provider=deepseek")).html;
+    const page = (await dashboard.get("/settings/models/planning?provider=deepseek")).html;
 
     expect(page).toContain('<input type="text" id="model" name="model"');
     expect(page).not.toMatch(/<select [^>]*name="model"/);
@@ -294,10 +294,10 @@ describe("Planning model page", () => {
     const model = fakeModel();
     dashboard = await startDashboard({ model });
 
-    expect((await dashboard.get("/config/models/planning?provider=custom")).html).toContain(
+    expect((await dashboard.get("/settings/models/planning?provider=custom")).html).toContain(
       'name="base_url"',
     );
-    await dashboard.post("/config/models/planning/set", {
+    await dashboard.post("/settings/models/planning/set", {
       provider: "custom",
       model: "llama-3",
       base_url: "http://localhost:8080/v1",
@@ -314,7 +314,7 @@ describe("Planning model page", () => {
       model: fakeModel({ refuse: "Hermes refused the model: unknown model nope" }),
     });
 
-    const response = await dashboard.post("/config/models/planning/set", {
+    const response = await dashboard.post("/settings/models/planning/set", {
       provider: "anthropic",
       model: "nope",
     });
@@ -331,7 +331,7 @@ describe("Planning model page", () => {
     });
     dashboard = await startDashboard({ model });
 
-    const warned = await dashboard.post("/config/models/planning/set", {
+    const warned = await dashboard.post("/settings/models/planning/set", {
       provider: "anthropic",
       model: "clade-opus",
     });
@@ -342,13 +342,13 @@ describe("Planning model page", () => {
     expect(html).toContain('name="force"');
     expect(model.choices).toEqual([]);
 
-    const forced = await dashboard.post("/config/models/planning/set", {
+    const forced = await dashboard.post("/settings/models/planning/set", {
       provider: "anthropic",
       model: "clade-opus",
       force: "on",
     });
     expect(forced.headers.get("location")).toBe(
-      "/config/models/planning?provider=anthropic&notice=saved",
+      "/settings/models/planning?provider=anthropic&notice=saved",
     );
     expect(model.choices).toEqual([{ provider: "anthropic", model: "clade-opus", force: true }]);
   });
@@ -360,7 +360,7 @@ describe("Planning model page", () => {
     });
     dashboard = await startDashboard({ model });
 
-    const warned = await dashboard.post("/config/models/planning/set", {
+    const warned = await dashboard.post("/settings/models/planning/set", {
       provider: "custom",
       model: "llama-3",
       base_url: url,
@@ -381,7 +381,7 @@ describe("Planning model page", () => {
   it("keeps an endpoint URL without a user name or password when Hermes warns", async () => {
     dashboard = await startDashboard({ model: fakeModel({ warn: "Not listed." }) });
 
-    const warned = await dashboard.post("/config/models/planning/set", {
+    const warned = await dashboard.post("/settings/models/planning/set", {
       provider: "custom",
       model: "llama-3",
       base_url: "http://localhost:8080/v1",
@@ -397,7 +397,7 @@ describe("Planning model page", () => {
       }),
     });
 
-    const refused = await dashboard.post("/config/models/planning/set", {
+    const refused = await dashboard.post("/settings/models/planning/set", {
       provider: "custom",
       model: "llama-3",
       base_url: "https://bob:hunter22@x.example/v1",
@@ -422,7 +422,7 @@ describe("Planning model page", () => {
       }),
     });
 
-    expect((await dashboard.get("/config/models/planning")).html).toContain(
+    expect((await dashboard.get("/settings/models/planning")).html).toContain(
       "not all on this model",
     );
   });
@@ -430,7 +430,7 @@ describe("Planning model page", () => {
   it("says a save took when only the gateway restart failed", async () => {
     dashboard = await startDashboard({ model: fakeModel({ restartFails: true }) });
 
-    const response = await dashboard.post("/config/models/planning/set", {
+    const response = await dashboard.post("/settings/models/planning/set", {
       provider: "anthropic",
       model: "claude-opus-5-5",
     });
@@ -438,7 +438,7 @@ describe("Planning model page", () => {
     expect(response.status).toBe(400);
     const html = await response.text();
     expect(html).toContain("Saved, but the chat did not restart");
-    expect(html).toContain('<a href="/chat">Chat</a>');
+    expect(html).toContain('<a href="/settings/chat">Chat</a>');
     expect(html).not.toContain("Not changed");
   });
 
@@ -446,7 +446,7 @@ describe("Planning model page", () => {
     const model = fakeModel();
     dashboard = await startDashboard({ model });
 
-    const response = await dashboard.post("/config/models/planning/set", {
+    const response = await dashboard.post("/settings/models/planning/set", {
       model: "claude-opus-5-5",
     });
 
@@ -459,7 +459,7 @@ describe("Planning model page", () => {
     dashboard = await startDashboard({ model: fakeModel() });
 
     for (const notice of ["constructor", "__proto__", "toString"]) {
-      expect((await dashboard.get(`/config/models/planning?notice=${notice}`)).status).toBe(200);
+      expect((await dashboard.get(`/settings/models/planning?notice=${notice}`)).status).toBe(200);
     }
   });
 
@@ -493,7 +493,7 @@ describe("Planning model page", () => {
       }),
     });
 
-    const html = (await dashboard.get("/config/models/planning?provider=evil")).html;
+    const html = (await dashboard.get("/settings/models/planning?provider=evil")).html;
 
     expect(html).not.toContain(hostile);
     expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
@@ -507,7 +507,7 @@ describe("Planning model page", () => {
       }),
     });
 
-    const response = await dashboard.post("/config/models/planning/set", {
+    const response = await dashboard.post("/settings/models/planning/set", {
       provider: "custom",
       model: "llama",
     });
@@ -525,10 +525,10 @@ describe("Planning model page", () => {
       }),
     });
 
-    expect((await dashboard.get("/config/models/planning?provider=openai-codex")).html).toContain(
+    expect((await dashboard.get("/settings/models/planning?provider=openai-codex")).html).toContain(
       'http-equiv="refresh"',
     );
-    const response = await dashboard.post("/config/models/planning/set", {
+    const response = await dashboard.post("/settings/models/planning/set", {
       provider: "openai-codex",
       model: "x",
     });
@@ -548,7 +548,7 @@ describe("Planning model page", () => {
       }),
     });
 
-    expect((await dashboard.get("/config/models/planning?provider=openai-codex")).html).toContain(
+    expect((await dashboard.get("/settings/models/planning?provider=openai-codex")).html).toContain(
       "Signed in, but the factory&#39;s chat did not restart.",
     );
   });
@@ -594,13 +594,13 @@ describe("Planning model page", () => {
     });
 
     for (const slug of ["keyed", "outside", "device"]) {
-      const html = (await dashboard.get(`/config/models/planning?provider=${slug}`)).html;
+      const html = (await dashboard.get(`/settings/models/planning?provider=${slug}`)).html;
       expect(html).not.toContain(hostile);
     }
   });
 });
 
-const SUMMARY = "/config/models/planning/summary";
+const SUMMARY = "/settings/models/planning/summary";
 
 describe("Models tab: planning and chat", () => {
   it("opens without waiting for Hermes and loads the model in use into a placeholder", async () => {
@@ -612,7 +612,7 @@ describe("Models tab: planning and chat", () => {
     };
     dashboard = await startDashboard({ model: slow });
 
-    const { status, html } = await dashboard.get("/config/models");
+    const { status, html } = await dashboard.get("/settings/models");
 
     expect(status).toBe(200);
     expect(reads).toBe(0);
@@ -641,7 +641,7 @@ describe("Models tab: planning and chat", () => {
     expect(html).toContain("<strong>claude-sonnet-5</strong>");
     expect(html).toContain("Anthropic");
     expect(html).toContain("Signed in");
-    expect(html).toContain('<a class="btn" href="/config/models/planning">Change</a>');
+    expect(html).toContain('<a class="btn" href="/settings/models/planning">Change</a>');
   });
 
   it("says the provider is not signed in", async () => {
@@ -663,7 +663,7 @@ describe("Models tab: planning and chat", () => {
     const { html } = await dashboard.get(SUMMARY);
 
     expect(html).toContain("Not set");
-    expect(html).toContain('<a class="btn primary" href="/config/models/planning">Set up</a>');
+    expect(html).toContain('<a class="btn primary" href="/settings/models/planning">Set up</a>');
   });
 
   it("escapes what Hermes reports", async () => {
@@ -697,15 +697,15 @@ describe("Models tab: planning and chat", () => {
     const failed = (await dashboard.get(SUMMARY)).html;
     expect(failed).toContain("Hermes did not answer");
     expect(failed).not.toContain("/secret/path");
-    expect((await dashboard.get("/config/models")).html).toContain('name="claude.model"');
+    expect((await dashboard.get("/settings/models")).html).toContain('name="claude.model"');
     await dashboard.close();
 
     dashboard = await startDashboard({ model: fakeModel({ ready: false }) });
-    expect((await dashboard.get("/config/models")).html).toContain("Not ready yet");
+    expect((await dashboard.get("/settings/models")).html).toContain("Not ready yet");
     await dashboard.close();
 
     dashboard = await startDashboard();
-    const absent = (await dashboard.get("/config/models")).html;
+    const absent = (await dashboard.get("/settings/models")).html;
     expect(absent).toContain("This install has no factory Hermes");
     expect(absent).toContain('name="claude.model"');
   });
@@ -751,14 +751,14 @@ describe("Models tab: planning and chat", () => {
     await dashboard.get(SUMMARY);
     expect(reads).toBe(1);
 
-    await dashboard.post("/config/models/planning/set", {
+    await dashboard.post("/settings/models/planning/set", {
       provider: "anthropic",
       model: "claude-opus-5-5",
     });
     await dashboard.get(SUMMARY);
     expect(reads).toBe(2);
 
-    await dashboard.post("/config/models/planning/key", { provider: "deepseek", key: "k" });
+    await dashboard.post("/settings/models/planning/key", { provider: "deepseek", key: "k" });
     await dashboard.get(SUMMARY);
     expect(reads).toBe(3);
   });
@@ -766,7 +766,7 @@ describe("Models tab: planning and chat", () => {
   it("has the planning page drop the browser's copy of the summary", async () => {
     dashboard = await startDashboard({ model: fakeModel() });
 
-    const { html } = await dashboard.get("/config/models/planning");
+    const { html } = await dashboard.get("/settings/models/planning");
 
     expect(html).toContain(`data-lazy-forget="${SUMMARY}"`);
   });

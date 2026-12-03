@@ -237,8 +237,8 @@ export interface ExtraAlert {
 export function proposalAlerts(proposals: readonly { id: number }[]): ExtraAlert[] {
   return proposals.map((version) => ({
     key: `proposal-${String(version.id)}`,
-    text: `Config version ${String(version.id)} is proposed and waits for your approval on Self-improvement.`,
-    path: `proposals/${String(version.id)}`,
+    text: `Config version ${String(version.id)} is proposed and waits for your approval in Settings, on the Versions tab.`,
+    path: `settings/versions/${String(version.id)}`,
   }));
 }
 

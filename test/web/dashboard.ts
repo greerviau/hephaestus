@@ -303,3 +303,50 @@ export async function externalIssue(h: Harness): Promise<number> {
   await h.intake.poll();
   return 42;
 }
+
+/** A worker whose next step is the owner's: Claude is not signed in. */
+export function signInWorker(): WorkerView {
+  return {
+    environmentId: "w1",
+    label: "worker one",
+    enabled: true,
+    home: "/home/w",
+    deployedVersion: 1,
+    deployedSha: "abc",
+    instances: {},
+    facts: null,
+    ownerLabels: [],
+    tasks: {},
+    claude: "unknown",
+    codex: "unknown",
+    runnable: [],
+    jobs: { implement: "claude", review: "codex" },
+    ready: false,
+    blocker: "Sign in Claude.",
+    ownerStep: true,
+  };
+}
+
+/** A worker signed in to both providers and ready for threads. */
+export function readyWorker(): WorkerView {
+  return {
+    ...signInWorker(),
+    claude: "signed-in",
+    codex: "signed-in",
+    ready: true,
+    blocker: undefined,
+    ownerStep: false,
+  };
+}
+
+/**
+ * A factory with every setup step done, so Home shows its sections and the
+ * sidebar its badges, its holds, and the project picker.
+ */
+export function setUp(): DashboardOptions {
+  return {
+    configRepo: "octo/hephaestus-config",
+    hermesModel: "claude-sonnet-5",
+    workers: [readyWorker()],
+  };
+}

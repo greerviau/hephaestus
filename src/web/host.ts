@@ -106,7 +106,7 @@ export function hostRoutes(
           href: (period) => (period === "24h" ? HOST_PATH : `${HOST_PATH}?period=${period}`),
         });
         render("Host", `${hostBody(read(), states)}${history}`, {
-          section: HOST_PATH,
+          section: "/machines",
           refreshSeconds: RELOAD_SECONDS,
         });
       },

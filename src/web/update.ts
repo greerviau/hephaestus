@@ -146,7 +146,6 @@ export function updateRoutes(factory: FactoryPages): Route[] {
                   : ""
               }${postButton(PATH, "Update now", { variant: "primary", disabled: upToDate })}`,
             }),
-        updateNotice: false,
       },
     );
   }

@@ -216,18 +216,18 @@ export function historyRoutes(factory: Pick<FactoryPages, "metrics" | "workers" 
   return [
     {
       method: "GET",
-      path: /^\/workers\/([^/]+)\/history$/,
+      path: /^\/machines\/([^/]+)\/history$/,
       handle: ({ render, notFound, url, params }) => {
         const environmentId = pathPart(params[0]);
         const worker = factory.workers
           ?.views()
           .find((view) => view.environmentId === environmentId);
-        const crumbs = [["Workers", "/workers"]] as const;
+        const crumbs = [["Workers", "/machines"]] as const;
         if (worker === undefined) {
-          notFound("Worker history", "No such worker.", { section: "/workers", crumbs });
+          notFound("Worker history", "No such worker.", { section: "/machines", crumbs });
           return;
         }
-        const path = `/workers/${encodeURIComponent(environmentId)}`;
+        const path = `/machines/${encodeURIComponent(environmentId)}`;
         const body = historySection({
           history: factory.metrics,
           source: workerSource(environmentId),
@@ -241,10 +241,10 @@ export function historyRoutes(factory: Pick<FactoryPages, "metrics" | "workers" 
         render(`${worker.label} history`, body, {
           heading: "Resource history",
           lede: `CPU, memory, and disk of ${escapeHtml(worker.label)}.`,
-          section: "/workers",
+          section: "/machines",
           crumbs: [
             ...crumbs,
-            [worker.label, `/workers?open=${encodeURIComponent(environmentId)}`],
+            [worker.label, `/machines?open=${encodeURIComponent(environmentId)}`],
             ["Resource history"],
           ],
         });

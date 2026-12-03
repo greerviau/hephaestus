@@ -148,21 +148,21 @@ describe("Worker history page", () => {
     await start();
     sample(workerSource("w 1"), 2 * DAY);
     sample(HOST_SOURCE, HOUR);
-    const day = await current().get("/workers/w%201/history");
+    const day = await current().get("/machines/w%201/history");
     expect(day.status).toBe(200);
     expect(day.html).toContain("<title>worker one history - Hephaestus</title>");
     expect(history(day.html)).toContain("No samples in the last 24 hours.");
-    const week = await current().get("/workers/w%201/history?period=7d");
+    const week = await current().get("/machines/w%201/history?period=7d");
     const section = history(week.html);
     expect(section.match(/<svg/g)).toHaveLength(3);
     expect(tips(section)).toContain("Nov 23 12:00 UTC | Memory used 40.0%");
-    expect(section).toContain('<a href="/workers/w%201/history">24 hours</a>');
+    expect(section).toContain('<a href="/machines/w%201/history">24 hours</a>');
     expect(section).toContain("latest report, which comes about every 30 minutes");
   });
 
   it("is not found for a machine that is not a worker", async () => {
     await start();
-    const { status, html } = await current().get("/workers/nope/history");
+    const { status, html } = await current().get("/machines/nope/history");
     expect(status).toBe(404);
     expect(html).toContain("No such worker.");
   });

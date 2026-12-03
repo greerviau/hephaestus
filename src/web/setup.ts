@@ -63,14 +63,14 @@ function setupSteps(factory: FactoryPages, workers: WorkerView[]): Step[] | unde
       title: "Name the config repo",
       done: configRepo !== undefined && configRepo !== "",
       next: "A private repo for config versions. Created if missing.",
-      href: "/config",
+      href: "/settings",
       link: "Open config",
     },
     {
       title: "Add a worker",
       done: enabled.length > 0,
       next: "Click Use as a worker on a linked machine.",
-      href: "/workers",
+      href: "/machines",
       link: "Open workers",
     },
     {
@@ -83,7 +83,7 @@ function setupSteps(factory: FactoryPages, workers: WorkerView[]): Step[] | unde
               "Sign in Claude or Codex."
             : `Sign in ${missing.map((provider) => PROVIDER_LABELS[provider]).join(either ? " or " : " and ")}.`
           : `${waiting.label}: ${waiting.blocker}`,
-      href: "/workers",
+      href: "/machines",
       link: "Open workers",
     },
     {
@@ -97,14 +97,14 @@ function setupSteps(factory: FactoryPages, workers: WorkerView[]): Step[] | unde
       title: "Deploy the config",
       done: version.value?.state === "deployed",
       next: "Approve and deploy a version.",
-      href: "/config/versions",
+      href: "/settings/versions",
       link: "Open config",
     },
     {
       title: "Give the factory a model",
       done: model !== undefined,
       next: "Pick a provider, sign in, and choose a model.",
-      href: "/config/models/planning",
+      href: "/settings/models/planning",
       link: "Open models",
     },
   ];
@@ -138,6 +138,12 @@ export function setupChecklist(
   return {
     done: steps.filter((step) => step.done).length,
     total: steps.length,
-    html: `<ol class="setup">${items}</ol><p class="empty">${String(steps.filter((step) => step.done).length)} of ${String(steps.length)} steps done. Optional: <a href="/chat">connect a chat</a>.</p>`,
+    html: `<ol class="setup">${items}</ol><p class="empty">${String(steps.filter((step) => step.done).length)} of ${String(steps.length)} steps done. Optional: <a href="/settings/chat">connect a chat</a>.</p>`,
   };
+}
+
+/** Whether a setup step is still open, which keeps Home on the checklist and the sidebar quiet. */
+export function setupPending(factory: FactoryPages, workers: WorkerView[]): boolean {
+  const steps = setupSteps(factory, workers);
+  return steps !== undefined && steps.some((step) => !step.done);
 }

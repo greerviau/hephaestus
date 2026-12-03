@@ -1042,7 +1042,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         empty(
           deployed
             ? 'No project can take a request yet. Add one on <a href="/projects">Projects</a> first.'
-            : 'No config version is deployed yet. Deploy one on <a href="/config">Config</a> first.',
+            : 'No config version is deployed yet. Deploy one on <a href="/settings">Settings</a> first.',
         ),
       );
     }
@@ -1443,6 +1443,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
               variant: "primary",
             }),
             section: "/work",
+            picker: true,
             refreshSeconds: admissionsFor(factory.intake).busy()
               ? ADMITTING_RELOAD_SECONDS
               : handoffsFor(factory.pipeline).busy()

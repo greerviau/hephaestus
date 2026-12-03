@@ -754,7 +754,7 @@ export function codingModelsFields(
     body: `${
       unavailable.length === 0
         ? ""
-        : `<p class="note">${unavailable.map((each) => PROVIDER_LABELS[each]).join(" and ")} is not signed in on any worker, so it is unavailable. Sign it in on <a href="/workers">Workers</a> to choose it.</p>`
+        : `<p class="note">${unavailable.map((each) => PROVIDER_LABELS[each]).join(" and ")} is not signed in on any worker, so it is unavailable. Sign it in on <a href="/machines">Workers</a> to choose it.</p>`
     }<ul class="rows">${rows}</ul>${fold(
       "Provider options",
       `<p class="hint">T3 option ids, one id=value per line.</p>${options}`,

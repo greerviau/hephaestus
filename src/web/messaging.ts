@@ -132,20 +132,20 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
   return [
     {
       method: "GET",
-      path: /^\/chat$/,
+      path: /^\/settings\/chat$/,
       handle: (context) => {
         page(context, 200, context.url.searchParams.get("notice") ?? "", undefined);
       },
     },
     {
       method: "GET",
-      path: new RegExp(`^/chat/connect/${NAMES}$`),
+      path: new RegExp(`^/settings/chat/connect/${NAMES}$`),
       handle: (context) => {
         const { response, params } = context;
         const platform = params[0] as PlatformName;
         // A connected platform has no form to show: connecting again would replace its bot unasked.
         if (messaging?.ready() === true && stateOf(platform)?.connected === true) {
-          redirect(response, "/chat");
+          redirect(response, "/settings/chat");
           return;
         }
         connectPage(context, 200, platform, undefined, undefined);
@@ -153,19 +153,19 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
     },
     {
       method: "POST",
-      path: new RegExp(`^/chat/${NAMES}/(connect|disconnect|test)$`),
+      path: new RegExp(`^/settings/chat/${NAMES}/(connect|disconnect|test)$`),
       handle: (context) => act(context),
     },
     {
       method: "GET",
-      path: new RegExp(`^/chat/${NAMES}/channels$`),
+      path: new RegExp(`^/settings/chat/${NAMES}/channels$`),
       handle: (context) => {
         const { response, params } = context;
         const platform = params[0] as PlatformName;
         const state = stateOf(platform);
         // Only a connected bot has channels to change; connecting sets them first.
         if (messaging?.ready() === true && state?.connected !== true) {
-          redirect(response, "/chat");
+          redirect(response, "/settings/chat");
           return;
         }
         channelsPage(
@@ -179,20 +179,20 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
     },
     {
       method: "POST",
-      path: new RegExp(`^/chat/${NAMES}/channels$`),
+      path: new RegExp(`^/settings/chat/${NAMES}/channels$`),
       handle: async (context) => {
         const { response, params } = context;
         const platform = params[0] as PlatformName;
         const form = await context.form();
         if (form === undefined) return;
         if (messaging === undefined) {
-          redirect(response, "/chat");
+          redirect(response, "/settings/chat");
           return;
         }
         const typed = typedFrom(form);
         try {
           await messaging.setChannels(platform, channelInput(typed));
-          redirect(response, "/chat?notice=channels");
+          redirect(response, "/settings/chat?notice=channels");
         } catch (error) {
           const problem = {
             label: PLATFORMS[platform].label,
@@ -206,16 +206,16 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
     },
     {
       method: "POST",
-      path: /^\/chat\/restart$/,
+      path: /^\/settings\/chat\/restart$/,
       handle: async (context) => {
         const { response } = context;
         if (messaging === undefined) {
-          redirect(response, "/chat");
+          redirect(response, "/settings/chat");
           return;
         }
         try {
           await messaging.restart();
-          redirect(response, "/chat?notice=restarted");
+          redirect(response, "/settings/chat?notice=restarted");
         } catch (error) {
           page(context, 400, "", { text: messageOf(error), restart: true });
         }
@@ -223,15 +223,15 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
     },
     {
       method: "POST",
-      path: /^\/chat\/alerts\/(on|off)$/,
+      path: /^\/settings\/chat\/alerts\/(on|off)$/,
       handle: ({ response, params }) => {
         if (messaging === undefined) {
-          redirect(response, "/chat");
+          redirect(response, "/settings/chat");
           return;
         }
         const on = params[0] === "on";
         messaging.setAlerts(on);
-        redirect(response, `/chat?notice=alerts-${on ? "on" : "off"}`);
+        redirect(response, `/settings/chat?notice=alerts-${on ? "on" : "off"}`);
       },
     },
   ];
@@ -247,7 +247,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
     const form = await context.form();
     if (form === undefined) return;
     if (messaging === undefined) {
-      redirect(response, "/chat");
+      redirect(response, "/settings/chat");
       return;
     }
     const typed = typedFrom(form);
@@ -259,10 +259,10 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
           users: typed.users,
           ...channelInput(typed),
         });
-        redirect(response, "/chat?notice=connected");
+        redirect(response, "/settings/chat?notice=connected");
       } else if (action === "disconnect") {
         await messaging.disconnect(platform);
-        redirect(response, "/chat?notice=disconnected");
+        redirect(response, "/settings/chat?notice=disconnected");
       } else {
         const state = stateOf(platform);
         // Only a request channel or chat takes a request without a mention.
@@ -275,7 +275,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
             ? "Hephaestus is connected. Ask for work here."
             : "Hephaestus is connected. Mention the bot to ask for work.",
         );
-        redirect(response, "/chat?notice=tested");
+        redirect(response, "/settings/chat?notice=tested");
       }
     } catch (error) {
       const problem = {
@@ -300,7 +300,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
       return callout(
         "info",
         "Not ready yet",
-        'Deploy a config version on <a href="/config/versions">Config</a> first. It sets up the chat.',
+        'Deploy a config version on <a href="/settings/versions">Settings</a> first. It sets up the chat.',
       );
     }
     return undefined;
@@ -312,7 +312,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
     notice: string,
     problem: Problem | undefined,
   ): void {
-    const options = { status, section: "/chat" } as const;
+    const options = { status, section: "/settings" } as const;
     const blocked = unavailable();
     if (messaging === undefined || blocked !== undefined) {
       context.render("Chat", blocked ?? "", options);
@@ -337,7 +337,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
               title: "Post what needs you to the chat",
               sub: `Escalations, reverts, proposals, worker sign-ins, and resource thresholds, to the alerts channel on ${escapeHtml(listed(connected.map((state) => state.label)))}.`,
               aside: `${statusText(alerts ? "done" : "off", alerts ? "On" : "Off")}${postButton(
-                `/chat/alerts/${alerts ? "off" : "on"}`,
+                `/settings/chat/alerts/${alerts ? "off" : "on"}`,
                 alerts ? "Turn alerts off" : "Turn alerts on",
               )}`,
             },
@@ -352,7 +352,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
               : `${problem.label ?? "Chat"}: not changed`,
             escapeHtml(problem.text),
             problem.restart
-              ? postButton("/chat/restart", "Restart the gateway", { variant: "primary" })
+              ? postButton("/settings/chat/restart", "Restart the gateway", { variant: "primary" })
               : undefined,
           )
     }${section({ title: "Platforms", body: rowList(states.map(platformRow)) })}${section({
@@ -375,11 +375,11 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
       problem === undefined
         ? ""
         : callout("err", `${platform.label}: not changed`, escapeHtml(problem.text));
-    const form = `<form class="form" method="post" action="/chat/${name}/connect" autocomplete="off">
+    const form = `<form class="form" method="post" action="/settings/chat/${name}/connect" autocomplete="off">
 ${input("token", "Bot token", { type: "password", autocomplete: "off", hint: "Stored on this host and never shown again." })}
 ${platform.appToken === undefined ? "" : `${input("app_token", "App-level token", { type: "password", autocomplete: "off", hint: "The xapp- token for Socket Mode." })}\n`}${input("users", "Your user ID", { value: typed?.users, inputmode: numeric(name), hint: "Only these users can use the bot. Comma-separated." })}
 ${channelFields(name, typed)}
-<div class="savebar"><button type="submit" class="primary">${escapeHtml(title)}</button><a href="/chat">Cancel</a></div>
+<div class="savebar"><button type="submit" class="primary">${escapeHtml(title)}</button><a href="/settings/chat">Cancel</a></div>
 </form>`;
     const steps = section({
       title: "Where to find these",
@@ -387,8 +387,8 @@ ${channelFields(name, typed)}
     });
     context.render(title, unavailable() ?? `${error}<div class="cols">${form}${steps}</div>`, {
       status,
-      section: "/chat",
-      crumbs: [["Chat", "/chat"], [title]],
+      section: "/settings",
+      crumbs: [["Chat", "/settings/chat"], [title]],
     });
   }
 
@@ -406,14 +406,14 @@ ${channelFields(name, typed)}
       problem === undefined
         ? ""
         : callout("err", `${platform.label}: not changed`, escapeHtml(problem.text));
-    const form = `<form class="form" method="post" action="/chat/${name}/channels" autocomplete="off">
+    const form = `<form class="form" method="post" action="/settings/chat/${name}/channels" autocomplete="off">
 ${channelFields(name, typed)}
-<div class="savebar"><button type="submit" class="primary">Save channels</button><a href="/chat">Cancel</a></div>
+<div class="savebar"><button type="submit" class="primary">Save channels</button><a href="/settings/chat">Cancel</a></div>
 </form>`;
     context.render(title, unavailable() ?? `${error}${form}`, {
       status,
-      section: "/chat",
-      crumbs: [["Chat", "/chat"], [title]],
+      section: "/settings",
+      crumbs: [["Chat", "/settings/chat"], [title]],
     });
   }
 }
@@ -531,7 +531,7 @@ function platformRow(state: PlatformState): Row {
     return {
       title: state.label,
       sub: "Not connected",
-      aside: buttonLink(`/chat/connect/${state.platform}`, "Connect"),
+      aside: buttonLink(`/settings/chat/connect/${state.platform}`, "Connect"),
     };
   }
   const where = noun(state.platform);
@@ -573,9 +573,9 @@ function platformRow(state: PlatformState): Row {
         ? "no chat is set for alerts"
         : `alerts go to ${at(state.home, direct)}`,
     ].join(SEP),
-    aside: `${statusText("done", "Connected")}${postButton(`/chat/${state.platform}/test`, "Send test message")}${menu(
+    aside: `${statusText("done", "Connected")}${postButton(`/settings/chat/${state.platform}/test`, "Send test message")}${menu(
       [
-        { label: "Change channels", href: `/chat/${state.platform}/channels` },
+        { label: "Change channels", href: `/settings/chat/${state.platform}/channels` },
         { label: "Disconnect", dialog: disconnectId(state), danger: true },
       ],
       `More actions for ${state.label}`,
@@ -589,7 +589,7 @@ function disconnectDialog(state: PlatformState): string {
     id: disconnectId(state),
     title: `Disconnect ${state.label}`,
     body: `<p>Remove the ${escapeHtml(state.label)} bot's credentials from this host?</p><p class="muted">Requests and alerts stop there until you connect again.</p>`,
-    action: `/chat/${state.platform}/disconnect`,
+    action: `/settings/chat/${state.platform}/disconnect`,
     submit: "Disconnect",
     danger: true,
   });

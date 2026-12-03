@@ -606,7 +606,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
       throw error;
     }
     if (published.state === "draft") {
-      redirect(response, `/config/versions/${String(published.id)}`);
+      redirect(response, `/settings/versions/${String(published.id)}`);
     } else {
       redirect(response, `/projects?change=${change}&saved=${String(published.id)}`);
     }
@@ -627,7 +627,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
       return callout(
         "err",
         "Not deployed yet",
-        `Version ${id} is ${base.value.state}, and no version is deployed, so the factory works on none of these projects yet. Name the config repo at the top of <a href="/config">Config</a>, then deploy <a href="/config/versions/${id}">version ${id}</a> from its Versions tab.`,
+        `Version ${id} is ${base.value.state}, and no version is deployed, so the factory works on none of these projects yet. Name the config repo at the top of <a href="/settings">Settings</a>, then deploy <a href="/settings/versions/${id}">version ${id}</a> from its Versions tab.`,
       );
     }
     const { id, state } = latest.value;
@@ -636,7 +636,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
     return callout(
       "info",
       `Version ${String(id)} ${what}`,
-      `Changes here build on version ${String(base.value?.id ?? "none")}, not on version ${String(id)}. <a href="/config/versions/${String(id)}">Open version ${String(id)}</a>.`,
+      `Changes here build on version ${String(base.value?.id ?? "none")}, not on version ${String(id)}. <a href="/settings/versions/${String(id)}">Open version ${String(id)}</a>.`,
     );
   }
 
@@ -759,7 +759,7 @@ function skillControls(
     every.length === 0 ? "" : ` Every thread already loads ${escapeHtml(every.join(", "))}.`;
   const intro = `<p class="hint">Loaded only by threads for ${escapeHtml(repo)}.${shared}</p>`;
   if (names.length === 0) {
-    return `<div class="sec-body">${intro}<p class="hint">No other skills yet. Add one on <a href="/config/agents">Agents</a>.</p></div>`;
+    return `<div class="sec-body">${intro}<p class="hint">No other skills yet. Add one on <a href="/settings/agents">Agents</a>.</p></div>`;
   }
   return `<form class="sec-body" method="post" action="/projects/skills"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${intro}<fieldset><legend class="sr-only">Skills</legend>${choices}</fieldset>${configSaveBar(
     {

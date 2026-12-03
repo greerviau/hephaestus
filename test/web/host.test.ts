@@ -57,12 +57,10 @@ function value(html: string, section: string, label: string): string {
 }
 
 describe("Host page", () => {
-  it("is linked from the sidebar and marked current there", async () => {
+  it("is marked as Machines in the sidebar", async () => {
     dashboard = await startDashboard();
-    const { html } = await dashboard.get("/");
-    expect(html).toContain('<a href="/host"><span class="lbl">Host</span>');
     const host = (await dashboard.get("/host")).html;
-    expect(host).toContain('<a href="/host" aria-current="page">');
+    expect(host).toContain('<a href="/machines" aria-current="page">');
     expect(host).toContain("<title>Host - Hephaestus</title>");
   });
 

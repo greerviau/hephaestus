@@ -574,7 +574,7 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   "suggestions-off": {
     kind: "err",
     title: "Suggestions are off",
-    text: "Turn them on in Config, on the Factory tab, to get a suggestion for each issue.",
+    text: "Turn them on in Settings, on the Factory tab, to get a suggestion for each issue.",
   },
   asked: {
     kind: "info",
@@ -635,7 +635,7 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   "not-deployed": {
     kind: "err",
     title: "Approved, but not deployed",
-    text: "The version is approved, but nothing here can deploy it. Deploy it from its page in Config.",
+    text: "The version is approved, but nothing here can deploy it. Deploy it from its page in Settings, on the Versions tab.",
   },
   "proposal-rejected": {
     kind: "info",

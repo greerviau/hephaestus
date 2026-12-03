@@ -20,15 +20,15 @@ import { publishVersion, saveHold } from "./versions.js";
 export type ConfigTab = "factory" | "models" | "agents" | "versions" | "json";
 
 const TABS: readonly (readonly [ConfigTab, string, string])[] = [
-  ["factory", "/config", "Factory"],
-  ["models", "/config/models", "Models"],
-  ["agents", "/config/agents", "Agents"],
-  ["versions", "/config/versions", "Versions"],
-  ["json", "/config/json", "JSON"],
+  ["factory", "/settings", "Factory"],
+  ["models", "/settings/models", "Models"],
+  ["agents", "/settings/agents", "Agents"],
+  ["versions", "/settings/versions", "Versions"],
+  ["json", "/settings/json", "JSON"],
 ];
 
 const REPO_DIALOG = "config-repo";
-const REPO_PATH = "/config/repo";
+const REPO_PATH = "/settings/repo";
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REPO_HINT = "As owner/name. Created, private, on the first deploy.";
 
@@ -75,14 +75,14 @@ export function configTab(
   body: string,
   status = 200,
 ): void {
-  const here = TABS.find(([name]) => name === tab)?.[1] ?? "/config";
+  const here = TABS.find(([name]) => name === tab)?.[1] ?? "/settings";
   context.render(
-    "Config",
+    "Settings",
     `${repoRow(factory, here)}${tabs(
       TABS.map(([name, href, label]) => ({ href, label, current: name === tab })),
-      "Config sections",
+      "Settings sections",
     )}${body}${UNCHANGED_SCRIPT_TAG}`,
-    { section: "/config", status },
+    { section: "/settings", status },
   );
 }
 
@@ -93,7 +93,7 @@ export function configPage(
   body: string,
   options: PageOptions = {},
 ): void {
-  context.render(title, `${body}${UNCHANGED_SCRIPT_TAG}`, { section: "/config", ...options });
+  context.render(title, `${body}${UNCHANGED_SCRIPT_TAG}`, { section: "/settings", ...options });
 }
 
 /** Sends a page that says an action did not happen, with a way back. `backLabel` is escaped. */
@@ -164,7 +164,7 @@ export function savedNotice(
   if (!/^\d{1,9}$/.test(id)) return "";
   const version = Number(id);
   const title = change?.title ?? "Saved";
-  const link = `<a href="/config/versions/${id}">`;
+  const link = `<a href="/settings/versions/${id}">`;
   const effect = (deployed: boolean): string => {
     if (change === undefined) return "";
     const text = escapeHtml(change.effect);
@@ -329,7 +329,7 @@ export function saveVersion(
     if (error instanceof Error) return [error.message];
     throw error;
   }
-  const page = `/config/versions/${String(published.id)}`;
+  const page = `/settings/versions/${String(published.id)}`;
   if (published.state !== "deploying") redirect(context.response, page);
   else {
     redirect(
@@ -345,12 +345,12 @@ export function configRepoRoutes(factory: FactoryPages): Route[] {
   return [
     {
       method: "POST",
-      path: /^\/config\/repo$/,
+      path: /^\/settings\/repo$/,
       handle: async (context) => {
         const form = await context.form();
         if (form === undefined) return;
         const slug = form.get("slug")?.trim() ?? "";
-        const back = backTo(form.get("back"), "/config");
+        const back = backTo(form.get("back"), "/settings");
         if (factory.setConfigRepo === undefined || !REPO.test(slug)) {
           refusal(
             context,

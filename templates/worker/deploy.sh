@@ -6,7 +6,7 @@
 # Usage: deploy.sh <version> <commit sha> <config repo https url> <tag>
 set -euo pipefail
 version=$1 sha=$2 repo_url=$3 tag=$4
-# The machine's facts for the Workers page. A failed read never stops this script.
+# The machine's facts for the Machines page. A failed read never stops this script.
 python3 - <<'PY' || true
 # @facts.py
 PY

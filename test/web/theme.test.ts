@@ -6,9 +6,7 @@ import { THEME_COOKIE, themeOf } from "../../src/web/theme.js";
 const SHELL: Shell = {
   paused: false,
   runningThreads: 0,
-  needsYou: 0,
-  triage: 0,
-  proposals: 0,
+  counts: { home: 0, work: 0, triage: 0, settings: 0, machines: 0 },
   projects: [],
   project: undefined,
   back: "/work?tab=active",
@@ -77,28 +75,24 @@ describe("theme rendering", () => {
     expect(main).not.toContain("data-theme");
   });
 
-  it("offers System, Light, and Dark in the sidebar with the current one selected", () => {
+  it("offers Auto, Light, and Dark in the sidebar footer, each a button that posts its choice", () => {
     const html = layout("Work", "", { section: "/work", shell: { ...SHELL, theme: "dark" } });
 
     const form = /<form class="theme-pick".*?<\/form>/s.exec(html)?.[0] ?? "";
     expect(form).toContain('method="post" action="/theme"');
     expect(form).toContain('<input type="hidden" name="back" value="/work?tab=active">');
-    expect(form).toContain('<label class="nav-label" for="shell-theme">Theme</label>');
-    expect(form).toContain('<select id="shell-theme" name="theme" data-submit-on-change>');
     expect(form).toContain(
-      '<option value="system">System</option><option value="light">Light</option><option value="dark" selected>Dark</option>',
+      '<button type="submit" name="theme" value="system" aria-pressed="false">Auto</button><button type="submit" name="theme" value="light" aria-pressed="false">Light</button><button type="submit" name="theme" value="dark" aria-pressed="true">Dark</button>',
     );
-    expect(form).toContain('<noscript><button type="submit">Apply</button></noscript>');
-    expect(html).toContain('<script src="/assets/project-filter.js" defer></script>');
-    const side = /<aside[\s\S]*<\/aside>/.exec(html)?.[0] ?? "";
-    expect(side).toContain(form);
+    const foot = /<div class="side-foot">[\s\S]*<\/aside>/.exec(html)?.[0] ?? "";
+    expect(foot).toContain(form);
   });
 
-  it("selects System when no theme is chosen", () => {
+  it("marks Auto when no theme is chosen", () => {
     const html = layout("Work", "", { shell: SHELL });
 
     const form = /<form class="theme-pick".*?<\/form>/s.exec(html)?.[0] ?? "";
-    expect(form).toContain('<option value="system" selected>System</option>');
+    expect(form).toContain('value="system" aria-pressed="true">Auto</button>');
   });
 });
 

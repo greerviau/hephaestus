@@ -36,11 +36,11 @@ afterEach(async () => {
 });
 
 const TABS = [
-  "/config",
-  "/config/models",
-  "/config/agents",
-  "/config/versions",
-  "/config/json",
+  "/settings",
+  "/settings/models",
+  "/settings/agents",
+  "/settings/versions",
+  "/settings/json",
 ] as const;
 
 const ROLE_NAME_SCREENER = /\bscreener\b/i;
@@ -113,9 +113,9 @@ describe("Config page", () => {
 
     expect(status).toBe(200);
     expect(html).toContain("<code>octo/hephaestus-config</code>");
-    expect(html).toContain('action="/config/repo"');
+    expect(html).toContain('action="/settings/repo"');
     expect(html.indexOf("octo/hephaestus-config")).toBeLessThan(
-      html.indexOf('aria-label="Config sections"'),
+      html.indexOf('aria-label="Settings sections"'),
     );
     expect(html).toContain(`<a href="${path}" aria-current="page">`);
     expect(html).not.toContain('http-equiv="refresh"');
@@ -128,40 +128,37 @@ describe("Config page", () => {
 
     expect(html).toContain('<div class="box warn">');
     expect(html).toContain("Name the config repo");
-    expect(html).toContain('action="/config/repo"');
+    expect(html).toContain('action="/settings/repo"');
     expect(html).toContain('name="slug"');
   });
 
   it("saves the config repo and returns to the tab it was changed on", async () => {
     dashboard = await startDashboard();
 
-    const response = await dashboard.post("/config/repo", {
+    const response = await dashboard.post("/settings/repo", {
       slug: " octo/config ",
-      back: "/config/models",
+      back: "/settings/models",
     });
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("/config/models");
-    expect((await dashboard.get("/config")).html).toContain("<code>octo/config</code>");
+    expect(response.headers.get("location")).toBe("/settings/models");
+    expect((await dashboard.get("/settings")).html).toContain("<code>octo/config</code>");
   });
 
   it("refuses a config repo that is not owner/name", async () => {
     await start();
 
-    const response = await dashboard.post("/config/repo", { slug: "not a repo" });
+    const response = await dashboard.post("/settings/repo", { slug: "not a repo" });
 
     expect(response.status).toBe(400);
     expect(await response.text()).toContain("Name the repo as owner/name.");
-    expect((await dashboard.get("/config")).html).toContain("octo/hephaestus-config");
+    expect((await dashboard.get("/settings")).html).toContain("octo/hephaestus-config");
   });
 
   it("serves nothing at the old paths", async () => {
     await start();
 
-    for (const path of ["/settings", "/settings/versions/1", "/model"]) {
-      expect((await dashboard.get(path)).status).toBe(404);
-    }
-    expect((await dashboard.post("/settings/factory", FACTORY_FIELDS)).status).toBe(404);
+    expect((await dashboard.get("/model")).status).toBe(404);
     expect((await dashboard.post("/environments/config-repo", { slug: "a/b" })).status).toBe(404);
   });
 });
@@ -173,9 +170,9 @@ describe("Factory tab", () => {
     withCron.roles.improver.cron = [{ name: "nightly", schedule: "0 3 * * *", prompt: "Improve." }];
     const id = deployVersion(withCron);
 
-    const { html } = await dashboard.get("/config");
+    const { html } = await dashboard.get("/settings");
 
-    expect(html).toContain('action="/config/factory"');
+    expect(html).toContain('action="/settings/factory"');
     expect(html).toContain('name="limits.threads" min="0" step="1" value="4"');
     expect(html).toContain('name="triageAlertMinutes" min="0" step="1" value="30"');
     expect(html).toContain('name="cron.improver.nightly.time" value="03:00"');
@@ -196,7 +193,7 @@ describe("Factory tab", () => {
     };
     deployVersion(config);
 
-    const { html } = await dashboard.get("/config");
+    const { html } = await dashboard.get("/settings");
 
     expect(html).toContain("<legend>Research</legend>");
     expect(html).toMatch(/<select id="f-research-access" name="research.access">/);
@@ -218,18 +215,18 @@ describe("Factory tab", () => {
 
   it("shows research as off for a config without it, and warns while it is open", async () => {
     await start();
-    expect((await dashboard.get("/config")).html).toContain(
+    expect((await dashboard.get("/settings")).html).toContain(
       '<option value="off" selected>Off</option>',
     );
-    expect((await dashboard.get("/config")).html).not.toContain("Research is open");
+    expect((await dashboard.get("/settings")).html).not.toContain("Research is open");
     const readOnly = sampleConfig();
     readOnly.factory.research = { access: "read-only" };
     const readOnlyId = deployVersion(readOnly);
-    expect((await dashboard.get("/config")).html).not.toContain("Research is open");
+    expect((await dashboard.get("/settings")).html).not.toContain("Research is open");
     const open = sampleConfig();
     open.factory.research = { access: "open" };
     deployVersion(open, readOnlyId);
-    const { html } = await dashboard.get("/config");
+    const { html } = await dashboard.get("/settings");
     expect(html).toContain("Research is open");
     expect(html).toContain(
       "Open also reaches local and private network addresses, such as this dashboard, Hermes, and other services on the Hephaestus host&#39;s network.",
@@ -240,7 +237,7 @@ describe("Factory tab", () => {
   it("saves the research settings as a version, and keeps none for a form left at the defaults", async () => {
     await start({}, true);
 
-    const unchanged = await dashboard.post("/config/factory", {
+    const unchanged = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "6",
       "research.access": "off",
@@ -252,7 +249,7 @@ describe("Factory tab", () => {
     expect(unchanged.status).toBe(303);
     expect(dashboard.store.get(2).document.factory.research).toBeUndefined();
 
-    const response = await dashboard.post("/config/factory", {
+    const response = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       parentId: "2",
       "limits.threads": "6",
@@ -274,7 +271,7 @@ describe("Factory tab", () => {
 
   it("refuses a bad research domain, level, or cap, and saves nothing", async () => {
     await start();
-    const bad = await dashboard.post("/config/factory", {
+    const bad = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "research.access": "everything",
       "research.allowlist": "https://example.com/docs",
@@ -298,7 +295,7 @@ describe("Factory tab", () => {
     config.factory.resourceAlerts = { host: { diskPercent: 85 }, workers: { cpuPercent: 300 } };
     deployVersion(config);
 
-    const { html } = await dashboard.get("/config");
+    const { html } = await dashboard.get("/settings");
 
     expect(html).toContain("<legend>Resource alerts</legend>");
     expect(html).toContain(
@@ -327,7 +324,7 @@ describe("Factory tab", () => {
       "resourceAlerts.workers.cpuPercent": workers[2] ?? "",
     });
 
-    const unchanged = await dashboard.post("/config/factory", {
+    const unchanged = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "6",
       ...fields(["90", "90", "0"], ["90", "90", "0"]),
@@ -336,7 +333,7 @@ describe("Factory tab", () => {
     expect(unchanged.status).toBe(303);
     expect(dashboard.store.get(2).document.factory.resourceAlerts).toBeUndefined();
 
-    const response = await dashboard.post("/config/factory", {
+    const response = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       parentId: "2",
       "limits.threads": "6",
@@ -351,7 +348,7 @@ describe("Factory tab", () => {
 
   it("refuses a resource alert threshold out of range, and saves nothing", async () => {
     await start();
-    const bad = await dashboard.post("/config/factory", {
+    const bad = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "resourceAlerts.host.diskPercent": "101",
       "resourceAlerts.host.memoryPercent": "90",
@@ -375,7 +372,7 @@ describe("Factory tab", () => {
     withCron.factory.models.codex = { model: "gpt-6.2-sol", options: { effort: "high" } };
     const id = deployVersion(withCron);
 
-    const response = await dashboard.post("/config/factory", {
+    const response = await dashboard.post("/settings/factory", {
       parentId: String(id),
       "limits.tasksPerWorker": "3",
       "limits.threadsPerWorker": "1",
@@ -392,7 +389,7 @@ describe("Factory tab", () => {
 
     expect(response.status).toBe(303);
     // Without a deploy step, the approved version's page offers the deploy.
-    expect(response.headers.get("location")).toBe(`/config/versions/${String(id + 1)}`);
+    expect(response.headers.get("location")).toBe(`/settings/versions/${String(id + 1)}`);
     const saved = dashboard.store.list()[0];
     expect(saved?.state).toBe("approved");
     expect(saved?.message).toBe("Change the factory settings");
@@ -442,7 +439,7 @@ describe("Factory tab", () => {
     config.factory.workers = { w1: { reserveWeeklyPercent: 0 }, gone: { reserveWeeklyPercent: 5 } };
     const id = deployVersion(config);
 
-    const { html } = await dashboard.get("/config");
+    const { html } = await dashboard.get("/settings");
     expect(html).toContain("<legend>Usage reserves</legend>");
     expect(html).toMatch(
       /<input type="number" id="f-reserve-accounts-work-5h" name="accounts\.work\.reserveFiveHourPercent" min="0" max="100" step="1" value="30" placeholder="40" aria-label="Claude account work 5-hour reserve \(%\)">/,
@@ -462,7 +459,7 @@ describe("Factory tab", () => {
       'name="workers.gone.reserveWeeklyPercent" min="0" max="100" step="1" value="5"',
     );
 
-    const bad = await dashboard.post("/config/factory", {
+    const bad = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       parentId: String(id),
       "accounts.work.reserveFiveHourPercent": "101",
@@ -478,7 +475,7 @@ describe("Factory tab", () => {
     );
     expect(dashboard.store.list()[0]?.id).toBe(id);
 
-    const response = await dashboard.post("/config/factory", {
+    const response = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       parentId: String(id),
       "accounts.work.reserveFiveHourPercent": "",
@@ -541,7 +538,7 @@ describe("Factory tab", () => {
     };
     const id = deployVersion(config);
 
-    const { html } = await dashboard.get("/config");
+    const { html } = await dashboard.get("/settings");
     const field = (name: string, value: string, placeholder: string, label: string) =>
       `name="${name}" min="0" max="100" step="1" value="${value}" placeholder="${placeholder}" aria-label="${label}"`;
     // Each provider's default falls back to Limits.
@@ -591,7 +588,7 @@ describe("Factory tab", () => {
       field("workers.env-2.codex.reserveFiveHourPercent", "", "40", "w2 Codex 5-hour reserve (%)"),
     );
 
-    const bad = await dashboard.post("/config/factory", {
+    const bad = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       parentId: String(id),
       "providerReserves.codex.reserveFiveHourPercent": "101",
@@ -607,7 +604,7 @@ describe("Factory tab", () => {
     );
     expect(dashboard.store.list()[0]?.id).toBe(id);
 
-    const response = await dashboard.post("/config/factory", {
+    const response = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       parentId: String(id),
       "providerReserves.claude.reserveFiveHourPercent": "",
@@ -665,7 +662,7 @@ describe("Factory tab", () => {
     };
     const id = deployVersion(config);
 
-    const { html } = await dashboard.get("/config");
+    const { html } = await dashboard.get("/settings");
     expect(html).toContain(
       'name="workers.env-1.reserveFiveHourPercent" min="0" max="100" step="1" value="10" placeholder="40" aria-label="w1 (env-1) 5-hour reserve (%)"',
     );
@@ -673,7 +670,7 @@ describe("Factory tab", () => {
       'name="workers.w1.reserveWeeklyPercent" min="0" max="100" step="1" value="90" placeholder="25" aria-label="w1 (w1) Weekly reserve (%)"',
     );
 
-    const response = await dashboard.post("/config/factory", {
+    const response = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       parentId: String(id),
       "workers.env-1.reserveFiveHourPercent": "10",
@@ -691,7 +688,7 @@ describe("Factory tab", () => {
     await start({}, true);
     const id = deployVersion(sampleConfig());
 
-    const { html } = await dashboard.get("/config");
+    const { html } = await dashboard.get("/settings");
     expect(html).toContain(
       '<input type="checkbox" id="f-suggestions" name="suggestions" value="1" checked>',
     );
@@ -702,9 +699,9 @@ describe("Factory tab", () => {
     const unticked = Object.fromEntries(
       Object.entries(FACTORY_FIELDS).filter(([name]) => name !== "suggestions"),
     );
-    await dashboard.post("/config/factory", { ...unticked, parentId: String(id), deploy: "on" });
+    await dashboard.post("/settings/factory", { ...unticked, parentId: String(id), deploy: "on" });
     expect(dashboard.store.list()[0]?.document.factory.suggestions).toBe(false);
-    const off = await dashboard.get("/config");
+    const off = await dashboard.get("/settings");
     expect(off.html).toContain(
       '<input type="checkbox" id="f-suggestions" name="suggestions" value="1">',
     );
@@ -713,15 +710,15 @@ describe("Factory tab", () => {
   it("deploys the saved version and says on the tab that it is deployed", async () => {
     await start({}, true);
 
-    const response = await dashboard.post("/config/factory", {
+    const response = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "6",
       deploy: "on",
     });
 
-    expect(response.headers.get("location")).toBe("/config?saved=2");
+    expect(response.headers.get("location")).toBe("/settings?saved=2");
     expect(deployed).toEqual([2]);
-    const { html } = await dashboard.get("/config?saved=2");
+    const { html } = await dashboard.get("/settings?saved=2");
     expect(html).toContain("Version 2 is saved and deployed.");
     expect(html).toContain('name="limits.threads" min="0" step="1" value="6"');
   });
@@ -729,12 +726,12 @@ describe("Factory tab", () => {
   it("keeps the version a draft when Deploy now is not ticked", async () => {
     await start({}, true);
 
-    const response = await dashboard.post("/config/factory", {
+    const response = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "6",
     });
 
-    expect(response.headers.get("location")).toBe("/config/versions/2");
+    expect(response.headers.get("location")).toBe("/settings/versions/2");
     expect(dashboard.store.get(2).state).toBe("draft");
     expect(deployed).toEqual([]);
   });
@@ -742,7 +739,7 @@ describe("Factory tab", () => {
   it("refuses a bad number and a stale form, and saves nothing", async () => {
     await start();
 
-    const bad = await dashboard.post("/config/factory", {
+    const bad = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threadsPerWorker": "-1",
       "limits.threads": "",
@@ -760,7 +757,7 @@ describe("Factory tab", () => {
     expect(html).toContain('<input type="checkbox" name="deploy" value="on">Deploy now');
     expect(html).not.toContain('http-equiv="refresh"');
 
-    const stale = await dashboard.post("/config/factory", { ...FACTORY_FIELDS, parentId: "7" });
+    const stale = await dashboard.post("/settings/factory", { ...FACTORY_FIELDS, parentId: "7" });
     expect(await stale.text()).toContain("The config changed since the page was loaded.");
     expect(dashboard.store.list()).toHaveLength(1);
   });
@@ -784,7 +781,7 @@ async function nightlyRow(job: { schedule: string; enabled?: boolean }): Promise
   const config = sampleConfig();
   config.roles.improver.cron = [{ name: "nightly", prompt: "Improve.", ...job }];
   deployVersion(config);
-  const { html } = await dashboard.get("/config");
+  const { html } = await dashboard.get("/settings");
   const at = html.indexOf('id="f-cron-improver-nightly"');
   expect(at).toBeGreaterThan(-1);
   return html.slice(html.lastIndexOf('<div class="setting">', at), html.indexOf("</fieldset>", at));
@@ -989,7 +986,7 @@ describe("Factory tab schedules", () => {
     const config = sampleConfig();
     config.roles.improver.cron = [{ name: "nightly", schedule: "30 2 * * *", prompt: "Improve." }];
     const id = deployVersion(config);
-    return dashboard.post("/config/factory", {
+    return dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       parentId: String(id),
       ...fields,
@@ -1015,7 +1012,7 @@ describe("Factory tab schedules", () => {
     expect(job).toEqual({ name: "nightly", schedule, prompt: "Improve." });
     dashboard.store.approve(dashboard.store.list()[0]?.id ?? 0);
     dashboard.store.markDeployed(dashboard.store.list()[0]?.id ?? 0);
-    const { html } = await onHostZone("UTC", () => dashboard.get("/config"));
+    const { html } = await onHostZone("UTC", () => dashboard.get("/settings"));
     const shown = time.padStart(5, "0");
     expect(html).toContain(`name="cron.improver.nightly.time" value="${shown}"`);
     expect(html).toContain(`Runs every day at ${shown} UTC.`);
@@ -1092,9 +1089,9 @@ describe("Models tab", () => {
   it("shows one row per coding job with its model", async () => {
     await start();
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
-    expect(html).toContain('action="/config/models"');
+    expect(html).toContain('action="/settings/models"');
     for (const job of ["Implement", "Review", "Housekeeping"]) {
       expect(html).toContain(`<span class="title">${job}</span>`);
     }
@@ -1109,13 +1106,13 @@ describe("Models tab", () => {
   it("says which jobs the shared Hermes model covers and links to the Agents tab", async () => {
     await start();
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
     expect(html).not.toContain("Plan, brief, and chat");
     expect(html).toContain(
       '<span class="title">Chat, task planning, self-improvement, issue screening, and design surveys</span>',
     );
-    expect(html).toContain('<a href="/config/agents">Agents</a>');
+    expect(html).toContain('<a href="/settings/agents">Agents</a>');
   });
 
   it("saves the coding models and their options, and keeps the limits", async () => {
@@ -1124,7 +1121,7 @@ describe("Models tab", () => {
     tuned.factory.limits.threads = 9;
     const id = deployVersion(tuned);
 
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       parentId: String(id),
       "claude.model": "claude-opus-5-5",
@@ -1135,7 +1132,7 @@ describe("Models tab", () => {
     });
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe(`/config/versions/${String(id + 1)}`);
+    expect(response.headers.get("location")).toBe(`/settings/versions/${String(id + 1)}`);
     const saved = dashboard.store.list()[0];
     expect(saved?.message).toBe("Change the coding models");
     expect(saved?.document.factory.models).toEqual({
@@ -1152,7 +1149,7 @@ describe("Models tab", () => {
   it("refuses a malformed option and a missing model, and opens the options to show what was typed", async () => {
     await start();
 
-    const bad = await dashboard.post("/config/models", {
+    const bad = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       "claude.options": "effort",
       "codex.model": " ",
@@ -1170,7 +1167,7 @@ describe("Models tab", () => {
   it("renders the same controls in each row, in the order provider, model, effort", async () => {
     await start();
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
     for (const job of ["Implement", "Review", "Housekeeping"]) {
       expect(rowControls(html, job)).toEqual([`${job} provider`, `${job} model`, `${job} effort`]);
@@ -1202,7 +1199,7 @@ describe("Models tab", () => {
     config.factory.setup = { instanceId: provider === "claude" ? "claudeAgent" : "codex", model };
     deployVersion(config);
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
     const job = provider === "claude" ? "Implement" : "Review";
     for (const row of [job, "Housekeeping"]) {
@@ -1218,7 +1215,7 @@ describe("Models tab", () => {
   it("lists only each provider's effort levels, with the model's default chosen and no default entry", async () => {
     await start();
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
     expect(optionValues(html, "Implement effort")).toEqual([
       "low",
@@ -1257,7 +1254,7 @@ describe("Models tab", () => {
     await start();
 
     // The placeholder is disabled, so the browser sends no effort field for it.
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       "codex.model": "gpt-6.2-astra",
     });
@@ -1274,7 +1271,7 @@ describe("Models tab", () => {
   it("offers each provider's known models in a dropdown and saves the one chosen", async () => {
     await start();
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
     expect(optionValues(html, "Implement model")).toEqual([...MODELS.claude]);
     expect(optionValues(html, "Review model")).toEqual([...MODELS.codex]);
@@ -1282,7 +1279,7 @@ describe("Models tab", () => {
     expect(MODELS.claude).toContain("claude-opus-5-5");
     expect(MODELS.codex).toContain("gpt-6.1-sol");
 
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       "claude.model": "claude-opus-5-5",
       "claude.effort": "ultrathink",
@@ -1298,7 +1295,7 @@ describe("Models tab", () => {
     const document = dashboard.store.list()[0]?.document;
     if (document === undefined) throw new Error("no saved version");
     deployVersion(document);
-    const after = (await dashboard.get("/config/models")).html;
+    const after = (await dashboard.get("/settings/models")).html;
     expect(selected(after, "Implement model")).toBe("claude-opus-5-5");
     expect(selected(after, "Implement effort")).toBe("ultrathink");
   });
@@ -1309,7 +1306,7 @@ describe("Models tab", () => {
     codex.factory.setup = { instanceId: "codex", model: "gpt-6.2-sol" };
     deployVersion(codex);
 
-    let html = (await dashboard.get("/config/models")).html;
+    let html = (await dashboard.get("/settings/models")).html;
     expect(optionValues(html, "Housekeeping model")).toEqual([...MODELS.codex]);
     expect(optionValues(html, "Housekeeping effort")).toEqual(optionValues(html, "Review effort"));
 
@@ -1318,7 +1315,7 @@ describe("Models tab", () => {
     deployVersion(other, 2);
 
     // An instance of another provider has no known models, so only its saved model is offered.
-    html = (await dashboard.get("/config/models")).html;
+    html = (await dashboard.get("/settings/models")).html;
     expect(optionValues(html, "Housekeeping model")).toEqual(["auto"]);
     expect(optionValues(html, "Housekeeping effort")).toEqual([]);
   });
@@ -1329,7 +1326,7 @@ describe("Models tab", () => {
     custom.factory.models.codex = { model: "gpt-experimental-long-model-name-preview" };
     const id = deployVersion(custom);
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
     expect(selected(html, "Review model")).toBe("gpt-experimental-long-model-name-preview");
     expect(optionValues(html, "Review model")).toEqual([
@@ -1337,7 +1334,7 @@ describe("Models tab", () => {
       ...MODELS.codex,
     ]);
 
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       parentId: String(id),
       "codex.model": "gpt-experimental-long-model-name-preview",
@@ -1353,7 +1350,7 @@ describe("Models tab", () => {
   it("saves the chosen effort levels in a new version whose diff shows them", async () => {
     await start();
 
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       "claude.effort": "xhigh",
       "codex.effort": "ultra",
@@ -1371,7 +1368,7 @@ describe("Models tab", () => {
       instanceId: "claudeAgent",
       model: "claude-sonnet-5-5",
     });
-    const { html } = await dashboard.get(`/config/versions/${String(saved?.id)}`);
+    const { html } = await dashboard.get(`/settings/versions/${String(saved?.id)}`);
     expect(html).toContain("factory.models.claude.effort");
     expect(html).toContain("xhigh");
     expect(html).toContain("factory.models.codex.effort");
@@ -1381,7 +1378,7 @@ describe("Models tab", () => {
   it("refuses an effort level the role's provider does not offer, and says which it does", async () => {
     await start();
 
-    const bad = await dashboard.post("/config/models", {
+    const bad = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       "codex.effort": "ultrathink",
     });
@@ -1401,9 +1398,11 @@ describe("Models tab", () => {
     const tuned = sampleConfig();
     tuned.factory.models.claude = { model: "claude-sonnet-5-5", effort: "high" };
     const id = deployVersion(tuned);
-    expect(selected((await dashboard.get("/config/models")).html, "Implement effort")).toBe("high");
+    expect(selected((await dashboard.get("/settings/models")).html, "Implement effort")).toBe(
+      "high",
+    );
 
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       parentId: String(id),
       "codex.model": "gpt-6.2-astra",
@@ -1425,10 +1424,10 @@ describe("Models tab", () => {
     };
     const id = deployVersion(quoted);
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
     expect(html).toContain("mode=&quot;false&quot;\nfast=true\nnote=&quot;first\\nfast=true&quot;");
 
-    await dashboard.post("/config/models", {
+    await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       parentId: String(id),
       "codex.options": 'mode="false"\nfast=true\nnote="first\\nfast=true"',
@@ -1444,7 +1443,8 @@ describe("Models tab", () => {
 
 /** What a browser sends for the Models form as rendered: each field's chosen, enabled value. */
 function renderedForm(html: string): Record<string, string> {
-  const form = /<form method="post" action="\/config\/models">(.*?)<\/form>/s.exec(html)?.[1] ?? "";
+  const form =
+    /<form method="post" action="\/settings\/models">(.*?)<\/form>/s.exec(html)?.[1] ?? "";
   const fields: Record<string, string> = {};
   for (const [, name, value] of form.matchAll(
     /<input type="(?:hidden|text)"[^>]* name="([^"]+)" value="([^"]*)"/g,
@@ -1476,7 +1476,7 @@ describe("Models tab backups", () => {
   it("shows a backup row under each coding job, with no backup chosen by default", async () => {
     await start();
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
     for (const job of ["Implement", "Review"]) {
       expect(rowControls(html, `${job} backup`)).toEqual([
@@ -1495,7 +1495,7 @@ describe("Models tab backups", () => {
   it("shows None as the effort of a backup with no provider, and the levels of one chosen", async () => {
     await start();
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
     const effort = selectOf(html, "Implement backup effort");
     expect(effort).toMatch(/^<option value="" disabled hidden selected>None<\/option>/);
@@ -1527,8 +1527,8 @@ describe("Models tab backups", () => {
   it("saves a backup for each job, shows it after reload, and removes one set to none", async () => {
     await start();
 
-    const html = (await dashboard.get("/config/models")).html;
-    const response = await dashboard.post("/config/models", {
+    const html = (await dashboard.get("/settings/models")).html;
+    const response = await dashboard.post("/settings/models", {
       ...renderedForm(html),
       "claude.backup.provider": "codex",
       "claude.backup.model": "gpt-6.2-sol",
@@ -1548,14 +1548,14 @@ describe("Models tab backups", () => {
       codex: { model: "gpt-6.2-sol", backup: { provider: "claude", model: "claude-opus-5-5" } },
     });
     const id = deployVersion(document);
-    const after = (await dashboard.get("/config/models")).html;
+    const after = (await dashboard.get("/settings/models")).html;
     expect(selected(after, "Implement backup provider")).toBe("codex");
     expect(selected(after, "Implement backup model")).toBe("gpt-6.2-sol");
     expect(selected(after, "Implement backup effort")).toBe("high");
     expect(selected(after, "Review backup provider")).toBe("claude");
     expect(selected(after, "Review backup model")).toBe("claude-opus-5-5");
 
-    const removed = await dashboard.post("/config/models", {
+    const removed = await dashboard.post("/settings/models", {
       ...renderedForm(after),
       "claude.backup.provider": "",
     });
@@ -1568,9 +1568,9 @@ describe("Models tab backups", () => {
 
   it("refuses a backup with no model, one of another provider, and one the same as the job's own", async () => {
     await start();
-    const html = (await dashboard.get("/config/models")).html;
+    const html = (await dashboard.get("/settings/models")).html;
 
-    const bad = await dashboard.post("/config/models", {
+    const bad = await dashboard.post("/settings/models", {
       ...renderedForm(html),
       "claude.backup.provider": "codex",
       "codex.backup.provider": "codex",
@@ -1583,7 +1583,7 @@ describe("Models tab backups", () => {
       "Review backup model: claude-opus-5-5 is a Claude model, not a Codex one.",
     );
 
-    const same = await dashboard.post("/config/models", {
+    const same = await dashboard.post("/settings/models", {
       ...renderedForm(html),
       "claude.backup.provider": "claude",
       "claude.backup.model": "claude-sonnet-5-5",
@@ -1600,7 +1600,7 @@ describe("Models tab providers", () => {
   it("gives every row a provider dropdown with the same providers, and the same models", async () => {
     await start();
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
     for (const job of ["Implement", "Review", "Housekeeping"]) {
       expect(selectOf(html, `${job} provider`)).toMatch(
@@ -1625,7 +1625,7 @@ describe("Models tab providers", () => {
   it("picks the housekeeping instance for the provider chosen, without asking", async () => {
     await start();
 
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       parentId: "1",
       "claude.model": "claude-sonnet-5-5",
       "codex.model": "gpt-6.2-sol",
@@ -1648,11 +1648,11 @@ describe("Models tab providers", () => {
     const other = sampleConfig();
     other.factory.setup = { instanceId: "cursor", model: "auto" };
 
-    let html = (await dashboard.get("/config/models")).html;
+    let html = (await dashboard.get("/settings/models")).html;
     expect(selected(html, "Housekeeping provider")).toBe("codex");
     expect(selected(html, "Housekeeping effort")).toBe("max");
 
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       ...renderedForm(html),
       "setup.model": "gpt-6-luna",
     });
@@ -1664,7 +1664,7 @@ describe("Models tab providers", () => {
     });
 
     deployVersion(other, 2);
-    html = (await dashboard.get("/config/models")).html;
+    html = (await dashboard.get("/settings/models")).html;
     // An instance of a provider the factory does not know has no models or levels to offer.
     expect(selected(html, "Housekeeping provider")).toBe("");
     expect(selected(html, "Housekeeping model")).toBe("auto");
@@ -1678,7 +1678,7 @@ describe("Models tab providers", () => {
     old.factory.setup = { instanceId: "claudeAgent", model: "claude-retired-4" };
     deployVersion(old);
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
     for (const job of ["Implement", "Housekeeping"]) {
       expect(selected(html, `${job} model`)).toBe("claude-retired-4");
@@ -1690,8 +1690,8 @@ describe("Models tab providers", () => {
   it("saves a chosen model and effort in each row and shows them after reload", async () => {
     await start();
 
-    const html = (await dashboard.get("/config/models")).html;
-    const response = await dashboard.post("/config/models", {
+    const html = (await dashboard.get("/settings/models")).html;
+    const response = await dashboard.post("/settings/models", {
       ...renderedForm(html),
       "claude.model": "claude-haiku-5-5",
       "claude.effort": "max",
@@ -1715,7 +1715,7 @@ describe("Models tab providers", () => {
       effort: "low",
     });
     deployVersion(document);
-    const after = (await dashboard.get("/config/models")).html;
+    const after = (await dashboard.get("/settings/models")).html;
     expect(selected(after, "Implement model")).toBe("claude-haiku-5-5");
     expect(selected(after, "Implement effort")).toBe("max");
     expect(selected(after, "Review model")).toBe("gpt-6-astra");
@@ -1756,17 +1756,17 @@ describe("Models tab providers", () => {
     await start({}, true);
     const id = deployVersion(config);
 
-    const { html } = await dashboard.get("/config/models");
-    const response = await dashboard.post("/config/models", renderedForm(html));
+    const { html } = await dashboard.get("/settings/models");
+    const response = await dashboard.post("/settings/models", renderedForm(html));
 
-    expect(response.headers.get("location")).toBe(`/config/models?unchanged=${String(id)}`);
+    expect(response.headers.get("location")).toBe(`/settings/models?unchanged=${String(id)}`);
     expect(dashboard.store.count()).toBe(id);
   });
 
   it("switches housekeeping to Codex and saves its instance, model, and effort, leaving the others", async () => {
     await start();
 
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       "claude.provider": "claude",
       "codex.provider": "codex",
@@ -1783,7 +1783,7 @@ describe("Models tab providers", () => {
     const document = dashboard.store.list()[0]?.document;
     if (document === undefined) throw new Error("no saved version");
     deployVersion(document);
-    const html = (await dashboard.get("/config/models")).html;
+    const html = (await dashboard.get("/settings/models")).html;
     expect(selected(html, "Housekeeping provider")).toBe("codex");
     expect(optionValues(html, "Housekeeping model")).toEqual([...MODELS.codex]);
   });
@@ -1791,7 +1791,7 @@ describe("Models tab providers", () => {
   it("refuses a housekeeping instance, model, or effort of another provider than the one chosen", async () => {
     await start();
 
-    const bad = await dashboard.post("/config/models", {
+    const bad = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       "setup.provider": "codex",
       "setup.instanceId": "claudeAgent",
@@ -1817,7 +1817,7 @@ describe("Models tab providers", () => {
     async (_name, provider, model, effort) => {
       await start();
 
-      const response = await dashboard.post("/config/models", {
+      const response = await dashboard.post("/settings/models", {
         ...MODEL_FIELDS,
         "claude.provider": provider,
         "claude.model": model,
@@ -1835,7 +1835,7 @@ describe("Models tab providers", () => {
       expect(jobChoice(saved.factory, "implement")).toEqual({ model, effort });
       expect(jobChoice(saved.factory, "review")).toEqual({ model, effort });
       deployVersion(saved);
-      const { html } = await dashboard.get("/config/models");
+      const { html } = await dashboard.get("/settings/models");
       for (const job of ["Implement", "Review"]) {
         expect(selected(html, `${job} provider`)).toBe(provider);
         expect(selected(html, `${job} model`)).toBe(model);
@@ -1848,8 +1848,11 @@ describe("Models tab providers", () => {
   it("switches either row's provider in any order and back, keeping the saved format", async () => {
     await start({}, true);
     const save = async (fields: Record<string, string>): Promise<FactoryConfig> => {
-      const { html } = await dashboard.get("/config/models");
-      const response = await dashboard.post("/config/models", { ...renderedForm(html), ...fields });
+      const { html } = await dashboard.get("/settings/models");
+      const response = await dashboard.post("/settings/models", {
+        ...renderedForm(html),
+        ...fields,
+      });
       expect(response.status).toBe(303);
       const latest = dashboard.store.list()[0];
       if (latest === undefined) throw new Error("no saved version");
@@ -1883,7 +1886,7 @@ describe("Models tab providers", () => {
   it("refuses a model of another provider than the one a row chose", async () => {
     await start();
 
-    const bad = await dashboard.post("/config/models", {
+    const bad = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       "codex.provider": "claude",
     });
@@ -1916,7 +1919,7 @@ describe("Models tab providers", () => {
     };
     await start({ workers: [worker] });
 
-    let { html } = await dashboard.get("/config/models");
+    let { html } = await dashboard.get("/settings/models");
     expect(html).toContain("Codex is not signed in on any worker, so it is unavailable.");
     // Review is left on its default, so it runs on Claude, the one provider signed in, with the
     // model Implement chose there. No row can newly pick Codex.
@@ -1931,7 +1934,7 @@ describe("Models tab providers", () => {
 
     // Saving the rows as shown keeps Review on its default, so it moves back to Codex once Codex
     // signs in.
-    const untouched = await dashboard.post("/config/models", {
+    const untouched = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       "claude.provider": "claude",
       "codex.provider": "claude",
@@ -1947,7 +1950,7 @@ describe("Models tab providers", () => {
     expect(kept?.factory.models.codex).toEqual({ model: "gpt-6.2-sol" });
     expect(kept?.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
 
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       "claude.provider": "claude",
       "codex.provider": "claude",
@@ -1961,7 +1964,7 @@ describe("Models tab providers", () => {
     expect(saved.factory.models.codex).toEqual({ model: "claude-haiku-5-5", provider: "claude" });
     expect(providersInUse(saved.factory)).toEqual(["claude"]);
     deployVersion(saved);
-    html = (await dashboard.get("/config/models")).html;
+    html = (await dashboard.get("/settings/models")).html;
     for (const job of ["Implement", "Review", "Housekeeping"]) {
       expect(selected(html, `${job} provider`)).toBe("claude");
       expect(optionValues(html, `${job} provider`)).toEqual(["claude"]);
@@ -1991,7 +1994,7 @@ describe("Models tab providers", () => {
     const workers = [worker];
     await start({ workers });
     // The form is shown while only Claude is signed in, so Review shows Claude.
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
     expect(selected(html, "Review provider")).toBe("claude");
     // Codex signs in before the owner saves a change to Implement's effort alone.
     workers[0] = {
@@ -1999,7 +2002,7 @@ describe("Models tab providers", () => {
       codex: "signed-in",
       jobs: { implement: "claude", review: "codex" },
     };
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       ...renderedForm(html),
       "claude.effort": "low",
     });
@@ -2020,7 +2023,7 @@ describe("Models tab providers", () => {
       document.factory.models[key] = { model: otherModel, provider: other };
       await start();
       const named = deployVersion(document);
-      const response = await dashboard.post("/config/models", {
+      const response = await dashboard.post("/settings/models", {
         ...MODEL_FIELDS,
         parentId: String(named),
         "claude.provider": "claude",
@@ -2043,7 +2046,7 @@ describe("Models tab providers", () => {
     document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
     await start();
     const named = deployVersion(document);
-    const response = await dashboard.post("/config/models", {
+    const response = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
       parentId: String(named),
       "claude.provider": "claude",
@@ -2080,7 +2083,7 @@ describe("Models tab providers", () => {
     } satisfies WorkerView;
     await start({ workers: [worker] });
 
-    const { html } = await dashboard.get("/config/models");
+    const { html } = await dashboard.get("/settings/models");
 
     expect(html).not.toContain("is unavailable");
     expect(html).not.toMatch(/<option value="(claude|codex)" disabled>/);
@@ -2096,18 +2099,18 @@ describe("JSON tab", () => {
     const document = sampleConfig();
     document.roles.lead.persona = "Lead <carefully>.";
 
-    expect((await dashboard.get("/config/json")).html).toContain("Saves a draft built on v1.");
-    const created = await dashboard.post("/config/json", {
+    expect((await dashboard.get("/settings/json")).html).toContain("Saves a draft built on v1.");
+    const created = await dashboard.post("/settings/json", {
       document: JSON.stringify(document),
       message: "Tune the lead",
       parentId: "1",
     });
 
     expect(created.status).toBe(303);
-    expect(created.headers.get("location")).toBe("/config/versions/2");
+    expect(created.headers.get("location")).toBe("/settings/versions/2");
     expect(dashboard.store.get(2)).toMatchObject({ state: "draft", author: "owner", parentId: 1 });
 
-    const { html } = await dashboard.get("/config/versions/2");
+    const { html } = await dashboard.get("/settings/versions/2");
     expect(html).toContain("roles.lead.persona");
     expect(html).toContain("Lead &lt;carefully&gt;.");
     expect(html).not.toContain("Lead <carefully>.");
@@ -2116,7 +2119,7 @@ describe("JSON tab", () => {
   it("refuses an invalid edit and keeps the text for correction", async () => {
     await start();
 
-    const response = await dashboard.post("/config/json", {
+    const response = await dashboard.post("/settings/json", {
       document: '{"projects": 5}',
       message: "Broken",
       parentId: "1",
@@ -2135,7 +2138,7 @@ describe("JSON tab", () => {
     const document = sampleConfig();
     document.skills.triage = { "SKILL.md": "x", "SKILL.md/notes.md": "y" };
 
-    const response = await dashboard.post("/config/json", {
+    const response = await dashboard.post("/settings/json", {
       document: JSON.stringify(document),
       message: "Clash",
       parentId: "1",
@@ -2149,7 +2152,7 @@ describe("JSON tab", () => {
   it("says a config larger than the form reads is too large", async () => {
     await start();
 
-    const response = await dashboard.post("/config/json", {
+    const response = await dashboard.post("/settings/json", {
       document: "x".repeat(MAX_FORM_BYTES + 1),
       message: "Huge",
       parentId: "1",
@@ -2165,7 +2168,7 @@ describe("JSON tab", () => {
     await start();
     deployVersion();
 
-    const response = await dashboard.post("/config/json", {
+    const response = await dashboard.post("/settings/json", {
       document: "{",
       message: "Keep me",
       parentId: "1",
@@ -2184,7 +2187,7 @@ describe("JSON tab", () => {
     big.instructions.big = "é".repeat(600_000);
     const id = deployVersion(big);
 
-    const page = (await dashboard.get("/config/json")).html;
+    const page = (await dashboard.get("/settings/json")).html;
     const start_ = page.indexOf('spellcheck="false">') + 19;
     const text = page.slice(start_, page.indexOf("</textarea>", start_));
     const unescaped = text
@@ -2193,7 +2196,7 @@ describe("JSON tab", () => {
       .replace(/&gt;/g, ">")
       .replace(/&#39;/g, "'")
       .replace(/&amp;/g, "&");
-    const response = await dashboard.post("/config/json", {
+    const response = await dashboard.post("/settings/json", {
       document: unescaped,
       message: "Same",
       parentId: String(id),
@@ -2213,9 +2216,9 @@ describe("Versions tab", () => {
       parentId: 1,
     });
 
-    const { html } = await dashboard.get("/config/versions");
+    const { html } = await dashboard.get("/settings/versions");
 
-    expect(html).toContain('href="/config/versions/1"');
+    expect(html).toContain('href="/settings/versions/1"');
     expect(html).toContain("v1 first");
     expect(html).toContain("Deployed");
     expect(html).toContain("v2 Tune &lt;the&gt; lead");
@@ -2227,13 +2230,15 @@ describe("Versions tab", () => {
     await start();
     for (let index = 0; index < 22; index += 1) deployVersion(sampleConfig(), index + 1);
 
-    const short = (await dashboard.get("/config/versions")).html;
-    expect(short).toContain('href="/config/versions/23"');
-    expect(short).not.toContain('href="/config/versions/3"');
-    expect(short).toContain('<a class="more-link" href="/config/versions?all=1">Show 3 older</a>');
+    const short = (await dashboard.get("/settings/versions")).html;
+    expect(short).toContain('href="/settings/versions/23"');
+    expect(short).not.toContain('href="/settings/versions/3"');
+    expect(short).toContain(
+      '<a class="more-link" href="/settings/versions?all=1">Show 3 older</a>',
+    );
 
-    const all = (await dashboard.get("/config/versions?all=1")).html;
-    expect(all).toContain('href="/config/versions/1"');
+    const all = (await dashboard.get("/settings/versions?all=1")).html;
+    expect(all).toContain('href="/settings/versions/1"');
     expect(all).not.toContain("more-link");
   });
 });
@@ -2248,16 +2253,16 @@ describe("Version page", () => {
       parentId: 1,
     });
 
-    const { html } = await dashboard.get("/config/versions/2");
+    const { html } = await dashboard.get("/settings/versions/2");
 
     expect(html).toContain("<h1");
     expect(html).toContain("v2 Draft");
-    expect(html).toContain('<a href="/config/versions/1">v1</a>');
+    expect(html).toContain('<a href="/settings/versions/1">v1</a>');
     expect(html).toContain('popovertarget="approve-version">Approve and deploy</button>');
     expect(html).toContain('popovertarget="reject-version">Reject</button>');
-    expect(html).toContain('action="/config/versions/2/approve"');
-    expect(html).toContain('action="/config/versions/2/reject"');
-    expect(html).not.toContain("/config/versions/2/revert");
+    expect(html).toContain('action="/settings/versions/2/approve"');
+    expect(html).toContain('action="/settings/versions/2/reject"');
+    expect(html).not.toContain("/settings/versions/2/revert");
     expect(html).not.toContain('http-equiv="refresh"');
   });
 
@@ -2267,13 +2272,13 @@ describe("Version page", () => {
     changed.roles.lead.persona = "Lead carefully.";
     deployVersion(changed);
 
-    const second = (await dashboard.get("/config/versions/2")).html;
+    const second = (await dashboard.get("/settings/versions/2")).html;
     expect(second).toContain('popovertarget="deploy-version">Deploy again</button>');
     expect(second).toContain('popovertarget="revert-version">Revert</button>');
-    expect(second).toContain('action="/config/versions/2/revert"');
+    expect(second).toContain('action="/settings/versions/2/revert"');
 
-    const first = (await dashboard.get("/config/versions/1")).html;
-    expect(first).not.toContain("/config/versions/1/revert");
+    const first = (await dashboard.get("/settings/versions/1")).html;
+    expect(first).not.toContain("/settings/versions/1/revert");
   });
 
   it("approves and rejects drafts", async () => {
@@ -2282,11 +2287,11 @@ describe("Version page", () => {
     const a = dashboard.store.createVersion(draft);
     const b = dashboard.store.createVersion(draft);
 
-    const approved = await dashboard.post(`/config/versions/${String(a.id)}/approve`);
-    const rejected = await dashboard.post(`/config/versions/${String(b.id)}/reject`);
+    const approved = await dashboard.post(`/settings/versions/${String(a.id)}/approve`);
+    const rejected = await dashboard.post(`/settings/versions/${String(b.id)}/reject`);
 
-    expect(approved.headers.get("location")).toBe(`/config/versions/${String(a.id)}`);
-    expect(rejected.headers.get("location")).toBe(`/config/versions/${String(b.id)}`);
+    expect(approved.headers.get("location")).toBe(`/settings/versions/${String(a.id)}`);
+    expect(rejected.headers.get("location")).toBe(`/settings/versions/${String(b.id)}`);
     expect(dashboard.store.get(a.id).state).toBe("approved");
     expect(dashboard.store.get(b.id).state).toBe("rejected");
   });
@@ -2297,12 +2302,12 @@ describe("Version page", () => {
     changed.roles.lead.persona = "Lead carefully.";
     const second = deployVersion(changed);
 
-    const response = await dashboard.post(`/config/versions/${String(second)}/revert`);
+    const response = await dashboard.post(`/settings/versions/${String(second)}/revert`);
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("/config/versions/3?conflicts=0");
+    expect(response.headers.get("location")).toBe("/settings/versions/3?conflicts=0");
     expect(dashboard.store.get(3).document.roles.lead.persona).toBe("Lead the work.");
-    expect((await dashboard.get("/config/versions/3?conflicts=2")).html).toContain(
+    expect((await dashboard.get("/settings/versions/3?conflicts=2")).html).toContain(
       "2 changes were left as they are",
     );
   });
@@ -2316,7 +2321,7 @@ describe("Version page", () => {
       parentId: 1,
     });
     dashboard.store.reject(draft.id);
-    const path = `/config/versions/${String(draft.id)}`;
+    const path = `/settings/versions/${String(draft.id)}`;
 
     const response = await dashboard.post(`${path}/approve`);
 
@@ -2331,18 +2336,18 @@ describe("Version page", () => {
     const second = dashboard.store.createVersion(draft);
     dashboard.store.approve(first.id);
 
-    expect((await dashboard.get(`/config/versions/${String(first.id)}`)).html).toContain(
+    expect((await dashboard.get(`/settings/versions/${String(first.id)}`)).html).toContain(
       'popovertarget="deploy-version">Deploy</button>',
     );
-    const response = await dashboard.post(`/config/versions/${String(first.id)}/deploy`);
+    const response = await dashboard.post(`/settings/versions/${String(first.id)}/deploy`);
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe(`/config/versions/${String(first.id)}`);
+    expect(response.headers.get("location")).toBe(`/settings/versions/${String(first.id)}`);
     expect(deployed).toEqual([first.id]);
 
     dashboard.store.reject(second.id);
     const next = dashboard.store.createVersion({ ...draft, parentId: first.id });
-    await dashboard.post(`/config/versions/${String(next.id)}/approve`);
+    await dashboard.post(`/settings/versions/${String(next.id)}/approve`);
     expect(deployed).toEqual([first.id, next.id]);
   });
 
@@ -2360,13 +2365,13 @@ describe("Version page", () => {
       parentId: 1,
     });
 
-    const approved = await dashboard.post(`/config/versions/${String(draft.id)}/approve`);
+    const approved = await dashboard.post(`/settings/versions/${String(draft.id)}/approve`);
     await dashboard.deploysSettled();
     const location = approved.headers.get("location") ?? "";
     const page = (await dashboard.get(location)).html;
 
-    expect(location).toBe(`/config/versions/${String(draft.id)}`);
-    expect(page).toContain(`Deploying version ${String(draft.id)} failed`);
+    expect(location).toBe(`/settings/versions/${String(draft.id)}`);
+    expect(page).toContain(`v${String(draft.id)} deploy failed`);
     expect(page).not.toContain("ghp_secret");
   });
 
@@ -2389,16 +2394,16 @@ describe("Version page", () => {
       parentId: 1,
     });
 
-    const approved = await dashboard.post(`/config/versions/${String(draft.id)}/approve`);
-    const twice = await dashboard.post(`/config/versions/${String(draft.id)}/approve`);
-    const deploy = await dashboard.post(`/config/versions/${String(draft.id)}/deploy`);
+    const approved = await dashboard.post(`/settings/versions/${String(draft.id)}/approve`);
+    const twice = await dashboard.post(`/settings/versions/${String(draft.id)}/approve`);
+    const deploy = await dashboard.post(`/settings/versions/${String(draft.id)}/deploy`);
 
     expect(approved.status).toBe(303);
     expect(twice.status).toBe(303);
     expect(deploy.status).toBe(303);
     expect(dashboard.store.get(draft.id).state).toBe("approved");
-    expect((await dashboard.get(`/config/versions/${String(draft.id)}`)).html).toContain(
-      `Deploying version ${String(draft.id)}`,
+    expect((await dashboard.get(`/settings/versions/${String(draft.id)}`)).html).toContain(
+      `Deploying v${String(draft.id)}`,
     );
     release();
     await dashboard.deploysSettled();
@@ -2414,17 +2419,17 @@ describe("Version page", () => {
       parentId: 1,
     });
 
-    await dashboard.post(`/config/versions/${String(draft.id)}/approve`);
+    await dashboard.post(`/settings/versions/${String(draft.id)}/approve`);
     await dashboard.deploysSettled();
 
-    expect((await dashboard.get("/")).html).toContain("not applied to the factory Hermes root");
+    expect((await dashboard.get("/")).html).toContain("not applied on the host");
   });
 
   it("answers 404 for a version that does not exist", async () => {
     await start();
 
-    expect((await dashboard.get("/config/versions/99")).status).toBe(404);
-    expect((await dashboard.post("/config/versions/99/approve")).status).toBe(404);
+    expect((await dashboard.get("/settings/versions/99")).status).toBe(404);
+    expect((await dashboard.post("/settings/versions/99/approve")).status).toBe(404);
     expect((await dashboard.get("/api/config/versions/99")).status).toBe(404);
   });
 
@@ -2445,11 +2450,11 @@ describe("Version page", () => {
   });
 
   it.each([
-    ["GET", "/config"],
-    ["GET", "/config/versions/1"],
-    ["POST", "/config/json"],
-    ["POST", "/config/versions/1/revert"],
-    ["POST", "/config/repo"],
+    ["GET", "/settings"],
+    ["GET", "/settings/versions/1"],
+    ["POST", "/settings/json"],
+    ["POST", "/settings/versions/1/revert"],
+    ["POST", "/settings/repo"],
   ])("redirects %s %s to the login page without a session", async (method, path) => {
     await start();
 
@@ -2471,8 +2476,8 @@ describe("Version page", () => {
 
 describe("Saving a config that did not change", () => {
   it.each([
-    ["/config", "/config/factory", FACTORY_FIELDS],
-    ["/config/models", "/config/models", MODEL_FIELDS],
+    ["/settings", "/settings/factory", FACTORY_FIELDS],
+    ["/settings/models", "/settings/models", MODEL_FIELDS],
   ])("creates no version from %s and says nothing changed", async (tab, action, fields) => {
     await start({}, true);
 
@@ -2490,14 +2495,14 @@ describe("Saving a config that did not change", () => {
   it("creates no version from an instructions page that saves the same text and skills", async () => {
     await start();
 
-    const response = await dashboard.post("/config/agents/lead", {
+    const response = await dashboard.post("/settings/agents/lead", {
       parentId: "1",
       text: "Lead the work.",
       message: "Only a message",
     });
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("/config/agents/lead?unchanged=1");
+    expect(response.headers.get("location")).toBe("/settings/agents/lead?unchanged=1");
     expect(dashboard.store.count()).toBe(1);
   });
 
@@ -2506,35 +2511,35 @@ describe("Saving a config that did not change", () => {
     const current = dashboard.store.get(1).document;
     const reordered = Object.fromEntries(Object.entries(current).reverse());
 
-    const response = await dashboard.post("/config/json", {
+    const response = await dashboard.post("/settings/json", {
       parentId: "1",
       message: "Same",
       document: JSON.stringify(reordered),
     });
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("/config/json?unchanged=1");
+    expect(response.headers.get("location")).toBe("/settings/json?unchanged=1");
     expect(dashboard.store.count()).toBe(1);
-    expect((await dashboard.get("/config/json?unchanged=1")).html).toContain("Nothing to save");
+    expect((await dashboard.get("/settings/json?unchanged=1")).html).toContain("Nothing to save");
   });
 
   it("still saves a config that changed", async () => {
     await start();
 
-    const response = await dashboard.post("/config/factory", {
+    const response = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "6",
     });
 
-    expect(response.headers.get("location")).toBe("/config/versions/2");
+    expect(response.headers.get("location")).toBe("/settings/versions/2");
     expect(dashboard.store.count()).toBe(2);
   });
 
   it.each([
-    ["/config", "Save settings"],
-    ["/config/models", "Save coding models"],
-    ["/config/agents/lead", "Save instructions"],
-    ["/config/json", "Save as a draft"],
+    ["/settings", "Save settings"],
+    ["/settings/models", "Save coding models"],
+    ["/settings/agents/lead", "Save instructions"],
+    ["/settings/json", "Save as a draft"],
   ])("marks the save button on %s to wait for a change", async (path, label) => {
     await start();
 
@@ -2549,7 +2554,7 @@ describe("Saving a config that did not change", () => {
   it("leaves the save button on for a refused form, which already differs from the version", async () => {
     await start();
 
-    const refused = await dashboard.post("/config/factory", {
+    const refused = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "lots",
     });
@@ -2580,7 +2585,7 @@ describe("Version page buttons that would do nothing", () => {
     await start({}, true);
     const id = deployVersion();
 
-    const { html } = await dashboard.get(`/config/versions/${String(id)}`);
+    const { html } = await dashboard.get(`/settings/versions/${String(id)}`);
 
     expect(html).toContain(
       '<button type="button" popovertarget="revert-version" disabled title="Nothing to revert: reverting this version would change nothing.">Revert</button>',
@@ -2592,7 +2597,7 @@ describe("Version page buttons that would do nothing", () => {
     const second = deployVersion(changedConfig());
     deployVersion(sampleConfig(), second);
 
-    const { html } = await dashboard.get(`/config/versions/${String(second)}`);
+    const { html } = await dashboard.get(`/settings/versions/${String(second)}`);
 
     expect(html).toMatch(/popovertarget="revert-version" disabled title="Nothing to revert/);
   });
@@ -2601,7 +2606,7 @@ describe("Version page buttons that would do nothing", () => {
     await start();
     const second = deployVersion(changedConfig());
 
-    const { html } = await dashboard.get(`/config/versions/${String(second)}`);
+    const { html } = await dashboard.get(`/settings/versions/${String(second)}`);
 
     expect(html).toContain('<button type="button" popovertarget="revert-version">Revert</button>');
   });
@@ -2612,7 +2617,7 @@ describe("Version page buttons that would do nothing", () => {
     deployVersion(sampleConfig(), second);
     const before = dashboard.store.count();
 
-    const response = await dashboard.post(`/config/versions/${String(second)}/revert`);
+    const response = await dashboard.post(`/settings/versions/${String(second)}/revert`);
 
     expect(response.status).toBe(409);
     expect(await response.text()).toContain("would change nothing");
@@ -2626,11 +2631,11 @@ describe("Version page buttons that would do nothing", () => {
     });
     dashboard = await startDashboard({ deploy: () => held.then(() => ({})) });
 
-    await dashboard.post("/config/versions/1/deploy");
-    const busy = (await dashboard.get("/config/versions/1")).html;
+    await dashboard.post("/settings/versions/1/deploy");
+    const busy = (await dashboard.get("/settings/versions/1")).html;
     release();
     await dashboard.deploysSettled();
-    const done = (await dashboard.get("/config/versions/1")).html;
+    const done = (await dashboard.get("/settings/versions/1")).html;
 
     expect(busy).toContain(
       '<button type="button" popovertarget="deploy-version" disabled title="Version 1 is deploying now.">Deploy again</button>',

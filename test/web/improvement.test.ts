@@ -245,7 +245,7 @@ describe("Self-improvement", () => {
     expect(list).toContain("Proposal approved");
     expect(list).toContain("No proposals waiting.");
     expect(list).toContain('<h2>Past proposals<span class="n">1</span></h2>');
-    expect(list).toContain(`<a class="row" href="/config/versions/${String(id)}">`);
+    expect(list).toContain(`<a class="row" href="/settings/versions/${String(id)}">`);
     expect(list).toContain("Approved</span>");
   });
 
@@ -276,12 +276,12 @@ describe("Self-improvement", () => {
     expect(response.headers.get("location")).toBe("/proposals?notice=approved");
     expect(dashboard.store.get(id).state).toBe("approved");
     const during = (await dashboard.get("/proposals")).html;
-    expect(during).toContain(`Deploying version ${String(id)}`);
+    expect(during).toContain(`Deploying v${String(id)}`);
     expect(during).toContain('data-live-seconds="3"');
 
     release.resolve();
     await dashboard.deploysSettled();
-    expect((await dashboard.get("/proposals")).html).toContain(`Deployed version ${String(id)}`);
+    expect((await dashboard.get("/proposals")).html).toContain(`Deployed v${String(id)}`);
   });
 
   it("shows a failed background deploy in the sidebar, without the error text", async () => {
@@ -293,7 +293,7 @@ describe("Self-improvement", () => {
     await dashboard.deploysSettled();
     const { html } = await dashboard.get("/proposals");
 
-    expect(html).toContain(`Deploying version ${String(id)} failed`);
+    expect(html).toContain(`v${String(id)} deploy failed`);
     expect(html).not.toContain("ghp_secret");
   });
 

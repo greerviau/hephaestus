@@ -39,20 +39,20 @@ export function configRoutes(factory: FactoryPages): Route[] {
   return [
     {
       method: "GET",
-      path: /^\/config$/,
+      path: /^\/settings$/,
       handle: (context) => {
         factoryTab(context);
       },
     },
-    { method: "POST", path: /^\/config\/factory$/, handle: (context) => saveFactory(context) },
+    { method: "POST", path: /^\/settings\/factory$/, handle: (context) => saveFactory(context) },
     {
       method: "GET",
-      path: /^\/config\/json$/,
+      path: /^\/settings\/json$/,
       handle: (context) => {
         jsonTab(context);
       },
     },
-    { method: "POST", path: /^\/config\/json$/, handle: (context) => saveJson(context) },
+    { method: "POST", path: /^\/settings\/json$/, handle: (context) => saveJson(context) },
     ...configRepoRoutes(factory),
     ...codingModelsRoutes(factory),
     ...modelRoutes(factory),
@@ -71,7 +71,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
     const body =
       current === undefined
         ? empty("No config version yet.")
-        : `${savedNotice(context.url, factory)}${problems("Not saved", errors)}<form method="post" action="/config/factory"><input type="hidden" name="parentId" value="${String(current.id)}">${limitsAndSchedulesFields(current.document, submitted, workers())}${researchFields(current.document, submitted)}${resourceAlertFields(current.document, submitted)}${versionSaveBar(factory, "Save settings", current, submitted)}</form>`;
+        : `${savedNotice(context.url, factory)}${problems("Not saved", errors)}<form method="post" action="/settings/factory"><input type="hidden" name="parentId" value="${String(current.id)}">${limitsAndSchedulesFields(current.document, submitted, workers())}${researchFields(current.document, submitted)}${resourceAlertFields(current.document, submitted)}${versionSaveBar(factory, "Save settings", current, submitted)}</form>`;
     configTab(factory, context, "factory", body, errors === undefined ? 200 : 400);
   }
 
@@ -94,7 +94,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
             message: "Change the factory settings",
             base,
             form,
-            saved: "/config",
+            saved: "/settings",
           });
     if (errors !== undefined) factoryTab(context, errors, form);
   }
@@ -113,7 +113,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
       factory,
       context,
       "json",
-      `${savedNotice(context.url, factory)}${problems("The draft was not saved", draft?.errors)}<form class="form wide" method="post" action="/config/json"><p class="muted">Saves a draft built on v${parentId === "" ? "none" : escapeHtml(parentId)}.</p><input type="hidden" name="parentId" value="${escapeHtml(parentId)}">${input("message", "What changed", { value: draft?.message ?? "" })}${editor}<div><button type="submit" class="primary"${current === undefined || draft !== undefined ? "" : unchangedAttributes(current, undefined)}>Save as a draft</button></div></form>`,
+      `${savedNotice(context.url, factory)}${problems("The draft was not saved", draft?.errors)}<form class="form wide" method="post" action="/settings/json"><p class="muted">Saves a draft built on v${parentId === "" ? "none" : escapeHtml(parentId)}.</p><input type="hidden" name="parentId" value="${escapeHtml(parentId)}">${input("message", "What changed", { value: draft?.message ?? "" })}${editor}<div><button type="submit" class="primary"${current === undefined || draft !== undefined ? "" : unchangedAttributes(current, undefined)}>Save as a draft</button></div></form>`,
       draft === undefined ? 200 : 400,
     );
   }
@@ -137,7 +137,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
     try {
       // Key order and spacing alone are no change, so they create no draft.
       if (parent !== "" && store.isSameAs(Number(parent), document)) {
-        redirect(context.response, `/config/json?unchanged=${String(Number(parent))}`);
+        redirect(context.response, `/settings/json?unchanged=${String(Number(parent))}`);
         return;
       }
       const version = store.createVersion({
@@ -146,7 +146,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
         message,
         ...(parent === "" ? {} : { parentId: Number(parent) }),
       });
-      redirect(context.response, `/config/versions/${String(version.id)}`);
+      redirect(context.response, `/settings/versions/${String(version.id)}`);
     } catch (error) {
       if (error instanceof ConfigValidationError) refuse(error.problems);
       else if (error instanceof Error) refuse([error.message]);

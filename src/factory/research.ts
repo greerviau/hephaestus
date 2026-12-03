@@ -517,7 +517,7 @@ export class WebResearch {
   private checkOn(settings: ResearchSettings): void {
     if (settings.access === "off") {
       throw new ResearchRefusal(
-        `Internet research is off: the owner set ${RESEARCH_PATHS.access} to off, so nothing is searched or fetched. Ask the owner to choose another level on the Config page if research is needed.`,
+        `Internet research is off: the owner set ${RESEARCH_PATHS.access} to off, so nothing is searched or fetched. Ask the owner to choose another level in Settings if research is needed.`,
       );
     }
   }
@@ -527,7 +527,7 @@ export class WebResearch {
     const list =
       settings.allowlist.length === 0 ? "it is empty" : `it holds ${settings.allowlist.join(", ")}`;
     throw new ResearchRefusal(
-      `${what} ${host}, which is not on the research allowlist. ${RESEARCH_PATHS.access} is allowlist, and ${RESEARCH_PATHS.allowlist} covers only the domains it lists and their subdomains; ${list}. Ask the owner to add ${host} on the Config page.`,
+      `${what} ${host}, which is not on the research allowlist. ${RESEARCH_PATHS.access} is allowlist, and ${RESEARCH_PATHS.allowlist} covers only the domains it lists and their subdomains; ${list}. Ask the owner to add ${host} on the Settings page.`,
     );
   }
 
@@ -628,7 +628,7 @@ export class WebResearch {
     ).n;
     if (today >= settings.fetchesPerDay) {
       throw new ResearchRefusal(
-        `The daily research cap is reached: ${String(today)} of ${String(settings.fetchesPerDay)} searches and fetches today, for all conversations (${RESEARCH_PATHS.fetchesPerDay}). It resets at 00:00 UTC, or the owner can raise it on the Config page.`,
+        `The daily research cap is reached: ${String(today)} of ${String(settings.fetchesPerDay)} searches and fetches today, for all conversations (${RESEARCH_PATHS.fetchesPerDay}). It resets at 00:00 UTC, or the owner can raise it on the Settings page.`,
       );
     }
     const here = (
@@ -638,7 +638,7 @@ export class WebResearch {
     ).n;
     if (here >= settings.fetchesPerConversation) {
       throw new ResearchRefusal(
-        `This conversation's research cap is reached: ${String(here)} of ${String(settings.fetchesPerConversation)} searches and fetches in this conversation (${RESEARCH_PATHS.fetchesPerConversation}). It does not reset; start a new conversation, or the owner can raise it on the Config page.`,
+        `This conversation's research cap is reached: ${String(here)} of ${String(settings.fetchesPerConversation)} searches and fetches in this conversation (${RESEARCH_PATHS.fetchesPerConversation}). It does not reset; start a new conversation, or the owner can raise it on the Settings page.`,
       );
     }
   }

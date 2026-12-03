@@ -63,9 +63,9 @@ code { overflow-wrap: anywhere; }
 a[target="_blank"] > .ic { margin-left: 4px; vertical-align: -2px; }
 
 /* shell */
-.shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); }
+.shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
 /* The sidebar is a popover so the Menu button can open it on a small screen. These rules undo the browser's popover box and keep it in place on a wide one. */
-aside.side { position: sticky; inset: 0 auto auto auto; width: auto; height: auto; max-height: 100vh; margin: 0; border: 0; padding: 24px 16px; overflow-y: auto; color: inherit; background: transparent; display: flex; flex-direction: column; gap: 24px; align-self: start; }
+aside.side { position: sticky; inset: 0 auto auto auto; width: auto; height: 100vh; max-height: 100vh; margin: 0; border: 0; padding: 24px 16px; overflow-y: auto; color: inherit; background: transparent; display: flex; flex-direction: column; gap: 24px; align-self: start; }
 aside.side::backdrop { display: none; }
 .side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .side-close { display: none; }
@@ -74,44 +74,55 @@ aside.side::backdrop { display: none; }
 .brand img { width: 24px; height: 24px; border-radius: 4px; vertical-align: text-bottom; margin-right: 4px; }
 .side-nav { display: grid; gap: 24px; }
 .nav-group { display: grid; gap: 2px; }
-.scope { display: grid; gap: 4px; padding: 0 8px; margin: 0; }
-.scope .nav-label { padding: 0; }
-.scope select { width: 100%; min-width: 0; }
 .nav-label { color: var(--muted); font-size: 12px; padding: 0 8px 4px; }
 .nav-group a { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 32px; padding: 4px 8px; border-radius: var(--r); color: var(--ink-2); }
 .nav-group a:hover { background: var(--sunk); color: var(--ink); }
 .nav-group a[aria-current="page"] { background: var(--wash); color: var(--ink); font-weight: 500; }
 .nav-group a[aria-current="page"]::before { content: ">"; color: var(--accent); margin-right: -2px; }
 .nav-group a span.lbl { flex: 1; white-space: nowrap; }
-.count { font-size: 12px; color: var(--warn); border: 1px solid currentColor; border-radius: 999px; min-width: 22px; padding: 0 6px; text-align: center; line-height: 18px; }
-.side-foot { margin-top: 24px; display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 16px; }
-.side-foot .row-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px; }
+.count { font-size: 12px; color: var(--warn); border: 1px solid currentColor; border-radius: 999px; min-width: 22px; padding: 0 6px; text-align: center; line-height: 18px; flex: none; }
+.scope-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; font-size: 12px; color: var(--ink-2); border: 1px solid var(--line); background: var(--sunk); border-radius: var(--r); padding: 4px 8px; }
+.scope-chip span { min-width: 0; overflow-wrap: anywhere; }
+.scope-chip .link { font-size: 12px; min-height: 20px; }
+.side-foot { margin-top: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; border-top: 1px solid var(--line); padding: 16px 8px 0; font-size: 13px; }
+.side-foot .ln { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; min-width: 0; }
+.side-foot .ln.end { justify-content: flex-end; }
+.side-foot .ln > a { overflow-wrap: anywhere; }
 .side-foot form { margin: 0; }
-/* The update hint is a bare paragraph, not a row-line, so it needs the same inset to line up with the lines around it. */
-.side-foot .side-update { padding: 0 8px; }
-.side-foot .theme-pick { display: grid; gap: 4px; padding: 0 8px; }
-.theme-pick .nav-label { padding: 0; }
-.theme-pick select { width: 100%; min-width: 0; }
+.deploy-status { display: grid; gap: 8px; }
+.theme-pick { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--ctl); border-radius: var(--r); overflow: hidden; margin: 0; }
+.theme-pick button { border: 0; border-radius: 0; min-height: 28px; font-size: 12px; padding: 0; color: var(--ink-2); font-weight: 400; }
+.theme-pick button + button { border-left: 1px solid var(--ctl); }
+.theme-pick button[aria-pressed="true"] { background: var(--wash); color: var(--ink); font-weight: 600; }
 .top { display: none; }
+.top .needs { font-size: 12px; color: var(--warn); flex: 1; text-align: right; }
 .shell > main { min-width: 0; border-left: 1px solid var(--line); min-height: 100vh; }
 main:focus { outline: none; }
-.page { max-width: 1040px; padding: 32px 48px 64px; }
+.page { max-width: 1120px; padding: 32px 48px 120px; }
+.page.wide { max-width: 1360px; }
 .crumbs { font-size: 13px; color: var(--muted); margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
-.head { display: flex; flex-wrap: wrap; gap: 16px 24px; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; }
-.head > div:first-child { min-width: 0; flex: 1 1 320px; }
-.head .sub { color: var(--muted); font-size: 13px; margin-top: 4px; max-width: none; }
+.crumbs .cacts { margin-left: auto; }
+.head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin-bottom: 16px; }
+.head .l { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-width: 0; }
+.head .sub { flex-basis: 100%; color: var(--muted); font-size: 13px; margin-top: -8px; max-width: none; }
 .head .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.sec { margin-bottom: 48px; }
+h1 .inum { color: var(--muted); font-weight: 400; text-decoration: none; }
+h1 .inum:hover { text-decoration: underline; }
+.scope { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin: 0; }
+.scope select { min-width: 0; max-width: 240px; }
+.sec { margin-bottom: 40px; }
 .sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .sec-head .n { color: var(--muted); font-weight: 400; margin-left: 8px; font-size: 14px; }
+.sec-head .n.you { color: var(--warn); }
 .sec-head a, .sec-head .muted { font-size: 13px; }
-.sec-head .sec-right { display: flex; flex-wrap: wrap; gap: 4px 16px; justify-content: flex-end; align-items: baseline; }
+.sec-head .sec-right { display: flex; flex-wrap: wrap; gap: 4px 16px; justify-content: flex-end; align-items: baseline; font-size: 13px; color: var(--muted); }
+.grp { font-size: 12px; color: var(--muted); padding: 16px 8px 4px; border-bottom: 1px solid var(--line); }
 .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 48px; }
 .cols .sec { margin-bottom: 0; }
+.cols-main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 48px; align-items: start; }
 /* The save bar ends the form, so it sits closer to the section it saves. */
 .sec:has(+ .savebar) { margin-bottom: 16px; }
-.sec + .savebar { padding-left: 8px; }
-.cols + .sec, .cols { margin-bottom: 48px; }
+.cols + .sec, .cols { margin-bottom: 40px; }
 
 /* buttons */
 button, .btn { font: inherit; font-size: 13px; font-weight: 500; min-height: 32px; padding: 4px 12px; border-radius: var(--r); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; background: transparent; color: var(--ink); border: 1px solid var(--ctl); transition: opacity 120ms ease-out; }
@@ -151,7 +162,8 @@ ul.rows { list-style: none; margin: 0; padding: 0; }
 .row .main, .grid-row .main { min-width: 0; }
 .row .title, .grid-row .title { display: block; color: var(--ink); font-weight: 500; overflow-wrap: anywhere; }
 .row .title a { color: inherit; text-decoration: none; }
-a.title:hover, .row a.title:hover, .row .title a:hover { color: var(--accent); }
+a.title:hover, .row a.title:hover, .row .title a:hover, a.row:hover .title, a.grid-row:hover .title { color: var(--accent); }
+a.row:hover .title, a.grid-row:hover .title, a.title:hover { text-decoration: underline; text-underline-offset: 3px; }
 .row .subline, .grid-row .subline { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .row .aside { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: flex-end; }
 /* Fixed columns keep the provider, model and effort selectors lined up from row to row whatever each shows. */
@@ -506,7 +518,8 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   aside.side::backdrop { display: block; background: rgba(0,0,0,0.6); }
   .side-close { display: inline-flex; }
   .shell > main { border-left: 0; }
-  .page { padding: 24px 16px 64px; }
+  .page { padding: 16px 16px 96px; }
+  .head .scope select { max-width: 170px; }
   .login { margin-top: 48px; }
   .cols, .minis { grid-template-columns: minmax(0, 1fr); }
   .choices, .choices.two { grid-template-columns: minmax(0, 1fr); }

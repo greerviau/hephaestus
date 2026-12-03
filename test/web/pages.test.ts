@@ -199,25 +199,25 @@ function pagePaths(tasks: Tasks): string[] {
     "/projects",
     "/projects/octo/app",
     "/projects/octo/none",
-    "/workers",
+    "/machines",
     "/host",
-    "/chat",
-    "/chat/connect/discord",
-    "/chat/connect/telegram",
+    "/settings/chat",
+    "/settings/chat/connect/discord",
+    "/settings/chat/connect/telegram",
     "/proposals",
     `/proposals/${String(tasks.proposal)}`,
-    "/config",
-    "/config/models",
-    "/config/models/planning",
-    "/config/models/planning?provider=openai-codex",
-    "/config/agents",
-    "/config/agents/lead",
-    "/config/agents/factory",
-    `/config/skills/${skill}`,
-    "/config/versions",
-    "/config/versions/1",
-    `/config/versions/${String(tasks.proposal)}`,
-    "/config/json",
+    "/settings",
+    "/settings/models",
+    "/settings/models/planning",
+    "/settings/models/planning?provider=openai-codex",
+    "/settings/agents",
+    "/settings/agents/lead",
+    "/settings/agents/factory",
+    `/settings/skills/${skill}`,
+    "/settings/versions",
+    "/settings/versions/1",
+    `/settings/versions/${String(tasks.proposal)}`,
+    "/settings/json",
   ];
 }
 
@@ -299,7 +299,7 @@ describe("Every page", () => {
     dashboard = await fullDashboard();
     await populate(dashboard);
 
-    for (const path of ["/", "/work", "/activity", "/projects", "/proposals", "/chat"]) {
+    for (const path of ["/", "/work", "/activity", "/projects", "/proposals", "/settings/chat"]) {
       for (const key of ["constructor", "toString", "__proto__"]) {
         const { status, html } = await dashboard.get(`${path}?notice=${key}`);
         expect(status, `${path} ${key}`).toBe(200);
@@ -316,7 +316,7 @@ describe("Every page", () => {
     for (const path of pagePaths(tasks)) {
       const { status, html } = await dashboard.get(path);
       // The Config tabs do not catch a store error yet: the server answers them with a plain 500.
-      if (status === 500 && path.startsWith("/config")) continue;
+      if (status === 500 && path.startsWith("/settings")) continue;
       expect(problems(html), path).toEqual([]);
     }
   });
@@ -372,12 +372,12 @@ describe("Reloading", () => {
       ["/threads/w1/t-impl", "10;url=/threads/w1/t-impl"],
       ["/activity", "10;url=/activity"],
       ["/activity?show=calls&role=lead", "10;url=/activity?show=calls&amp;role=lead"],
-      ["/workers", "10;url=/workers"],
-      ["/workers?open=w1", "10;url=/workers?open=w1"],
+      ["/machines", "10;url=/machines"],
+      ["/machines?open=w1", "10;url=/machines?open=w1"],
       ["/host", "10;url=/host"],
       [
-        "/config/models/planning?provider=openai-codex",
-        "5;url=/config/models/planning?provider=openai-codex",
+        "/settings/models/planning?provider=openai-codex",
+        "5;url=/settings/models/planning?provider=openai-codex",
       ],
     ];
     for (const [path, expected] of reloading) {
@@ -401,18 +401,18 @@ describe("Reloading", () => {
       "/analytics",
       "/projects",
       "/projects/octo/app",
-      "/chat",
-      "/chat/connect/discord",
+      "/settings/chat",
+      "/settings/chat/connect/discord",
       "/proposals",
       `/proposals/${String(tasks.proposal)}`,
-      "/config",
-      "/config/models",
-      "/config/models/planning",
-      "/config/agents",
-      "/config/agents/lead",
-      "/config/versions",
-      "/config/versions/1",
-      "/config/json",
+      "/settings",
+      "/settings/models",
+      "/settings/models/planning",
+      "/settings/agents",
+      "/settings/agents/lead",
+      "/settings/versions",
+      "/settings/versions/1",
+      "/settings/json",
     ];
     for (const path of still) {
       expect(reload((await dashboard.get(path)).html), path).toBeUndefined();
@@ -427,10 +427,10 @@ describe("Reloading", () => {
       ["/?notice=resumed", "10;url=/"],
       ["/work?tab=needs&notice=admitted", "10;url=/work?tab=needs"],
       ["/activity?show=notifications&notice=action-failed", "10;url=/activity?show=notifications"],
-      ["/workers?open=w1&notice=x", "10;url=/workers?open=w1"],
+      ["/machines?open=w1&notice=x", "10;url=/machines?open=w1"],
       [
-        "/config/models/planning?provider=openai-codex&notice=key",
-        "5;url=/config/models/planning?provider=openai-codex",
+        "/settings/models/planning?provider=openai-codex&notice=key",
+        "5;url=/settings/models/planning?provider=openai-codex",
       ],
     ] as const) {
       expect(reload((await dashboard.get(path)).html), path).toBe(expected);
@@ -444,7 +444,7 @@ describe("Reloading", () => {
     });
 
     expect(reload((await dashboard.get("/")).html)).toBe("5;url=/");
-    expect(reload((await dashboard.get("/workers")).html)).toBe("5;url=/workers");
+    expect(reload((await dashboard.get("/machines")).html)).toBe("5;url=/machines");
   });
 
   it("stops on a transcript once its thread has ended, so the page keeps its place", async () => {

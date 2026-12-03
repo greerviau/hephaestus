@@ -4,7 +4,7 @@ import { STYLESHEET } from "../../src/web/style.js";
 import { TRIAGE_SCRIPT_PATH } from "../../src/web/triage.js";
 import { sampleConfig } from "../config/fixtures.js";
 import type { Harness } from "../factory/harness.js";
-import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
+import { NOW, setUp, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -184,7 +184,7 @@ describe("Triage", () => {
   });
 
   it("puts Triage in the sidebar with the count of issues that wait", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
     await outside(dashboard.h, 42, 5);
     await outside(dashboard.h, 43, 1);
 
@@ -394,7 +394,7 @@ describe("Triage with issue trees", () => {
   });
 
   it("counts each tree once", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
     await tree(dashboard.h);
 
     const { html } = await dashboard.get("/work");

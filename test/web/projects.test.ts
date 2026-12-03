@@ -150,7 +150,7 @@ describe("Projects", () => {
 
     const draft = dashboard.store.list()[0];
     expect(draft?.state).toBe("draft");
-    expect(response.headers.get("location")).toBe(`/config/versions/${String(draft?.id)}`);
+    expect(response.headers.get("location")).toBe(`/settings/versions/${String(draft?.id)}`);
     expect(dashboard.store.current()?.document.projects["octo/lib"]).toBeUndefined();
   });
 
@@ -641,10 +641,9 @@ describe("Projects, under concurrent changes", () => {
     const html = (await dashboard.get("/projects")).html;
     expect(html).toContain("Not deployed yet");
     expect(html).toContain("the factory works on none of these projects yet");
-    expect(html).toContain('<a href="/config">Config</a>');
-    expect(html).toMatch(/href="\/config\/versions\/\d+"/);
+    expect(html).toContain('<a href="/settings">Settings</a>');
+    expect(html).toMatch(/href="\/settings\/versions\/\d+"/);
     expect(html).not.toContain("/environments");
-    expect(html).not.toContain("/settings");
   });
 
   it("shows in the sidebar when the factory Hermes root was not updated", async () => {
@@ -661,9 +660,7 @@ describe("Projects, under concurrent changes", () => {
     );
     await dashboard.deploysSettled();
     expect(response.headers.get("location")).toMatch(/^\/projects\?change=added&saved=\d+$/);
-    expect((await dashboard.get("/projects")).html).toContain(
-      "not applied to the factory Hermes root",
-    );
+    expect((await dashboard.get("/projects")).html).toContain("not applied on the host");
   });
 });
 

@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { STORE_ERROR, read, type Read } from "./factory.js";
-import { callout, empty, layout, pageHead, type Shell } from "./html.js";
+import { callout, empty, layout, pageHead, projectPicker, type Shell } from "./html.js";
 import {
   HTML,
   MAX_FORM_BYTES,
@@ -66,9 +66,19 @@ export function routeContext(
       return shown;
     },
     render: (title, body, options: PageOptions = {}) => {
-      const { status = 200, heading, lede, actions, ...layoutOptions } = options;
+      const {
+        status = 200,
+        heading,
+        headingHtml,
+        picker,
+        lede,
+        actions,
+        ...layoutOptions
+      } = options;
       const head = pageHead({
         title: heading ?? title,
+        ...(headingHtml === undefined ? {} : { titleHtml: headingHtml }),
+        ...(picker === true ? { scope: projectPicker(context.shell) } : {}),
         ...(lede === undefined ? {} : { lede }),
         ...(actions === undefined ? {} : { actions }),
       });

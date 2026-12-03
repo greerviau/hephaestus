@@ -166,7 +166,7 @@ export function activityRoutes(factory: FactoryPages): Route[] {
         render(
           "Activity",
           `${notice(url)}${store.banner}<div class="bar"><div class="grp">${kinds}</div>${roles}${search}</div>${list}`,
-          { section: "/activity", refreshSeconds: 10 },
+          { section: "/activity", picker: true, refreshSeconds: 10 },
         );
       },
     },

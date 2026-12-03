@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { startDashboard, type Dashboard } from "./dashboard.js";
+import { setUp, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -48,10 +48,10 @@ const version = () => ({
 describe("Update", () => {
   it("links from the sidebar when origin/main is ahead, and starts an update from its page", async () => {
     const fake = fakeUpdater({ running: false });
-    dashboard = await startDashboard({ updater: fake.updater, version });
+    dashboard = await startDashboard({ ...setUp(), updater: fake.updater, version });
 
     const home = await dashboard.get("/");
-    expect(home.html).toContain('<a href="/update">Update</a>');
+    expect(home.html).toContain('<a href="/update" class="t-you">2 behind</a>');
     const page = await dashboard.get("/update");
     expect(page.status).toBe(200);
     // The button sits at the right of the page head, as on other pages with one main action.
@@ -124,7 +124,7 @@ describe("Update", () => {
     expect(page.html).not.toContain("<dt>Running</dt>");
   });
 
-  it("shows an update notice with an Update now button on every page once origin/main is ahead", async () => {
+  it("says in the sidebar of every page how far behind the service is, with no notice on top", async () => {
     const fake = fakeUpdater({ running: false });
     let calls = 0;
     const updater = {
@@ -137,35 +137,28 @@ describe("Update", () => {
     let behind = 0;
     let updating = false;
     dashboard = await startDashboard({
+      ...setUp(),
       updater,
       version: () => ({ ...version(), behind }),
       updating: () => updating,
     });
 
-    expect((await dashboard.get("/")).html).not.toContain("update-notice");
+    expect((await dashboard.get("/")).html).not.toContain("behind");
 
     behind = 2;
-    for (const path of ["/", "/work", "/config"]) {
+    for (const path of ["/", "/work", "/settings"]) {
       const page = await dashboard.get(path);
-      const notice = /<div class="box info update-notice"[^]*?<\/div><\/div>/.exec(page.html)?.[0];
-      expect(notice, path).toContain("Update available");
-      expect(notice, path).toContain("2 new commits on origin/main");
-      expect(notice, path).toContain('action="/update"');
-      expect(notice, path).toContain("Update now");
+      expect(page.html, path).toContain('<a href="/update" class="t-you">2 behind</a>');
+      expect(page.html, path).not.toContain("update-notice");
     }
-    // Rendering the notice reads the update lock, never systemd.
+    // Rendering the line reads the update lock, never systemd.
     expect(calls).toBe(0);
-
-    // The Update page has its own button, so it shows no notice.
-    const own = await dashboard.get("/update");
-    expect(own.html).not.toContain("update-notice");
+    expect((await dashboard.get("/update")).html).not.toContain("update-notice");
 
     // An update holds the lock whether the dashboard or a shell started it.
     updating = true;
-    const running = await dashboard.get("/");
-    expect(running.html).toContain("Updating");
-    expect(running.html).toContain('<a href="/update">');
-    expect(running.html).not.toContain("Update now");
+    const running = await dashboard.get("/work");
+    expect(running.html).toContain('<a href="/update" class="t-you">updating</a>');
   });
 
   it("shows a running update's log and reloads until it finishes, then shows the result", async () => {

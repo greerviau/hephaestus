@@ -94,7 +94,7 @@ export function serviceLoops(parts: LoopParts): Loop[] {
             pass: applyShipped,
           },
         ]),
-    // An update that ships new starter skills offers them on Self-improvement, and a draft that a
+    // An update that ships new starter skills offers them in Settings, on the Versions tab, and a draft that a
     // deploy left behind is offered again on the deployed version.
     {
       failure: "Offering the starter skills failed",

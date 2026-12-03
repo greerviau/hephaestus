@@ -16,6 +16,7 @@ import {
   layout,
   menu,
   pageHead,
+  projectPicker,
   rowList,
   saveBar,
   section,
@@ -33,9 +34,7 @@ import { STYLESHEET } from "../../src/web/style.js";
 const SHELL: Shell = {
   paused: false,
   runningThreads: 2,
-  needsYou: 3,
-  triage: 0,
-  proposals: 1,
+  counts: { home: 3, work: 1, triage: 0, settings: 1, machines: 1 },
   projects: ["octo/app", "octo/site"],
   project: "octo/site",
   back: "/work?tab=active",
@@ -56,29 +55,61 @@ describe("layout", () => {
     );
   });
 
-  it("shows the commit the service runs, and how to update when origin/main is ahead", () => {
-    const command = "node /opt/hephaestus/dist/cli.js update";
-    const current = layout("Home", "<h1>Home</h1>", {
-      shell: { ...SHELL, version: { commit: "abcdef1234567890", command } },
+  it("says in the footer which version deploys, and offers Retry for one that failed", () => {
+    const running = layout("Work", "", {
+      shell: { ...SHELL, deploys: { running: { version: 6, queued: 1 } } },
     });
-    expect(current).toContain("Version <code>abcdef1</code>");
-    expect(current).not.toContain("update");
+    const failed = layout("Work", "", {
+      shell: { ...SHELL, deploys: { last: { version: 6, outcome: "failed" } } },
+    });
 
-    const behind = layout("Home", "<h1>Home</h1>", {
-      shell: { ...SHELL, version: { commit: "abcdef1234567890", behind: 3, command } },
-    });
-    expect(behind).toContain("3 new commits on origin/main");
-    expect(behind).toContain(`<code>${command}</code>`);
+    expect(running).toContain("Deploying v6</span>");
+    expect(running).toContain("1 more waiting");
+    expect(failed).toContain("v6 deploy failed</span>");
+    expect(failed).toMatch(
+      /<form class="inline" method="post" action="\/settings\/versions\/6\/deploy"><input type="hidden" name="back" value="\/work\?tab=active"><button type="submit" class="link">Retry<\/button><\/form>/,
+    );
   });
 
-  it("insets the sidebar's update line like the other sidebar lines", () => {
-    // Issue 85: the update hint sat flush with the sidebar edge while the lines around it are inset 8px.
+  it("shows the commit the service runs and how far behind it is, and the command when it cannot update itself", () => {
+    const command = "node /opt/hephaestus/dist/cli.js update";
     const html = layout("Home", "<h1>Home</h1>", {
-      shell: { ...SHELL, version: { commit: "abcdef1234567890", behind: 3, command: "update" } },
+      shell: { ...SHELL, version: { commit: "abc1234def", behind: 3, command } },
     });
-    const foot = /<div class="side-foot">.*?<\/aside>/s.exec(html)?.[0] ?? "";
-    expect(foot).toMatch(/<p class="hint side-update">3 new commits on origin\/main\./);
-    expect(STYLESHEET).toContain(".side-foot .side-update { padding: 0 8px; }");
+
+    expect(html).toContain('<code class="muted">abc1234</code>');
+    expect(html).toContain(`title="To update, run ${command} on the host.">3 behind</span>`);
+    expect(html).not.toContain('href="/update"');
+  });
+
+  it("links the commit and the behind count to the Update page when the service can update itself", () => {
+    const html = layout("Home", "<h1>Home</h1>", {
+      shell: {
+        ...SHELL,
+        version: { commit: "abc1234def", behind: 0, command: "x", updatable: true },
+      },
+    });
+
+    expect(html).toContain(
+      '<a href="/update" aria-label="Version abc1234, check for updates">abc1234</a>',
+    );
+    expect(html).not.toContain("behind");
+  });
+
+  it("hides the behind count, the holds, and the badges while setup is open", () => {
+    const html = layout("Home", "<h1>Home</h1>", {
+      shell: {
+        ...SHELL,
+        setup: true,
+        holds: [{ subject: "Claude account work", until: undefined }],
+        version: { commit: "abc1234def", behind: 3, command: "x", updatable: true },
+      },
+    });
+
+    expect(html).not.toContain("behind");
+    expect(html).not.toContain("held");
+    expect(html).not.toContain('class="count"');
+    expect(html).not.toContain("scope-chip");
   });
 
   it("sets the sidebar logo on the wordmark's descender line, close to the wordmark", () => {
@@ -95,82 +126,17 @@ describe("layout", () => {
     );
   });
 
-  it("links the sidebar version to the Update page even when no update is available", () => {
-    // Issue 177: the Update page was reachable only from the notice shown while origin/main is ahead.
-    const html = layout("Home", "<h1>Home</h1>", {
-      shell: {
-        ...SHELL,
-        version: { commit: "abcdef1234567890", behind: 0, command: "update", updatable: true },
-      },
-    });
-    const foot = /<div class="side-foot">.*?<\/aside>/s.exec(html)?.[0] ?? "";
-    expect(foot).toContain(
-      '<a href="/update" aria-label="Version abcdef1, check for updates">Version <code>abcdef1</code></a>',
-    );
-    expect(html).not.toContain("update-notice");
-    expect(html).not.toContain("new commit");
-  });
+  it("groups the pages under Factory and Setup", () => {
+    const html = layout("Work", "", { section: "/work", shell: SHELL });
 
-  it("keeps the update notice, linking to the same page, when an update is available", () => {
-    const html = layout("Home", "<h1>Home</h1>", {
-      shell: {
-        ...SHELL,
-        version: { commit: "abcdef1234567890", behind: 2, command: "update", updatable: true },
-      },
-    });
-    const notice = /<div class="box info update-notice".*?<\/div><\/div>/s.exec(html)?.[0] ?? "";
-    expect(notice).toContain("2 new commits on origin/main.");
-    expect(notice).toContain('<a href="/update">Details</a>');
-    expect(html).toContain('<a href="/update" aria-label="Version abcdef1, check for updates">');
-  });
-
-  it("names the configured update branch in the notice and the sidebar", () => {
-    const html = layout("Home", "<h1>Home</h1>", {
-      shell: {
-        ...SHELL,
-        version: {
-          commit: "abcdef1234567890",
-          branch: "try-fix",
-          behind: 1,
-          command: "update",
-          updatable: true,
-        },
-      },
-    });
-    const notice = /<div class="box info update-notice".*?<\/div><\/div>/s.exec(html)?.[0] ?? "";
-    expect(notice).toContain("1 new commit on origin/try-fix.");
-    expect(html).toContain('<p class="hint side-update">1 new commit on origin/try-fix.');
-    expect(html).not.toContain("origin/main");
-  });
-
-  it("does not link the version when the service cannot update itself", () => {
-    // The Update page answers Not found then, so a link would lead nowhere.
-    const html = layout("Home", "<h1>Home</h1>", {
-      shell: { ...SHELL, version: { commit: "abcdef1234567890", behind: 0, command: "update" } },
-    });
-    expect(html).toContain("Version <code>abcdef1</code>");
-    expect(html).not.toContain('href="/update"');
-  });
-
-  it("groups the pages under Factory and Setup, at the new paths", () => {
-    const html = layout("Work", "<h1>Work</h1>", { section: "/work", shell: SHELL });
-
-    const factory = html.indexOf(">Factory<");
-    const setup = html.indexOf(">Setup<");
-    expect(factory).toBeGreaterThan(-1);
-    expect(setup).toBeGreaterThan(factory);
-    const order = ["/", "/work", "/activity", "/analytics"].map((href) =>
-      html.indexOf(`<a href="${href}"`, factory),
-    );
-    expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(order.every((at) => at > factory && at < setup)).toBe(true);
-    for (const href of ["/projects", "/workers", "/host", "/chat", "/proposals", "/config"]) {
-      expect(html.indexOf(`<a href="${href}"`, setup)).toBeGreaterThan(setup);
+    expect(html).toContain('<span class="nav-label">Factory</span>');
+    expect(html).toContain('<span class="nav-label">Setup</span>');
+    for (const href of ["/projects", "/machines", "/settings"]) {
+      expect(html).toContain(`<a href="${href}"`);
     }
-    for (const old of ["/pipeline", "/improvement", "/messaging", "/model", "/environments"]) {
-      expect(html).not.toContain(`href="${old}"`);
+    for (const gone of ["/workers", "/host", "/chat", "/proposals", "/config"]) {
+      expect(html).not.toContain(`<a href="${gone}"`);
     }
-    expect(html).not.toContain('href="/settings"');
   });
 
   it("marks only the current page", () => {
@@ -181,86 +147,64 @@ describe("layout", () => {
   });
 
   it("marks no page when the section is not given", () => {
-    expect(layout("Not found", "", { shell: SHELL })).not.toContain("aria-current");
+    expect(layout("Update", "", { shell: SHELL })).not.toContain('aria-current="page"');
   });
 
-  it("shows how many things need the owner on Home and how many proposals wait", () => {
-    const html = layout("Work", "", { section: "/work", shell: SHELL });
+  it("shows each page's badge, with what it counts for a screen reader", () => {
+    const html = layout("Work", "", { shell: SHELL });
 
     expect(navLink(html, "/")).toContain(
       '<span class="count">3<span class="sr-only"> need you</span></span>',
     );
-    expect(navLink(html, "/proposals")).toContain(
-      '<span class="count">1<span class="sr-only"> waiting</span></span>',
+    expect(navLink(html, "/settings")).toContain(
+      '<span class="count">1<span class="sr-only"> wait</span></span>',
     );
+    expect(navLink(html, "/machines")).toContain(
+      '<span class="count">1<span class="sr-only"> need you</span></span>',
+    );
+    expect(navLink(html, "/triage")).not.toContain('class="count"');
   });
 
-  it("calls the proposals page Self-improvement in the sidebar", () => {
+  it("links the phone's top bar to Home with what needs the owner", () => {
     const html = layout("Work", "", { shell: SHELL });
 
-    expect(navLink(html, "/proposals")).toContain(">Self-improvement<");
-    expect(navLink(html, "/proposals")).not.toContain("Proposals");
-  });
-
-  it("shows no badge for a count of zero", () => {
-    const html = layout("Work", "", { shell: { ...SHELL, needsYou: 0, proposals: 0 } });
-
-    expect(html).not.toContain('class="count"');
-  });
-
-  it("offers the project picker with the current project selected, returning to this page", () => {
-    const html = layout("Work", "", { section: "/work", shell: SHELL });
-
-    const form = /<form class="scope".*?<\/form>/s.exec(html)?.[0] ?? "";
-    expect(form).toContain('method="post" action="/project-filter"');
-    expect(form).toContain('<input type="hidden" name="back" value="/work?tab=active">');
-    expect(form).toContain('<label class="nav-label" for="shell-project">Project</label>');
-    expect(form).toContain('<option value="">All projects</option>');
-    expect(form).toContain('<option value="octo/app">app</option>');
-    expect(form).toContain('<option value="octo/site" selected>site</option>');
-    expect(form).toContain('<select id="shell-project" name="project" data-submit-on-change>');
-    // Changing the project applies it at once; the button is only for a browser without scripts.
-    expect(form).toContain('<noscript><button type="submit">Apply</button></noscript>');
-    expect(form.replace(/<noscript>.*?<\/noscript>/gs, "")).not.toContain("<button");
-    expect(html).toContain('<script src="/assets/project-filter.js" defer></script>');
+    expect(html).toMatch(/<header class="top">.*<a class="needs" href="\/">3 need you<\/a>/s);
+    expect(
+      layout("Work", "", { shell: { ...SHELL, counts: { ...SHELL.counts, home: 0 } } }),
+    ).not.toContain('class="needs"');
   });
 
   it("names the owner in the picker when two projects share a repo name", () => {
-    const html = layout("Work", "", {
-      shell: { ...SHELL, projects: ["octo/app", "acme/app"], project: undefined },
+    const html = pageHead({
+      title: "Work",
+      scope: projectPicker({ ...SHELL, projects: ["octo/app", "acme/app", "octo/site"] }),
     });
 
     expect(html).toContain('<option value="octo/app">octo/app</option>');
     expect(html).toContain('<option value="acme/app">acme/app</option>');
+    expect(html).toContain('<option value="octo/site" selected>site</option>');
   });
 
   it("leaves the picker out when the factory has no project", () => {
-    const html = layout("Work", "", { shell: { ...SHELL, projects: [], project: undefined } });
-
-    expect(html).not.toContain('class="scope"');
+    expect(projectPicker({ ...SHELL, projects: [], project: undefined })).toBe("");
   });
 
   it("says the factory is running and asks before it pauses", () => {
-    const html = layout("Work", "", { section: "/work", shell: SHELL });
+    const html = layout("Work", "", { shell: SHELL });
 
     expect(html).toContain('<span class="st t-run"><span class="dot"></span>Running</span>');
     expect(html).toContain('<button type="button" popovertarget="pause-dialog">Pause</button>');
-    const popover = /<div class="dlg" id="pause-dialog" popover.*?<\/div>\s*<\/form><\/div>/s.exec(
-      html,
-    )?.[0];
-    expect(popover).toContain('<form method="post" action="/factory/pause">');
-    expect(popover).toContain('<input type="hidden" name="back" value="/work?tab=active">');
-    expect(popover).toContain("The 2 running threads finish.");
-    expect(popover).toContain('<button type="submit" class="primary">Pause factory</button>');
-    expect(html).not.toContain('action="/factory/resume"');
+    expect(html).toContain('<div class="dlg" id="pause-dialog" popover role="dialog"');
+    expect(html).toContain("The 2 running threads finish.");
+    expect(html).toContain('<button type="submit" class="primary">Pause factory</button>');
   });
 
-  it("says the factory is paused and resumes it with one click", () => {
+  it("says the factory is paused and resumes it with one secondary button", () => {
     const html = layout("Work", "", { shell: { ...SHELL, paused: true } });
 
     expect(html).toContain("Paused</span>");
-    expect(html).toContain(
-      '<form class="inline" method="post" action="/factory/resume"><input type="hidden" name="back" value="/work?tab=active"><button type="submit">Resume</button></form>',
+    expect(html).toMatch(
+      /<form class="inline" method="post" action="\/factory\/resume"><input type="hidden" name="back" value="\/work\?tab=active"><button type="submit">Resume<\/button><\/form>/,
     );
     expect(html).not.toContain("pause-dialog");
   });
@@ -268,9 +212,8 @@ describe("layout", () => {
   it("turns the pause control off when the pause state could not be read", () => {
     const html = layout("Work", "", { shell: { ...SHELL, paused: undefined } });
 
+    expect(html).toContain("State unknown");
     expect(html).toContain('<button type="button" disabled>Pause</button>');
-    expect(html).not.toContain('action="/factory/pause"');
-    expect(html).not.toContain('action="/factory/resume"');
   });
 
   it("signs out from the sidebar", () => {
@@ -299,10 +242,11 @@ describe("layout", () => {
     expect(html).toContain(
       'popovertarget="side" popovertargetaction="hide" aria-label="Close menu"',
     );
-    // The only scripts are the project picker's and the pending buttons', which the menu does not need.
+    // The only scripts are the project picker's, the pending buttons', and the times', which the menu does not need.
     expect(
       html
         .replace('<script src="/assets/project-filter.js" defer></script>', "")
+        .replace('<script src="/assets/times.js" defer></script>', "")
         .replace(PENDING_SCRIPT_TAG, ""),
     ).not.toContain("<script");
   });
@@ -323,17 +267,22 @@ describe("layout", () => {
   it("renders the pages and Sign out without a shell context, and nothing that needs one", () => {
     const html = layout("Not found", "<h1>Not found</h1>");
 
-    expect(html).toContain('<a href="/config"');
+    expect(html).toContain('<a href="/settings"');
     expect(html).toContain('action="/logout"');
     expect(html).not.toContain('class="scope"');
     expect(html).not.toContain(">Pause<");
     expect(html).not.toContain('class="count"');
   });
 
-  it("returns the picker to the section when the page has no address of its own", () => {
-    const html = layout("Config", "", { section: "/config", shell: { ...SHELL, back: undefined } });
+  it("returns the theme buttons to the section when the page has no address of its own", () => {
+    const html = layout("Settings", "", {
+      section: "/settings",
+      shell: { ...SHELL, back: undefined },
+    });
 
-    expect(html).toContain('<input type="hidden" name="back" value="/config">');
+    expect(html).toContain(
+      '<form class="theme-pick" method="post" action="/theme" role="group" aria-label="Theme"><input type="hidden" name="back" value="/settings">',
+    );
   });
 });
 
@@ -431,21 +380,14 @@ describe("menu", () => {
 });
 
 describe("page building blocks", () => {
-  it("heads a page with its title, lede, and actions", () => {
+  it("heads a page with its title, anything beside it, actions, and a lede", () => {
     expect(
       pageHead({ title: "A & B", lede: "<b>2</b> things", actions: "<button>Go</button>" }),
     ).toBe(
-      '<div class="head"><div><h1 id="page-title">A &amp; B</h1><p class="sub"><b>2</b> things</p></div><div class="acts"><button>Go</button></div></div>',
+      '<div class="head"><div class="l"><h1 id="page-title">A &amp; B</h1></div><div class="acts"><button>Go</button></div><p class="sub"><b>2</b> things</p></div>',
     );
-    expect(pageHead({ title: "Plain" })).toBe(
-      '<div class="head"><div><h1 id="page-title">Plain</h1></div></div>',
-    );
-  });
-
-  it("sets a page's lede as a muted 13px line, 16px above the first section", () => {
-    expect(STYLESHEET).toContain("margin-bottom: 16px; }\n.head > div:first-child");
-    expect(STYLESHEET).toContain(
-      ".head .sub { color: var(--muted); font-size: 13px; margin-top: 4px; max-width: none; }",
+    expect(pageHead({ title: "Plain", scope: "<form></form>" })).toBe(
+      '<div class="head scoped"><div class="l"><h1 id="page-title">Plain</h1><form></form></div></div>',
     );
   });
 
@@ -597,8 +539,8 @@ describe("buttonLink", () => {
     expect(buttonLink("/work/new?back=%2Fwork&x=1", "Request <work>", { variant: "primary" })).toBe(
       '<a class="btn primary" href="/work/new?back=%2Fwork&amp;x=1">Request &lt;work&gt;</a>',
     );
-    expect(buttonLink("/workers", "Open workers")).toBe(
-      '<a class="btn" href="/workers">Open workers</a>',
+    expect(buttonLink("/machines", "Open workers")).toBe(
+      '<a class="btn" href="/machines">Open workers</a>',
     );
   });
 });
@@ -680,21 +622,21 @@ describe("form fields", () => {
 describe("when", () => {
   const NOW = Date.parse("2026-11-29T12:00:00Z");
 
-  it("labels a time from today with its zone, in the text and the hover title", () => {
+  it("labels a time from today with its zone, marked for the script to show it in the viewer's zone", () => {
     expect(when("2026-11-29T02:32:15.000Z", NOW)).toBe(
-      '<time datetime="2026-11-29T02:32:15.000Z" title="2026-11-29 02:32:15 UTC">02:32 UTC</time>',
+      '<time datetime="2026-11-29T02:32:15.000Z" data-local title="2026-11-29 02:32:15 UTC">02:32 UTC</time>',
     );
   });
 
   it("labels an earlier day with its date and zone", () => {
     expect(when("2026-11-20T23:05:00.000Z", NOW)).toBe(
-      '<time datetime="2026-11-20T23:05:00.000Z" title="2026-11-20 23:05:00 UTC">Nov 20 23:05 UTC</time>',
+      '<time datetime="2026-11-20T23:05:00.000Z" data-local title="2026-11-20 23:05:00 UTC">Nov 20 23:05 UTC</time>',
     );
   });
 
   it("shows a time written with an offset at its UTC clock time and day", () => {
     expect(when("2026-11-28T21:32:00-05:00", NOW)).toBe(
-      '<time datetime="2026-11-29T02:32:00.000Z" title="2026-11-29 02:32:00 UTC">02:32 UTC</time>',
+      '<time datetime="2026-11-29T02:32:00.000Z" data-local title="2026-11-29 02:32:00 UTC">02:32 UTC</time>',
     );
   });
 

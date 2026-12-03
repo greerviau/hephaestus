@@ -11,10 +11,10 @@ import { isDeepStrictEqual } from "node:util";
 
 export type VersionState = "draft" | "approved" | "deployed" | "rejected" | "superseded";
 
-/** Who files a draft version that waits on Self-improvement: the improver, or an update's starter skills. */
+/** Who files a draft version that waits in Settings, on the Versions tab: the improver, or an update's starter skills. */
 const PROPOSERS: readonly string[] = ["improver", "hephaestus"];
 
-/** Whether a version is a proposal, which the Self-improvement page lists. */
+/** Whether a version is a proposal, which Settings lists on its Versions tab. */
 export function isProposal(version: { author: string }): boolean {
   return PROPOSERS.includes(version.author);
 }
@@ -173,7 +173,7 @@ export class ConfigStore {
     return this.one("SELECT * FROM config_versions ORDER BY id DESC LIMIT 1");
   }
 
-  /** Draft proposals, which wait for the owner on Self-improvement, newest first. */
+  /** Draft proposals, which wait for the owner in Settings, on the Versions tab, newest first. */
   draftProposals(): ConfigVersion[] {
     const rows = this.db
       .prepare(

@@ -1,4 +1,4 @@
-/** The toolchains every worker reports, with the names the Workers page shows. */
+/** The toolchains every worker reports, with the names the Machines page shows. */
 export const TOOLS = {
   xcode: "Xcode",
   msvc: "MSVC",

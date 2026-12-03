@@ -2,7 +2,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { LAZY_SCRIPT, LAZY_SCRIPT_PATH } from "../../src/web/lazy.js";
 
-const URL_PATH = "/config/models/planning/summary";
+const URL_PATH = "/settings/models/planning/summary";
 const KEY = `hephaestus-lazy:${URL_PATH}`;
 
 interface Node {

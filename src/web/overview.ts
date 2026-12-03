@@ -46,7 +46,7 @@ function workerStep(view: WorkerView): string {
     return `Paste the Claude setup token into the thread "Hephaestus: sign in Claude" on ${view.label} in T3.`;
   }
   if (view.tasks["codex-sign-in"]?.status === "running") {
-    return "Approve the Codex sign-in code shown on the Workers page.";
+    return "Approve the Codex sign-in code shown on the Machines page.";
   }
   return view.blocker ?? "";
 }
@@ -150,9 +150,9 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
             needs.push({
               kind: "worker",
               title: `${environment.label}: the T3 link ${expiresIn(environment, now())}`,
-              href: "/workers",
+              href: "/machines",
               sub: "Relink it before then, or its factory threads stop.",
-              aside: buttonLink("/workers", "Open workers"),
+              aside: buttonLink("/machines", "Open workers"),
             });
           }
         }
@@ -160,9 +160,9 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           needs.push({
             kind: "worker",
             title: view.label,
-            href: "/workers",
+            href: "/machines",
             sub: escapeHtml(workerStep(view)),
-            aside: buttonLink("/workers", "Open workers"),
+            aside: buttonLink("/machines", "Open workers"),
           });
         }
         for (const item of owner.notifications) {
@@ -296,6 +296,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           {
             ...(setup === undefined ? {} : { heading: "Set up the factory" }),
             section: "/",
+            picker: true,
             refreshSeconds: admissions.busy()
               ? ADMITTING_RELOAD_SECONDS
               : handoffs.busy()
