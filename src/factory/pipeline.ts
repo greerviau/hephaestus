@@ -38,7 +38,11 @@ import {
   UNPARKED_DETAIL,
   taskRef,
   evidenceRefFor,
-  totalRounds,
+  freshRounds,
+  triageFrom,
+  NOT_DEFERRED,
+  NOT_ESCALATED,
+  NOT_PARKED,
   type Blocker,
   type Task,
   type TaskStore,
@@ -665,9 +669,7 @@ export class Pipeline {
       brief,
       restarts: restarted ? restarts + 1 : restarts,
       waiting: null,
-      escalatedTo: null,
-      reason: null,
-      ownerAction: null,
+      ...NOT_ESCALATED,
       parkPending: false,
       workerEnv: this.keptWorker(task),
     });
@@ -854,13 +856,10 @@ export class Pipeline {
       // A fresh brief replaces the escalation; an open PR stays, and the implementer continues it.
       this.tasks.transition(taskId, "Implementing", "the lead restarted the work", {
         brief,
-        escalatedTo: null,
-        reason: null,
+        ...NOT_ESCALATED,
         waiting: null,
-        ownerAction: null,
         ...NO_LIMIT,
-        rounds: 0,
-        earlierRounds: totalRounds(task),
+        ...freshRounds(task),
         restarts: task.restarts + 1,
         // A review that was under way is dropped; the restarted work gets a fresh one.
         reviewThread: null,
@@ -920,9 +919,7 @@ export class Pipeline {
       const to = task.ownerAction === "merge" ? "Merging" : "Reverting";
       const next = this.tasks.transition(taskId, to, "the owner approved the merge", {
         ownerApprovedSha: headSha,
-        ownerAction: null,
-        escalatedTo: null,
-        reason: null,
+        ...NOT_ESCALATED,
       });
       await this.mirror(next, to);
       return next;
@@ -966,11 +963,12 @@ export class Pipeline {
         );
       }
       if (!hold && heldOnly) {
-        const next = this.tasks.transition(taskId, "Merging", "the owner cleared the merge hold", {
-          ownerAction: null,
-          escalatedTo: null,
-          reason: null,
-        });
+        const next = this.tasks.transition(
+          taskId,
+          "Merging",
+          "the owner cleared the merge hold",
+          NOT_ESCALATED,
+        );
         await this.mirror(next, "Merging");
       }
       return this.tasks.get(taskId);
@@ -1100,11 +1098,9 @@ export class Pipeline {
         "Parked",
         `parked until ${utcMinute(Date.parse(until))}${note === "" ? "" : `: ${note}`}`,
         {
+          ...NOT_DEFERRED,
           deferReason: note === "" ? PARKED_NOTE : note,
           deferUntil: until,
-          deferAfter: null,
-          deferMark: null,
-          deferBlocked: false,
           waiting: null,
           // A thread lives on its worker, so work goes on there; a task with none lets it go.
           workerEnv:
@@ -1138,13 +1134,10 @@ export class Pipeline {
     const text = answer.trim();
     if (text === "") throw new Error("Give your answer, so the work can go on with it.");
     const unparked = {
-      escalatedTo: null,
-      reason: null,
-      ownerAction: null,
+      ...NOT_ESCALATED,
       ownerQuestion: false,
       waiting: null,
-      deferReason: null,
-      deferUntil: null,
+      ...NOT_PARKED,
     };
     if (this.workStarted(task)) {
       await this.refuseOnUnrecordedMerge(task);
@@ -1190,8 +1183,7 @@ export class Pipeline {
       "the owner answered; the task is planned again",
       {
         ...unparked,
-        triageSince: this.now().toISOString(),
-        triageAlerted: false,
+        ...triageFrom(this.now()),
         workerEnv: this.keptWorker(task),
       },
     );
@@ -1214,8 +1206,7 @@ export class Pipeline {
     const reason = task.reason ?? "it was parked and its time is up";
     const next = this.tasks.transition(task.id, "Escalated", `to the owner: ${reason}`, {
       escalatedTo: "owner",
-      deferReason: null,
-      deferUntil: null,
+      ...NOT_PARKED,
       waiting: null,
     });
     this.tasks.notify(
@@ -2717,8 +2708,7 @@ export class Pipeline {
         ownerApprovedSha: null,
         ownerAction: null,
         pendingMessage: null,
-        rounds: 0,
-        earlierRounds: totalRounds(task),
+        ...freshRounds(task),
         waiting: null,
         reverting: false,
       },
@@ -2844,7 +2834,7 @@ export class Pipeline {
             task.id,
             "Reverting",
             `revert PR #${String(task.revertPr)} merged on GitHub`,
-            { ownerAction: null, escalatedTo: null, reason: null },
+            NOT_ESCALATED,
           );
           await this.mirror(next, "Reverting");
           return;
@@ -2913,9 +2903,7 @@ export class Pipeline {
       ...extra,
       prNumber: pr.number,
       headSha: pr.headSha,
-      escalatedTo: null,
-      ownerAction: null,
-      reason: null,
+      ...NOT_ESCALATED,
       waiting: null,
     });
     await this.mirror(next, "Merging");
@@ -3158,14 +3146,7 @@ export class Pipeline {
         return;
       }
     }
-    this.tasks.update(task.id, {
-      deferReason: null,
-      deferAfter: null,
-      deferMark: null,
-      deferBlocked: false,
-      triageSince: this.now().toISOString(),
-      triageAlerted: false,
-    });
+    this.tasks.update(task.id, { ...NOT_DEFERRED, ...triageFrom(this.now()) });
     this.tasks.event(task.id, "undeferred", note);
   }
 
