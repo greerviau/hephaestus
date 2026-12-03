@@ -122,7 +122,7 @@ function planning(factory: FactoryPages): string {
     : `<div class="aside">${planningAside({ state: model === undefined ? "absent" : "not-ready" })}</div>`;
   return section({
     title: "Planning and chat",
-    right: `<span class="r">on the Hephaestus host &middot; ${AT_ONCE.charAt(0).toLowerCase()}${AT_ONCE.slice(1, -1)}</span>`,
+    right: `<span class="r">on the host &middot; ${AT_ONCE.charAt(0).toLowerCase()}${AT_ONCE.slice(1, -1)}</span>`,
     body: `<ul class="rows"><li class="row job"><div class="main"><span class="title">${escapeHtml(sharedJobs)}</span><span class="subline">The model every agent on this host runs on; see <a href="/settings/agents">Agents</a>.</span></div>${aside}</li></ul>`,
   });
 }

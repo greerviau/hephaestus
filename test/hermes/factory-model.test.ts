@@ -241,7 +241,7 @@ describe("FactoryModel", () => {
   it("says Hermes is out of date when the plugin cannot find Hermes code, or Hermes fails", async () => {
     const outdated = setup(() => '{"outdated": "ImportError: cannot import name x"}\n');
     await expect(outdated.model.addKey("deepseek", "k")).rejects.toThrow(
-      "Update Hermes, or set the model with `HERMES_HOME=~/.hephaestus/hermes hermes model` on the Hephaestus host.",
+      "Update Hermes, or set the model with `HERMES_HOME=~/.hephaestus/hermes hermes model` on the host.",
     );
     expect(outdated.restarts).toEqual([]);
 

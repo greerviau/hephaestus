@@ -68,7 +68,7 @@ describe("Planning and chat model wording", () => {
     const html = await models();
 
     expect(html).toContain(
-      '<h2>Planning and chat</h2><span class="r">on the Hephaestus host &middot; applies at once, outside config versions</span>',
+      '<h2>Planning and chat</h2><span class="r">on the host &middot; applies at once, outside config versions</span>',
     );
     const page = (await current().get("/settings/models/planning")).html;
     expect(page).toContain("Applies at once, outside config versions.");

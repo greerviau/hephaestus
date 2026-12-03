@@ -219,7 +219,7 @@ describe("Factory tab", () => {
       '.research:has(input[name="research.access"][value="open"]:checked) .open-risk { display: block; }',
     );
     expect(html).toContain(
-      "Open also reaches local and private network addresses, such as this dashboard, Hermes, and other services on the Hephaestus host&#39;s network.",
+      "Open also reaches local and private network addresses, such as this dashboard, Hermes, and other services on the host&#39;s network.",
     );
     expect(html.match(/reaches local and private network addresses/g)).toHaveLength(1);
   });

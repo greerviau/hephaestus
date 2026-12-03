@@ -515,7 +515,7 @@ function signInHtml(
   // An external OAuth provider names its own command; anything else, such as AWS or Vertex
   // credentials, goes through Hermes's own picker.
   const command = oauth?.cli_command || "hermes model";
-  return `<p>${provider.authenticated ? "Signed in. To sign in again, run this on the Hephaestus host" : "This provider signs in on the Hephaestus host. Run this"}, then reload the page:</p><pre class="block">HERMES_HOME=~/.hephaestus/hermes ${escapeHtml(command)}</pre>`;
+  return `<p>${provider.authenticated ? "Signed in. To sign in again, run this on the host" : "This provider signs in on the host. Run this"}, then reload the page:</p><pre class="block">HERMES_HOME=~/.hephaestus/hermes ${escapeHtml(command)}</pre>`;
 }
 
 /** What to tell the owner: a refusal says what to fix; anything else is logged, since it may carry details. */

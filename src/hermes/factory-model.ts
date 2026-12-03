@@ -72,7 +72,7 @@ export interface FactoryModelOptions {
 
 const PROFILES = ROLE_NAMES.join(",");
 const OUT_OF_DATE =
-  "Hermes did not answer as expected. Update Hermes, or set the model with `HERMES_HOME=~/.hephaestus/hermes hermes model` on the Hephaestus host.";
+  "Hermes did not answer as expected. Update Hermes, or set the model with `HERMES_HOME=~/.hephaestus/hermes hermes model` on the host.";
 
 /**
  * Gives the factory Hermes a provider and model through the Hephaestus
