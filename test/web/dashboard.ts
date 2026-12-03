@@ -38,8 +38,6 @@ export const HOST: HostReadings = {
   memory: { totalBytes: 16 * GIB, freeBytes: 4 * GIB, usedBytes: 12 * GIB, usedPercent: 75 },
   disk: { totalBytes: 100 * GIB, freeBytes: 7.6 * GIB, usedPercent: 92.4 },
   uptimeSeconds: 90_000,
-  service: "active",
-  hermesGateway: "active",
 };
 
 export const NOW = Date.parse("2026-11-25T12:00:00Z");
@@ -167,8 +165,9 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
       configRepo = slug;
     },
     hermesModel: () => hermesModel,
-    // A fixed reading, so no page test runs systemctl on the machine running the tests.
+    // Fixed readings, so no page test runs systemctl on the machine running the tests.
     host: () => HOST,
+    services: () => Promise.resolve({ service: "active", hermesGateway: "active" }),
     now: () => NOW,
     t3WaitMs: 1000,
     ...pages,

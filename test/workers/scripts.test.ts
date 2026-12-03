@@ -2,9 +2,18 @@ import { execFile, execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { promisify } from "node:util";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   claudeSignInMessage,
@@ -416,6 +425,23 @@ describe("worker scripts", () => {
     expect(JSON.parse(readFileSync(join(home, ".t3/userdata/settings.json"), "utf8"))).toEqual({
       theme: "dark",
     });
+  });
+});
+
+describe("the settings writer", () => {
+  const worker = fileURLToPath(new URL("../../templates/worker/", import.meta.url));
+
+  it("lives in one template file, and each script that changes T3's settings carries it once", () => {
+    const holders = readdirSync(worker).filter((name) =>
+      readFileSync(join(worker, name), "utf8").includes("def update_settings("),
+    );
+    expect(holders).toEqual(["settings.py"]);
+    for (const message of [
+      deployMessage(1, SHA, "/r", "t"),
+      cleanupMessage(),
+      claudeSignInMessage(),
+    ])
+      expect(scriptOf(message).split("def update_settings(").length).toBe(2);
   });
 });
 

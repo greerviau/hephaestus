@@ -177,190 +177,157 @@ export class TransitionError extends Error {
   }
 }
 
-interface Row {
-  id: number;
-  repo: string;
-  issue_number: number | null;
-  title: string;
-  stage: Stage;
-  hermes_task_id: string | null;
-  brief: string | null;
-  worker_env: string | null;
-  project_id: string | null;
-  base_branch: string | null;
-  implementer: Provider | null;
-  implement_thread: string | null;
-  review_thread: string | null;
-  handled_item: string | null;
-  owner_action: "merge" | "revert-merge" | null;
-  branch: string | null;
-  head_at: string | null;
-  expected_checks: string | null;
-  pr_number: number | null;
-  head_sha: string | null;
-  rounds: number;
-  earlier_rounds: number;
-  restarts: number;
-  escalated_to: EscalationTarget | null;
-  reason: string | null;
-  waiting: string | null;
-  merge_sha: string | null;
-  revert_pr: number | null;
-  owner_approved_sha: string | null;
-  pending_message: string | null;
-  started_at: string | null;
-  foreign_merge: number;
-  reverting: number;
-  policy: string | null;
-  limit_until: string | null;
-  limit_run: string | null;
-  limited_models: string | null;
-  queue_order: number | null;
-  defer_reason: string | null;
-  defer_after: number | null;
-  defer_until: string | null;
-  owner_question: number;
-  hold_merge: number;
-  defer_mark: number | null;
-  defer_blocked: number;
-  issue_title: string | null;
-  issue_body: string | null;
-  issue_ancestors: string;
-  github_title: string | null;
-  github_body: string | null;
-  triage_since: string | null;
-  triage_alerted: number;
-  park_pending: number;
-  version: number;
-  created_at: string;
-  updated_at: string;
-}
+/**
+ * How a task field is stored: text and numbers as they are, a boolean as 0 or 1, and JSON as
+ * text that is null when the field is. A record is JSON that reads as empty when its column is null.
+ */
+type Kind<T> = [T] extends [boolean]
+  ? "boolean"
+  : [T] extends [string | null]
+    ? "text"
+    : [T] extends [number | null]
+      ? "number"
+      : [T] extends [Record<string, string>]
+        ? "record"
+        : "json";
 
-// A task's ancestors' text is kept once, at admission, so nothing updates it.
-const COLUMNS: Record<
-  keyof Omit<Task, "id" | "createdAt" | "updatedAt" | "version" | "issueAncestors">,
-  string
-> = {
-  repo: "repo",
-  issueNumber: "issue_number",
-  title: "title",
-  stage: "stage",
-  hermesTaskId: "hermes_task_id",
-  brief: "brief",
-  workerEnv: "worker_env",
-  projectId: "project_id",
-  baseBranch: "base_branch",
-  implementer: "implementer",
-  implementThread: "implement_thread",
-  reviewThread: "review_thread",
-  handled: "handled_item",
-  ownerAction: "owner_action",
-  branch: "branch",
-  headAt: "head_at",
-  expectedChecks: "expected_checks",
-  prNumber: "pr_number",
-  headSha: "head_sha",
-  rounds: "rounds",
-  earlierRounds: "earlier_rounds",
-  restarts: "restarts",
-  escalatedTo: "escalated_to",
-  reason: "reason",
-  waiting: "waiting",
-  mergeSha: "merge_sha",
-  revertPr: "revert_pr",
-  ownerApprovedSha: "owner_approved_sha",
-  pendingMessage: "pending_message",
-  startedAt: "started_at",
-  foreignMerge: "foreign_merge",
-  reverting: "reverting",
-  policy: "policy",
-  limitUntil: "limit_until",
-  limitRun: "limit_run",
-  limitedModels: "limited_models",
-  queueOrder: "queue_order",
-  deferReason: "defer_reason",
-  deferAfter: "defer_after",
-  deferUntil: "defer_until",
-  ownerQuestion: "owner_question",
-  holdMerge: "hold_merge",
-  deferMark: "defer_mark",
-  deferBlocked: "defer_blocked",
-  triageSince: "triage_since",
-  triageAlerted: "triage_alerted",
-  parkPending: "park_pending",
-  issueTitle: "issue_title",
-  issueBody: "issue_body",
-  githubTitle: "github_title",
-  githubBody: "github_body",
+/** Each task field's column and kind; reads, writes, and the update columns all come from it. */
+const FIELDS: { readonly [K in keyof Task]: readonly [column: string, kind: Kind<Task[K]>] } = {
+  id: ["id", "number"],
+  repo: ["repo", "text"],
+  issueNumber: ["issue_number", "number"],
+  title: ["title", "text"],
+  stage: ["stage", "text"],
+  hermesTaskId: ["hermes_task_id", "text"],
+  brief: ["brief", "text"],
+  workerEnv: ["worker_env", "text"],
+  projectId: ["project_id", "text"],
+  baseBranch: ["base_branch", "text"],
+  implementer: ["implementer", "text"],
+  implementThread: ["implement_thread", "text"],
+  reviewThread: ["review_thread", "text"],
+  handled: ["handled_item", "record"],
+  ownerAction: ["owner_action", "text"],
+  branch: ["branch", "text"],
+  headAt: ["head_at", "text"],
+  expectedChecks: ["expected_checks", "json"],
+  prNumber: ["pr_number", "number"],
+  headSha: ["head_sha", "text"],
+  rounds: ["rounds", "number"],
+  earlierRounds: ["earlier_rounds", "number"],
+  restarts: ["restarts", "number"],
+  escalatedTo: ["escalated_to", "text"],
+  reason: ["reason", "text"],
+  waiting: ["waiting", "text"],
+  mergeSha: ["merge_sha", "text"],
+  revertPr: ["revert_pr", "number"],
+  ownerApprovedSha: ["owner_approved_sha", "text"],
+  pendingMessage: ["pending_message", "text"],
+  startedAt: ["started_at", "text"],
+  foreignMerge: ["foreign_merge", "boolean"],
+  reverting: ["reverting", "boolean"],
+  policy: ["policy", "json"],
+  limitUntil: ["limit_until", "text"],
+  limitRun: ["limit_run", "text"],
+  limitedModels: ["limited_models", "record"],
+  queueOrder: ["queue_order", "number"],
+  deferReason: ["defer_reason", "text"],
+  deferAfter: ["defer_after", "number"],
+  deferUntil: ["defer_until", "text"],
+  ownerQuestion: ["owner_question", "boolean"],
+  holdMerge: ["hold_merge", "boolean"],
+  deferMark: ["defer_mark", "number"],
+  deferBlocked: ["defer_blocked", "boolean"],
+  triageSince: ["triage_since", "text"],
+  triageAlerted: ["triage_alerted", "boolean"],
+  parkPending: ["park_pending", "boolean"],
+  issueTitle: ["issue_title", "text"],
+  issueBody: ["issue_body", "text"],
+  issueAncestors: ["issue_ancestors", "json"],
+  githubTitle: ["github_title", "text"],
+  githubBody: ["github_body", "text"],
+  version: ["version", "number"],
+  createdAt: ["created_at", "text"],
+  updatedAt: ["updated_at", "text"],
 };
 
+/** The fields `update` and `transition` change; a task's ancestors' text is kept once, at admission. */
+export type TaskFields = Partial<
+  Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version" | "issueAncestors">
+>;
+
+type Column = string | number | null;
+type Row = Record<string, Column>;
+
+type AnyKind = "text" | "number" | "boolean" | "json" | "record";
+
+function readColumn(kind: AnyKind, value: Column): unknown {
+  switch (kind) {
+    case "boolean":
+      return value === 1;
+    case "record":
+      return value === null ? {} : JSON.parse(value as string);
+    case "json":
+      return value === null ? null : JSON.parse(value as string);
+    default:
+      return value;
+  }
+}
+
+function writeColumn(kind: AnyKind, value: unknown): Column {
+  switch (kind) {
+    case "boolean":
+      return value === true ? 1 : 0;
+    case "record":
+      return JSON.stringify(value ?? {});
+    case "json":
+      return value === null || value === undefined ? null : JSON.stringify(value);
+    default:
+      return (value ?? null) as Column;
+  }
+}
+
 function toTask(row: Row): Task {
-  return {
-    id: row.id,
-    repo: row.repo,
-    issueNumber: row.issue_number,
-    title: row.title,
-    stage: row.stage,
-    hermesTaskId: row.hermes_task_id,
-    brief: row.brief,
-    workerEnv: row.worker_env,
-    projectId: row.project_id,
-    baseBranch: row.base_branch,
-    implementer: row.implementer,
-    implementThread: row.implement_thread,
-    reviewThread: row.review_thread,
-    handled:
-      row.handled_item === null ? {} : (JSON.parse(row.handled_item) as Record<string, string>),
-    ownerAction: row.owner_action,
-    branch: row.branch,
-    headAt: row.head_at,
-    expectedChecks:
-      row.expected_checks === null ? null : (JSON.parse(row.expected_checks) as string[]),
-    prNumber: row.pr_number,
-    headSha: row.head_sha,
-    rounds: row.rounds,
-    earlierRounds: row.earlier_rounds,
-    restarts: row.restarts,
-    escalatedTo: row.escalated_to,
-    reason: row.reason,
-    waiting: row.waiting,
-    mergeSha: row.merge_sha,
-    revertPr: row.revert_pr,
-    ownerApprovedSha: row.owner_approved_sha,
-    pendingMessage: row.pending_message,
-    startedAt: row.started_at,
-    foreignMerge: row.foreign_merge === 1,
-    reverting: row.reverting === 1,
-    policy: row.policy === null ? null : (JSON.parse(row.policy) as PolicySettings),
-    limitUntil: row.limit_until,
-    limitRun: row.limit_run,
-    limitedModels:
-      row.limited_models === null ? {} : (JSON.parse(row.limited_models) as Record<string, string>),
-    queueOrder: row.queue_order,
-    deferReason: row.defer_reason,
-    deferAfter: row.defer_after,
-    deferUntil: row.defer_until,
-    ownerQuestion: row.owner_question === 1,
-    holdMerge: row.hold_merge === 1,
-    deferMark: row.defer_mark,
-    deferBlocked: row.defer_blocked === 1,
-    triageSince: row.triage_since,
-    triageAlerted: row.triage_alerted === 1,
-    parkPending: row.park_pending === 1,
-    issueTitle: row.issue_title,
-    issueBody: row.issue_body,
-    issueAncestors: JSON.parse(row.issue_ancestors) as IssueAncestor[],
-    githubTitle: row.github_title,
-    githubBody: row.github_body,
-    version: row.version,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
+  const task: Record<string, unknown> = {};
+  for (const [key, [column, kind]] of Object.entries(FIELDS)) {
+    task[key] = readColumn(kind, row[column] ?? null);
+  }
+  return task as unknown as Task;
 }
 
 /** Every review round the task had, across restarts and reverts. */
 export function totalRounds(task: Pick<Task, "rounds" | "earlierRounds">): number {
   return task.rounds + task.earlierRounds;
+}
+
+/** Starts the review rounds over, keeping the ones already had in `earlierRounds`. */
+export function freshRounds(
+  task: Pick<Task, "rounds" | "earlierRounds">,
+): Pick<Task, "rounds" | "earlierRounds"> {
+  return { rounds: 0, earlierRounds: totalRounds(task) };
+}
+
+/** Ends the task's escalation, whoever it went to. */
+export const NOT_ESCALATED = {
+  escalatedTo: null,
+  reason: null,
+  ownerAction: null,
+} as const satisfies TaskFields;
+
+/** Ends a lead's deferral, including one Hephaestus made for issues that block the task's issue. */
+export const NOT_DEFERRED = {
+  deferReason: null,
+  deferAfter: null,
+  deferMark: null,
+  deferBlocked: false,
+} as const satisfies TaskFields;
+
+/** Ends the owner's parking, which keeps its note in `deferReason`. */
+export const NOT_PARKED = { deferReason: null, deferUntil: null } as const satisfies TaskFields;
+
+/** Starts the wait for the lead to queue or defer the task again from `now`. */
+export function triageFrom(now: Date): Pick<Task, "triageSince" | "triageAlerted"> {
+  return { triageSince: now.toISOString(), triageAlerted: false };
 }
 
 /** An open issue that blocks a task's issue on GitHub, and its unfinished task. */
@@ -568,14 +535,7 @@ export class TaskStore {
    * Moves the task into the lead's queue, before `before` or at the end, and
    * logs it. Every step runs in one transaction, so the queue's order holds.
    */
-  enqueue(
-    id: number,
-    before: number | undefined,
-    detail: string,
-    fields: Partial<
-      Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version" | "issueAncestors">
-    >,
-  ): Task {
+  enqueue(id: number, before: number | undefined, detail: string, fields: TaskFields): Task {
     return transaction(this.db, () => {
       let order: number;
       if (before === undefined) {
@@ -601,10 +561,7 @@ export class TaskStore {
       const queue = {
         ...fields,
         queueOrder: order,
-        deferReason: null,
-        deferAfter: null,
-        deferMark: null,
-        deferBlocked: false,
+        ...NOT_DEFERRED,
       };
       if (task.stage === "Queued") {
         this.update(id, queue);
@@ -698,37 +655,14 @@ export class TaskStore {
     );
   }
 
-  update(
-    id: number,
-    fields: Partial<
-      Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version" | "issueAncestors">
-    >,
-  ): Task {
-    const entries = Object.entries(fields) as [keyof typeof COLUMNS, unknown][];
+  update(id: number, fields: TaskFields): Task {
+    const entries = Object.entries(fields) as [keyof TaskFields, unknown][];
     if (entries.length > 0) {
-      const sets = entries.map(([key]) => `${COLUMNS[key]} = ?`).join(", ");
-      const values = entries.map(([key, value]) =>
-        key === "foreignMerge" ||
-        key === "reverting" ||
-        key === "triageAlerted" ||
-        key === "parkPending" ||
-        key === "deferBlocked" ||
-        key === "ownerQuestion" ||
-        key === "holdMerge"
-          ? value === true
-            ? 1
-            : 0
-          : key === "handled" ||
-              key === "limitedModels" ||
-              ((key === "expectedChecks" || key === "policy") &&
-                value !== null &&
-                value !== undefined)
-            ? JSON.stringify(value ?? {})
-            : (value ?? null),
-      );
+      const sets = entries.map(([key]) => `${FIELDS[key][0]} = ?`).join(", ");
+      const values = entries.map(([key, value]) => writeColumn(FIELDS[key][1], value));
       this.db
         .prepare(`UPDATE tasks SET ${sets}, updated_at = ?, version = version + 1 WHERE id = ?`)
-        .run(...(values as (string | number | null)[]), this.now().toISOString(), id);
+        .run(...values, this.now().toISOString(), id);
     }
     return this.get(id);
   }
@@ -772,14 +706,7 @@ export class TaskStore {
   }
 
   /** Moves a task to `to` if the stage diagram allows it, and logs why. */
-  transition(
-    id: number,
-    to: Stage,
-    detail: string,
-    fields: Partial<
-      Omit<Task, "id" | "createdAt" | "updatedAt" | "stage" | "version" | "issueAncestors">
-    > = {},
-  ): Task {
+  transition(id: number, to: Stage, detail: string, fields: TaskFields = {}): Task {
     return transaction(this.db, () => {
       const task = this.get(id);
       if (!TRANSITIONS[task.stage].includes(to)) throw new TransitionError(task, to);

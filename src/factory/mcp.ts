@@ -10,7 +10,7 @@ import { z } from "zod";
 import { ROLE_NAMES, type RoleName } from "../config/document.js";
 import { shippedInstructions } from "../config/shipped.js";
 import { MAX_TITLE_LENGTH, type ConfigStore } from "../config/store.js";
-import { formatHostHealth, hostHealth, type HostHealth } from "../host-health.js";
+import { formatHostHealth, hostHealth, readServices, type HostHealth } from "../host-health.js";
 import type { Environments } from "../t3/adapter.js";
 import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
 import { finalMessage } from "../workers/scripts.js";
@@ -1189,6 +1189,7 @@ export class FactoryMcp {
           path: homedir(),
           window,
           now: this.now(),
+          services: await readServices(),
           links: await this.workerLinks(),
         }),
       projectContext: this.projectContext,

@@ -11,6 +11,8 @@ import { ThreadFollower } from "../../src/t3/follower.js";
 import { followUntil } from "../t3/follow.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX } from "../../src/workers/manager.js";
 import { PRESETS } from "../../src/config/policy.js";
+import { OWNER_SCOPE } from "../../src/config/shipped.js";
+import { starterSkills } from "../../src/config/starter-skills.js";
 import { CHECKS_POLL_MS, RATE_LIMIT_NOTE } from "../../src/factory/pipeline.js";
 import { changedIssueText, issueTextDigest, totalRounds } from "../../src/factory/tasks.js";
 import type { FactoryConfig } from "../../src/config/document.js";
@@ -254,13 +256,67 @@ describe("Pipeline", () => {
     const h = harness();
     await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
     const message = h.t3.launches[0]?.message ?? "";
-    expect(message).toContain("`CONTRIBUTING.md`, `CODING-STANDARDS.md`, and `GLOSSARY.md`");
+    expect(message).toContain(
+      "`AGENTS.md`, `CONTRIBUTING.md`, `CODING-STANDARDS.md`, and `GLOSSARY.md`",
+    );
     expect(message).toContain("use the glossary's terms as written");
     // Its own section, before Deploy requirements, so no list follows that section's `none`.
     const criteria = message.indexOf("add a `## Acceptance criteria` section");
     expect(criteria).toBeGreaterThan(-1);
     expect(message).toContain("each criterion with the code and the test that cover it");
     expect(criteria).toBeLessThan(message.indexOf("must have a `## Deploy requirements` section"));
+  });
+
+  it("has the engineer extend the existing owner of each concept and name the owners in the PR body", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    const message = h.t3.launches[0]?.message ?? "";
+    expect(message).toContain(
+      "search the repository for the module that already owns each concept the change touches",
+    );
+    expect(message).toContain("Extend that owner instead of writing another copy beside it.");
+    expect(message).toContain("Name each owner you extended in the PR body.");
+    expect(message).toContain(OWNER_SCOPE);
+    // Consolidation stays limited to what the change needs.
+    expect(message).toContain("Cleanup the change does not need goes in the PR body");
+    expect(message.indexOf("# Existing owners")).toBeLessThan(
+      message.indexOf("1. Make the change"),
+    );
+  });
+
+  it("gives the engineer the performance rules for scheduled and per-request code", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    const message = h.t3.launches[0]?.message ?? "";
+    expect(message).toContain("# Performance");
+    expect(message).toContain("code that runs on a schedule and code that runs on every request");
+    expect(message).toContain(
+      "Make no query or outside call per row inside a loop: read the rows in one query or one batched call.",
+    );
+    expect(message).toContain("Bound the work each scheduled pass does by the active work");
+    expect(message).toContain("Throttle polling of an outside system");
+    expect(message).toContain("Add an index for each new query that looks rows up by a key.");
+    expect(message.indexOf("# Performance")).toBeLessThan(message.indexOf("1. Make the change"));
+  });
+
+  it("has the reviewer count consolidating logic into its owner as part of the work", async () => {
+    const h = harness();
+    await h.pipeline.queue(admitted(h), "Add the flag to the CLI.");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    const review = h.t3.launches[1]?.message ?? "";
+    expect(review).toContain(OWNER_SCOPE);
+    expect(review).toContain(
+      "Ask for changes for a change the issue did not ask for and the change does not need.",
+    );
+  });
+
+  it("has the shipped test-first and review-pr skills state the same owner rule as the messages", () => {
+    const skills = new Map(starterSkills().map((skill) => [skill.name, skill.files["SKILL.md"]]));
+    const flat = (text: string | undefined): string => (text ?? "").replace(/\s+/g, " ");
+    expect(flat(skills.get("test-first"))).toContain(OWNER_SCOPE);
+    expect(flat(skills.get("review-pr"))).toContain(OWNER_SCOPE);
   });
 
   it("has the reviewer block on stale or history-style docs and let wordy comments pass", async () => {

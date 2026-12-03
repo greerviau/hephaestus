@@ -1,5 +1,5 @@
 import type { UsageMonitor } from "../factory/usage.js";
-import type { HostReadings } from "../host-health.js";
+import type { HostReadings, ServiceStates } from "../host-health.js";
 import type { MetricHistory } from "./history.js";
 import type { SelfUpdate } from "../self-update.js";
 import type { FactoryModel } from "../hermes/factory-model.js";
@@ -129,6 +129,8 @@ export interface FactoryPages {
   evidence?: Pick<PullRequestEvidence, "list" | "image">;
   /** The host's numbers for the Host page; absent, it reads the system. */
   host?: () => HostReadings;
+  /** What systemd says of Hephaestus's services, for the Host page; absent, it asks systemd. */
+  services?: () => Promise<ServiceStates>;
   /** The host's and workers' resource samples, for the charts on Host and a worker's history page. */
   metrics: MetricHistory;
   now?: () => number;
