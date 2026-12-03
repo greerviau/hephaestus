@@ -312,12 +312,14 @@ function waited(iso: string, now: number): string {
 
 type Sort = "old" | "new";
 type Verdict = Suggestion["verdict"];
-const VERDICTS: readonly Verdict[] = ["admit", "reject", "ask"];
+/** What the list can be filtered to: a suggested verdict, or the issues whose suggestion is being read. */
+type Filter = Verdict | "reading";
+const FILTERS: readonly Filter[] = ["admit", "reject", "ask", "reading"];
 
-/** How the list is shown: its order, and the suggested verdict it is filtered to, if any. */
+/** How the list is shown: its order, and the suggestion it is filtered to, if any. */
 interface Order {
   sort: Sort;
-  verdict: Verdict | undefined;
+  verdict: Filter | undefined;
 }
 
 /** Builds a Triage address that keeps the sort and the verdict filter. */
@@ -355,6 +357,8 @@ interface Row {
   issue?: TrackedIssue;
   /** What the row says instead of offering Admit and Reject. */
   status?: string;
+  /** The issue a sub-issue is under, as "#12", or "owner/name#12" in another repo. */
+  parent?: string;
 }
 
 /** The deepest a sub-issue's row is indented, so a deep tree still fits a phone. */
@@ -392,6 +396,13 @@ function stateOf(view: View, issue: Pick<TrackedIssue, "repo" | "number">): Sugg
 function verdictOf(state: SuggestionState): Verdict | undefined {
   if (state.kind === "asked") return "ask";
   return state.kind === "ready" ? state.suggestion.verdict : undefined;
+}
+
+/** What the list's filter puts an issue under: its verdict, or reading while its suggestion is being read. */
+function filterOf(state: SuggestionState): Filter | undefined {
+  return (
+    verdictOf(state) ?? (state.kind === "reading" || state.kind === "stale" ? "reading" : undefined)
+  );
 }
 
 /** Whether a question may be posted for the issue now: its current suggestion is an ask. */
@@ -456,6 +467,9 @@ function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): str
       const isCurrent = issue === current;
       const admission = admissions.state(issue.repo, issue.number);
       const meta = [
+        ...(row.depth > 0 && row.parent !== undefined
+          ? [`<span>sub-issue of ${escapeHtml(row.parent)}</span>`]
+          : []),
         chip(stateOf(view, issue)),
         ...(admission === "admitting" ? [statusText("run", "Admitting")] : []),
         ...(admission === "failed" ? [statusText("bad", "Admitting failed")] : []),
@@ -709,23 +723,24 @@ function orderFrom(params: URLSearchParams): Order {
   const verdict = params.get("verdict");
   return {
     sort: params.get("sort") === "new" ? "new" : "old",
-    verdict: VERDICTS.find((each) => each === verdict),
+    verdict: FILTERS.find((each) => each === verdict),
   };
 }
 
-/** The verdict filter over the list, with how many issues have each suggested verdict. */
+/** The suggestion filter over the list, with how many issues fall under each choice. */
 function verdictFilter(
   all: readonly TrackedIssue[],
-  verdictFor: (issue: TrackedIssue) => Verdict | undefined,
+  filterFor: (issue: TrackedIssue) => Filter | undefined,
   order: Order,
 ): string {
-  const count = (verdict: Verdict): number =>
-    all.filter((issue) => verdictFor(issue) === verdict).length;
-  const options: [Verdict | undefined, string, number][] = [
+  const count = (filter: Filter): number =>
+    all.filter((issue) => filterFor(issue) === filter).length;
+  const options: [Filter | undefined, string, number][] = [
     [undefined, "All", all.length],
     ["admit", "Admit", count("admit")],
     ["reject", "Reject", count("reject")],
     ["ask", "Ask", count("ask")],
+    ["reading", "Reading", count("reading")],
   ];
   const segments = `<div class="seg" role="group" aria-label="Filter by suggestion">${options
     .map(
@@ -757,9 +772,9 @@ export function verdictCounts(
   let reading = 0;
   for (const issue of issues) {
     const state = suggestions.state(issue.repo, issue.number);
-    const verdict = verdictOf(state);
-    if (verdict !== undefined) counts[verdict] += 1;
-    else if (state.kind === "reading") reading += 1;
+    const filter = filterOf(state);
+    if (filter === "reading") reading += 1;
+    else if (filter !== undefined) counts[filter] += 1;
   }
   const still = reading === 0 ? "" : ` Still reading: ${String(reading)}.`;
   return `Suggested: admit ${String(counts.admit)}, reject ${String(counts.reject)}, ask ${String(counts.ask)}.${still}`;
@@ -794,6 +809,10 @@ function treeRows(factory: FactoryPages): (top: TrackedIssue) => Row[] {
         repo: member.repo,
         number: member.number,
         title: member.title,
+        parent:
+          member.parent.repo.toLowerCase() === member.repo.toLowerCase()
+            ? `#${String(member.parent.number)}`
+            : `${member.parent.repo}#${String(member.parent.number)}`,
       };
       const issue =
         member.status === "waiting" ? factory.intake.issue(member.repo, member.number) : undefined;
@@ -861,9 +880,9 @@ export function triageRoutes(factory: FactoryPages): Route[] {
       states.set(issueKey(top), state);
       return state;
     };
-    const verdictFor = (issue: TrackedIssue): Verdict | undefined => {
+    const verdictFor = (issue: TrackedIssue): Filter | undefined => {
       const state = stateFor(issue);
-      return state === undefined ? undefined : verdictOf(state);
+      return state === undefined ? undefined : filterOf(state);
     };
     const verdict = suggesting ? order.verdict : undefined;
     const shownOrder: Order = { sort: order.sort, verdict };

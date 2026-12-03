@@ -239,6 +239,20 @@ describe("Triage with issue trees", () => {
     expect(detail(html)).toContain("Reject #1 and its tree");
   });
 
+  it("names the parent of each waiting sub-issue in its row", async () => {
+    dashboard = await startDashboard();
+    await tree(dashboard.h);
+
+    const { html } = await dashboard.get("/triage");
+    const row = (issue: string): string =>
+      /<li class="q[^"]*" data-depth="\d+" data-key="([^"]+)">([\s\S]*?)<\/li>/g.exec(
+        html.slice(html.indexOf(`data-key="${issue}"`) - 60),
+      )?.[2] ?? "";
+    expect(row("octo/app#2")).toContain('<span class="m"><span>sub-issue of #1</span>');
+    expect(row("octo/app#3")).toContain('<span class="m"><span>sub-issue of #2</span>');
+    expect(row("octo/app#1")).not.toContain("sub-issue of");
+  });
+
   it("marks a sub-issue in a repo that is not a factory project as not workable, with no Admit", async () => {
     dashboard = await startDashboard();
     await tree(dashboard.h);

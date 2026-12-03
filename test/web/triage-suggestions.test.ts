@@ -413,6 +413,22 @@ describe("Triage suggestions", () => {
     expect(list(admits)).not.toContain("#8");
   });
 
+  it("filters to the issues whose suggestion is still being read", async () => {
+    const d = await start();
+    await outside(d, 5, 9);
+    await outside(d, 6, 8);
+    suggest(d, 5);
+
+    const page = (await d.get("/triage")).html;
+    expect(page).toContain(
+      'href="/triage?verdict=reading">Reading<span class="muted">&nbsp;1</span>',
+    );
+    expect(page).toContain('<option value="reading">Reading (1)</option>');
+    const reading = list((await d.get("/triage?verdict=reading")).html);
+    expect(reading).toContain("#6");
+    expect(reading).not.toContain("#5");
+  });
+
   it("shows the counts of each suggested verdict on Home's Triage row", async () => {
     const d = await start();
     await outside(d, 5, 9);
@@ -462,7 +478,7 @@ describe("Triage filter on a phone", () => {
     const { html } = await d.get("/triage?sort=new&verdict=reject");
 
     expect(html).toContain(
-      '<form class="tabsel" method="get" action="/triage"><select name="verdict" aria-label="Filter by suggestion" data-submit-on-change><option value="">All (2)</option><option value="admit">Admit (1)</option><option value="reject" selected>Reject (1)</option><option value="ask">Ask (0)</option></select>',
+      '<form class="tabsel" method="get" action="/triage"><select name="verdict" aria-label="Filter by suggestion" data-submit-on-change><option value="">All (2)</option><option value="admit">Admit (1)</option><option value="reject" selected>Reject (1)</option><option value="ask">Ask (0)</option><option value="reading">Reading (0)</option></select>',
     );
     expect(html).toMatch(
       /<form class="tabsel"[^]*?<input type="hidden" name="sort" value="new">[^]*?<\/form>/,
