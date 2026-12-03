@@ -150,3 +150,61 @@ describe("notifications", () => {
     ]);
   });
 });
+
+describe("task fields", () => {
+  it("reads a new task's empty fields as null, false, or empty", () => {
+    const store = new TaskStore(openStore(":memory:"));
+    const task = store.create({ repo: "octo/app", issueNumber: null, title: "t" });
+    expect(task).toMatchObject({
+      issueNumber: null,
+      handled: {},
+      limitedModels: {},
+      expectedChecks: null,
+      policy: null,
+      issueAncestors: [],
+      foreignMerge: false,
+      holdMerge: false,
+      rounds: 0,
+      version: 0,
+    });
+  });
+
+  it("stores each kind of field as its column holds it and reads it back", () => {
+    const db = openStore(":memory:");
+    const store = new TaskStore(db);
+    const id = store.create({ repo: "octo/app", issueNumber: 7, title: "t" }).id;
+    const fields = {
+      brief: "do it",
+      prNumber: 12,
+      foreignMerge: true,
+      deferBlocked: true,
+      handled: { thread: "m1" },
+      limitedModels: { "claude:opus": "2026-01-01T00:00:00.000Z" },
+      expectedChecks: ["ci"],
+      policy: null,
+    };
+    expect(store.update(id, fields)).toMatchObject(fields);
+    expect(
+      db
+        .prepare(
+          `SELECT brief, pr_number, foreign_merge, defer_blocked, handled_item, limited_models,
+             expected_checks, policy FROM tasks WHERE id = ?`,
+        )
+        .get(id),
+    ).toEqual({
+      brief: "do it",
+      pr_number: 12,
+      foreign_merge: 1,
+      defer_blocked: 1,
+      handled_item: '{"thread":"m1"}',
+      limited_models: '{"claude:opus":"2026-01-01T00:00:00.000Z"}',
+      expected_checks: '["ci"]',
+      policy: null,
+    });
+    store.update(id, { foreignMerge: false, expectedChecks: null });
+    const row = db
+      .prepare("SELECT foreign_merge, expected_checks FROM tasks WHERE id = ?")
+      .get(id) as { foreign_merge: number; expected_checks: string | null };
+    expect(row).toEqual({ foreign_merge: 0, expected_checks: null });
+  });
+});
