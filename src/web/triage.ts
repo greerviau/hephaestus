@@ -163,7 +163,8 @@ export const TRIAGE_SCRIPT = `(function () {
         var wasOpen = tri.classList.contains("open");
         old.replaceWith(fresh);
         tri.className = freshTri.className;
-        var mark = doc.querySelector("a[aria-current]");
+        // The sidebar's own link marks Triage as the current page, so only an issue row's mark counts.
+        var mark = doc.querySelector("a[data-triage-row][aria-current]");
         var current = mark ? mark.getAttribute("data-triage-row") : null;
         all("a[data-triage-row]").forEach(function (row) {
           if (row.getAttribute("data-triage-row") === current) row.setAttribute("aria-current", "true");

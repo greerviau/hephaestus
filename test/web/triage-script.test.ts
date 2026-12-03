@@ -84,12 +84,16 @@ class El {
   }
 }
 
-/** Matches the one form of selector the script uses: an optional tag and one attribute. */
+/** Matches the one form of selector the script uses: an optional tag and one or more attributes. */
 function matches(element: El, selector: string): boolean {
-  const parsed = /^([a-z]*)\[([a-z-]+)\]$/.exec(selector);
+  const parsed = /^([a-z]*)((?:\[[a-z-]+\])+)$/.exec(selector);
   if (parsed === null) throw new Error(`unexpected selector ${selector}`);
-  const [, tag, attribute] = parsed as unknown as [string, string, string];
-  return (tag === "" || element.tagName === tag.toUpperCase()) && element.hasAttribute(attribute);
+  const [, tag, rest] = parsed as unknown as [string, string, string];
+  const attributes = [...rest.matchAll(/\[([a-z-]+)\]/g)].map((each) => each[1] ?? "");
+  return (
+    (tag === "" || element.tagName === tag.toUpperCase()) &&
+    attributes.every((attribute) => element.hasAttribute(attribute))
+  );
 }
 
 /** A page the fake fetch serves: its detail pane, its Triage block's classes, and its open row. */
@@ -155,20 +159,24 @@ class Page {
             DOMParser: class {
               parseFromString(html: string): unknown {
                 const page = served.get(html);
+                // The sidebar comes first and marks Triage as the current page, as the real layout does.
+                const nav = new El("A");
+                nav.setAttribute("aria-current", "page");
                 const tri = new El("DIV");
+                tri.setAttribute("data-triage", "");
                 tri.className = page?.className ?? "tri";
-                const row = new El("A");
-                if (page?.current !== undefined) row.setAttribute("data-triage-row", page.current);
+                const elements = [nav, tri];
+                if (page !== undefined) elements.push(page.detail);
+                if (page?.current !== undefined) {
+                  const row = new El("A");
+                  row.setAttribute("data-triage-row", page.current);
+                  row.setAttribute("aria-current", "true");
+                  elements.push(row);
+                }
                 return {
                   title: `Page ${html}`,
                   querySelector: (selector: string) =>
-                    selector === "[data-triage-detail]"
-                      ? (page?.detail ?? null)
-                      : selector === "[data-triage]"
-                        ? tri
-                        : selector === "a[aria-current]" && page?.current !== undefined
-                          ? row
-                          : null,
+                    elements.find((element) => matches(element, selector)) ?? null,
                 };
               }
             },
@@ -466,6 +474,21 @@ describe("Triage opening an issue in place", () => {
     expect(page.pushed).toEqual([first.href]);
     expect(tri.className).toBe("tri open");
     expect(page.visited).toEqual([]);
+  });
+
+  it("keeps the open mark on the issue row after a swap, so j moves on from it", async () => {
+    const { page, rows } = swapping();
+    page.run();
+    const [first, second] = rows as [El, El];
+
+    page.fire("click", first, { button: 0 });
+    await settle();
+    expect(rows.map((row) => row.getAttribute("aria-current"))).toEqual(["true", null, null]);
+
+    page.key("j");
+    await settle();
+    expect(page.fetched).toEqual([first.href, second.href]);
+    expect(rows.map((row) => row.getAttribute("aria-current"))).toEqual([null, "true", null]);
   });
 
   it("leaves a click with a modifier to the browser", () => {
