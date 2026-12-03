@@ -3,7 +3,7 @@ import { projectFor, t3ProjectTitle, type FactoryConfig } from "../config/docume
 import { EFFORT, launchModel, providerOfInstance } from "../config/effort.js";
 import { jobBackup, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
 import { resolvePolicy, type PolicySettings } from "../config/policy.js";
-import type { Stage } from "../hermes/board.js";
+import type { BoardHold, Stage } from "../hermes/board.js";
 import { getMeta, setMeta } from "../meta.js";
 import type { LaunchOptions, T3Adapter, ThreadState } from "../t3/adapter.js";
 import { T3ToolError } from "../t3/connection.js";
@@ -90,7 +90,7 @@ export interface PipelineBoard {
   /** Gives an escalated or deferred task back to the lead. */
   handBack(id: string, note: string): Promise<void>;
   /** Why each of these tasks is parked where the lead's queue never reaches it, read at once. */
-  outsideBlocks(ids: string[]): Promise<Map<string, string>>;
+  outsideBlocks(ids: string[]): Promise<Map<string, BoardHold>>;
   /** Takes a deferred task off the lead's ready list until it is handed back. */
   park(id: string, note: string): Promise<void>;
 }
@@ -109,6 +109,7 @@ export interface PipelineOptions {
     | "commitChecks"
     | "revertPullRequest"
     | "reopenIssue"
+    | "rateLimitedAt"
   >;
   workers: Pick<WorkerManager, "readyWorkers" | "worker">;
   t3: Pick<T3Adapter, "cloneProject" | "projects" | "threadState" | "configure" | "selection">;
@@ -170,6 +171,18 @@ const PARKED_READ_MS = 60_000;
 /** Why a task the lead parked on the board waits for the owner. It reaches chat, so it names no role. */
 const HELD_REASON =
   "It was put on hold on the Hermes board instead of being started; the task's history has the reason given";
+/** A task Hermes gave up on this soon after GitHub last refused a call for its rate limit counts as stopped by it. */
+const RATE_LIMIT_WINDOW_MS = 30 * 60_000;
+/** A task stopped by GitHub's rate limit goes back for planning once the limit has not been hit for this long. */
+const RATE_LIMIT_COOLDOWN_MS = 5 * 60_000;
+/** The task event of a task handed back after GitHub's rate limit stopped its planning. */
+const RATE_LIMITED_EVENT = "rate-limited";
+/** The board note on a task handed back after GitHub's rate limit stopped its planning. */
+export const RATE_LIMIT_NOTE =
+  "GitHub's API rate limit stopped the last run on this task, so Hephaestus put it back in the queue once the limit cleared. Plan it again.";
+/** Why a task stopped by GitHub's rate limit twice waits for the owner. It reaches chat, so it names no role. */
+const RATE_LIMIT_HELD_REASON =
+  "GitHub's API rate limit stopped its planning twice, so it was put on hold on the Hermes board; the task's history has the last error";
 /** The task events of a message sent to a thread. */
 const SENT_EVENTS: readonly string[] = ["thread:resume", LIMIT_CONTINUED];
 const RESUME_STALL_MS = 30 * 60_000;
@@ -1055,7 +1068,7 @@ export class Pipeline {
       .filter((task) => withLead(task) && task.hermesTaskId !== null);
     if (held.length === 0) return;
     this.parkedReadAt = now;
-    let reasons: Map<string, string>;
+    let reasons: Map<string, BoardHold>;
     try {
       reasons = await board.outsideBlocks(held.map((task) => task.hermesTaskId ?? ""));
     } catch (error) {
@@ -1063,14 +1076,52 @@ export class Pipeline {
       return;
     }
     for (const { id, hermesTaskId, version } of held) {
-      const reason = reasons.get(hermesTaskId ?? "");
-      if (reason === undefined) continue;
+      const hold = reasons.get(hermesTaskId ?? "");
+      if (hold === undefined) continue;
       await this.withTask(id, async () => {
         const task = this.tasks.get(id);
         // A task that changed since the read, such as one sent back to the lead, may be unparked.
-        if (task.version === version) await this.hold(task, reason);
+        if (task.version !== version) return;
+        if (hold.gaveUp && this.rateLimited(hold.reason)) await this.retryRateLimited(task, hold);
+        else await this.hold(task, hold.reason);
       });
     }
+  }
+
+  /**
+   * Whether a task Hermes gave up on was stopped by GitHub's rate limit: its last error says so,
+   * or GitHub refused a call for it shortly before. Hermes gives up on every task at its first
+   * failure when several runs fail alike in one dispatch, as runs stopped by one limit do.
+   */
+  private rateLimited(reason: string): boolean {
+    if (/rate limit/i.test(reason)) return true;
+    const last = this.options.github.rateLimitedAt();
+    return last !== undefined && this.now().getTime() - last.getTime() < RATE_LIMIT_WINDOW_MS;
+  }
+
+  /**
+   * Gives a task GitHub's rate limit stopped back for planning once the limit has not been hit for
+   * a while, and sends it to the owner, saying why, the second time it is stopped.
+   */
+  private async retryRateLimited(task: Task, hold: BoardHold): Promise<void> {
+    if (this.tasks.events(task.id).some((event) => event.kind === RATE_LIMITED_EVENT)) {
+      this.tasks.event(task.id, "held", hold.reason);
+      await this.toOwner(task, RATE_LIMIT_HELD_REASON);
+      return;
+    }
+    const last = this.options.github.rateLimitedAt();
+    if (last !== undefined && this.now().getTime() - last.getTime() < RATE_LIMIT_COOLDOWN_MS) {
+      return;
+    }
+    const board = this.options.board?.();
+    if (board === undefined || task.hermesTaskId === null) return;
+    try {
+      await board.handBack(task.hermesTaskId, RATE_LIMIT_NOTE);
+    } catch (error) {
+      console.error(`Handing task ${String(task.id)} back after GitHub's rate limit failed`, error);
+      return;
+    }
+    this.tasks.event(task.id, RATE_LIMITED_EVENT, hold.reason);
   }
 
   /**

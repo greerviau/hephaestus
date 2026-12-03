@@ -1,3 +1,4 @@
+import { isRateLimited } from "./github.js";
 import { trackingLine } from "../request-threads.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { homedir } from "node:os";
@@ -1150,6 +1151,7 @@ export class FactoryMcp {
           return text(result);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
+          if (role === "screener" && isRateLimited(error)) this.screener.markRateLimited();
           this.record(role, each.name, args, false, { error: message });
           return { ...text({ error: message }), isError: true };
         }

@@ -11,7 +11,7 @@ import { ThreadFollower } from "../../src/t3/follower.js";
 import { followUntil } from "../t3/follow.js";
 import { FACTORY_CLAUDE, FACTORY_CODEX } from "../../src/workers/manager.js";
 import { PRESETS } from "../../src/config/policy.js";
-import { CHECKS_POLL_MS } from "../../src/factory/pipeline.js";
+import { CHECKS_POLL_MS, RATE_LIMIT_NOTE } from "../../src/factory/pipeline.js";
 import { changedIssueText, issueTextDigest, totalRounds } from "../../src/factory/tasks.js";
 import type { FactoryConfig } from "../../src/config/document.js";
 import {
@@ -788,6 +788,63 @@ describe("Pipeline", () => {
     await h.pipeline.tick();
     expect(h.hermes.reads).toBe(2);
     expect(h.tasks.get(escalated)).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
+  });
+
+  it("gives a task Hermes gave up on during GitHub's rate limit back to the lead once, and then tells the owner why", async () => {
+    const h = harness();
+    const id = admitted(h);
+    h.tasks.update(id, { hermesTaskId: "t_1" });
+    const crash =
+      "Hermes stopped retrying the task after repeated failures. The last one: pid 4 exited with code 1";
+    h.github.rateLimit = new Date(Date.parse("2026-11-25T11:58:00Z"));
+    h.hermes.parked.set("t_1", crash);
+    h.hermes.gaveUp.add("t_1");
+
+    // The limit was hit two minutes ago, so the task waits on the board for it to clear.
+    await h.pipeline.tick();
+    expect(h.board).toEqual([]);
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Admitted" });
+
+    h.setClock(Date.parse("2026-11-25T12:05:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Admitted", escalatedTo: null });
+    expect(h.board).toEqual([`t_1 hand back: ${RATE_LIMIT_NOTE}`]);
+    expect(h.tasks.notifications()).toHaveLength(0);
+    expect(h.tasks.events(id).find((event) => event.kind === "rate-limited")?.detail).toBe(crash);
+
+    // Hermes gives up on it again: now the owner hears that GitHub's rate limit was the reason.
+    h.hermes.parked.set("t_1", crash);
+    h.setClock(Date.parse("2026-11-25T12:20:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "owner" });
+    expect(h.tasks.get(id).reason).toMatch(/GitHub's API rate limit/);
+    expect(h.tasks.get(id).reason).not.toMatch(/lead|planner|improver|communicator/i);
+    expect(h.tasks.events(id).find((event) => event.kind === "held")?.detail).toBe(crash);
+    expect(h.tasks.notifications()).toHaveLength(1);
+  });
+
+  it("counts a failure whose error names a rate limit as GitHub's, and sends other failures straight to the owner", async () => {
+    const h = harness();
+    const named = admitted(h);
+    h.tasks.update(named, { hermesTaskId: "t_named" });
+    h.hermes.parked.set(
+      "t_named",
+      "Hermes stopped retrying the task after repeated failures. The last one: API rate limit exceeded",
+    );
+    h.hermes.gaveUp.add("t_named");
+    const other = h.tasks.create({ repo: "octo/app", issueNumber: 5, title: "Other" }).id;
+    h.tasks.update(other, { hermesTaskId: "t_other" });
+    h.hermes.parked.set("t_other", "Hermes stopped retrying the task after repeated failures.");
+    h.hermes.gaveUp.add("t_other");
+
+    await h.pipeline.tick();
+
+    expect(h.tasks.get(named)).toMatchObject({ stage: "Admitted" });
+    expect(h.board.filter((line) => line.includes("hand back"))).toEqual([
+      `t_named hand back: ${RATE_LIMIT_NOTE}`,
+    ]);
+    expect(h.tasks.get(other)).toMatchObject({ stage: "Escalated", escalatedTo: "owner" });
+    expect(h.tasks.get(other).reason).toMatch(/put on hold/);
   });
 
   it("takes a started task off the lead's queue on the board before any thread runs", async () => {

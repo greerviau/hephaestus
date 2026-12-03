@@ -27,6 +27,12 @@ const GATEWAY_TOOLS_KEY = "hermes_gateway_tools";
 /** The chat profile, whose turns run the plugin's channel metadata hook. */
 const CHAT_ROLE: RoleName = "communicator";
 
+/**
+ * The most lead runs the factory board's dispatcher starts at once. Each run reads GitHub through
+ * Hephaestus, so an admitted batch of issues run all at once trips GitHub's rate limits.
+ */
+export const LEAD_RUNS = 3;
+
 /** What the gateway loads only when it starts: the roles' MCP tools and the plugin's hooks. */
 function gatewayLoads(): string {
   return createHash("sha256").update(`${roleToolsDigest()}\0${pluginDigest()}`).digest("hex");
@@ -71,6 +77,7 @@ export async function syncFactoryHermes(options: SyncOptions): Promise<void> {
   // reviewer spawned for tasks sitting in `review`.
   await run(["config", "set", "kanban.auto_decompose", "false"]);
   await run(["config", "set", "kanban.review_dispatch", "false"]);
+  await run(["config", "set", "kanban.max_spawn", String(LEAD_RUNS)]);
   await new FactoryBoard(hermes).ensure();
   await installModelPlugin(hermes);
 

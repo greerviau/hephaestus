@@ -15,6 +15,7 @@ import { ROLE_NAMES } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { recordShippedInstructions } from "../../src/hermes/profiles.js";
 import {
+  LEAD_RUNS,
   applyShippedInstructions,
   recordGatewayTools,
   syncFactoryHermes,
@@ -96,6 +97,7 @@ describe("syncFactoryHermes", () => {
       expect.arrayContaining([
         "config set kanban.auto_decompose false",
         "config set kanban.review_dispatch false",
+        `config set kanban.max_spawn ${String(LEAD_RUNS)}`,
         "kanban boards create --name=Factory -- factory",
         "plugins enable hephaestus",
       ]),

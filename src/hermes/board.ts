@@ -69,31 +69,47 @@ const IN_LEAD_QUEUE = new Set(["ready", "todo", "running"]);
 interface KanbanEvent {
   kind: string;
   reason: string | undefined;
+  /** The last failure's error, which Hermes gives when it gives up on a task. */
+  error: string | undefined;
+}
+
+/** Why a task is parked where the lead's queue never reaches it. */
+export interface BoardHold {
+  reason: string;
+  /** Whether Hermes parked it after its runs failed, rather than a block with a reason. */
+  gaveUp: boolean;
 }
 
 function kanbanEvents(events: unknown): KanbanEvent[] {
   return (Array.isArray(events) ? (events as unknown[]) : []).map((event) => {
-    const record = event as { kind?: unknown; payload?: { reason?: unknown } | null };
+    const record = event as {
+      kind?: unknown;
+      payload?: { reason?: unknown; error?: unknown } | null;
+    };
+    const text = (value: unknown): string | undefined =>
+      typeof value === "string" && value.trim() !== "" ? value : undefined;
     return {
       kind: typeof record.kind === "string" ? record.kind : "",
-      reason: typeof record.payload?.reason === "string" ? record.payload.reason : undefined,
+      reason: text(record.payload?.reason),
+      error: text(record.payload?.error),
     };
   });
 }
 
 /** Why a task is parked where the lead's queue never reaches it, as `show` gave it. */
-function heldBy(shown: { status: unknown; events: KanbanEvent[] }): string | undefined {
+function heldBy(shown: { status: unknown; events: KanbanEvent[] }): BoardHold | undefined {
   if (shown.status !== "blocked" && shown.status !== "triage") return undefined;
   const cause = shown.events.findLast((event) => LIFECYCLE_EVENTS.has(event.kind));
-  return cause !== undefined && PARKING_EVENTS.has(cause.kind) ? holdReason(cause) : undefined;
+  if (cause === undefined || !PARKING_EVENTS.has(cause.kind)) return undefined;
+  return { reason: holdReason(cause), gaveUp: cause.kind === "gave_up" };
 }
 
 /** The reason a parking event gives, or what it means when it gives none. */
 function holdReason(event: KanbanEvent): string {
-  if (event.reason !== undefined && event.reason.trim() !== "") return event.reason;
-  return event.kind === "gave_up"
-    ? "Hermes stopped retrying the task after repeated failures."
-    : "No reason was given.";
+  if (event.reason !== undefined) return event.reason;
+  if (event.kind !== "gave_up") return "No reason was given.";
+  const gaveUp = "Hermes stopped retrying the task after repeated failures.";
+  return event.error === undefined ? gaveUp : `${gaveUp} The last one: ${event.error}`;
 }
 
 export interface NewTask {
@@ -160,16 +176,16 @@ export class FactoryBoard {
    * them; a newest lifecycle event that parks nothing counts as not parked. The plugin's `show`
    * changes nothing, unlike `kanban list`, which first promotes tasks.
    */
-  async outsideBlocks(ids: string[]): Promise<Map<string, string>> {
-    const held = new Map<string, string>();
+  async outsideBlocks(ids: string[]): Promise<Map<string, BoardHold>> {
+    const held = new Map<string, BoardHold>();
     if (ids.length === 0) return held;
     const result = await this.plugin(`Reading tasks ${ids.join(", ")}`, "show", "--", ...ids);
     const tasks = (result.tasks ?? {}) as Record<string, unknown>;
     for (const id of ids) {
       const shown = tasks[id] as { status?: unknown; events?: unknown } | null | undefined;
       if (shown === null || shown === undefined) continue;
-      const reason = heldBy({ status: shown.status, events: kanbanEvents(shown.events) });
-      if (reason !== undefined) held.set(id, reason);
+      const hold = heldBy({ status: shown.status, events: kanbanEvents(shown.events) });
+      if (hold !== undefined) held.set(id, hold);
     }
     return held;
   }

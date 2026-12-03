@@ -55,6 +55,12 @@ export class FakeGitHub {
   storeFailures = 0;
   /** The order of writes, so a test can tell what happened before what. */
   writes: string[] = [];
+  /** When GitHub last refused a call for its rate limit. */
+  rateLimit: Date | undefined;
+
+  rateLimitedAt(): Date | undefined {
+    return this.rateLimit;
+  }
 
   storeAttachments(_repo: string, files: readonly Attachment[]): Promise<string[]> {
     if (this.storeFailures > 0) {
@@ -160,7 +166,10 @@ export class FakeGitHub {
   /** Issue numbers read with their comments, in order. */
   reads: number[] = [];
   /** One issue with the comments in `comments`, as the issues API gives it. */
+  /** Makes every read of an issue with its comments fail with this error. */
+  readFailure: Error | undefined;
   readIssue(repo: string, number: number): Promise<IssueDetail> {
+    if (this.readFailure !== undefined) return Promise.reject(this.readFailure);
     const issue = this.issues.get(number);
     if (issue === undefined) return Promise.reject(new Error("no issue"));
     this.reads.push(number);
@@ -599,6 +608,8 @@ export interface Harness {
 export interface FakeBoardState {
   /** Why each task something other than Hephaestus parked is parked, by task id. */
   parked: Map<string, string>;
+  /** The parked tasks Hermes gave up on after their runs failed, rather than a block. */
+  gaveUp: Set<string>;
   /** How often the pipeline read the board to tell which tasks are parked; one read covers many tasks. */
   reads: number;
   /** Makes reading the board fail, as a Hermes CLI that times out would. */
@@ -638,6 +649,7 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
   const board: string[] = [];
   const hermes: FakeBoardState = {
     parked: new Map(),
+    gaveUp: new Set(),
     reads: 0,
     readFails: false,
     handBackFails: false,
@@ -660,7 +672,9 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
         new Map(
           ids.flatMap((id) => {
             const reason = hermes.parked.get(id);
-            return reason === undefined ? [] : [[id, reason] as const];
+            return reason === undefined
+              ? []
+              : [[id, { reason, gaveUp: hermes.gaveUp.has(id) }] as const];
           }),
         ),
       );

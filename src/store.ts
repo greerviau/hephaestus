@@ -596,6 +596,8 @@ const MIGRATIONS: string[] = [
    CREATE INDEX factory_launches_by_status ON factory_launches (status, created_at, client_request_id);
    CREATE INDEX factory_launches_by_task ON factory_launches (task_id, status);
    CREATE INDEX worker_tasks_by_status ON worker_tasks (status);`,
+  // Whether GitHub's rate limit stopped one of a screener run's reads, which says why it failed.
+  "ALTER TABLE screener_runs ADD COLUMN rate_limited INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const depths = new WeakMap<Database, number>();
