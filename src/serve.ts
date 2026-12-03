@@ -116,7 +116,7 @@ export function serviceLoops(parts: LoopParts): Loop[] {
     },
     { failure: "Advancing tasks failed", every: 20_000, pass: () => parts.pipeline.tick() },
     {
-      failure: "Suggesting verdicts for outside issues failed",
+      failure: "Suggesting verdicts for issues that wait on Triage failed",
       every: 120_000,
       pass: async () => {
         try {

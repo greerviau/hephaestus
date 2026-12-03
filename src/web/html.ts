@@ -109,7 +109,7 @@ export interface Shell {
   runningThreads: number | undefined;
   /** How many things need the owner, across every project, leaving out the issues on Triage. */
   needsYou: number;
-  /** Outside issues that wait for the owner on Triage. */
+  /** The issue trees that wait on Triage: outside issues and survey findings. */
   triage: number;
   /** Proposals waiting for the owner. */
   proposals: number;

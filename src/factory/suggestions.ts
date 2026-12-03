@@ -19,7 +19,7 @@ export const SUGGESTION_TIMEOUT_MS = 5 * 60_000;
 const MAX_REASON = 300;
 
 /**
- * Where an outside issue's suggestion stands: suggestions are off; a run is queued or running
+ * Where the suggestion of an issue that waits on Triage stands: suggestions are off; a run is queued or running
  * and no current suggestion exists; a stored suggestion was made from older text; the last run
  * failed, with the reason; the suggestion is current; or the owner posted its question and
  * nobody has commented since.

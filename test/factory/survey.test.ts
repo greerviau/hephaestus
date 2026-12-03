@@ -469,6 +469,17 @@ describe("file_finding", () => {
     );
     expect(h.github.issues.size).toBe(0);
   });
+
+  it("files a finding whose body has Windows line endings", async () => {
+    const { call, runs, h } = await start();
+    runs.open("octo/app", 3);
+    const result = await call("file_finding", {
+      title: "CRLF body",
+      body: BODY.replace(/\n/g, "\r\n"),
+    });
+    expect(result.error).toBe(false);
+    expect(h.github.issues.size).toBe(1);
+  });
 });
 
 describe("DesignSurveys", () => {

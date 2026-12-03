@@ -19,7 +19,7 @@ const MAX_REASON = 300;
 
 /** A finding's body must hold this heading, with at least one list item under it. */
 const CRITERIA =
-  /^#{1,6}[ \t]+acceptance criteria[ \t]*:?[ \t]*$\n(?:[ \t]*\n)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S/im;
+  /^#{1,6}[ \t]+acceptance criteria[ \t]*:?[ \t]*\r?$\n(?:[ \t]*\r?\n)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S/im;
 
 export type SurveyOutcome = "finished" | "failed";
 
