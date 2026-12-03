@@ -1,0 +1,24 @@
+First load of the stylesheet
+  GET /assets/app.css {}
+  -> 200, body 42199 bytes
+  cache-control: no-cache
+  etag: "2rS9Y5DmsKCzJKIbO_lUBwNP0BQy6C8ujb-FzDXy2WI"
+  x-content-type-options: nosniff
+Revalidation with its ETag
+  GET /assets/app.css {"if-none-match":"\"2rS9Y5DmsKCzJKIbO_lUBwNP0BQy6C8ujb-FzDXy2WI\""}
+  -> 304, body 0 bytes
+  cache-control: no-cache
+  etag: "2rS9Y5DmsKCzJKIbO_lUBwNP0BQy6C8ujb-FzDXy2WI"
+  x-content-type-options: nosniff
+Revalidation with a stale ETag
+  GET /assets/app.css {"if-none-match":"\"stale\""}
+  -> 200, body 42199 bytes
+  cache-control: no-cache
+  etag: "2rS9Y5DmsKCzJKIbO_lUBwNP0BQy6C8ujb-FzDXy2WI"
+  x-content-type-options: nosniff
+Login page
+  GET /login {}
+  -> 200, body 944 bytes
+  cache-control: no-store
+  etag: null
+  x-content-type-options: nosniff
