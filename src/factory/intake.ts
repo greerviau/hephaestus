@@ -149,7 +149,7 @@ export interface TreeLeaf extends IssueRef {
   taskId: number | null;
 }
 
-/** What a finding's record holds as `filedBy`: the role that files it. */
+/** What a finding's record holds as filedBy: the role that files it. */
 const AUDIT_FILER = "auditor";
 
 /** A factory-filed issue an audit filed, which waits for the owner instead of being admitted. */
@@ -416,7 +416,7 @@ export class Intake {
   }
 
   /**
-   * Files a finding of the audit named `audit`, which waits for the owner on Triage instead of being admitted. A
+   * Files a finding of the audit named audit, which waits for the owner on Triage instead of being admitted. A
    * retry of a filing whose reply was lost returns the issue that filing created. Otherwise it
    * refuses a title that an open issue of the project already has, in any case or spacing.
    */

@@ -5,11 +5,11 @@ import {
   MAX_AUDIT_ISSUES,
   MAX_AUDIT_NAME,
   MAX_AUDIT_TEXT,
-  ONLY_DOTS,
+  auditFaults,
   auditSettings,
   projectAudits,
-  sameAuditName,
   type AuditAdmission,
+  type AuditFault,
   type AuditPreset,
   type AuditSettings,
 } from "../config/audit.js";
@@ -44,7 +44,6 @@ import {
   versionSaveBar,
   type SavedChange,
 } from "./config-page.js";
-import { parseCron } from "./schedule-time.js";
 import { SCHEDULE_WORDS_SCRIPT_TAG, scheduleField, cronSummary } from "./schedule-words.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
@@ -57,7 +56,7 @@ const ADMISSION_TEXT: Record<AuditAdmission, string> = {
   auto: "Admitted on its own",
 };
 
-/** The change each audit save makes, by the `change` its redirect to the project page carries. */
+/** The change each audit save makes, by the change its redirect to the project page carries. */
 const CHANGES: Record<string, SavedChange> = {
   audit: { title: "Audit saved", effect: "its schedule applies within a minute" },
   "audit-removed": { title: "Audit removed", effect: "it runs no more" },
@@ -84,7 +83,7 @@ function newAuditPath(repo: string, preset?: string): string {
 /** Where an audit stands, as the project page and the audit's page read it. */
 type Statuses = Read<Map<string, AuditStatus>> | undefined;
 
-/** Reads where each audit of `repo` stands; undefined where nothing runs audits. */
+/** Reads where each audit of repo stands; undefined where nothing runs audits. */
 export function auditStatuses(factory: Pick<FactoryPages, "audits">, repo: string): Statuses {
   const { audits } = factory;
   return audits === undefined ? undefined : read("audits", () => audits.status(repo));
@@ -197,7 +196,7 @@ export function auditRoutes(factory: FactoryPages): Route[] {
     return shownVersion(factory);
   }
 
-  /** The audit page: an existing audit by `name`, or a new one when `name` is undefined. */
+  /** The audit page: an existing audit by name, or a new one when name is undefined. */
   function renderAudit(
     context: RouteContext,
     repo: string,
@@ -421,7 +420,7 @@ ${section({ title: "Audit", body: `${failed}${auditControls(shown, zone, now)}` 
     );
   }
 
-  /** Creates a version from `document`, then approves and deploys it unless the owner kept it as a draft. */
+  /** Creates a version from document, then approves and deploys it unless the owner kept it as a draft. */
   function publish(
     { response }: RouteContext,
     form: URLSearchParams,
@@ -503,33 +502,25 @@ function typedAudit(form: URLSearchParams): AuditForm {
   };
 }
 
-/** Why the form cannot be saved, in the form's words; `others` are the project's other audits. */
+/** How the form words each fault the audit checks find. */
+const FAULT_ERRORS: Record<AuditFault, (audit: AuditSettings) => string> = {
+  name: () =>
+    `Give the audit a name of 1 to ${String(MAX_AUDIT_NAME)} characters that is not only dots.`,
+  duplicate: (audit) =>
+    `The project already has an audit named ${audit.name}. Give this one another name.`,
+  goal: () => `Give the audit a goal of at most ${String(MAX_AUDIT_TEXT)} characters.`,
+  evidence: () => `Give the audit an evidence bar of at most ${String(MAX_AUDIT_TEXT)} characters.`,
+  enabled: () => "Turn the audit on or off.",
+  schedule: () =>
+    "Give the schedule as five cron fields (minute, hour, day of month, month, weekday), such as 0 3 * * 1.",
+  maxIssues: () =>
+    `Give the issues per run as a whole number from 1 to ${String(MAX_AUDIT_ISSUES)}.`,
+  admission: () => "Choose whether findings wait on Triage or are admitted on their own.",
+};
+
+/** Why the form cannot be saved, in the form's words; others are the project's other audits. */
 function auditErrors({ audit }: AuditForm, others: readonly string[]): string[] {
-  const errors: string[] = [];
-  if (audit.name === "" || ONLY_DOTS.test(audit.name) || audit.name.length > MAX_AUDIT_NAME) {
-    errors.push(
-      `Give the audit a name of 1 to ${String(MAX_AUDIT_NAME)} characters that is not only dots.`,
-    );
-  } else if (others.some((other) => sameAuditName(other, audit.name))) {
-    errors.push(
-      `The project already has an audit named ${audit.name}. Give this one another name.`,
-    );
-  }
-  if (audit.goal === "") errors.push("Give the audit a goal.");
-  if (audit.evidence === "") errors.push("Give the audit an evidence bar.");
-  if (parseCron(audit.schedule) === undefined) {
-    errors.push(
-      "Give the schedule as five cron fields (minute, hour, day of month, month, weekday), such as 0 3 * * 1.",
-    );
-  }
-  if (
-    !Number.isInteger(audit.maxIssues) ||
-    audit.maxIssues < 1 ||
-    audit.maxIssues > MAX_AUDIT_ISSUES
-  ) {
-    errors.push(`Give the issues per run as a whole number from 1 to ${String(MAX_AUDIT_ISSUES)}.`);
-  }
-  return errors;
+  return auditFaults({ ...audit }, others).map((fault) => FAULT_ERRORS[fault](audit));
 }
 
 /** The audit's settings, as the form edits them. */

@@ -1135,9 +1135,12 @@ describe("schema indexes", () => {
       "audit_runs",
     ],
     [
-      "the latest ended run of each audit of a project",
+      "the latest ended run of each named audit of a project",
       `SELECT id FROM audit_runs WHERE id IN (
-         SELECT MAX(id) FROM audit_runs WHERE repo = ? AND ended_at IS NOT NULL GROUP BY audit)`,
+         SELECT (SELECT r.id FROM audit_runs r
+                 WHERE r.repo = ? AND r.audit = n.value AND r.ended_at IS NOT NULL
+                 ORDER BY r.id DESC LIMIT 1)
+         FROM json_each(?) n)`,
       "audit_runs",
     ],
     [

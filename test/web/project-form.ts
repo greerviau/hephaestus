@@ -1,7 +1,7 @@
 import { expect } from "vitest";
 import type { Dashboard } from "./dashboard.js";
 
-/** The fields a browser sends from the page's form that posts to `action`, as the page renders them. */
+/** The fields a browser sends from the page's form that posts to action, as the page renders them. */
 function formFields(html: string, action: string): [string, string][] {
   const start = html.indexOf(`<form class="form wide" method="post" action="${action}">`);
   expect(start).toBeGreaterThan(-1);
@@ -57,7 +57,7 @@ export async function postProject(
 }
 
 /**
- * Posts an audit page's form with `changes` applied, as `postProject` does. `path` is the page
+ * Posts an audit page's form with changes applied, as postProject does. path is the page
  * the form is loaded from, such as a project's new-audit page.
  */
 export async function postAudit(

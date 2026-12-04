@@ -139,14 +139,21 @@ export class AuditRuns {
     return row === undefined ? undefined : toRun(row);
   }
 
-  /** The latest ended run of each audit of the project, by audit name. */
-  latest(repo: string): Map<string, AuditRun> {
+  /**
+   * The latest ended run of each named audit of the project, by audit name. Each name reads one
+   * index entry, so the read stays the same size however many runs the audits have had.
+   */
+  latest(repo: string, audits: readonly string[]): Map<string, AuditRun> {
+    if (audits.length === 0) return new Map();
     const rows = this.db
       .prepare(
         `SELECT ${RUN_COLUMNS} FROM audit_runs WHERE id IN (
-           SELECT MAX(id) FROM audit_runs WHERE repo = ? AND ended_at IS NOT NULL GROUP BY audit)`,
+           SELECT (SELECT r.id FROM audit_runs r
+                   WHERE r.repo = ? AND r.audit = n.value AND r.ended_at IS NOT NULL
+                   ORDER BY r.id DESC LIMIT 1)
+           FROM json_each(?) n)`,
       )
-      .all(repo) as RunRow[];
+      .all(repo, JSON.stringify(audits)) as RunRow[];
     return new Map(rows.map((row) => [row.audit, toRun(row)]));
   }
 
@@ -272,7 +279,7 @@ interface AuditsOptions {
   runs: AuditRuns;
   /** The config in force: the deployed version. */
   config: () => FactoryConfig | undefined;
-  /** Runs `hermes` against the factory root; undefined while it has no auditor profile. */
+  /** Runs hermes against the factory root; undefined while it has no auditor profile. */
   hermes: () => HermesRun | undefined;
   /** The time zone schedules are read in; the Hephaestus host's by default. */
   timeZone?: () => string;
@@ -319,7 +326,7 @@ export class Audits {
     this.options.runs.recover();
   }
 
-  /** Where each audit of `repo` stands, by audit name; an audit that has never run nor been scheduled is absent. */
+  /** Where each audit of repo stands, by audit name; an audit that has never run nor been scheduled is absent. */
   status(repo: string): Map<string, AuditStatus> {
     const project = Object.entries(this.options.config()?.projects ?? {}).find(([name]) =>
       same(name, repo),
@@ -329,10 +336,14 @@ export class Audits {
         "SELECT repo, audit, schedule, next_run_at FROM audit_schedules WHERE repo = ? COLLATE NOCASE",
       )
       .all(repo) as ScheduleRow[];
-    const latest = this.options.runs.latest(repo);
+    const audits = projectAudits(project);
+    const latest = this.options.runs.latest(
+      repo,
+      audits.map((audit) => audit.name),
+    );
     const running = this.options.runs.running(repo);
     const statuses = new Map<string, AuditStatus>();
-    for (const audit of projectAudits(project)) {
+    for (const audit of audits) {
       const row = rows.find((each) => each.audit === audit.name);
       const last = latest.get(audit.name);
       statuses.set(audit.name, {
@@ -369,7 +380,7 @@ export class Audits {
 
   /**
    * Brings the schedule rows in line with the deployed config and returns the first audit that is
-   * due, other than those in `skip`, with its settings as deployed now.
+   * due, other than those in skip, with its settings as deployed now.
    */
   private nextDue(skip: ReadonlySet<string>): Due | undefined {
     const now = this.now().getTime();
@@ -415,7 +426,7 @@ export class Audits {
   }
 
   /**
-   * Keeps the schedule rows following the config while `run` holds the pass, so an audit turned
+   * Keeps the schedule rows following the config while run holds the pass, so an audit turned
    * off and on again meanwhile starts from its new time instead of the time it had before.
    */
   private async whileSyncing(run: Promise<void>): Promise<void> {

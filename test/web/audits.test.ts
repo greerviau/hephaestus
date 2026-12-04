@@ -24,7 +24,7 @@ function markDeployed(id: number): Promise<Record<string, never>> {
 
 const DRIFT = AUDIT_PRESETS.find((preset) => preset.id === "design-drift");
 
-/** Gives octo/app the audits in `audits` as one deployed version. */
+/** Gives octo/app the audits in audits as one deployed version. */
 function deployAudits(audits: unknown[]): void {
   const { store } = current();
   const base = store.current();
@@ -179,8 +179,8 @@ describe("Saving an audit", () => {
     const count = current().store.count();
     for (const [changes, error] of [
       [{ name: "design DRIFT" }, "The project already has an audit named design DRIFT."],
-      [{ goal: " " }, "Give the audit a goal."],
-      [{ evidence: "" }, "Give the audit an evidence bar."],
+      [{ goal: " " }, "Give the audit a goal of at most 4000 characters."],
+      [{ evidence: "" }, "Give the audit an evidence bar of at most 4000 characters."],
       [{ schedule: "every day" }, "Give the schedule as five cron fields"],
       [{ maxIssues: "0" }, "Give the issues per run as a whole number from 1 to 20."],
       [{ maxIssues: "21" }, "Give the issues per run as a whole number from 1 to 20."],

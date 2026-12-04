@@ -570,7 +570,7 @@ describe("Audits", () => {
     };
   }
 
-  /** Gives `repo` the audits in `list`, each a Design drift audit with the changes given. */
+  /** Gives repo the audits in list, each a Design drift audit with the changes given. */
   function setAudits(
     config: Harness["config"],
     repo: string,
@@ -640,7 +640,7 @@ Evidence bar, which every finding's ## Evidence section must meet:
 Quote the lines.`,
     ]);
     expect(hermes.mock.calls[0]?.[1]).toEqual({ timeoutMs: AUDIT_TIMEOUT_MS });
-    expect(runs.latest("octo/app").get("Design drift")).toMatchObject({
+    expect(runs.latest("octo/app", ["Design drift"]).get("Design drift")).toMatchObject({
       outcome: "finished",
       audit: "Design drift",
       maxIssues: 2,
@@ -792,7 +792,7 @@ Quote the lines.`,
     const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
     const second = audits(h, hermes, clock);
     second.audits.recover();
-    expect(second.runs.latest("octo/app").get("Design drift")).toMatchObject({
+    expect(second.runs.latest("octo/app", ["Design drift"]).get("Design drift")).toMatchObject({
       outcome: "failed",
     });
     clock.now = new Date("2026-12-07T03:05:00Z");
@@ -962,7 +962,7 @@ Quote the lines.`,
     await audit.tick();
     clock.now = new Date("2026-12-07T03:00:00Z");
     await audit.tick();
-    expect(runs.latest("octo/app").get("Design drift")).toMatchObject({
+    expect(runs.latest("octo/app", ["Design drift"]).get("Design drift")).toMatchObject({
       outcome: "failed",
       error: "The run took longer than 20 minutes, so Hephaestus stopped it.",
     });
@@ -980,7 +980,46 @@ Quote the lines.`,
     await audit.tick();
     clock.now = new Date("2026-12-07T03:00:00Z");
     await audit.tick();
-    expect(runs.latest("octo/app")).toEqual(new Map());
+    expect(runs.latest("octo/app", ["Design drift"])).toEqual(new Map());
+  });
+
+  it("reads each audit's last run by its own index entry, however many runs came before", () => {
+    const h = harness((config) => {
+      setAudits(config, "octo/app", [{}, { name: "Test cleanup" }]);
+    });
+    const clock = { now: new Date("2026-12-07T03:00:00Z") };
+    const { audits: audit, runs } = audits(h, undefined, clock);
+    const insert = h.db.prepare(
+      "INSERT INTO audit_runs (repo, audit, max_issues, started_at, ended_at, outcome) VALUES (?, ?, 3, 'x', 'x', 'finished')",
+    );
+    for (let index = 0; index < 500; index += 1) insert.run("octo/app", "Design drift");
+    insert.run("octo/app", "Test cleanup");
+    runs.open("octo/app", "Design drift", 3);
+
+    const statements: string[] = [];
+    const prepare = h.db.prepare.bind(h.db);
+    const spy = vi.spyOn(h.db, "prepare").mockImplementation((sql: string) => {
+      statements.push(sql);
+      return prepare(sql);
+    });
+    const status = audit.status("octo/app");
+    spy.mockRestore();
+
+    expect(status.get("Design drift")).toMatchObject({ running: true, last: { id: 500 } });
+    expect(status.get("Test cleanup")).toMatchObject({ running: false, last: { id: 501 } });
+    const reads = statements.filter((sql) => sql.includes("audit_runs"));
+    expect(reads.length).toBeGreaterThan(0);
+    for (const sql of reads) {
+      const plan = (h.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
+        .map((row) => row.detail)
+        .filter((detail) => /\baudit_runs\b|\br\b USING|SEARCH r\b|SCAN r\b/.test(detail));
+      // Each access is by run id, by the open runs, or by one audit of the project: none by the project alone.
+      for (const detail of plan) {
+        expect(detail, sql).toMatch(
+          /USING INTEGER PRIMARY KEY|USING INDEX audit_runs_open|USING INDEX audit_runs_ended \(repo=\? AND audit=\?\)/,
+        );
+      }
+    }
   });
 
   it("ends a run a stopped Hephaestus left open as failed", () => {

@@ -194,6 +194,17 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "audit setting checked outside auditFaults",
+    fix: "Check an audit's settings with auditFaults from src/config/audit.ts, and word its faults where you show them.",
+    applies: (file) => inSrc(file) && file !== "src/config/audit.ts",
+    find: (source) =>
+      /config\/audit\.js/.test(source)
+        ? matches(source, /[<>]=?\s*MAX_AUDIT_\w+|\bMAX_AUDIT_\w+\s*[<>]|\bparseCron\(/g)
+        : [],
+    // The scheduler reads a schedule that validation has already accepted, to find its next run.
+    baseline: { "src/factory/audit.ts": 1 },
+  },
+  {
     name: "schedule field outside scheduleField",
     fix: "Render the cron field with scheduleField from src/web/schedule-words.ts.",
     applies: (file) => inSrc(file) && file !== "src/web/schedule-words.ts",
@@ -390,6 +401,19 @@ describe("architecture ratchet", () => {
       expect(
         measure(words, new Map([["src/web/schedule-words.ts", 'const d = "Mondays";']])).size,
       ).toBe(0);
+
+      const audits = rule("audit setting checked outside auditFaults");
+      const importer = (code: string): Map<string, string> =>
+        new Map([
+          ["src/web/audits.ts", `import { MAX_AUDIT_ISSUES } from "../config/audit.js";\n${code}`],
+        ]);
+      for (const code of [
+        "if (cap > MAX_AUDIT_ISSUES) errors.push(x);",
+        "if (name.length >= MAX_AUDIT_NAME) errors.push(x);",
+        "if (parseCron(schedule) === undefined) errors.push(x);",
+      ])
+        expect([...measure(audits, importer(code)).keys()], code).toEqual(["src/web/audits.ts"]);
+      expect(measure(audits, importer("const max = String(MAX_AUDIT_ISSUES);")).size).toBe(0);
 
       for (const code of [
         '`<input type="text" id="schedule" name="schedule" value="${value}">`',

@@ -6,7 +6,7 @@ export type AuditAdmission = "triage" | "auto";
 export const AUDIT_ADMISSIONS: readonly AuditAdmission[] = ["triage", "auto"];
 
 /**
- * One audit of a project, as an entry of `projects.<repo>.audits` holds it: a recurring,
+ * One audit of a project, as an entry of projects.<repo>.audits holds it: a recurring,
  * read-only check of the project's default branch against the owner's goal, whose findings must
  * meet its evidence bar.
  */
@@ -17,7 +17,7 @@ export interface AuditConfig {
   goal: string;
   /** What each finding must show before it is filed. */
   evidence: string;
-  /** A cron expression read on the Hephaestus host's clock, such as `0 3 * * 1`. */
+  /** A cron expression read on the Hephaestus host's clock, such as 0 3 * * 1. */
   schedule?: string;
   /** The most issues one run files. */
   maxIssues?: number;
@@ -48,7 +48,7 @@ export const MAX_AUDIT_TEXT = 4000;
 const KEYS = new Set(["name", "goal", "evidence", ...Object.keys(AUDIT_DEFAULTS)]);
 
 /** A name of only dots would make the audit's page path resolve to another page. */
-export const ONLY_DOTS = /^\.+$/;
+const ONLY_DOTS = /^\.+$/;
 
 /** An audit with its defaults filled in. */
 export function auditSettings(audit: AuditConfig): AuditSettings {
@@ -61,11 +61,78 @@ export function projectAudits(project: { audits?: AuditConfig[] } | undefined): 
 }
 
 /** Audit names compare in any case, so two audits of a project cannot differ only in case. */
-export function sameAuditName(a: string, b: string): boolean {
+function sameAuditName(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
-/** What is wrong with `value` as the audit list at `path`; empty when nothing is. */
+/** A setting of one audit that its checks refuse, or a name another audit of the project has. */
+export type AuditFault =
+  "name" | "duplicate" | "goal" | "evidence" | "enabled" | "schedule" | "maxIssues" | "admission";
+
+/**
+ * The checks of one audit's settings, which config validation and the audit form both read.
+ * Others are the names of the project's other audits.
+ */
+export function auditFaults(
+  audit: Record<string, unknown>,
+  others: readonly string[],
+): AuditFault[] {
+  const faults: AuditFault[] = [];
+  const { name } = audit;
+  if (
+    typeof name !== "string" ||
+    name.trim() === "" ||
+    ONLY_DOTS.test(name) ||
+    name !== name.trim() ||
+    name.length > MAX_AUDIT_NAME
+  ) {
+    faults.push("name");
+  } else if (others.some((other) => sameAuditName(other, name))) {
+    faults.push("duplicate");
+  }
+  for (const key of ["goal", "evidence"] as const) {
+    const text = audit[key];
+    if (typeof text !== "string" || text.trim() === "" || text.length > MAX_AUDIT_TEXT) {
+      faults.push(key);
+    }
+  }
+  if (audit.enabled !== undefined && typeof audit.enabled !== "boolean") faults.push("enabled");
+  if (
+    audit.schedule !== undefined &&
+    (typeof audit.schedule !== "string" || parseCron(audit.schedule) === undefined)
+  ) {
+    faults.push("schedule");
+  }
+  const cap = audit.maxIssues;
+  if (
+    cap !== undefined &&
+    (!Number.isInteger(cap) || (cap as number) < 1 || (cap as number) > MAX_AUDIT_ISSUES)
+  ) {
+    faults.push("maxIssues");
+  }
+  if (
+    audit.admission !== undefined &&
+    !AUDIT_ADMISSIONS.includes(audit.admission as AuditAdmission)
+  ) {
+    faults.push("admission");
+  }
+  return faults;
+}
+
+/** How config validation words each fault, after the audit's path. */
+const FAULT_PROBLEMS: Record<AuditFault, (audit: Record<string, unknown>) => string> = {
+  name: () =>
+    `name must be text of 1 to ${String(MAX_AUDIT_NAME)} characters, not only dots, with no space at either end`,
+  duplicate: (audit) => `name ${String(audit.name)} is the name of another audit of the project`,
+  goal: () => `goal must be text of 1 to ${String(MAX_AUDIT_TEXT)} characters`,
+  evidence: () => `evidence must be text of 1 to ${String(MAX_AUDIT_TEXT)} characters`,
+  enabled: () => "enabled must be true or false",
+  schedule: () => "schedule must be a cron expression, such as 0 3 * * 1",
+  maxIssues: () => `maxIssues must be a whole number from 1 to ${String(MAX_AUDIT_ISSUES)}`,
+  admission: () => `admission must be one of ${AUDIT_ADMISSIONS.join(", ")}`,
+};
+
+/** What is wrong with the audit list at a config path; empty when nothing is. */
 export function auditsProblems(path: string, value: unknown): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) return [`${path} must be a list`];
@@ -81,50 +148,9 @@ export function auditsProblems(path: string, value: unknown): string[] {
     for (const key of Object.keys(audit)) {
       if (!KEYS.has(key)) problems.push(`${at}.${key} is not an audit setting`);
     }
-    const { name } = audit;
-    if (
-      typeof name !== "string" ||
-      name.trim() === "" ||
-      ONLY_DOTS.test(name) ||
-      name !== name.trim() ||
-      name.length > MAX_AUDIT_NAME
-    ) {
-      problems.push(
-        `${at}.name must be text of 1 to ${String(MAX_AUDIT_NAME)} characters, not only dots, with no space at either end`,
-      );
-    } else if (names.some((other) => sameAuditName(other, name))) {
-      problems.push(`${at}.name ${name} is the name of another audit of the project`);
-    } else {
-      names.push(name);
-    }
-    for (const key of ["goal", "evidence"] as const) {
-      const text = audit[key];
-      if (typeof text !== "string" || text.trim() === "" || text.length > MAX_AUDIT_TEXT) {
-        problems.push(`${at}.${key} must be text of 1 to ${String(MAX_AUDIT_TEXT)} characters`);
-      }
-    }
-    if (audit.enabled !== undefined && typeof audit.enabled !== "boolean") {
-      problems.push(`${at}.enabled must be true or false`);
-    }
-    if (
-      audit.schedule !== undefined &&
-      (typeof audit.schedule !== "string" || parseCron(audit.schedule) === undefined)
-    ) {
-      problems.push(`${at}.schedule must be a cron expression, such as 0 3 * * 1`);
-    }
-    const cap = audit.maxIssues;
-    if (
-      cap !== undefined &&
-      (!Number.isInteger(cap) || (cap as number) < 1 || (cap as number) > MAX_AUDIT_ISSUES)
-    ) {
-      problems.push(`${at}.maxIssues must be a whole number from 1 to ${String(MAX_AUDIT_ISSUES)}`);
-    }
-    if (
-      audit.admission !== undefined &&
-      !AUDIT_ADMISSIONS.includes(audit.admission as AuditAdmission)
-    ) {
-      problems.push(`${at}.admission must be one of ${AUDIT_ADMISSIONS.join(", ")}`);
-    }
+    const faults = auditFaults(audit, names);
+    if (!faults.includes("name") && !faults.includes("duplicate")) names.push(audit.name as string);
+    for (const fault of faults) problems.push(`${at}.${FAULT_PROBLEMS[fault](audit)}`);
   });
   return problems;
 }

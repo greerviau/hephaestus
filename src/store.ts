@@ -674,7 +674,7 @@ const MIGRATIONS: string[] = [
      error TEXT
    );
    CREATE INDEX audit_runs_open ON audit_runs (ended_at);
-   CREATE INDEX audit_runs_by_audit ON audit_runs (repo, audit, id);
+   CREATE INDEX audit_runs_ended ON audit_runs (repo, audit, id) WHERE ended_at IS NOT NULL;
    CREATE TABLE audit_schedules (
      repo TEXT NOT NULL COLLATE NOCASE,
      audit TEXT NOT NULL,
