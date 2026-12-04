@@ -7,6 +7,7 @@ import {
   type CodeEntry,
   type CodeMatch,
 } from "./project-code.js";
+import type { CommitChange } from "./hotspots.js";
 
 export type CheckState = "success" | "pending" | "failure" | "none";
 
@@ -179,6 +180,14 @@ function parseRefusal(error: unknown): { status: number; message: string } | und
 }
 
 /** Whether gh failed because GitHub answered 404. */
+/** GitHub answers a commit list of a repo with no commits with a 409. */
+function isEmptyRepo(error: unknown): boolean {
+  return /HTTP 409/.test(error instanceof Error ? error.message : String(error));
+}
+
+/** How many commits' files one history read fetches at once, so it leaves gh's other slots free. */
+const COMMIT_READS = 2;
+
 function isNotFound(error: unknown): boolean {
   return /HTTP 404|Not Found/i.test(error instanceof Error ? error.message : String(error));
 }
@@ -1646,6 +1655,52 @@ export class GitHub {
           .filter((match) => match.property === "content" && typeof match.fragment === "string")
           .map((match) => match.fragment ?? ""),
       }));
+  }
+
+  /**
+   * The newest commits on the default branch, at most count, each with the files it changed. The
+   * commit list gives no files, so each commit other than a merge is read on its own: at most
+   * count + 1 calls. GitHub lists at most 300 files of one commit.
+   */
+  async recentChanges(repo: string, count: number): Promise<CommitChange[]> {
+    let listed: string;
+    try {
+      listed = await this.gh(
+        [
+          "api",
+          `repos/${repo}/commits?per_page=${String(count)}`,
+          "--jq",
+          ".[] | {sha, parents: (.parents | length)} | @json",
+        ],
+        INTAKE_READ_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (isEmptyRepo(error)) return [];
+      throw error;
+    }
+    const commits = listed
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as { sha: string; parents: number })
+      .slice(0, count);
+    const changes: CommitChange[] = commits.map((commit) => ({
+      merge: commit.parents > 1,
+      files: [],
+    }));
+    let next = 0;
+    const reader = async (): Promise<void> => {
+      for (let index = next++; index < commits.length; index = next++) {
+        const commit = commits[index];
+        const change = changes[index];
+        if (commit === undefined || change === undefined || change.merge) continue;
+        change.files = await this.json<string[]>(
+          ["api", `repos/${repo}/commits/${commit.sha}`, "--jq", "[.files[]?.filename] | @json"],
+          INTAKE_READ_TIMEOUT_MS,
+        );
+      }
+    };
+    await Promise.all(Array.from({ length: COMMIT_READS }, reader));
+    return changes;
   }
 
   /** Repos the gh account owns, collaborates on, or reaches through an organization, for the Projects page's suggestions. */

@@ -7,6 +7,7 @@ import { type Database, transaction } from "../store.js";
 import { nextRun, parseCron } from "../web/schedule-time.js";
 import { titleKey, type Intake } from "./intake.js";
 import { hostTimeZone } from "./reports.js";
+import { HOTSPOT_COMMITS } from "./hotspots.js";
 import { tool } from "./tool.js";
 
 /** The most tool calls the MCP server answers in one audit run. */
@@ -199,6 +200,11 @@ export class AuditRuns {
       throw new Error(`This run is only about ${run.repo}; no other project can be read.`);
     }
     return { ...args, repo: run.repo };
+  }
+
+  /** The open run's project. */
+  project(): string {
+    return this.current().repo;
   }
 
   /** A filing whose reply was lost holds its slot of the cap, since GitHub may have created it. */
@@ -622,8 +628,19 @@ Evidence bar, which every finding's ## Evidence section must meet:
 ${audit.evidence.trim()}`;
 }
 
-/** The tool only the auditor has, which files a finding of its open run. */
+/** The tools only the auditor has: the run's project's change hotspots, and filing a finding. */
 export const AUDIT_TOOLS = [
+  tool({
+    name: "get_change_hotspots",
+    description: `Read-only change history of the run's project, from the newest ${String(HOTSPOT_COMMITS)} commits on its default branch: each file's churn, the number of commits that changed it, and the file pairs that changed together in two commits or more, most often first. Merge commits add nothing, since the commits they merge are counted, and a commit that changed very many files counts toward churn but not toward pairs. It is read from GitHub at most once a day, and each call counts as one call of the run.`,
+    shape: {},
+    roles: ["auditor"],
+    readOnly: true,
+    run: (_args, { audits, hotspots }) => {
+      if (hotspots === undefined) throw new Error("Change history is not available.");
+      return hotspots.read(audits.project());
+    },
+  }),
   tool({
     name: "file_finding",
     description:

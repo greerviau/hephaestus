@@ -7,6 +7,7 @@ import type { ThreadEvents } from "../t3/events.js";
 import type { ChatChanges } from "./chat-changes.js";
 import type { Confirmations } from "./chat-control-tools.js";
 import type { ChatReaders } from "./chat-context-tools.js";
+import type { ChangeHotspots } from "./hotspots.js";
 import type { Intake } from "./intake.js";
 import type { ProjectIssues } from "./issue-tools.js";
 import type { Pipeline } from "./pipeline.js";
@@ -44,6 +45,8 @@ export interface ToolContext {
   projectContext: ProjectContext | undefined;
   /** Undefined when Hephaestus cannot read projects' code. */
   projectCode: ProjectCode | undefined;
+  /** Undefined when Hephaestus cannot read projects' commit history. */
+  hotspots: ChangeHotspots | undefined;
   changes: ChatChanges;
   issues: ProjectIssues;
   pulls: ProjectPulls;

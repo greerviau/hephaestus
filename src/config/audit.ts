@@ -180,5 +180,21 @@ export const AUDIT_PRESETS: readonly AuditPreset[] = [
 Read the project's README and docs first, with any rules they give for how the code is organized.`,
     evidence: `Name each file and function involved, and every place the pattern occurs, found by searching the code for it. Quote the lines that show the drift from the default branch, and say what the drift costs.`,
   },
+  {
+    id: "module-deepening",
+    label: "Module deepening",
+    name: "Module deepening",
+    goal: `Find modules to deepen: places where callers must know too much, because what one module could hide is spread out or repeated. Look for:
+
+- One concept spread over many small modules, each too shallow to hide anything.
+- Pass-through wrappers that only rename or forward a call.
+- A fact every caller repeats, such as a key format, an order of calls, or a check, which one module could own.
+- Files that change together but live apart, so one change touches several places.
+
+Start from get_change_hotspots, which gives each file's churn and the file pairs that change together most often, then read the code behind them.
+
+Apply the deletion test to each candidate: imagine inlining the module into its callers, or merging the files that change together. Keep the candidate only when the deeper module reduces what its callers must know. Drop moves, renames, and style cleanups: they change where code lives, not what callers must know.`,
+    evidence: `Give the churn or co-change from get_change_hotspots that shows the friction: the files, and how many of the recent commits changed them or changed them together. Name each caller that repeats the fact, with the lines it repeats, quoted from the default branch, and say what the callers would no longer need to know after the change.`,
+  },
   { id: "blank", label: "Blank", name: "", goal: "", evidence: "" },
 ];

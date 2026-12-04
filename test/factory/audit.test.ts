@@ -11,6 +11,8 @@ import type { IssueApi } from "../../src/factory/issue-tools.js";
 import { FactoryMcp, ROLE_TOOLS, changeTools } from "../../src/factory/mcp.js";
 import { AUDIT_CALL_LIMIT, AUDIT_TIMEOUT_MS, AuditRuns, Audits } from "../../src/factory/audit.js";
 import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
+import type { CommandRun } from "../../src/exec.js";
+import { GitHub } from "../../src/factory/github.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { harness, type Harness } from "./harness.js";
 
@@ -59,7 +61,7 @@ interface Started {
   tools: () => Promise<string[]>;
 }
 
-async function start(): Promise<Started> {
+async function start(options: { gh?: CommandRun; now?: () => Date } = {}): Promise<Started> {
   const h = harness();
   const store = new ConfigStore(h.db);
   const config = sampleConfig();
@@ -106,6 +108,8 @@ async function start(): Promise<Started> {
         }),
       searchCode: () => Promise.resolve([]),
     },
+    ...(options.gh === undefined ? {} : { changeHistory: new GitHub("gh", options.gh) }),
+    ...(options.now === undefined ? {} : { now: options.now }),
   });
   server = mcp.listen(0);
   await new Promise<void>((resolve) => server?.once("listening", resolve));
@@ -230,6 +234,7 @@ describe("the auditor's tools", () => {
     const { tools } = await start();
     const expected = [
       "file_finding",
+      "get_change_hotspots",
       "get_project_context",
       "list_issues",
       "list_project_files",
@@ -281,6 +286,176 @@ describe("the auditor's tools", () => {
     expect(result.value.error).toBe(
       `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Stop now.`,
     );
+  });
+});
+
+/** A commit on a fake default branch: its parents, and its files, or none when GitHub gives no list. */
+interface FakeCommit {
+  sha: string;
+  parents?: number;
+  files?: string[];
+}
+
+/**
+ * Answers gh as GitHub does after each call's jq filter: the commit list, newest first and at most
+ * per_page long, and one commit's changed files. Records each call's endpoint.
+ */
+function fakeHistory(byRepo: Record<string, FakeCommit[] | "empty">): {
+  gh: CommandRun;
+  calls: string[];
+} {
+  const calls: string[] = [];
+  const gh: CommandRun = (_file, args) => {
+    const endpoint = args[1] ?? "";
+    calls.push(endpoint);
+    const list = /^repos\/([^/]+\/[^/]+)\/commits\?per_page=(\d+)$/.exec(endpoint);
+    if (list !== null) {
+      const commits = byRepo[list[1] ?? ""];
+      if (commits === "empty") {
+        return Promise.reject(
+          new Error("gh failed: gh: Git Repository is empty. (HTTP 409)", {
+            cause: { stderr: "gh: Git Repository is empty. (HTTP 409)" },
+          }),
+        );
+      }
+      return Promise.resolve(
+        (commits ?? [])
+          .slice(0, Number(list[2]))
+          .map((each) => JSON.stringify({ sha: each.sha, parents: each.parents ?? 1 }))
+          .join("\n"),
+      );
+    }
+    const one = /^repos\/([^/]+\/[^/]+)\/commits\/(\w+)$/.exec(endpoint);
+    const commits = byRepo[one?.[1] ?? ""];
+    const commit = commits === "empty" ? undefined : commits?.find((each) => each.sha === one?.[2]);
+    if (commit === undefined) return Promise.reject(new Error(`gh failed: (HTTP 404) ${endpoint}`));
+    return Promise.resolve(JSON.stringify(commit.files ?? []));
+  };
+  return { gh, calls };
+}
+
+describe("get_change_hotspots", () => {
+  const history: FakeCommit[] = [
+    { sha: "c1", files: ["src/a.ts", "test/a.test.ts"] },
+    { sha: "c2", files: ["src/a.ts", "test/a.test.ts", "src/b.ts"] },
+    { sha: "m1", parents: 2, files: ["src/a.ts", "src/b.ts", "test/a.test.ts"] },
+    { sha: "c3", files: ["src/a.ts"] },
+    { sha: "c4" },
+  ];
+
+  it("gives each file's churn and the pairs that change together, reading no merge commit, as one call", async () => {
+    const fake = fakeHistory({ "octo/app": history });
+    const { call, runs } = await start({ gh: fake.gh });
+    const id = runs.open("octo/app", "Module deepening", 3);
+    const result = await call("get_change_hotspots");
+    expect(result.error).toBe(false);
+    expect(result.value).toMatchObject({
+      repo: "octo/app",
+      commits: 5,
+      merge_commits: 1,
+      files: [
+        { path: "src/a.ts", commits: 3 },
+        { path: "test/a.test.ts", commits: 2 },
+        { path: "src/b.ts", commits: 1 },
+      ],
+      pairs: [{ files: ["src/a.ts", "test/a.test.ts"], commits: 2 }],
+    });
+    expect(fake.calls[0]).toBe("repos/octo/app/commits?per_page=100");
+    expect(fake.calls.slice(1).sort()).toEqual([
+      "repos/octo/app/commits/c1",
+      "repos/octo/app/commits/c2",
+      "repos/octo/app/commits/c3",
+      "repos/octo/app/commits/c4",
+    ]);
+    expect(runs.run(id)?.calls).toBe(1);
+  });
+
+  it("answers a second call that day from its cache with no GitHub call, and reads again a day later", async () => {
+    const fake = fakeHistory({ "octo/app": history });
+    let now = new Date("2026-03-02T09:00:00Z");
+    const { call, runs } = await start({ gh: fake.gh, now: () => now });
+    runs.open("octo/app", "Module deepening", 3);
+    const first = await call("get_change_hotspots");
+    expect(first.error).toBe(false);
+    const read = fake.calls.length;
+    now = new Date("2026-03-02T20:00:00Z");
+    const second = await call("get_change_hotspots");
+    expect(fake.calls).toHaveLength(read);
+    expect(second.value).toEqual(first.value);
+    now = new Date("2026-03-03T09:00:01Z");
+    await call("get_change_hotspots");
+    expect(fake.calls).toHaveLength(read * 2);
+  });
+
+  it("reads at most the newest 100 commits, with one GitHub call for the list and one for each commit", async () => {
+    const many = Array.from({ length: 150 }, (_, index) => ({
+      sha: `s${String(index)}`,
+      files: ["src/a.ts"],
+    }));
+    const fake = fakeHistory({ "octo/app": many });
+    const { call, runs } = await start({ gh: fake.gh });
+    runs.open("octo/app", "Module deepening", 3);
+    const result = await call("get_change_hotspots");
+    expect(result.value).toMatchObject({
+      commits: 100,
+      files: [{ path: "src/a.ts", commits: 100 }],
+    });
+    expect(fake.calls).toHaveLength(101);
+    expect(fake.calls).not.toContain("repos/octo/app/commits/s100");
+  });
+
+  it("counts a commit that changed very many files toward churn but pairs none of its files, and lists the 40 files changed most", async () => {
+    const wide = Array.from(
+      { length: 41 },
+      (_, index) => `src/f${String(index).padStart(2, "0")}.ts`,
+    );
+    const fake = fakeHistory({
+      "octo/app": [
+        { sha: "w1", files: wide },
+        { sha: "w2", files: wide },
+      ],
+    });
+    const { call, runs } = await start({ gh: fake.gh });
+    runs.open("octo/app", "Module deepening", 3);
+    const result = await call("get_change_hotspots");
+    expect(result.value).toMatchObject({ wide_commits: 2, pairs: [] });
+    const files = result.value.files as { path: string; commits: number }[];
+    expect(files).toHaveLength(40);
+    expect(files[0]).toEqual({ path: "src/f00.ts", commits: 2 });
+    expect(files.map((each) => each.path)).not.toContain("src/f40.ts");
+  });
+
+  it("answers only about the run's project, even when a call names another", async () => {
+    const fake = fakeHistory({
+      "octo/app": history,
+      "octo/other": [{ sha: "x", files: ["x.ts"] }],
+    });
+    const { call, runs } = await start({ gh: fake.gh });
+    runs.open("octo/app", "Module deepening", 3);
+    const result = await call("get_change_hotspots", { repo: "octo/other" });
+    expect(result.value).toMatchObject({ repo: "octo/app" });
+    expect(fake.calls.filter((each) => each.includes("octo/other"))).toEqual([]);
+  });
+
+  it("gives no hotspots for a project with no commits", async () => {
+    const fake = fakeHistory({ "octo/app": "empty" });
+    const { call, runs } = await start({ gh: fake.gh });
+    runs.open("octo/app", "Module deepening", 3);
+    const result = await call("get_change_hotspots");
+    expect(result.error).toBe(false);
+    expect(result.value).toMatchObject({ commits: 0, merge_commits: 0, files: [], pairs: [] });
+  });
+
+  it("keeps no failed read, so the next call reads GitHub again", async () => {
+    const fake = fakeHistory({ "octo/app": history });
+    let down = true;
+    const gh: CommandRun = (...args) =>
+      down ? Promise.reject(new Error("gh failed: (HTTP 502)")) : fake.gh(...args);
+    const { call, runs } = await start({ gh });
+    runs.open("octo/app", "Module deepening", 3);
+    expect((await call("get_change_hotspots")).error).toBe(true);
+    down = false;
+    expect((await call("get_change_hotspots")).value).toMatchObject({ commits: 5 });
   });
 });
 

@@ -171,11 +171,11 @@ describe("The project page's Audits section", () => {
 });
 
 describe("The new audit page", () => {
-  it("offers the Design drift and Blank presets, starting from Design drift", async () => {
+  it("offers the Design drift, Module deepening, and Blank presets, starting from Design drift", async () => {
     dashboard = await startDashboard();
     const drift = (await current().get("/projects/octo/app/new-audit")).html;
     expect(drift).toContain(
-      '<div class="seg" role="group" aria-label="Preset"><a href="/projects/octo/app/new-audit?preset=design-drift" aria-current="true">Design drift</a><a href="/projects/octo/app/new-audit?preset=blank">Blank</a></div>',
+      '<div class="seg" role="group" aria-label="Preset"><a href="/projects/octo/app/new-audit?preset=design-drift" aria-current="true">Design drift</a><a href="/projects/octo/app/new-audit?preset=module-deepening">Module deepening</a><a href="/projects/octo/app/new-audit?preset=blank">Blank</a></div>',
     );
     expect(drift).toContain('name="name" class="w-240" value="Design drift"');
     expect(drift).toContain("Find design drift: problems that no single pull request shows");
@@ -189,6 +189,20 @@ describe("The new audit page", () => {
     expect(blank).toContain(
       '<textarea id="goal" name="goal" rows="8" maxlength="4000" required aria-describedby="goal-hint"></textarea>',
     );
+  });
+
+  it("fills the goal and evidence bar from Module deepening when it is chosen", async () => {
+    dashboard = await startDashboard();
+    const page = (await current().get("/projects/octo/app/new-audit?preset=module-deepening")).html;
+    expect(page).toContain('aria-current="true">Module deepening</a>');
+    expect(page).toContain('name="name" class="w-240" value="Module deepening"');
+    const goal = /<textarea id="goal"[^>]*>([^<]*)<\/textarea>/.exec(page)?.[1] ?? "";
+    const evidence = /<textarea id="evidence"[^>]*>([^<]*)<\/textarea>/.exec(page)?.[1] ?? "";
+    expect(goal).toMatch(/pass-through wrappers/i);
+    expect(goal).toContain("deletion test");
+    expect(goal).toContain("renames");
+    expect(evidence).toContain("get_change_hotspots");
+    expect(evidence).toContain("caller");
   });
 
   it("answers 404 for a project that is not a factory project, or an audit it does not have", async () => {
