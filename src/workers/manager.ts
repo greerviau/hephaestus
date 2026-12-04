@@ -987,17 +987,21 @@ export class WorkerManager {
     preferred: Provider | undefined,
   ): Provider | undefined {
     const id = worker.environmentId;
-    const states = this.instanceStates(worker, this.latestTasks(id));
+    const tasks = this.latestTasks(id);
+    const states = this.instanceStates(worker, tasks);
     const rank = (provider: Provider): number | undefined => {
       const state = states[provider];
       const check = worker.instances[provider];
+      const tested = tasks[`test-${provider}`]?.doneSeq ?? 0;
       const signedIn =
         state === "signed-in" ||
         this.latestTask(id, `${provider}-sign-in`, "succeeded") !== undefined ||
         this.latestTask(id, `test-${provider}`, "succeeded") !== undefined;
-      // A passed test outranks an older check; any other state trusts what T3 reported last.
+      // A passed test outranks only a check older than it.
       const faulty =
-        state !== "signed-in" && check !== undefined && (isBroken(check) || !check.authenticated);
+        check !== undefined &&
+        (isBroken(check) || !check.authenticated) &&
+        (state !== "signed-in" || check.seq > tested);
       if (!signedIn || state === "signed-out" || faulty) {
         return undefined;
       }

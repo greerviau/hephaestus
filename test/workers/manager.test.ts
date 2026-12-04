@@ -1387,6 +1387,26 @@ describe("WorkerManager setup threads", () => {
     }
   });
 
+  it("passes over a signed-in instance T3 reports broken after its test turn passed", async () => {
+    await makeReady();
+    reports = [
+      { providerInstanceId: FACTORY_CLAUDE, constraints: ["Provider executable not found."] },
+      { providerInstanceId: FACTORY_CODEX, constraints: [] },
+    ];
+    clock += 11 * 60_000;
+    await manager.tick();
+    expect(manager.worker("env-1")?.instances.claude?.problem).toBe(
+      "Provider executable not found.",
+    );
+
+    await manager.startCodexSignIn("env-1");
+
+    expect(t3.launches.at(-1)).toMatchObject({
+      title: "Hephaestus: sign in Codex",
+      providerInstanceId: FACTORY_CODEX,
+    });
+  });
+
   it("uses the Housekeeping instance only on a worker no factory provider has signed in", async () => {
     await manager.deployVersion(1);
     expect(t3.launches[0]?.providerInstanceId).toBe("claudeAgent");
