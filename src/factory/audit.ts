@@ -401,7 +401,10 @@ export class Audits {
     return added === 0 ? "already-queued" : "queued";
   }
 
-  /** The next run is set again before each run, so a run a restart cuts off does not run again. */
+  /**
+   * A scheduled run's next run, and a requested run's request, are cleared before it starts, so a
+   * run a restart cuts off does not run again.
+   */
   async tick(): Promise<void> {
     // Settings are read again before each launch, since a run is long and the owner may turn a
     // queued audit off, rename it, remove its project, or change its schedule or cap meanwhile.

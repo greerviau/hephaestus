@@ -946,6 +946,46 @@ Quote the lines.`,
       expect(prompts).toHaveLength(2);
     });
 
+    it("runs a request made during a run before an audit whose time passes later in that run", async () => {
+      const h = harness((config) => {
+        config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+        config.projects["octo/web"] = { policy: { preset: "standard", overrides: {} } };
+        setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
+        setAudits(config, "octo/lib", [{ enabled: false }]);
+        setAudits(config, "octo/web", [{ enabled: true, schedule: "5 3 * * *" }]);
+      });
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const prompts: string[] = [];
+      let release = (): void => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const hermes = vi.fn<HermesRun>(async (args) => {
+        prompts.push(headline(args));
+        if (prompts.length === 1) await gate;
+        return "";
+      });
+      const { audits: audit } = audits(h, hermes, clock);
+      await audit.tick();
+      clock.now = new Date("2026-12-07T03:00:00Z");
+      const ticking = audit.tick();
+      await vi.waitFor(() => {
+        expect(prompts).toHaveLength(1);
+      });
+      clock.now = new Date("2026-12-07T03:01:00Z");
+      expect(audit.request("octo/lib", "Design drift")).toBe("queued");
+      // octo/web falls due at 03:05, after the request was made.
+      clock.now = new Date("2026-12-07T03:10:00Z");
+      release();
+      await ticking;
+
+      expect(prompts).toEqual([
+        named("Design drift", "octo/app"),
+        named("Design drift", "octo/lib"),
+        named("Design drift", "octo/web"),
+      ]);
+    });
+
     it("runs an audit that is off once, and schedules nothing for it", async () => {
       const h = harness((config) => {
         setAudits(config, "octo/app", [{ enabled: false }]);
