@@ -1,4 +1,5 @@
 import type { Provider } from "../factory/tasks.js";
+import { countdown } from "../time.js";
 import {
   remainingPercent,
   reserveName,
@@ -99,6 +100,18 @@ interface AccountRow {
   reserves: Record<WindowKind, number> | undefined;
 }
 
+/**
+ * When a window resets, as the time left from `now`, with the exact time as its
+ * title, which the times script puts in the viewer's zone.
+ */
+function resetsIn(iso: string, now: number): string {
+  const at = Date.parse(iso);
+  if (Number.isNaN(at)) return `resets ${escapeHtml(iso)}`;
+  const exact = new Date(at).toISOString();
+  const label = at <= now ? "resetting" : `resets in ${countdown(at - now)}`;
+  return `<time datetime="${exact}" data-local="title" title="${exact.slice(0, 10)} ${exact.slice(11, 19)} UTC">${label}</time>`;
+}
+
 const KIND_ORDER: Record<WindowKind, number> = { "five-hour": 0, weekly: 1 };
 
 /** Every window any read reports, shortest first, then by name, so "weekly" comes before "weekly Opus". */
@@ -149,7 +162,7 @@ function accountCells(
       const window = read.windows.find((candidate) => candidate.name === column.name);
       if (window === undefined) return '<td class="muted">-</td>';
       const waits = held.has(`${row.subject}\n${window.name}`);
-      const resets = window.resetsAt === null ? "" : `resets ${when(window.resetsAt, now)}`;
+      const resets = window.resetsAt === null ? "" : resetsIn(window.resetsAt, now);
       const sub = waits
         ? `<span class="subline t-you">new threads wait${resets === "" ? "" : `; ${resets}`}</span>`
         : resets === ""

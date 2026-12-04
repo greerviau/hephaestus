@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { zoneDayStarts, zoneLabel, zoneOffsetMs } from "../src/time.js";
+import { countdown, zoneDayStarts, zoneLabel, zoneOffsetMs } from "../src/time.js";
 
 describe("chart labels in a zone", () => {
   it("writes a time as the zone's clock shows it, with or without the time of day", () => {
@@ -59,5 +59,39 @@ describe("chart labels in a zone", () => {
         ),
       ),
     ).toEqual(["2026-11-01T04:00:00.000Z", "2026-11-02T05:00:00.000Z", "2026-11-03T05:00:00.000Z"]);
+  });
+});
+
+describe("countdown", () => {
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+
+  it("shows minutes under an hour", () => {
+    expect(countdown(42 * MINUTE)).toBe("42m");
+    expect(countdown(59 * MINUTE + 59_999)).toBe("59m");
+  });
+
+  it("shows hours and minutes under a day", () => {
+    expect(countdown(2 * HOUR + 14 * MINUTE + 30_000)).toBe("2h 14m");
+    expect(countdown(23 * HOUR + 59 * MINUTE)).toBe("23h 59m");
+  });
+
+  it("shows days and hours from a day on", () => {
+    expect(countdown(DAY + 7 * HOUR + 59 * MINUTE)).toBe("1d 7h");
+    expect(countdown(6 * DAY + 23 * HOUR)).toBe("6d 23h");
+  });
+
+  it("leaves out a zero last part on a boundary", () => {
+    expect(countdown(MINUTE)).toBe("1m");
+    expect(countdown(HOUR)).toBe("1h");
+    expect(countdown(DAY)).toBe("1d");
+    expect(countdown(2 * DAY + 30 * MINUTE)).toBe("2d");
+  });
+
+  it("shows less than a minute, never a negative time, for a time under a minute away or passed", () => {
+    expect(countdown(59_999)).toBe("<1m");
+    expect(countdown(0)).toBe("<1m");
+    expect(countdown(-3 * HOUR)).toBe("<1m");
   });
 });

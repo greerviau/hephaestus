@@ -14,7 +14,8 @@ export const ZONE_COOKIE = "hephaestus_tz";
  * Rewrites each `time[data-local]` the server wrote in UTC into the
  * browser's zone, with no zone suffix, and puts the full date, time, and
  * zone name in its title. `data-local="day"` shows the date alone and
- * `data-local="hm"` the time alone; otherwise a time from today shows alone
+ * `data-local="hm"` the time alone, and `data-local="title"` keeps the text,
+ * such as a time left, and sets only the title; otherwise a time from today shows alone
  * and any other shows with its date, as "Nov 28 12:00". A time the clock
  * shows twice, in the hour repeated when daylight saving ends, adds the
  * zone's short name, as "Nov 1 01:00 EDT" and "Nov 1 01:00 EST". It keeps the
@@ -75,6 +76,9 @@ export const TIMES_SCRIPT = `(function () {
     var at = new Date(el.getAttribute("datetime"));
     if (isNaN(at.getTime())) return;
     var mode = el.getAttribute("data-local");
+    el.title = full(at);
+    el.setAttribute("data-shown", "");
+    if (mode === "title") return;
     var hm = pad(at.getHours()) + ":" + pad(at.getMinutes());
     var day = MONTHS[at.getMonth()] + " " + at.getDate();
     var today = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
@@ -84,8 +88,6 @@ export const TIMES_SCRIPT = `(function () {
       if (name) text += " " + name;
     }
     el.textContent = text;
-    el.title = full(at);
-    el.setAttribute("data-shown", "");
   }
 
   function all() {
