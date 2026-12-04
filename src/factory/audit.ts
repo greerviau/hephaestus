@@ -7,6 +7,7 @@ import { type Database, transaction } from "../store.js";
 import { nextRun, parseCron } from "../web/schedule-time.js";
 import { titleKey, type Intake } from "./intake.js";
 import { hostTimeZone } from "./reports.js";
+import { CI_TIMING_COMMITS } from "./pr-tools.js";
 import { tool } from "./tool.js";
 
 /** The most tool calls the MCP server answers in one audit run. */
@@ -511,8 +512,22 @@ Evidence bar, which every finding's ## Evidence section must meet:
 ${audit.evidence.trim()}`;
 }
 
-/** The tool only the auditor has, which files a finding of its open run. */
+/** The tools only the auditor has: the read of its project's CI times, and filing a finding. */
 export const AUDIT_TOOLS = [
+  tool({
+    name: "read_ci_timings",
+    description: `List how long CI took on the newest ${String(CI_TIMING_COMMITS)} commits of the project's default branch: each check run and each GitHub Actions workflow run, with its name, commit, start time, end time, duration in seconds, and conclusion. A run that has not finished has no end time or duration and says it is unfinished. A workflow run's end is GitHub's last update of it. It reads only.`,
+    shape: {
+      repo: z
+        .string()
+        .optional()
+        .describe("owner/repo of the run's project; leave it out for the run's project"),
+    },
+    roles: ["auditor"],
+    readOnly: true,
+    // The auditor's scope always fills in the run's project.
+    run: ({ repo }, { pulls }) => pulls.ciTimings(repo ?? ""),
+  }),
   tool({
     name: "file_finding",
     description:

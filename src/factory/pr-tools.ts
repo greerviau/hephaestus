@@ -11,7 +11,7 @@ export const MAX_DIFF_CHARS = 30_000;
 const MAX_LISTED_FILES = 300;
 
 /** How many of the default branch's newest commits `read_ci_timings` gives the CI runs of. */
-const CI_TIMING_COMMITS = 10;
+export const CI_TIMING_COMMITS = 10;
 
 /** The most comments of each kind `list_pull_request_comments` returns, newest kept. */
 const MAX_LISTED_COMMENTS = 100;
@@ -332,9 +332,8 @@ const filePath = z
   .describe("one changed file's path, to read only that file's diff; leave it out for all");
 
 /**
- * The tools for reading the pull requests of factory projects from a chat, and commenting on them,
- * and the auditor's read of a project's CI times. The descriptions say when to use each, because
- * they are all the agent reads.
+ * The tools for reading the pull requests of factory projects from a chat, and commenting on them.
+ * The descriptions say when to use each, because they are all the agent reads.
  */
 export const PR_TOOLS = [
   tool({
@@ -381,21 +380,5 @@ export const PR_TOOLS = [
     roles: COMMUNICATOR,
     readOnly: false,
     run: ({ repo, pr_number, body }, { pulls }) => pulls.comment(repo, pr_number, body),
-  }),
-  tool({
-    name: "read_ci_timings",
-    description: `List how long CI took on the newest ${String(CI_TIMING_COMMITS)} commits of the project's default branch: each check run and each GitHub Actions workflow run, with its name, commit, start time, end time, duration in seconds, and conclusion. A run that has not finished has no end time or duration and says it is unfinished. A workflow run's end is GitHub's last update of it. It reads only.`,
-    shape: {
-      repo: z
-        .string()
-        .optional()
-        .describe("owner/repo of the run's project; leave it out for the run's project"),
-    },
-    roles: ["auditor"],
-    readOnly: true,
-    run: ({ repo }, { pulls }) => {
-      if (repo === undefined) throw new Error("Pass repo.");
-      return pulls.ciTimings(repo);
-    },
   }),
 ];

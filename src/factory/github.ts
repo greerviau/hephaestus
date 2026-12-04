@@ -507,7 +507,7 @@ const CI_SUITES_PER_COMMIT = 20;
 const CI_RUNS_PER_SUITE = 50;
 
 /** A check run on a default-branch commit; GitHub's status is upper case, such as COMPLETED. */
-export interface CiCheckRun {
+interface CiCheckRun {
   name: string;
   commit: string;
   status: string;
@@ -517,7 +517,7 @@ export interface CiCheckRun {
 }
 
 /** A GitHub Actions workflow run; its status is lower case, such as completed. */
-export interface CiWorkflowRun {
+interface CiWorkflowRun {
   name: string | null;
   commit: string;
   event: string;

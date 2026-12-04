@@ -1188,6 +1188,9 @@ describe("GitHub.ciTimings", () => {
     const timings = await new GitHub("gh", run).ciTimings("octo/app", 10);
     expect(calls).toHaveLength(2);
     expect(calls[0]).toEqual(expect.arrayContaining(["owner=octo", "name=app", "commits=10"]));
+    const query = calls[0]?.find((arg) => arg.startsWith("query=")) ?? "";
+    expect(query).toContain("checkSuites(first: 20)");
+    expect(query).toContain("checkRuns(first: 50)");
     expect(calls[1]).toEqual(
       expect.arrayContaining(["GET", "repos/octo/app/actions/runs", "branch=trunk"]),
     );
@@ -1203,6 +1206,18 @@ describe("GitHub.ciTimings", () => {
     ]);
     expect(timings.omittedCheckRuns).toBe(2);
     expect(timings.workflowRuns.map((each) => each.commit)).toEqual(["c1"]);
+  });
+
+  it("fails when GitHub gives no default branch, and reads no workflow runs", async () => {
+    const calls: string[][] = [];
+    const run: CommandRun = (_file, args) => {
+      calls.push([...args]);
+      return Promise.resolve(JSON.stringify({ data: { repository: { defaultBranchRef: null } } }));
+    };
+    await expect(new GitHub("gh", run).ciTimings("octo/app", 10)).rejects.toThrow(
+      "GitHub gives no default branch for octo/app.",
+    );
+    expect(calls).toHaveLength(1);
   });
 });
 

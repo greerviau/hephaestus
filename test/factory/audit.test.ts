@@ -83,6 +83,22 @@ const CI: CiTimings = {
       startedAt: null,
       completedAt: "2026-11-01T10:01:00Z",
     },
+    {
+      name: "format",
+      commit: "c1",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      startedAt: "2026-11-01T10:02:00Z",
+      completedAt: "2026-11-01T10:02:00Z",
+    },
+    {
+      name: "docs",
+      commit: "c1",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      startedAt: "2026-11-01T10:03:00Z",
+      completedAt: "2026-11-01T10:02:00Z",
+    },
   ],
   omittedCheckRuns: 0,
   workflowRuns: [
@@ -119,7 +135,7 @@ interface Started {
   tools: () => Promise<string[]>;
 }
 
-async function start(): Promise<Started> {
+async function start(ci: CiTimings = CI): Promise<Started> {
   const h = harness();
   const ciReads: [string, number][] = [];
   const store = new ConfigStore(h.db);
@@ -157,7 +173,7 @@ async function start(): Promise<Started> {
     pulls: {
       ciTimings: (repo: string, commits: number) => {
         ciReads.push([repo, commits]);
-        return Promise.resolve(CI);
+        return Promise.resolve(ci);
       },
     } as unknown as PrApi,
     projectDocs: {
@@ -394,7 +410,25 @@ describe("read_ci_timings", () => {
         conclusion: "skipped",
         note: "GitHub gives no usable start and end time for this run.",
       },
+      {
+        name: "format",
+        commit: "c1",
+        started_at: "2026-11-01T10:02:00Z",
+        ended_at: "2026-11-01T10:02:00Z",
+        duration_seconds: 0,
+        conclusion: "success",
+      },
+      {
+        name: "docs",
+        commit: "c1",
+        started_at: "2026-11-01T10:03:00Z",
+        ended_at: "2026-11-01T10:02:00Z",
+        duration_seconds: null,
+        conclusion: "success",
+        note: "GitHub gives no usable start and end time for this run.",
+      },
     ]);
+    expect(result.value.note).toBeUndefined();
     expect(result.value.workflow_runs).toEqual([
       {
         name: "CI",
@@ -415,6 +449,13 @@ describe("read_ci_timings", () => {
         conclusion: "failure",
       },
     ]);
+  });
+
+  it("says how many check runs the read's bounds left out", async () => {
+    const { call, runs } = await start({ ...CI, omittedCheckRuns: 1 });
+    runs.open("octo/app", "CI time", 3);
+    const result = await call("read_ci_timings");
+    expect(result.value.note).toBe("1 more check runs on these commits are left out.");
   });
 
   it("reads no other project, and counts each call against the run's limit", async () => {
