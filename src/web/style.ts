@@ -391,6 +391,14 @@ details.menu .pop .menu-info .k { color: var(--muted); }
 details.menu .pop .menu-info + :not(.menu-info) { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 4px; }
 .tab-note { font-size: 13px; color: var(--muted); margin: -4px 0 16px; }
 details.menu .pop button:hover, details.menu .pop a:hover { background: var(--sunk); }
+/* an input's suggestions, drawn like the menu a select opens: the input's width, a check by the current value, the active row in the accent */
+.suggest { position: relative; display: grid; }
+.suggest-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; margin: 0; padding: 4px; list-style: none; max-height: 240px; overflow-y: auto; background: var(--panel); border: 1px solid var(--ctl); border-radius: 6px; box-shadow: var(--shadow); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.suggest-list[hidden] { display: none; }
+.suggest-list li { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; min-height: 24px; padding: 2px 8px 2px 4px; border-radius: 4px; color: var(--ink); cursor: default; overflow-wrap: anywhere; }
+.suggest-list li::before { content: ""; }
+.suggest-list li[aria-selected="true"]::before { justify-self: center; width: 4px; height: 8px; margin-top: -2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.suggest-list li[data-active] { background: var(--accent); color: var(--accent-ink); }
 
 dl.kv { display: grid; grid-template-columns: 136px minmax(0, 1fr); gap: 8px 16px; margin: 0; }
 dl.kv dt { color: var(--muted); font-size: 13px; }
@@ -713,7 +721,7 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .login { margin-top: 48px; }
   .cols, .minis { grid-template-columns: minmax(0, 1fr); }
   .choices, .choices.two { grid-template-columns: minmax(0, 1fr); }
-  button, .btn, .nav-group a, select, input[type=text], input[type=number], input[type=password], input[type=url], input[type=search], input[type=email], input[type=file], details.menu > summary, details.menu .pop a, details.menu .pop button { min-height: 44px; }
+  button, .btn, .nav-group a, select, input[type=text], input[type=number], input[type=password], input[type=url], input[type=search], input[type=email], input[type=file], details.menu > summary, details.menu .pop a, details.menu .pop button, .suggest-list li { min-height: 44px; }
   .icon-btn, details.menu > summary { min-width: 44px; }
   /* Rows wrap on a phone and put the button at the left, where a popup pinned to its right edge runs off the screen, so the menu opens as a sheet across the bottom instead. */
   details.menu .pop { position: fixed; top: auto; left: 8px; right: 8px; bottom: 8px; min-width: 0; max-height: calc(100dvh - 16px); overflow-y: auto; }

@@ -49,6 +49,7 @@ import {
 } from "./html.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
 import { savedNotice, shownVersion, versionSaveBar, type SavedChange } from "./config-page.js";
+import { SUGGEST_SCRIPT_TAG } from "./suggest.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
 
@@ -218,7 +219,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       })}${
         repos.length === 0
           ? ""
-          : `<datalist id="repos">${repos.map((repo) => `<option value="${escapeHtml(repo)}"></option>`).join("")}</datalist>`
+          : `<datalist id="repos">${repos.map((repo) => `<option value="${escapeHtml(repo)}"></option>`).join("")}</datalist>${SUGGEST_SCRIPT_TAG}`
       }${policyControls(problem?.policy ?? { preset: "standard", overrides: {} })}${deployChoice(problem?.deploy)}<span class="hint">${escapeHtml(savingHint(parentId))}</span>`,
       action: "/projects/save",
       fields: { mode: "add", parentId: String(parentId ?? "") },
