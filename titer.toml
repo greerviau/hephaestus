@@ -1,0 +1,31 @@
+# titer configuration. See https://github.com/greerviau/titer for every option.
+
+[[runner]]
+kind = "vitest"
+command = ["npx", "--no-install", "vitest", "run"]
+# The vitest defaults, plus the helpers every test loads: the setup file and the
+# query plan guard it installs. Neither is source to mutate.
+support_globs = [
+    "test/setup.ts",
+    "test/query-plan-guard.ts",
+    "test/**",
+    "**/__tests__/**",
+    "**/__mocks__/**",
+    "**/__snapshots__/**",
+    "**/__fixtures__/**",
+    "**/test-utils/**",
+]
+
+[gate]
+# fail_on_survivors = false
+# fail_on_passes_on_base = false
+# fail_on_scan = false
+# fail_on_crap = false
+
+[mutate]
+# Tool configs, which the tests load but do not test.
+exclude_globs = [
+    "{vite,vitest,eslint,prettier,stylelint,tailwind,postcss,babel,jest,playwright,cypress,webpack,rollup,rolldown,esbuild,tsup,svelte,astro,next,nuxt,remix,commitlint,lint-staged}.config.*",
+    "vitest.workspace.*",
+    ".{eslint,prettier,babel,stylelint,lintstaged,mocha}rc.*",
+]

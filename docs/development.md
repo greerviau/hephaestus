@@ -5,9 +5,22 @@ npm run lint
 npm run format:check
 npm run typecheck
 npm test
+npx titer check          # checks that the change's tests test the change; see below
 npm run test:container   # needs Docker; boots systemd in a privileged container
 npm run test:hermes      # needs Docker; runs the Hermes integration test against a real Hermes
 ```
+
+## titer
+
+`npx titer check` runs [titer](https://github.com/greerviau/titer), pinned in `package.json` and set up in `titer.toml`, on the working tree against the merge-base with the remote default branch. It scans for weakened tests, runs the changed tests against the base code, where a test that fails detects the change, mutates the changed source lines in `src/`, and scores changed functions by complexity. It runs tests in temporary worktrees and never changes the checkout. `--json` prints the full report, and the repo skill in `.agents/skills/titer/` and `.claude/skills/titer/` says how to read it.
+
+Its exit code is the gate's result:
+
+- 0: the gate passes.
+- 1: the gate fails: no changed test fails on base and the tests catch none of the mutants, so the change is unproven.
+- 2: the check could not run, for example because a changed test fails on head or `titer.toml` is invalid.
+
+The `titer` workflow runs it on every pull request and writes the report to the job summary. It is report-only: the job passes whatever the gate's result.
 
 ## Architecture ratchet
 

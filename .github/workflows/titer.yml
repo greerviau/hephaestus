@@ -1,0 +1,31 @@
+name: titer
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: titer-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  titer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # titer needs the history to find the merge-base, and the head commit so
+          # its annotations land on the pull request's diff lines.
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # npm 10 cannot install this lockfile's optional peer dependencies.
+      - run: npm install -g npm@11.6.2
+      - run: npm ci
+      # Report-only: the gate's result shows in the job summary and never fails the job.
+      - uses: greerviau/titer@d352417595177ccd9ee6020bc5cebf1a0522b811 # v0.2.0
+        continue-on-error: true
