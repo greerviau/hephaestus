@@ -63,7 +63,8 @@ interface ToolDefinition<Name extends string, Shape extends z.ZodRawShape> {
   shape: Shape;
   /**
    * The roles that may call it. The screener reads strangers' text, so it gets only tools that
-   * read, and submit_suggestion; the auditor gets only tools that read, and file_finding.
+   * read, and submit_suggestion; the auditor gets only tools that read, file_finding, and
+   * submit_summary.
    */
   roles: readonly RoleName[];
   /** Whether it only reads, so the config pages can list the tools a role changes things with. */
