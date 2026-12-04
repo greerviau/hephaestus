@@ -628,7 +628,16 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
 .tri .blk h3 { color: var(--ink-2); font-weight: 500; font-size: 13px; }
 .tri .blk .empty { padding: 0; }
 .tri ul.picked { margin: 0; padding-left: 20px; display: grid; gap: 4px; overflow-wrap: anywhere; }
-.issue-body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); max-width: 72ch; }
+.issue-body { display: grid; gap: 12px; overflow-wrap: anywhere; color: var(--ink-2); max-width: 72ch; }
+.issue-body h4, .issue-body h5, .issue-body h6 { margin: 8px 0 0; color: var(--ink); line-height: 1.4; }
+.issue-body h4 { font-size: 16px; }
+.issue-body h5, .issue-body h6 { font-size: 14px; }
+.issue-body ul, .issue-body ol { margin: 0; padding-left: 24px; display: grid; gap: 4px; }
+.issue-body li > ul, .issue-body li > ol { margin-top: 4px; }
+.issue-body li > p + p, .issue-body li > p + pre { margin-top: 8px; }
+.issue-body :not(pre) > code { background: var(--sunk); border-radius: 3px; padding: 0 4px; color: var(--ink); }
+.issue-body blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); display: grid; gap: 8px; }
+.issue-body hr { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--line); }
 .tri .dfail { padding: 0 32px 12px; font-size: 13px; color: var(--ink-2); }
 .tri .dacts { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding: 12px 32px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; z-index: 2; }
 .tri .dbar { position: sticky; bottom: 0; background: var(--bg); z-index: 2; }
