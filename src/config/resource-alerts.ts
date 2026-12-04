@@ -18,7 +18,7 @@ export type ResourceAlertsConfig = Partial<Record<ResourceMachine, ResourceThres
 export type ResourceAlertSettings = Record<ResourceMachine, Record<ResourceMetric, number>>;
 
 /**
- * CPU starts off: a worker running builds keeps its load above its cores for minutes at a
+ * Load starts off: a worker running builds keeps its load above its cores for minutes at a
  * time, which is not a problem the owner needs to hear about.
  */
 const DEFAULT_THRESHOLDS: Record<ResourceMetric, number> = {
@@ -32,7 +32,7 @@ export const DEFAULT_RESOURCE_ALERTS: ResourceAlertSettings = {
   workers: { ...DEFAULT_THRESHOLDS },
 };
 
-/** The highest threshold each metric takes. CPU is load per core, which passes 100%. */
+/** The highest threshold each metric takes. Load is the load average per core, which passes 100%. */
 export const RESOURCE_MAX: Record<ResourceMetric, number> = {
   diskPercent: 100,
   memoryPercent: 100,

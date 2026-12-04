@@ -649,6 +649,9 @@ const MIGRATIONS: string[] = [
   // the span the next status change adds. work_ms is NULL for a thread recorded before either.
   `ALTER TABLE factory_threads ADD COLUMN work_ms INTEGER;
    ALTER TABLE factory_threads ADD COLUMN status_at TEXT;`,
+  // The share of time all non-idle tasks were stalled on IO at once; the load average counts IO
+  // waits that CPU use does not.
+  "ALTER TABLE metric_samples ADD COLUMN io_pressure REAL;",
 ];
 
 const depths = new WeakMap<Database, number>();

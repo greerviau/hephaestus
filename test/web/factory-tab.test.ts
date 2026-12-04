@@ -214,14 +214,14 @@ describe("Factory tab schedules", () => {
 });
 
 describe("Factory tab resource alerts", () => {
-  it("is a table of the host and workers by disk, memory, and CPU load", async () => {
+  it("is a table of the host and workers by disk, memory, and load average", async () => {
     await withConfig(sampleConfig());
 
     const html = sectionOf(await factoryTab(), "Resource alerts");
 
     expect(html).toContain("0 turns an alert off");
     expect(html).toMatch(
-      /<th class="r">Disk<\/th><th class="r">Memory<\/th><th class="r">CPU load<\/th>/,
+      /<th class="r">Disk<\/th><th class="r">Memory<\/th><th class="r">Load<\/th>/,
     );
     expect(html).toMatch(
       /<td>Host<\/td><td class="r" data-l="Disk"><input [^>]*name="resourceAlerts.host.diskPercent"/,

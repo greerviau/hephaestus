@@ -20,6 +20,7 @@ const probe: HostProbe = {
   hostname: () => "anvil",
   osRelease: () => 'NAME="Ubuntu"\nVERSION_ID="26.04"\n',
   addresses: () => ["127.0.0.1", "2001:db8::9", "fe80::1%eth0", "192.0.2.5", "::1", "169.254.0.9"],
+  ioPressure: () => undefined,
 };
 
 const systemd: ServiceProbe = (unit) =>

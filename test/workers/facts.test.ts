@@ -52,7 +52,7 @@ describe("parseFacts", () => {
         python: { present: true, version: "3.12.3" },
         git: { present: true, version: "2.43.0" },
       },
-      resources: { cpu: null, memory: null, disk: null },
+      resources: { cpu: null, memory: null, disk: null, ioPressure: null },
     });
   });
 
@@ -180,15 +180,17 @@ const RESOURCES = {
   cpus: 8,
   memory: { total: 16 * 1024 ** 3, available: 4 * 1024 ** 3 },
   disk: { total: 200 * 1024 ** 3, free: 30 * 1024 ** 3 },
+  io_pressure: 35.25,
 };
 
 describe("parseFacts resources", () => {
-  it("reads the CPU load, memory, and disk a worker reports", () => {
+  it("reads the load average, memory, disk, and IO pressure a worker reports", () => {
     const facts = parseFacts(report({ system: "Linux", tools: {}, resources: RESOURCES }), AT);
     expect(facts?.resources).toEqual({
       cpu: { load: { oneMinute: 0.5, fiveMinutes: 0.75, fifteenMinutes: 1.25 }, cores: 8 },
       memory: { totalBytes: 16 * 1024 ** 3, availableBytes: 4 * 1024 ** 3 },
       disk: { totalBytes: 200 * 1024 ** 3, freeBytes: 30 * 1024 ** 3 },
+      ioPressure: 35.25,
     });
   });
 
@@ -197,16 +199,32 @@ describe("parseFacts resources", () => {
       report({
         system: "Windows",
         tools: {},
-        resources: { cpus: 4, memory: { total: 0, available: 0 }, disk: { total: 10, free: 20 } },
+        resources: {
+          cpus: 4,
+          memory: { total: 0, available: 0 },
+          disk: { total: 10, free: 20 },
+          io_pressure: 150,
+        },
       }),
       AT,
     );
-    expect(facts?.resources).toEqual({ cpu: null, memory: null, disk: null });
+    expect(facts?.resources).toEqual({ cpu: null, memory: null, disk: null, ioPressure: null });
+  });
+
+  it("reads IO pressure from 0 to 100 percent and drops any other value", () => {
+    const pressure = (value: unknown) =>
+      parseFacts(report({ system: "Linux", tools: {}, resources: { io_pressure: value } }), AT)
+        ?.resources?.ioPressure;
+    expect(pressure(0)).toBe(0);
+    expect(pressure(100)).toBe(100);
+    expect(pressure(100.5)).toBeNull();
+    expect(pressure(-1)).toBeNull();
+    expect(pressure("12")).toBeNull();
   });
 
   it("reads a report with no resources, as an older probe sends, as none reported", () => {
     const facts = parseFacts(report({ system: "Linux", tools: {} }), AT);
-    expect(facts?.resources).toEqual({ cpu: null, memory: null, disk: null });
+    expect(facts?.resources).toEqual({ cpu: null, memory: null, disk: null, ioPressure: null });
   });
 });
 
@@ -235,7 +253,7 @@ describe("resourceReadings", () => {
       value: { usedPercent: 85, totalBytes: 200 * 1024 ** 3, freeBytes: 30 * 1024 ** 3 },
     });
     expect(resourcesText(readings)).toBe(
-      `CPU load 0.50 (1 min), 0.75 (5 min), 1.25 (15 min) on 8 cores (reported ${AT}); memory 75% used, 4.0 GiB available of 16.0 GiB (reported ${AT}); disk 85% used, 30.0 GiB free of 200.0 GiB (reported ${AT})`,
+      `load average 0.50 (1 min), 0.75 (5 min), 1.25 (15 min) on 8 cores (reported ${AT}); memory 75% used, 4.0 GiB available of 16.0 GiB (reported ${AT}); disk 85% used, 30.0 GiB free of 200.0 GiB (reported ${AT})`,
     );
   });
 
@@ -245,7 +263,7 @@ describe("resourceReadings", () => {
       expect(reading).toEqual({ available: false, reason: "offline", lastReportAt: AT });
     }
     expect(resourcesText(readings)).toBe(
-      "CPU unavailable (the worker is offline); memory unavailable (the worker is offline); disk unavailable (the worker is offline)",
+      "load average unavailable (the worker is offline); memory unavailable (the worker is offline); disk unavailable (the worker is offline)",
     );
   });
 

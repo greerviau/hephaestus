@@ -43,6 +43,7 @@ export const HOST: HostReadings = {
   disk: { totalBytes: 100 * GIB, freeBytes: 7.6 * GIB, usedPercent: 92.4 },
   uptimeSeconds: 90_000,
   addresses: ["192.0.2.5"],
+  ioPressure: null,
 };
 
 export const NOW = Date.parse("2026-11-25T12:00:00Z");
