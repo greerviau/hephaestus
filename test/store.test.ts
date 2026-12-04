@@ -1099,6 +1099,22 @@ describe("schema indexes", () => {
        WHERE source IN (?, ?) AND at >= ? AND at <= ? ORDER BY source, at`,
       "metric_samples",
     ],
+    [
+      "the Admitted tasks of admitted issues without a board task",
+      `SELECT tasks.id, issues.repo, issues.number FROM tasks JOIN issues
+           ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+             AND issues.task_id = tasks.id
+         WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL`,
+      "tasks",
+    ],
+    [
+      "the issue of each Admitted task without a board task",
+      `SELECT tasks.id, issues.repo, issues.number FROM tasks JOIN issues
+           ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+             AND issues.task_id = tasks.id
+         WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL`,
+      "issues",
+    ],
   ])("looks up %s through an index", (_name, sql, table) => {
     const details = plan(sql);
     expect(details.some((detail) => detail.startsWith(`SEARCH ${table} USING `))).toBe(true);

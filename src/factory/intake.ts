@@ -537,7 +537,10 @@ export class Intake {
     return this.options.github.commentOnIssue(repo, number, body);
   }
 
-  /** Records open issues nobody has seen, then settles the trees they form. */
+  /**
+   * Records open issues nobody has seen, settles the trees they form, and tries again the board
+   * tasks that could not be created.
+   */
   poll(): Promise<void> {
     return this.serial(async () => {
       const repos = Object.keys(this.options.config()?.projects ?? {});
@@ -555,6 +558,7 @@ export class Intake {
       );
       await this.linkParents();
       await this.settleTrees();
+      await this.retryBoardTasks();
       await this.closeFinishedContainers(await this.readSubIssueLists());
     });
   }
@@ -1653,21 +1657,56 @@ export class Intake {
         "UPDATE issues SET state = 'admitted', task_id = ?, updated_at = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
       )
       .run(task.id, this.now().toISOString(), issue.repo, issue.number);
-    const board = this.options.board?.();
-    if (board !== undefined) {
-      try {
-        const hermesTaskId = await board.createTask({
-          title: `[task ${String(task.id)}] ${issue.title}`,
-          body: `Hephaestus task ${String(task.id)} for https://github.com/${issue.repo}/issues/${String(issue.number)}. Queue it with queue_work and task_id ${String(task.id)}, or defer it with defer_work.${note === undefined ? "" : `\n\n${note}`}`,
-          idempotencyKey: `hephaestus-task-${String(task.id)}`,
-        });
-        this.options.tasks.update(task.id, { hermesTaskId });
-      } catch (error) {
-        console.error(`Creating the Hermes task for task ${String(task.id)} failed`, error);
-        this.options.tasks.event(task.id, "hermes", "the Hermes task could not be created");
-      }
+    if (!(await this.createBoardTask(task.id, issue, note))) {
+      this.options.tasks.event(task.id, "hermes", "the Hermes task could not be created");
     }
     return this.options.tasks.get(task.id);
+  }
+
+  /**
+   * Gives an admitted task its task on the Hermes board, under a key that makes a repeat of a
+   * call whose reply was lost find the same board task. Says whether the task has one now.
+   */
+  private async createBoardTask(
+    taskId: number,
+    issue: TrackedIssue,
+    note: string | undefined,
+  ): Promise<boolean> {
+    const board = this.options.board?.();
+    if (board === undefined) return true;
+    try {
+      const hermesTaskId = await board.createTask({
+        title: `[task ${String(taskId)}] ${issue.title}`,
+        body: `Hephaestus task ${String(taskId)} for https://github.com/${issue.repo}/issues/${String(issue.number)}. Queue it with queue_work and task_id ${String(taskId)}, or defer it with defer_work.${note === undefined ? "" : `\n\n${note}`}`,
+        idempotencyKey: `hephaestus-task-${String(taskId)}`,
+      });
+      this.options.tasks.update(taskId, { hermesTaskId });
+      return true;
+    } catch (error) {
+      console.error(`Creating the Hermes task for task ${String(taskId)} failed`, error);
+      return false;
+    }
+  }
+
+  /**
+   * Tries again the board task of each admitted issue's task that is still Admitted without one,
+   * as after a board call that failed. Only the lead queues an Admitted task, from its board task.
+   */
+  private async retryBoardTasks(): Promise<void> {
+    if (this.options.board?.() === undefined) return;
+    const rows = this.db
+      .prepare(
+        `SELECT tasks.id, issues.repo, issues.number FROM tasks JOIN issues
+           ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+             AND issues.task_id = tasks.id
+         WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL`,
+      )
+      .all() as (IssueRef & { id: number })[];
+    for (const row of rows) {
+      const issue = this.issue(row.repo, row.number);
+      if (issue === undefined) continue;
+      await this.createBoardTask(row.id, issue, this.startedAncestorNote(issue, [issue]));
+    }
   }
 
   private record(

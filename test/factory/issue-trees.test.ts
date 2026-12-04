@@ -441,6 +441,58 @@ describe("Container issue admission", () => {
     expect(h.intake.issue("octo/app", 3)?.taskId).not.toBeNull();
   });
 
+  it("tries a board task that could not be created again on the next poll, under the same key", async () => {
+    const h = harness();
+    threeLevels(h);
+    await h.intake.poll();
+    const calls: string[] = [];
+    let fail = true;
+    const intake = new Intake({
+      db: h.db,
+      tasks: h.tasks,
+      github: h.github,
+      config: () => h.config,
+      board: () => ({
+        createTask: (task) => {
+          calls.push(task.idempotencyKey);
+          if (fail) return Promise.reject(new Error("the board is down"));
+          return Promise.resolve("h1");
+        },
+      }),
+    });
+
+    const hermesEvents = (): number =>
+      h.tasks.events(task?.id ?? 0).filter((event) => event.kind === "hermes").length;
+    const [task] = await intake.approve("octo/app", 1);
+    expect(task?.hermesTaskId).toBeNull();
+    expect(h.intake.issue("octo/app", 3)).toMatchObject({ state: "admitted", taskId: task?.id });
+    expect(hermesEvents()).toBe(1);
+    // A retry that fails too adds nothing to the task's log.
+    await intake.poll();
+    expect(hermesEvents()).toBe(1);
+    expect(calls).toHaveLength(2);
+
+    fail = false;
+    await intake.poll();
+    expect(calls).toEqual(Array(3).fill(`hephaestus-task-${String(task?.id)}`));
+    expect(h.tasks.get(task?.id ?? 0).hermesTaskId).toBe("h1");
+    // One a board task already holds is not created again.
+    await intake.poll();
+    expect(calls).toHaveLength(3);
+    expect(hermesEvents()).toBe(1);
+    expect(tasked(h)).toEqual([3]);
+
+    // An admission whose board task is made, or that has no board, logs no failed board task.
+    h.github.add({ number: 7, title: "Alone" });
+    h.github.add({ number: 8, title: "Also alone" });
+    await h.intake.poll();
+    const boarded = await only(intake.approve("octo/app", 7));
+    const plain = await only(h.intake.approve("octo/app", 8));
+    for (const each of [boarded, plain]) {
+      expect(h.tasks.events(each.id).filter((event) => event.kind === "hermes")).toEqual([]);
+    }
+  });
+
   it("marks no issue admitted that the tree's admission does not reach", async () => {
     const h = harness();
     // 1 holds 2, which is closed and holds 3; 4, which the owner rejected; and 5, which GitHub
