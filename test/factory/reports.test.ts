@@ -524,3 +524,300 @@ describe("nextRun", () => {
     }
   });
 });
+
+describe("changelog reports", () => {
+  const DAILY_CHANGELOG = {
+    conversation: SLACK_THREAD,
+    report: "changelog",
+    repo: "octo/app",
+    time: "09:00",
+    time_zone: "UTC",
+  };
+  // The first run after SUNDAY, so its window starts at 2026-11-29T09:00:00Z.
+  const RUN = Date.parse("2026-11-30T09:00:00Z");
+
+  function factory(db: ReturnType<typeof openStore>, clock: { now: number }) {
+    const tasks = new TaskStore(db, () => new Date(clock.now));
+    const done = (o: {
+      repo?: string;
+      issue?: number | null;
+      title?: string;
+      pr: number;
+      at: string;
+      prTitle?: string | null;
+      merged?: boolean;
+    }): number => {
+      const repo = o.repo ?? "octo/app";
+      clock.now = Date.parse(o.at);
+      const id = tasks.create({
+        repo,
+        issueNumber: o.issue === undefined ? o.pr : o.issue,
+        title: o.title ?? `task for #${String(o.pr)}`,
+      }).id;
+      tasks.update(id, { prNumber: o.pr });
+      tasks.transition(id, "Queued", "queued");
+      tasks.transition(id, "Implementing", "work started");
+      if (o.merged ?? true) {
+        tasks.recordMerge(
+          repo,
+          o.pr,
+          "sha",
+          id,
+          false,
+          false,
+          o.prTitle ?? `fix: PR ${String(o.pr)}`,
+        );
+      }
+      tasks.transition(id, "Done", "merged");
+      return id;
+    };
+    const revert = (repo: string, pr: number, task: number, at: string): void => {
+      clock.now = Date.parse(at);
+      tasks.recordMerge(repo, pr, "rsha", task, true);
+    };
+    return { tasks, done, revert };
+  }
+
+  async function runAt(reports: ScheduledReports, clock: { now: number }, at = RUN): Promise<void> {
+    clock.now = at;
+    await reports.tick();
+  }
+
+  it("lists one project's PRs merged in the last 24h by merge time, with links and issue numbers", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    const created = await call("schedule_report", DAILY_CHANGELOG);
+    expect(created.body.confirmation).toBe(
+      "Scheduled report 1: a changelog of merged PRs for the last 24h of octo/app, posted here every day at 09:00, UTC time. Next run 2026-11-30 09:00 UTC.",
+    );
+    const { done } = factory(db, clock);
+    // Merged a second before the window starts, so the day before's run listed it.
+    done({ pr: 10, at: "2026-11-29T08:59:59Z" });
+    done({ pr: 11, at: "2026-11-29T09:00:00Z", prTitle: "feat(app): add search" });
+    done({ pr: 12, issue: null, at: "2026-11-30T08:30:00Z", prTitle: "chore: tidy" });
+    done({ repo: "octo/lib", pr: 13, at: "2026-11-30T08:00:00Z" });
+    await runAt(reports, clock);
+    expect(sent.map((each) => each.text)).toEqual([
+      [
+        "Scheduled report 1: a changelog of merged PRs for the last 24h of octo/app",
+        "2 PRs merged in octo/app in the last 24h:",
+        "- feat(app): add search (PR #11, issue #11) https://github.com/octo/app/pull/11",
+        "- chore: tidy (PR #12) https://github.com/octo/app/pull/12",
+      ].join("\n"),
+    ]);
+    expect(sent[0]).toMatchObject({ chat: "C0123ABCD:1700000000.000100", attachments: false });
+  });
+
+  it("covers every factory project when asked, grouped by project", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    const { isError } = await call("schedule_report", {
+      ...DAILY_CHANGELOG,
+      repo: undefined,
+      all_projects: true,
+    });
+    expect(isError).toBe(false);
+    const { done } = factory(db, clock);
+    done({ repo: "octo/lib", pr: 3, at: "2026-11-29T12:00:00Z" });
+    done({ repo: "octo/app", pr: 7, at: "2026-11-29T13:00:00Z" });
+    done({ repo: "octo/lib", pr: 4, at: "2026-11-30T07:00:00Z" });
+    await runAt(reports, clock);
+    expect(sent.map((each) => each.text)).toEqual([
+      [
+        "Scheduled report 1: a changelog of merged PRs for the last 24h of every factory project",
+        "3 PRs merged across every factory project in the last 24h:",
+        "octo/app:",
+        "- fix: PR 7 (PR #7, issue #7) https://github.com/octo/app/pull/7",
+        "octo/lib:",
+        "- fix: PR 3 (PR #3, issue #3) https://github.com/octo/lib/pull/3",
+        "- fix: PR 4 (PR #4, issue #4) https://github.com/octo/lib/pull/4",
+      ].join("\n"),
+    ]);
+  });
+
+  it("posts nothing on a day with no merges, and records the run", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    await call("schedule_report", DAILY_CHANGELOG);
+    const { done } = factory(db, clock);
+    done({ pr: 10, at: "2026-11-28T12:00:00Z" });
+    done({ repo: "octo/lib", pr: 11, at: "2026-11-30T08:00:00Z" });
+    await runAt(reports, clock);
+    expect(sent).toEqual([]);
+    const listed = (await call("list_reports", { conversation: SLACK_THREAD })).body.reports;
+    expect(listed?.[0]).toMatchObject({
+      last_run: "2026-11-30 09:00 UTC",
+      last_error: null,
+      next_run: "2026-12-01 09:00 UTC",
+    });
+  });
+
+  it("leaves out a task done with no recorded merge time and says how many", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    await call("schedule_report", DAILY_CHANGELOG);
+    const { done } = factory(db, clock);
+    done({ pr: 20, at: "2026-11-29T10:00:00Z" });
+    done({ pr: 21, at: "2026-11-29T11:00:00Z", merged: false });
+    done({ pr: 22, at: "2026-11-29T12:00:00Z", merged: false });
+    await runAt(reports, clock);
+    expect(sent.map((each) => each.text.split("\n").slice(1))).toEqual([
+      [
+        "1 PR merged in octo/app in the last 24h:",
+        "- fix: PR 20 (PR #20, issue #20) https://github.com/octo/app/pull/20",
+        "2 tasks reached Done in this window with no recorded merge time, so they are left out.",
+      ],
+    ]);
+  });
+
+  it("still posts when the only tasks done have no recorded merge time, to say they were left out", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    await call("schedule_report", DAILY_CHANGELOG);
+    const { done } = factory(db, clock);
+    done({ pr: 21, at: "2026-11-29T11:00:00Z", merged: false });
+    await runAt(reports, clock);
+    expect(sent.map((each) => each.text.split("\n").slice(1))).toEqual([
+      [
+        "No merge was recorded in octo/app in the last 24h.",
+        "1 task reached Done in this window with no recorded merge time, so it is left out.",
+      ],
+    ]);
+  });
+
+  it("marks a reverted merge as reverted, and not the task's later merge", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    await call("schedule_report", DAILY_CHANGELOG);
+    const { tasks, done, revert } = factory(db, clock);
+    const id = done({ pr: 30, at: "2026-11-29T10:00:00Z" });
+    revert("octo/app", 31, id, "2026-11-29T14:00:00Z");
+    clock.now = Date.parse("2026-11-29T16:00:00Z");
+    tasks.recordMerge("octo/app", 32, "sha2", id, false, false, "fix: PR 32");
+    done({ pr: 33, at: "2026-11-29T17:00:00Z" });
+    // Another task's revert in the window marks only that task's merge, listed the day before.
+    const earlier = done({ pr: 35, at: "2026-11-28T12:00:00Z" });
+    revert("octo/app", 36, earlier, "2026-11-29T18:00:00Z");
+    await runAt(reports, clock);
+    expect(sent.map((each) => each.text.split("\n").slice(1))).toEqual([
+      [
+        "3 PRs merged in octo/app in the last 24h:",
+        "- Reverted: fix: PR 30 (PR #30, issue #30) https://github.com/octo/app/pull/30",
+        "- fix: PR 32 (PR #32, issue #30) https://github.com/octo/app/pull/32",
+        "- fix: PR 33 (PR #33, issue #33) https://github.com/octo/app/pull/33",
+      ],
+    ]);
+  });
+
+  it("marks only the merge a revert follows when the task merged twice before it", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    await call("schedule_report", DAILY_CHANGELOG);
+    const { tasks, done, revert } = factory(db, clock);
+    const id = done({ pr: 30, at: "2026-11-29T10:00:00Z" });
+    clock.now = Date.parse("2026-11-29T12:00:00Z");
+    tasks.recordMerge("octo/app", 32, "sha2", id, false, false, "fix: PR 32");
+    revert("octo/app", 34, id, "2026-11-29T14:00:00Z");
+    await runAt(reports, clock);
+    expect(sent.map((each) => each.text.split("\n").slice(1))).toEqual([
+      [
+        "2 PRs merged in octo/app in the last 24h:",
+        "- fix: PR 30 (PR #30, issue #30) https://github.com/octo/app/pull/30",
+        "- Reverted: fix: PR 32 (PR #32, issue #30) https://github.com/octo/app/pull/32",
+      ],
+    ]);
+  });
+
+  it("keeps links and project names that contain a role's word, and still hides role names in titles", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    await call("schedule_report", { ...DAILY_CHANGELOG, repo: undefined, all_projects: true });
+    await call("schedule_report", { ...DAILY_CHANGELOG, repo: "octo/lead-gen" });
+    const { done } = factory(db, clock);
+    done({
+      repo: "octo/lead-gen",
+      pr: 11,
+      at: "2026-11-29T10:00:00Z",
+      prTitle: "fix: tell the lead",
+    });
+    await runAt(reports, clock);
+    expect(sent.slice(0, 1).map((each) => each.text.split("\n").slice(1))).toEqual([
+      [
+        "1 PR merged across every factory project in the last 24h:",
+        "octo/lead-gen:",
+        "- fix: tell the factory (PR #11, issue #11) https://github.com/octo/lead-gen/pull/11",
+      ],
+    ]);
+    expect(sent[1]?.text.split("\n")).toEqual([
+      "Scheduled report 2: a changelog of merged PRs for the last 24h of octo/lead-gen",
+      "1 PR merged in octo/lead-gen in the last 24h:",
+      "- fix: tell the factory (PR #11, issue #11) https://github.com/octo/lead-gen/pull/11",
+    ]);
+  });
+
+  it("lists a merge recorded with no PR title by its task's title", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    await call("schedule_report", DAILY_CHANGELOG);
+    const { tasks, done } = factory(db, clock);
+    const id = done({
+      pr: 40,
+      at: "2026-11-29T10:00:00Z",
+      merged: false,
+      title: "Add a search box",
+    });
+    tasks.recordMerge("octo/app", 40, "sha", id, false);
+    await runAt(reports, clock);
+    expect(sent[0]?.text).toContain("- Add a search box (PR #40, issue #40)");
+  });
+
+  it("covers the window it is given", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    await call("schedule_report", { ...DAILY_CHANGELOG, window: "7d" });
+    const { done } = factory(db, clock);
+    done({ pr: 10, at: "2026-11-24T12:00:00Z" });
+    await runAt(reports, clock);
+    expect(sent[0]?.text.split("\n").slice(0, 2)).toEqual([
+      "Scheduled report 1: a changelog of merged PRs for the last 7d of octo/app",
+      "1 PR merged in octo/app in the last 7d:",
+    ]);
+  });
+
+  it("needs one project or every project, and saves nothing it refuses", async () => {
+    const { call } = await start();
+    const refusals: [Record<string, unknown>, RegExp][] = [
+      [{ repo: undefined }, /changelog report covers one project: pass its repo, or all_projects/],
+      [{ all_projects: true }, /either a repo or all_projects, not both/],
+      [
+        { report: "factory_stats", all_projects: true },
+        /Only a changelog report takes all_projects/,
+      ],
+      [{ metric: "merges_per_day" }, /Only a chart report takes a metric/],
+      [{ window: "forever" }, /window "forever" is not valid/],
+    ];
+    for (const [change, message] of refusals) {
+      const { isError, body } = await call("schedule_report", { ...DAILY_CHANGELOG, ...change });
+      expect(isError, JSON.stringify(change)).toBe(true);
+      expect(body.error).toMatch(message);
+    }
+    expect((await call("list_reports", { conversation: SLACK_THREAD })).body.reports).toEqual([]);
+  });
+
+  it("are listed with their scope and deleted like other reports", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    await call("schedule_report", DAILY_CHANGELOG);
+    await call("schedule_report", { ...DAILY_CHANGELOG, repo: undefined, all_projects: true });
+    await call("schedule_report", { ...WEEKDAY_STATS, time: "18:00" });
+    const listed = (await call("list_reports", { conversation: SLACK_THREAD })).body.reports;
+    expect(
+      listed?.map((each) => [each.report_id, each.report, (each as { scope?: string }).scope]),
+    ).toEqual([
+      [1, "a changelog of merged PRs for the last 24h of octo/app", "octo/app"],
+      [
+        2,
+        "a changelog of merged PRs for the last 24h of every factory project",
+        "every factory project",
+      ],
+      [3, "factory stats for the last 7d", undefined],
+    ]);
+    const deleted = await call("delete_report", { conversation: SLACK_THREAD, report_id: 2 });
+    expect(deleted.body.deleted).toMatchObject({ report_id: 2, scope: "every factory project" });
+    const { done } = factory(db, clock);
+    done({ pr: 10, at: "2026-11-30T08:00:00Z" });
+    await runAt(reports, clock);
+    expect(sent.map((each) => each.text.split("\n")[0])).toEqual([
+      "Scheduled report 1: a changelog of merged PRs for the last 24h of octo/app",
+    ]);
+  });
+});

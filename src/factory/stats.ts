@@ -77,6 +77,40 @@ export function doneTasks(db: Database, window: StatsWindow, repo: string | null
     .all({ repo, since: window.since, until: window.until }) as DoneTask[];
 }
 
+/** A task's PR that Hephaestus merged in a window, as the changelog report lists it. */
+export interface MergedPr {
+  repo: string;
+  prNumber: number;
+  /** The PR's title, or the task's when the merge recorded none. */
+  title: string;
+  issueNumber: number | null;
+  mergedAt: string;
+  /** Whether a revert PR for this merge has merged since. */
+  reverted: boolean;
+}
+
+/**
+ * The task PRs whose recorded merge falls in the window, in merge order. A merge
+ * counts as reverted when a revert of its task merged after it and before the task's next merge.
+ */
+export function mergedPrs(db: Database, window: StatsWindow, repo: string | null): MergedPr[] {
+  const rows = db
+    .prepare(
+      `SELECT m.repo, m.pr_number AS prNumber, COALESCE(m.title, c.title) AS title,
+         c.issue_number AS issueNumber, m.at AS mergedAt,
+         EXISTS (SELECT 1 FROM merges r WHERE r.task_id = m.task_id AND r.revert = 1 AND r.at >= m.at
+           AND NOT EXISTS (SELECT 1 FROM merges n WHERE n.task_id = m.task_id AND n.revert = 0
+             AND n.at > m.at AND n.at <= r.at)) AS reverted
+       FROM merges m JOIN tasks c ON c.id = m.task_id
+       WHERE m.revert = 0 AND m.at >= @since AND m.at <= @until AND (@repo IS NULL OR m.repo = @repo)
+       ORDER BY m.at`,
+    )
+    .all({ repo, since: window.since, until: window.until }) as (Omit<MergedPr, "reverted"> & {
+    reverted: number;
+  })[];
+  return rows.map((row) => ({ ...row, reverted: row.reverted === 1 }));
+}
+
 interface FactoryStats {
   window: StatsWindow;
   repo: string | null;

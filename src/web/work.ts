@@ -39,7 +39,6 @@ import {
   notice,
   ownerTaskOrder,
   ownerTaskRow,
-  prUrl,
   providerName,
   read,
   runningThreads,
@@ -55,6 +54,7 @@ import {
   type NoticeKey,
   type Read,
 } from "./factory.js";
+import { prUrl } from "../factory/github.js";
 import { ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import {
   SEND_WAIT_MS,
