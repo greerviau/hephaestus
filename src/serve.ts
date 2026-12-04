@@ -33,7 +33,7 @@ import { SelfUpdate } from "./self-update.js";
 import { createDashboardServer } from "./server.js";
 import { SystemdUserService, runCommand } from "./service.js";
 import { CONFIG_REPO_KEY, factoryEngine, t3Client, workerManager } from "./services.js";
-import { openStore } from "./store.js";
+import { CHECKPOINT_INTERVAL_MS, checkpoint, openStore } from "./store.js";
 import { ThreadEvents } from "./t3/events.js";
 import { ThreadFollower } from "./t3/follower.js";
 import { cachedEnvironments } from "./t3/origin.js";
@@ -68,6 +68,7 @@ export interface LoopParts {
   messaging?: Pick<Messaging, "sendAlerts"> | undefined;
   requests?: Pick<RequestThreads, "tick"> | undefined;
   backups: { store: ConfigStore; dir: string };
+  checkpoint: () => Promise<unknown>;
 }
 
 /** Every loop the service runs. */
@@ -154,6 +155,11 @@ export function serviceLoops(parts: LoopParts): Loop[] {
           },
         ]),
     backupLoop(parts.backups.store, parts.backups.dir),
+    {
+      failure: "Checkpointing the state database failed",
+      every: CHECKPOINT_INTERVAL_MS,
+      pass: parts.checkpoint,
+    },
   ];
 }
 
@@ -286,6 +292,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     messaging,
     requests,
     backups: { store, dir: paths.backups },
+    checkpoint: () => checkpoint(db),
   })) {
     loops.start(loop);
   }
