@@ -704,7 +704,12 @@ describe("Home", () => {
     } as const;
     dashboard = await startDashboard({
       ...setUp(),
-      workers: [limited("w1", "worker one"), claudeOnThree, limited("w2", "worker two")],
+      workers: [
+        limited("w1", "worker one"),
+        claudeOnThree,
+        { ...limited("w4", "worker four"), enabled: false },
+        limited("w2", "worker two"),
+      ],
     });
     const grouped = (await dashboard.get("/")).html;
     expect(boxes(grouped)).toEqual([
@@ -715,6 +720,15 @@ describe("Home", () => {
     expect(grouped).toContain(
       "Claude reached the provider&#39;s usage limit, so the sign-in check could not run.",
     );
+    await dashboard.close();
+
+    // The setup checklist groups them the same way.
+    dashboard = await startDashboard({
+      workers: [limited("w1", "worker one"), limited("w2", "worker two")],
+    });
+    const setup = (await dashboard.get("/")).html;
+    expect(setup).toContain("<h2>Set up the factory</h2>");
+    expect(boxes(setup)).toEqual(["Usage limit reached: worker one, worker two"]);
     await dashboard.close();
 
     // A worker whose limit cleared leaves the group, and the last one leaves no notice.
