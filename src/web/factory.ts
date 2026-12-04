@@ -13,6 +13,8 @@ import type { PullRequestEvidence } from "../factory/pr-evidence.js";
 import type { Intake, TrackedIssue } from "../factory/intake.js";
 import type { Suggestions } from "../factory/suggestions.js";
 import type { Audits } from "../factory/audit.js";
+import type { ScheduledReports } from "../factory/reports.js";
+import type { ScriptProposals } from "../factory/script-proposals.js";
 import { PAST_CHECKS } from "../factory/gate.js";
 import {
   MergeSettledError,
@@ -92,6 +94,8 @@ export interface FactoryPages {
   suggestions?: Pick<Suggestions, "enabled" | "state" | "suggestAgain" | "recordQuestion">;
   /** Where each project's audits stand; absent where nothing runs audits. */
   audits?: Pick<Audits, "status" | "recent">;
+  /** The project scripts proposed for the owner's approval; absent where nothing proposes them. */
+  scripts?: Pick<ScriptProposals, "find" | "waiting" | "evidence" | "issue" | "approve" | "reject">;
   pipeline: Pick<
     Pipeline,
     | "paused"
@@ -130,6 +134,8 @@ export interface FactoryPages {
     | "restart"
     | "setChannels"
   >;
+  /** The scheduled reports, which the Reports tab lists and changes; absent, the tab has none. */
+  reports?: Pick<ScheduledReports, "all" | "get" | "create" | "update" | "delete"> | undefined;
   /** Sets the factory Hermes's provider and model; absent without the factory's Hermes. */
   model?: Pick<
     FactoryModel,

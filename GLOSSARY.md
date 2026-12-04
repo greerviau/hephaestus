@@ -38,11 +38,15 @@ The Hermes role that takes each admitted task once. It reads the issue, then que
 
 ## Improver
 
-The Hermes role behind self-improvement. It runs nightly, reads the day's threads, and files config proposals.
+The Hermes role behind self-improvement. It runs nightly, reads the day's threads, and files config proposals and script proposals.
 
 ## Self-improvement
 
-The factory's nightly review of its own threads and the config proposals that come from it, which wait for the owner on the Self-improvement page (`/proposals`). The improver files these proposals, and an update that ships new starter skills files one too. A proposal changes nothing until the owner approves it. The dashboard, chat alerts, and docs call this feature self-improvement, never the nightly review or Proposals.
+The factory's nightly review of its own threads and the config and script proposals that come from it, which wait for the owner on the Settings page's Versions tab (`/settings/versions`). The improver files these proposals, and an update that ships new starter skills files one too. A proposal changes nothing until the owner approves it. The dashboard, chat alerts, and docs call this feature self-improvement, never the nightly review or Proposals.
+
+## Script proposal
+
+A script for one factory project that the improver proposes with `propose_script`, to replace a manual, deterministic process threads of several of the project's tasks repeated. It waits for the owner with the config proposals; approving it files an issue on the project, which intake admits as a task, and rejecting it files nothing. See `src/factory/script-proposals.ts`.
 
 ## Screener
 

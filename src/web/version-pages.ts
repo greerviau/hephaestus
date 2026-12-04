@@ -18,6 +18,7 @@ import {
   type StatusTone,
 } from "./html.js";
 import { changeDiffs, description, diffBlocks } from "./version-diff.js";
+import { scriptRow } from "./script-pages.js";
 import { redirect, sendJson, type Route, type RouteContext } from "./http.js";
 
 const STATES: Record<ConfigVersion["state"], readonly [StatusTone, string]> = {
@@ -136,6 +137,7 @@ export function versionRoutes(factory: FactoryPages): Route[] {
       const versions = store.list();
       return {
         versions,
+        scripts: factory.scripts?.waiting() ?? [],
         deployed: store.deployed(),
         waiting: versions
           .filter((version) => version.state === "draft")
@@ -150,20 +152,20 @@ export function versionRoutes(factory: FactoryPages): Route[] {
       configTab(factory, context, "versions", context.store.banner);
       return;
     }
-    const { versions, deployed, waiting } = read.value;
+    const { versions, scripts, deployed, waiting } = read.value;
     const head = facts([
       repoFact(factory),
       deployed === undefined ? "" : fact("deployed", `v${String(deployed.id)}`),
     ]);
     const waits =
-      waiting.length === 0
+      waiting.length + scripts.length === 0
         ? ""
         : section({
             title: "Waiting for you",
-            count: waiting.length,
+            count: waiting.length + scripts.length,
             you: true,
-            body: rowList(
-              waiting.map(({ version, changes, evidence }) => ({
+            body: rowList([
+              ...waiting.map(({ version, changes, evidence }) => ({
                 title: `v${String(version.id)} ${version.title}`.trim(),
                 href: href(version.id),
                 sub: [
@@ -176,7 +178,8 @@ export function versionRoutes(factory: FactoryPages): Route[] {
                 ].join(SEP),
                 aside: `<a class="btn" href="${href(version.id)}">Review</a>`,
               })),
-            ),
+              ...scripts.map((proposal) => scriptRow(proposal, now())),
+            ]),
           });
     const past = versions.filter((version) => version.state !== "draft");
     const all = context.url.searchParams.get("all") === "1";

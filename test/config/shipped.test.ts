@@ -450,6 +450,26 @@ describe("rolePrompt", () => {
     );
   });
 
+  it("tell the improver to propose a project script for a process repeated across tasks", () => {
+    const improver = collapse(shippedInstructions("improver"));
+    expect(improver).toContain(
+      "When threads of several tasks repeat such a process, propose a script for that project with `propose_script`, never for a process that happened once.",
+    );
+    expect(improver).toContain(
+      "Read the project's existing scripts first, its `package.json` scripts and its `scripts` folder, with `list_project_files` and `read_project_file`, and propose none that one of them already covers.",
+    );
+    expect(improver).toContain("Propose one script per call.");
+    expect(improver).toContain(
+      "Each names the project, what the script does, its inputs and outputs, where it would live, and the minutes or tokens it would save, and cites the tasks and threads that show the repeated work by number.",
+    );
+    expect(improver).toContain(
+      "it changes nothing until the owner approves it; approving files an issue on the project for the script.",
+    );
+    expect(improver.indexOf("A friction proposal cites")).toBeLessThan(
+      improver.indexOf("propose_script"),
+    );
+  });
+
   it("tell the lead to read the issue, docs, and code through its read tools before it queues", () => {
     const lead = collapse(shippedInstructions("lead"));
     expect(lead).toContain("read its issue with `read_issue`");

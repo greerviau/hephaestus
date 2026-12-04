@@ -391,9 +391,9 @@ const MIGRATIONS: string[] = [
   // model ran at its own default.
   `ALTER TABLE factory_threads ADD COLUMN effort TEXT;
    ALTER TABLE factory_launches ADD COLUMN effort TEXT;`,
-  // Stats and chart reports the chat agent posts on a schedule. `request` and `schedule` are
-  // JSON; `next_run_at` is saved before a run posts, so a restart never repeats a run, though a
-  // run cut off while posting is lost.
+  // Reports the chat agent or the dashboard schedules. `request` and `schedule` are JSON;
+  // `next_run_at` is saved before a run posts, so a restart never repeats a run, though a run cut
+  // off while posting is lost.
   `CREATE TABLE scheduled_reports (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      platform TEXT NOT NULL,
@@ -689,6 +689,37 @@ const MIGRATIONS: string[] = [
    );
    ALTER TABLE issues ADD COLUMN audit TEXT;
    ALTER TABLE pending_issues ADD COLUMN audit TEXT;`,
+  // A project script the improver suggests, which waits for the owner. Approving it files an
+  // issue on the project, whose number the row keeps. filing_at marks an approval that started
+  // filing, and the issues index finds its issue by title when the filing lost its reply.
+  `CREATE TABLE script_proposals (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     repo TEXT NOT NULL COLLATE NOCASE,
+     title TEXT NOT NULL,
+     message TEXT NOT NULL,
+     purpose TEXT NOT NULL,
+     inputs TEXT NOT NULL,
+     outputs TEXT NOT NULL,
+     path TEXT NOT NULL,
+     saves TEXT NOT NULL,
+     checked TEXT NOT NULL,
+     tasks TEXT NOT NULL,
+     state TEXT NOT NULL DEFAULT 'draft',
+     issue_number INTEGER,
+     filing_at TEXT,
+     created_at TEXT NOT NULL,
+     decided_at TEXT
+   );
+   CREATE INDEX script_proposals_by_state ON script_proposals (state, id);
+   CREATE INDEX script_proposals_by_issue ON script_proposals (issue_number);
+   CREATE TABLE script_evidence (
+     proposal_id INTEGER NOT NULL REFERENCES script_proposals (id),
+     environment_id TEXT NOT NULL,
+     thread_id TEXT NOT NULL,
+     note TEXT NOT NULL DEFAULT ''
+   );
+   CREATE INDEX script_evidence_by_proposal ON script_evidence (proposal_id);
+   CREATE INDEX issues_by_filed_title ON issues (filed_by, title);`,
   // The auditor's summary of a run, which says what it read and why it filed what it did. NULL on
   // a run that ended without one.
   "ALTER TABLE audit_runs ADD COLUMN summary TEXT;",

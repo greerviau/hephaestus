@@ -24,6 +24,7 @@ import { read, type FactoryPages } from "./factory.js";
 import { empty, escapeHtml } from "./html.js";
 import { MAX_FORM_BYTES, redirect, type Route, type RouteContext } from "./http.js";
 import { modelRoutes } from "./model.js";
+import { scriptRoutes } from "./script-pages.js";
 import { versionRoutes } from "./version-pages.js";
 import type { WorkerView } from "../workers/manager.js";
 
@@ -62,6 +63,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
     ...modelRoutes(factory),
     ...agentsRoutes(factory),
     ...versionRoutes(factory),
+    ...scriptRoutes(factory),
   ];
 
   /** The workers whose reserves the Factory tab offers; none when they cannot be read. */

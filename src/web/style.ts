@@ -289,6 +289,8 @@ fieldset.sec > legend { width: 100%; font-size: 18px; line-height: 1.3; padding-
 .setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 24px; align-items: center; padding: 12px 8px; border-bottom: 1px solid var(--line); }
 .setting label { font-weight: 500; }
 .setting .hint { display: block; }
+.days legend { font-size: 13px; font-weight: 400; color: var(--ink-2); margin-bottom: 4px; }
+.day-checks { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 4px; }
 .choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .choices.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .access { display: grid; gap: 12px; }

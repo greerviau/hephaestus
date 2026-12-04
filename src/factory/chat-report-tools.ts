@@ -128,7 +128,7 @@ export const REPORT_TOOLS = [
     roles: COMMUNICATOR,
     readOnly: false,
     run: ({ conversation, report_id }, { reports }) => ({
-      deleted: summary(reports.delete(parseConversation(conversation), report_id)),
+      deleted: summary(reports.delete(report_id, parseConversation(conversation))),
     }),
   }),
 ];

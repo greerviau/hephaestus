@@ -840,15 +840,15 @@ describe("FactoryMcp", () => {
       await c.close();
     });
 
-    it("are offered to the communicator and the lead, and say they only read", async () => {
+    it("are offered to the communicator, the lead, and the improver, and say they only read", async () => {
       const { url } = await start();
       for (const [role, token] of Object.entries(TOKENS)) {
         const c = await client(url, token);
         const { tools } = await c.listTools();
         for (const name of ["list_project_files", "read_project_file", "search_project_code"]) {
           const tool = tools.find((entry) => entry.name === name);
-          expect(tool !== undefined, `${role} ${name}`).toBe(role !== "improver");
-          if (tool !== undefined) expect(tool.description).toMatch(/^Read-only/);
+          expect(tool !== undefined, `${role} ${name}`).toBe(true);
+          expect(tool?.description).toMatch(/^Read-only/);
         }
         await c.close();
       }
@@ -1385,6 +1385,57 @@ describe("FactoryMcp", () => {
     expect(
       h.db.prepare("SELECT thread_id, note FROM version_evidence WHERE version_id = 2").all(),
     ).toEqual([{ thread_id: "impl", note: "missed X" }]);
+    await c.close();
+  });
+
+  it("records the improver's script proposal for the owner and files nothing", async () => {
+    const { h, url } = await start();
+    const tasks = [7, 9].map(
+      (issueNumber) => h.tasks.create({ repo: "octo/app", issueNumber, title: "t" }).id,
+    );
+    for (const id of tasks) {
+      h.events.recordThread({
+        environmentId: "w1",
+        threadId: `impl-${String(id)}`,
+        title: "Task",
+        providerInstanceId: "hephaestus-claude",
+        model: "m",
+        configVersion: 1,
+        taskId: String(id),
+        kind: "implement",
+      });
+    }
+    const args = {
+      repo: "octo/app",
+      title: "Add a script that checks doc links",
+      message: "Engineers checked doc links by hand.",
+      purpose: "Checks each relative link.",
+      inputs: "None.",
+      outputs: "The broken links.",
+      path: "scripts/check-links.mjs",
+      saves: "6 minutes a task.",
+      checked: "package.json has no link check.",
+      tasks,
+      evidence: tasks.map((id) => ({ environment_id: "w1", thread_id: `impl-${String(id)}` })),
+    };
+    for (const [role, token] of Object.entries(TOKENS)) {
+      const c = await client(url, token);
+      const names = (await c.listTools()).tools.map((tool) => tool.name);
+      expect(names.includes("propose_script"), role).toBe(role === "improver");
+      await c.close();
+    }
+    const c = await client(url, TOKENS.improver);
+    const once = await c.callTool({
+      name: "propose_script",
+      arguments: { ...args, tasks: tasks.slice(0, 1) },
+    });
+    expect(once.isError).toBe(true);
+    const proposed = json(await c.callTool({ name: "propose_script", arguments: args }));
+    expect(proposed).toMatchObject({ repo: "octo/app", state: "draft" });
+    expect(h.db.prepare("SELECT state, issue_number FROM script_proposals").all()).toEqual([
+      { state: "draft", issue_number: null },
+    ]);
+    expect(h.github.writes).toEqual([]);
     await c.close();
   });
 
