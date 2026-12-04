@@ -1,4 +1,5 @@
 import {
+  AT_ONCE,
   STALE,
   baseOf,
   configTab,
@@ -15,6 +16,7 @@ import { read, type FactoryPages } from "./factory.js";
 import { buttonLink, empty, escapeHtml, section, sentenceList, statusText } from "./html.js";
 import { HTML, send, type Route, type RouteContext } from "./http.js";
 import { LAZY_SCRIPT_TAG } from "./lazy.js";
+import { OVERRIDES_SCRIPT_TAG } from "./overrides.js";
 import { PROVIDER_CHOICE_SCRIPT_TAG } from "./provider-choice.js";
 import {
   PLANNING_PATH,
@@ -28,15 +30,15 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
   return [
     {
       method: "GET",
-      path: /^\/config\/models$/,
+      path: /^\/settings\/models$/,
       handle: (context) => {
         show(context);
       },
     },
-    { method: "POST", path: /^\/config\/models$/, handle: (context) => save(context) },
+    { method: "POST", path: /^\/settings\/models$/, handle: (context) => save(context) },
     {
       method: "GET",
-      path: /^\/config\/models\/planning\/summary$/,
+      path: /^\/settings\/models\/planning\/summary$/,
       handle: async (context) => {
         const found = await cachedPlanningState(
           factory.model,
@@ -71,7 +73,7 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
     const coding =
       current === undefined
         ? empty("No config version yet.")
-        : `${problems("Not saved", errors)}<form method="post" action="/config/models"><input type="hidden" name="parentId" value="${String(current.id)}"><input type="hidden" name="unavailable" value="${shown.join(",")}">${codingModelsFields(current.document, submitted, shown)}${versionSaveBar(factory, "Save coding models", current, submitted)}</form>${PROVIDER_CHOICE_SCRIPT_TAG}`;
+        : `${problems("Not saved", errors)}<form method="post" action="/settings/models"><input type="hidden" name="parentId" value="${String(current.id)}"><input type="hidden" name="unavailable" value="${shown.join(",")}">${codingModelsFields(current.document, submitted, shown)}${versionSaveBar(factory, current, submitted)}</form>${PROVIDER_CHOICE_SCRIPT_TAG}${OVERRIDES_SCRIPT_TAG}`;
     configTab(
       factory,
       context,
@@ -98,7 +100,7 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
             message: "Change the coding models",
             base,
             form,
-            saved: "/config/models",
+            saved: "/settings/models",
           });
     if (errors !== undefined) show(context, errors, form);
   }
@@ -120,7 +122,8 @@ function planning(factory: FactoryPages): string {
     : `<div class="aside">${planningAside({ state: model === undefined ? "absent" : "not-ready" })}</div>`;
   return section({
     title: "Planning and chat",
-    body: `<ul class="rows"><li class="row job"><div class="main"><span class="title">${escapeHtml(sharedJobs)}</span><span class="subline">The model every Hermes role on this host runs on; see <a href="/config/agents">Agents</a>. Takes effect at once, outside config versions.</span></div>${aside}</li></ul>`,
+    right: `<span class="r">on the host &middot; ${AT_ONCE.charAt(0).toLowerCase()}${AT_ONCE.slice(1, -1)}</span>`,
+    body: `<ul class="rows"><li class="row job"><div class="main"><span class="title">${escapeHtml(sharedJobs)}</span><span class="subline">The model every agent on this host runs on; see <a href="/settings/agents">Agents</a>.</span></div>${aside}</li></ul>`,
   });
 }
 

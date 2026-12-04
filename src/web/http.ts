@@ -135,6 +135,10 @@ export interface PageOptions extends Omit<LayoutOptions, "shell"> {
   status?: number;
   /** The h1, when it differs from the title in the browser tab. */
   heading?: string;
+  /** Safe HTML for the h1 in place of `heading`, such as a title that leads with a link. */
+  headingHtml?: string;
+  /** Shows the project picker beside the heading, on the pages it filters. */
+  picker?: boolean;
   /** Safe HTML under the heading. */
   lede?: string;
   /** Safe HTML at the right of the heading, such as buttons. */

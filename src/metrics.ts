@@ -42,6 +42,28 @@ export function readSamples(
     .all(source, since.toISOString(), until.toISOString()) as MetricSample[];
 }
 
+/** Each source's samples taken from `since` up to and including `until`, oldest first, in one read. */
+export function readSamplesFor(
+  db: Database,
+  sources: readonly string[],
+  since: Date,
+  until: Date,
+): Map<string, MetricSample[]> {
+  const bySource = new Map<string, MetricSample[]>(sources.map((source) => [source, []]));
+  if (sources.length === 0) return bySource;
+  const rows = db
+    .prepare(
+      `SELECT source, at, cpu_load AS cpuLoad, memory_percent AS memoryPercent, disk_percent AS diskPercent
+       FROM metric_samples WHERE source IN (${sources.map(() => "?").join(", ")}) AND at >= ? AND at <= ?
+       ORDER BY source, at`,
+    )
+    .all(...sources, since.toISOString(), until.toISOString()) as (MetricSample & {
+    source: string;
+  })[];
+  for (const { source, ...sample } of rows) bySource.get(source)?.push(sample);
+  return bySource;
+}
+
 /** Deletes every sample taken before `before`, and returns how many it deleted. */
 export function pruneSamples(db: Database, before: Date): number {
   return db.prepare("DELETE FROM metric_samples WHERE at < ?").run(before.toISOString()).changes;
@@ -137,24 +159,44 @@ export interface MetricPoint {
 }
 
 /**
- * The samples from `since` to `until` averaged over spans of `bucketMs`, aligned to whole spans
- * since the epoch so the points fall on round hours and days in UTC.
+ * The edges of spans of `bucketMs` that cover `since` to `until`, aligned to whole spans of a
+ * clock `offsetMs` ahead of UTC: each span's start, then the end of the last.
+ */
+export function fixedEdges(since: Date, until: Date, bucketMs: number, offsetMs = 0): number[] {
+  const first = Math.floor((since.getTime() + offsetMs) / bucketMs) * bucketMs - offsetMs;
+  const count = Math.floor((until.getTime() - first) / bucketMs) + 1;
+  return Array.from({ length: count + 1 }, (_, index) => first + index * bucketMs);
+}
+
+/** The index of the span in `edges` that holds `at`, or -1 for a time outside them. */
+function spanOf(edges: readonly number[], at: number): number {
+  let low = 0;
+  let high = edges.length - 1;
+  if (Number.isNaN(at) || at < (edges[low] ?? 0) || at >= (edges[high] ?? 0)) return -1;
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (at < (edges[middle] ?? 0)) high = middle;
+    else low = middle;
+  }
+  return low;
+}
+
+/**
+ * The samples averaged over the spans between consecutive `edges`, given in
+ * order as each span's start and then the end of the last. The spans need
+ * not be equal, so a day in a zone can be 23 or 25 hours long.
  */
 export function bucketSamples(
   samples: readonly MetricSample[],
-  since: Date,
-  until: Date,
-  bucketMs: number,
+  edges: readonly number[],
 ): MetricPoint[] {
-  const first = Math.floor(since.getTime() / bucketMs) * bucketMs;
-  const count = Math.floor((until.getTime() - first) / bucketMs) + 1;
-  const sums = Array.from({ length: count }, () => ({
+  const sums = edges.slice(0, -1).map(() => ({
     cpuLoad: [0, 0],
     memoryPercent: [0, 0],
     diskPercent: [0, 0],
   }));
   for (const sample of samples) {
-    const sum = sums[Math.floor((Date.parse(sample.at) - first) / bucketMs)];
+    const sum = sums[spanOf(edges, Date.parse(sample.at))];
     if (sum === undefined) continue;
     for (const key of ["cpuLoad", "memoryPercent", "diskPercent"] as const) {
       const value = sample[key];
@@ -165,7 +207,7 @@ export function bucketSamples(
   }
   const mean = ([total = 0, n = 0]: number[]): number | null => (n === 0 ? null : total / n);
   return sums.map((sum, index) => ({
-    start: new Date(first + index * bucketMs),
+    start: new Date(edges[index] ?? 0),
     cpuLoad: mean(sum.cpuLoad),
     memoryPercent: mean(sum.memoryPercent),
     diskPercent: mean(sum.diskPercent),

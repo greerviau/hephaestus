@@ -6,6 +6,7 @@ import { shownVersion } from "../../src/web/config-page.js";
 import { saveHold } from "../../src/web/versions.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
+import { postProject } from "./project-form.js";
 
 const HOLD = "Version 2 is deploying. Saving opens again once the deploy ends.";
 
@@ -62,7 +63,7 @@ async function held(): Promise<{
 
 /** The save bar's HTML: the submit button and what follows it in its row. */
 function saveBarOf(html: string): string {
-  return /<div class="savebar">.*?<\/div>/.exec(html)?.[0] ?? "";
+  return /<div class="savebar[^"]*">.*?<\/div>/.exec(html)?.[0] ?? "";
 }
 
 describe("the save hold", () => {
@@ -103,48 +104,50 @@ describe("a settings page while its save deploys", () => {
   it("shows the saved values at once and keeps Save off, with the reason, until the deploy ends", async () => {
     const { dashboard, succeed } = await held();
 
-    const saved = await dashboard.post("/config/factory", {
+    const saved = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "6",
       deploy: "on",
     });
-    expect(saved.headers.get("location")).toBe("/config?saved=2");
+    expect(saved.headers.get("location")).toBe("/settings?saved=2");
 
-    const during = (await dashboard.get("/config?saved=2")).html;
+    const during = (await dashboard.get("/settings?saved=2")).html;
     expect(during).toContain('name="limits.threads" min="0" step="1" value="6"');
     expect(during).toContain('<input type="hidden" name="parentId" value="2">');
     expect(during).toContain("Version 2 is saved and deploying.");
     const bar = saveBarOf(during);
     expect(bar).toContain(
-      `<button type="submit" class="primary" disabled title="${HOLD}">Save settings</button>`,
+      `<button type="submit" class="primary" disabled title="${HOLD}">Save as v3 on v2</button>`,
     );
-    expect(bar).toContain(`<span class="hint" role="status">${HOLD}</span>`);
+    expect(bar).toContain(`<span class="grow" data-unsaved role="status">${HOLD}</span>`);
     expect(bar).not.toContain("data-unchanged");
 
     // A reload asks the host again, so it shows the same.
-    expect(saveBarOf((await dashboard.get("/config")).html)).toContain(`disabled title="${HOLD}"`);
+    expect(saveBarOf((await dashboard.get("/settings")).html)).toContain(
+      `disabled title="${HOLD}"`,
+    );
 
     await succeed();
-    const after = (await dashboard.get("/config?saved=2")).html;
+    const after = (await dashboard.get("/settings?saved=2")).html;
     expect(after).toContain('name="limits.threads" min="0" step="1" value="6"');
     expect(after).toContain("Version 2 is saved and deployed.");
     expect(after).not.toContain("Version 2 is saved and deploying.");
     const open = saveBarOf(after);
     expect(open).toContain('<button type="submit" class="primary" data-unchanged=');
     expect(open).not.toContain("disabled");
-    expect(open).toContain("Builds on v2.");
+    expect(open).toContain("Save as v3 on v2</button>");
   });
 
   it("refuses a save posted while the deploy runs, keeps what was typed, and creates no version", async () => {
     const { dashboard, succeed } = await held();
-    await dashboard.post("/config/factory", {
+    await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "6",
       deploy: "on",
     });
     const before = dashboard.store.count();
 
-    const refused = await dashboard.post("/config/factory", {
+    const refused = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       parentId: "2",
       "limits.threads": "8",
@@ -161,14 +164,14 @@ describe("a settings page while its save deploys", () => {
 
   it("turns Save back on after a failed deploy, and shows the version the host still runs", async () => {
     const { dashboard, fail } = await held();
-    await dashboard.post("/config/factory", {
+    await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "6",
       deploy: "on",
     });
 
     await fail();
-    const html = (await dashboard.get("/config?saved=2")).html;
+    const html = (await dashboard.get("/settings?saved=2")).html;
 
     expect(html).toContain("Version 2 is saved, but its deploy failed.");
     expect(html).toContain('name="limits.threads" min="0" step="1" value="4"');
@@ -178,16 +181,16 @@ describe("a settings page while its save deploys", () => {
 
   it("holds the save on every page that saves and deploys a version", async () => {
     const { dashboard, succeed } = await held();
-    await dashboard.post("/config/factory", {
+    await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "6",
       deploy: "on",
     });
 
     for (const [path, label] of [
-      ["/config/models", "Save coding models"],
-      ["/config/agents/threads", "Save instructions"],
-      ["/projects/octo/app", "Save policy"],
+      ["/settings/models", "Save as v3 on v2"],
+      ["/settings/agents/threads", "Save as v3 on v2"],
+      ["/projects/octo/app", "Save as v3 on v2"],
     ] as const) {
       const html = (await dashboard.get(path)).html;
       expect(html, path).toContain(
@@ -195,14 +198,14 @@ describe("a settings page while its save deploys", () => {
       );
     }
     await succeed();
-    for (const path of ["/config/models", "/config/agents/threads", "/projects/octo/app"]) {
+    for (const path of ["/settings/models", "/settings/agents/threads", "/projects/octo/app"]) {
       expect((await dashboard.get(path)).html, path).not.toContain(HOLD);
     }
   });
 
   it("holds every dialog that saves a version, and lets them go once the deploy ends", async () => {
     const { dashboard, succeed } = await held();
-    await dashboard.post("/config/factory", {
+    await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "6",
       deploy: "on",
@@ -211,9 +214,9 @@ describe("a settings page while its save deploys", () => {
       ["/projects", "add-project", "primary", "Add project"],
       ["/projects", "remove-0", "danger solid", "Remove and deploy"],
       ["/projects/octo/app", "remove-project", "danger solid", "Remove and deploy"],
-      ["/config/agents", "new-skill", "primary", "Create skill"],
-      ["/config/skills/triage", "rename-skill", "primary", "Rename skill"],
-      ["/config/skills/triage", "delete-skill", "danger solid", "Delete skill"],
+      ["/settings/agents", "new-skill", "primary", "Create skill"],
+      ["/settings/skills/triage", "rename-skill", "primary", "Rename skill"],
+      ["/settings/skills/triage", "delete-skill", "danger solid", "Delete skill"],
     ] as const;
     const footOf = (html: string, id: string): string =>
       new RegExp(`<div class="dlg" id="${id}".*?<div class="dlg-foot">(.*?)</div></form>`).exec(
@@ -228,7 +231,7 @@ describe("a settings page while its save deploys", () => {
       );
     }
     // Add file only opens the editor on a new path, so it saves nothing and stays on.
-    expect(footOf((await dashboard.get("/config/skills/triage")).html, "add-file")).not.toContain(
+    expect(footOf((await dashboard.get("/settings/skills/triage")).html, "add-file")).not.toContain(
       "disabled",
     );
 
@@ -242,19 +245,14 @@ describe("a settings page while its save deploys", () => {
 
   it("refuses a project save posted while a deploy runs", async () => {
     const { dashboard, succeed } = await held();
-    await dashboard.post("/config/factory", {
+    await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
       "limits.threads": "6",
       deploy: "on",
     });
     const before = dashboard.store.count();
 
-    const refused = await dashboard.post("/projects/title", {
-      parentId: "2",
-      repo: "octo/app",
-      t3Title: "App",
-      deploy: "on",
-    });
+    const refused = await postProject(dashboard, { t3Title: "App", deploy: "on" });
 
     expect(await refused.text()).toContain(HOLD);
     expect(dashboard.store.count()).toBe(before);
@@ -266,12 +264,7 @@ describe("the notice a save leads to, once its deploy ends", () => {
   it("says on Projects whether a project's version is deploying, deployed, or failed", async () => {
     for (const ending of ["succeed", "fail"] as const) {
       const run = await held();
-      const saved = await run.dashboard.post("/projects/title", {
-        parentId: "1",
-        repo: "octo/app",
-        t3Title: "App",
-        deploy: "on",
-      });
+      const saved = await postProject(run.dashboard, { t3Title: "App", deploy: "on" });
       const location = saved.headers.get("location") ?? "";
       expect(location).toBe("/projects?change=title&saved=2");
 
@@ -300,14 +293,14 @@ describe("the notice a save leads to, once its deploy ends", () => {
 
   it("sends the page of a new skill whose deploy failed to the Agents tab, which says so", async () => {
     const { dashboard, fail } = await held();
-    const created = await dashboard.post("/config/skills", {
+    const created = await dashboard.post("/settings/skills", {
       parentId: "1",
       name: "fresh",
       description: "A new skill.",
       deploy: "on",
     });
     const location = created.headers.get("location") ?? "";
-    expect(location).toBe("/config/skills/fresh?saved=2");
+    expect(location).toBe("/settings/skills/fresh?saved=2");
     expect((await dashboard.get(location)).status).toBe(200);
 
     await fail();
@@ -317,11 +310,11 @@ describe("the notice a save leads to, once its deploy ends", () => {
     });
 
     expect(page.status).toBe(303);
-    expect(page.headers.get("location")).toBe("/config/agents?saved=2");
-    expect((await dashboard.get("/config/agents?saved=2")).html).toContain(
+    expect(page.headers.get("location")).toBe("/settings/agents?saved=2");
+    expect((await dashboard.get("/settings/agents?saved=2")).html).toContain(
       "Version 2 is saved, but its deploy failed.",
     );
     // Without a save to report, a missing skill is still not found.
-    expect((await dashboard.get("/config/skills/fresh")).status).toBe(404);
+    expect((await dashboard.get("/settings/skills/fresh")).status).toBe(404);
   });
 });

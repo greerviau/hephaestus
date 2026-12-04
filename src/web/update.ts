@@ -3,11 +3,12 @@ import {
   escapeHtml,
   icon,
   callout,
-  keyValues,
   postButton,
+  rowList,
   section,
   statusText,
   input,
+  when,
 } from "./html.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import type { FactoryPages } from "./factory.js";
@@ -60,19 +61,32 @@ export function updateRoutes(factory: FactoryPages): Route[] {
                   ? "1 new commit"
                   : `${String(behind)} new commits`;
     // The branch to update to is named here even when the running version is unknown.
-    const versionSection = section({
-      title: "Version",
-      body: `<div class="sec-body">${keyValues([
-        ...(version === undefined
-          ? []
-          : [["Running", `<code>${escapeHtml(version.commit.slice(0, 7))}</code>`] as const]),
-        [upstream, news],
-      ])}${
-        version === undefined
-          ? ""
-          : `<p class="hint">If the dashboard does not come back after an update, run <code>${escapeHtml(version.command)}</code> on the Hephaestus host.</p>`
-      }</div>`,
-    });
+    const facts = `<span class="facts">${
+      version === undefined
+        ? ""
+        : `<span><span class="k">running</span><code>${escapeHtml(version.commit.slice(0, 7))}</code></span>`
+    }<span><span class="k">${escapeHtml(upstream)}</span>${escapeHtml(news)}</span><span class="muted">updating restarts the service</span></span>`;
+    const commits = version?.commits ?? [];
+    const now = Date.now();
+    const older = behind - commits.length;
+    const recovery =
+      version === undefined
+        ? ""
+        : `<p class="note">If the dashboard does not come back after an update, run <code>${escapeHtml(version.command)}</code> on the host.</p>`;
+    const versionSection = `${
+      commits.length === 0
+        ? ""
+        : rowList(
+            commits.map((commit) => ({
+              title: commit.title,
+              sub: `<code>${escapeHtml(commit.sha.slice(0, 7))}</code> &middot; ${when(commit.date, now)}`,
+            })),
+          )
+    }${
+      commits.length === 0 || older <= 0
+        ? ""
+        : `<p class="note">And ${String(older)} older commit${older === 1 ? "" : "s"}.</p>`
+    }${recovery}`;
     const missing =
       version?.missing === true
         ? callout(
@@ -113,7 +127,7 @@ export function updateRoutes(factory: FactoryPages): Route[] {
               "The last update stopped before it finished",
               `It was stopped, or the host restarted, partway through, so the checkout may be half updated. Run ${
                 version === undefined ? "<code>update</code>" : "the command below"
-              } on the Hephaestus host to finish it or roll it back.`,
+              } on the host to finish it or roll it back.`,
             )
           : callout("err", "The last update did not finish", "Its log below says why.");
     const refusal = refused === undefined ? "" : callout("err", "Not started", escapeHtml(refused));
@@ -137,6 +151,7 @@ export function updateRoutes(factory: FactoryPages): Route[] {
       `${refusal}${missing}${state}${versionSection}${branchSection}${log}`,
       {
         status,
+        lede: facts,
         ...(run.running
           ? { refreshSeconds: RELOAD_SECONDS }
           : {
@@ -146,7 +161,6 @@ export function updateRoutes(factory: FactoryPages): Route[] {
                   : ""
               }${postButton(PATH, "Update now", { variant: "primary", disabled: upToDate })}`,
             }),
-        updateNotice: false,
       },
     );
   }

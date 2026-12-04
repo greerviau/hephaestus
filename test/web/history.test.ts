@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { HOST_SOURCE, readSamples, recordSample, workerSource } from "../../src/metrics.js";
+import {
+  HOST_SOURCE,
+  readSamples,
+  readSamplesFor,
+  recordSample,
+  workerSource,
+} from "../../src/metrics.js";
 import type { WorkerView } from "../../src/workers/manager.js";
+import { DEFAULT_METRICS } from "../../src/config/metrics.js";
+import { chartSeries } from "../../src/web/history.js";
 import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
 
 const HOUR = 3_600_000;
@@ -34,11 +42,11 @@ function sample(source: string, ago: number, cpuLoad: number | null = 1.25): voi
   });
 }
 
-/** The page's History section. */
+/** The page's main column, where the history page puts its charts and table. */
 function history(html: string): string {
-  const at = html.indexOf("<h2>History");
+  const at = html.indexOf('<main id="main"');
   expect(at).toBeGreaterThan(-1);
-  return html.slice(at, html.indexOf("</section>", at));
+  return html.slice(at, html.indexOf("</main>", at));
 }
 
 function tips(html: string): string[] {
@@ -47,70 +55,89 @@ function tips(html: string): string[] {
   );
 }
 
-describe("Host page history", () => {
+describe("Host history page", () => {
   it("says the period has no samples instead of drawing empty charts", async () => {
     await start();
     sample(HOST_SOURCE, 3 * DAY);
-    const section = history((await current().get("/host")).html);
+    const section = history((await current().get("/host/history")).html);
     expect(section).toContain("No samples in the last 24 hours.");
     expect(section).not.toContain("<svg");
-    expect(section).toContain("Sampled every 5 minutes. Samples are kept 30 days.");
+    expect(section).toContain("Read every 5 minutes. Samples are kept 30 days.");
   });
 
-  it("charts CPU load, memory, and disk, each point's tip giving its time and value", async () => {
+  it("charts CPU load as a percent of cores, memory, and disk, each tip giving its local time and value", async () => {
     await start();
     sample(HOST_SOURCE, 2 * HOUR + 50 * 60_000, 1);
     sample(HOST_SOURCE, 2 * HOUR + 10 * 60_000, 2);
-    const section = history((await current().get("/host")).html);
+    const { html } = await current().get("/host/history");
+    expect(html).toContain("<title>anvil history - Hephaestus</title>");
+    const section = history(html);
     expect(section.match(/<svg/g)).toHaveLength(3);
-    for (const title of ["CPU load (1 min)", "Memory used, %", "Disk used, %"]) {
+    for (const title of ["CPU load, % of cores", "Memory used, %", "Disk used, %"]) {
       expect(section).toContain(`<h3>${title}</h3>`);
     }
+    // Load 1 and 2 average 1.5, which on the host's 8 cores is 19%.
     const all = tips(section);
-    expect(all).toContain("Nov 25 09:00 UTC | Load 1.50");
-    expect(all).toContain("Nov 25 09:00 UTC | Memory used 40.0%");
-    expect(all).toContain("Nov 25 09:00 UTC | Disk used 80.5%");
-    expect(all).toContain("Nov 25 10:00 UTC | Load: no reading");
+    expect(all).toContain("Nov 25 09:00 | CPU load 19%");
+    expect(all).toContain("Nov 25 09:00 | Memory used 40.0%");
+    expect(all).toContain("Nov 25 09:00 | Disk used 80.5%");
+    expect(all).toContain("Nov 25 10:00 | CPU load: no reading");
     expect(section).toContain('src="/assets/chart-tip.js"');
+    expect(section).toContain("Show as a table");
   });
 
-  it("shows the period the address names, 24 hours by default", async () => {
+  it("starts each point on the hour in the viewer's zone", async () => {
+    await start();
+    sample(HOST_SOURCE, 2 * HOUR + 50 * 60_000, 1);
+    const response = await fetch(`${current().base}/host/history`, {
+      headers: { cookie: `${current().cookie}; hephaestus_tz=Asia/Kolkata` },
+    });
+    // 09:10 UTC is 14:40 in Kolkata, so its point is the 14:00 hour there, which starts at 08:30 UTC.
+    expect(tips(history(await response.text()))).toContain("Nov 25 14:00 | Memory used 40.0%");
+  });
+
+  it("shows the period the address names in the head, 24 hours by default", async () => {
     await start();
     sample(HOST_SOURCE, 3 * DAY);
     sample(HOST_SOURCE, 20 * DAY);
-    const week = history((await current().get("/host?period=7d")).html);
-    expect(week).toContain('<a href="/host?period=7d" aria-current="true">7 days</a>');
-    expect(week).toContain('<a href="/host">24 hours</a>');
-    expect(tips(week)).toContain("Nov 22 12:00 UTC | Load 1.25");
-    expect(tips(week).join()).not.toContain("Nov 5");
-    const month = history((await current().get("/host?period=30d")).html);
-    expect(tips(month)).toContain("Nov 5 | Load 1.25");
-    expect(tips(month)).toContain("Nov 22 | Load 1.25");
-    const unknown = history((await current().get("/host?period=1y")).html);
-    expect(unknown).toContain('<a href="/host" aria-current="true">24 hours</a>');
+    const week = (await current().get("/host/history?period=7d")).html;
+    expect(week).toContain('<a href="/host/history?period=7d" aria-current="true">7 days</a>');
+    expect(week).toContain('<a href="/host/history">24 hours</a>');
+    expect(tips(history(week))).toContain("Nov 22 12:00 | CPU load 16%");
+    expect(tips(history(week)).join()).not.toContain("Nov 5");
+    const month = history((await current().get("/host/history?period=30d")).html);
+    expect(tips(month)).toContain("Nov 5 | CPU load 16%");
+    expect(tips(month)).toContain("Nov 22 | CPU load 16%");
+    const unknown = (await current().get("/host/history?period=1y")).html;
+    expect(unknown).toContain('<a href="/host/history" aria-current="true">24 hours</a>');
   });
 
   it("names a metric with no readings in the period", async () => {
     await start();
     sample(HOST_SOURCE, HOUR, null);
-    const section = history((await current().get("/host")).html);
+    const section = history((await current().get("/host/history")).html);
     expect(section).toContain("No CPU load readings in the last 24 hours.");
     expect(section.match(/<svg/g)).toHaveLength(2);
   });
 
-  it("says when the samples cannot be read and keeps the current readings", async () => {
+  it("says when the samples cannot be read, and Machines still lists every machine", async () => {
+    const broken = () => {
+      throw new Error("disk I/O error");
+    };
     await start({
       metrics: {
         settings: () => ({ intervalMinutes: 5, retentionDays: 30 }),
-        samples: () => {
-          throw new Error("disk I/O error");
-        },
+        samples: broken,
+        samplesFor: broken,
       },
     });
-    const { status, html } = await current().get("/host");
+    const { status, html } = await current().get("/host/history");
     expect(status).toBe(200);
-    expect(html).toContain("<h2>CPU");
     expect(history(html)).toContain("The samples could not be read");
+    const machines = await current().get("/machines?open=host");
+    expect(machines.status).toBe(200);
+    expect(machines.html).toContain('<span class="title">anvil</span>');
+    expect(machines.html).toContain("<dt>Services</dt>");
   });
 
   it("states the configured interval and retention", async () => {
@@ -118,51 +145,58 @@ describe("Host page history", () => {
       metrics: {
         settings: () => ({ intervalMinutes: 60, retentionDays: 1 }),
         samples: () => [],
+        samplesFor: () => new Map(),
       },
     });
-    expect(history((await current().get("/host")).html)).toContain(
-      "Sampled every hour. Samples are kept 1 day.",
+    expect(history((await current().get("/host/history")).html)).toContain(
+      "Read every hour. Samples are kept 1 day.",
     );
   });
+
   it("widens each point's span to the sample interval when the interval is longer", async () => {
     await start({
       metrics: {
         settings: () => ({ intervalMinutes: 120, retentionDays: 30 }),
         samples: (source, since, until) => readSamples(current().h.db, source, since, until),
+        samplesFor: (sources, since, until) =>
+          readSamplesFor(current().h.db, sources, since, until),
       },
     });
     sample(HOST_SOURCE, 2 * HOUR + 10 * 60_000, 1);
     sample(HOST_SOURCE, 3 * HOUR + 50 * 60_000, 2);
-    const section = history((await current().get("/host")).html);
+    const section = history((await current().get("/host/history")).html);
     expect(section).toContain("over the last 24 hours, averaged per 2 hours.");
-    const loads = tips(section).filter((tip) => tip.includes("Load"));
+    const loads = tips(section).filter((tip) => tip.includes("CPU load"));
     expect(loads).toHaveLength(13);
-    expect(loads).toContain("Nov 25 08:00 UTC | Load 1.50");
-    expect(loads).toContain("Nov 25 10:00 UTC | Load: no reading");
+    expect(loads).toContain("Nov 25 08:00 | CPU load 19%");
+    expect(loads).toContain("Nov 25 10:00 | CPU load: no reading");
     expect(loads.join()).not.toContain("09:00");
   });
 });
 
 describe("Worker history page", () => {
-  it("charts the worker's own samples over the chosen period", async () => {
+  it("charts the worker's own samples over the chosen period, with crumbs back to its row", async () => {
     await start();
     sample(workerSource("w 1"), 2 * DAY);
     sample(HOST_SOURCE, HOUR);
-    const day = await current().get("/workers/w%201/history");
+    const day = await current().get("/machines/w%201/history");
     expect(day.status).toBe(200);
     expect(day.html).toContain("<title>worker one history - Hephaestus</title>");
+    expect(day.html).toContain('href="/machines?open=w%201"');
     expect(history(day.html)).toContain("No samples in the last 24 hours.");
-    const week = await current().get("/workers/w%201/history?period=7d");
+    const week = await current().get("/machines/w%201/history?period=7d");
     const section = history(week.html);
+    // No core count was reported, so CPU stays the raw load.
+    expect(section).toContain("<h3>CPU load (1 min)</h3>");
     expect(section.match(/<svg/g)).toHaveLength(3);
-    expect(tips(section)).toContain("Nov 23 12:00 UTC | Memory used 40.0%");
-    expect(section).toContain('<a href="/workers/w%201/history">24 hours</a>');
+    expect(tips(section)).toContain("Nov 23 12:00 | Memory used 40.0%");
+    expect(week.html).toContain('<a href="/machines/w%201/history">24 hours</a>');
     expect(section).toContain("latest report, which comes about every 30 minutes");
   });
 
   it("is not found for a machine that is not a worker", async () => {
     await start();
-    const { status, html } = await current().get("/workers/nope/history");
+    const { status, html } = await current().get("/machines/nope/history");
     expect(status).toBe(404);
     expect(html).toContain("No such worker.");
   });
@@ -215,5 +249,42 @@ describe("metrics API", () => {
     const bad = await get("/api/metrics/host?period=1y");
     expect(bad.status).toBe(400);
     expect(await bad.json()).toEqual({ error: "period must be one of 24h, 7d, 30d" });
+  });
+});
+
+describe("day-long points across a daylight saving change", () => {
+  it("puts each sample on its day in the zone, through the 25-hour day the clocks go back", () => {
+    const reading = (at: string, cpuLoad: number) => ({
+      at,
+      cpuLoad,
+      memoryPercent: null,
+      diskPercent: null,
+    });
+    const series = chartSeries({
+      samples: [
+        // 00:30 on Nov 1 in New York, still on daylight time.
+        reading("2026-11-01T04:30:00.000Z", 1),
+        // 23:30 on Nov 1 in New York, after the clocks went back.
+        reading("2026-11-02T04:30:00.000Z", 3),
+        // 00:30 on Nov 2.
+        reading("2026-11-02T05:30:00.000Z", 7),
+      ],
+      period: "30d",
+      now: Date.parse("2026-11-25T12:00:00Z"),
+      zone: "America/New_York",
+      settings: DEFAULT_METRICS,
+    });
+
+    const day = (label: string) => {
+      const index = series.labels.indexOf(label);
+      return {
+        start: series.points[index]?.start.toISOString(),
+        cpu: series.points[index]?.cpuLoad,
+      };
+    };
+    expect(day("Oct 31")).toEqual({ start: "2026-10-31T04:00:00.000Z", cpu: null });
+    expect(day("Nov 1")).toEqual({ start: "2026-11-01T04:00:00.000Z", cpu: 2 });
+    expect(day("Nov 2")).toEqual({ start: "2026-11-02T05:00:00.000Z", cpu: 7 });
+    expect(new Set(series.labels).size).toBe(series.labels.length);
   });
 });

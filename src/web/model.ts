@@ -7,7 +7,7 @@ import {
   type ProviderRow,
 } from "../hermes/factory-model.js";
 import { RestartError } from "../messaging.js";
-import { configPage } from "./config-page.js";
+import { AT_ONCE, configPage } from "./config-page.js";
 import type { FactoryPages } from "./factory.js";
 import {
   buttonLink,
@@ -29,13 +29,13 @@ import { redirect, type Route, type RouteContext } from "./http.js";
 import { LAZY_SCRIPT_PATH } from "./lazy.js";
 
 /** The page that sets the planning and chat model, a drill-in of the Models tab. */
-export const PLANNING_PATH = "/config/models/planning";
+export const PLANNING_PATH = "/settings/models/planning";
 /** The fragment the Models tab loads after it renders: what the planning and chat row says. */
-export const PLANNING_SUMMARY_PATH = "/config/models/planning/summary";
+export const PLANNING_SUMMARY_PATH = "/settings/models/planning/summary";
 const TITLE = "Planning and chat model";
 const CRUMBS = [
-  ["Config", "/config"],
-  ["Models", "/config/models"],
+  ["Settings", "/settings"],
+  ["Models", "/settings/models"],
   ["Planning and chat"],
 ] as const;
 
@@ -180,7 +180,7 @@ export function modelRoutes(factory: FactoryPages): Route[] {
   return [
     {
       method: "GET",
-      path: /^\/config\/models\/planning$/,
+      path: /^\/settings\/models\/planning$/,
       handle: async (context) => {
         const { url } = context;
         const notice = url.searchParams.get("notice") ?? "";
@@ -190,7 +190,7 @@ export function modelRoutes(factory: FactoryPages): Route[] {
     },
     {
       method: "POST",
-      path: /^\/config\/models\/planning\/(key|login|set)$/,
+      path: /^\/settings\/models\/planning\/(key|login|set)$/,
       handle: (context) => act(context),
     },
   ];
@@ -261,7 +261,7 @@ export function modelRoutes(factory: FactoryPages): Route[] {
     notice: string,
     problem: Problem | undefined,
   ): Promise<void> {
-    const options = { status, crumbs: CRUMBS };
+    const options = { status, crumbs: CRUMBS, lede: escapeHtml(AT_ONCE) };
     if (model === undefined) {
       configPage(
         context,
@@ -278,7 +278,7 @@ export function modelRoutes(factory: FactoryPages): Route[] {
         callout(
           "info",
           "Not ready yet",
-          'Deploy a config version on <a href="/config/versions">Config</a> first; it sets up the factory\'s Hermes.',
+          'Deploy a config version on <a href="/settings/versions">Settings</a> first; it sets up the factory\'s Hermes.',
         ),
         options,
       );
@@ -329,7 +329,7 @@ export function modelRoutes(factory: FactoryPages): Route[] {
     context.render(
       TITLE,
       `${body}<script src="${LAZY_SCRIPT_PATH}" data-lazy-forget="${PLANNING_SUMMARY_PATH}" defer></script>`,
-      { ...options, section: "/config", ...(refresh ? { refreshSeconds: 5 } : {}) },
+      { ...options, section: "/settings", ...(refresh ? { refreshSeconds: 5 } : {}) },
     );
   }
 }
@@ -339,7 +339,7 @@ function problemCallout(problem: Problem): string {
     return callout(
       "err",
       "Saved, but the chat did not restart",
-      `${escapeHtml(problem.text)} Restart it on <a href="/chat">Chat</a>.`,
+      `${escapeHtml(problem.text)} Restart it on <a href="/settings/chat">Chat</a>.`,
     );
   }
   if (problem.partial === true) {
@@ -515,7 +515,7 @@ function signInHtml(
   // An external OAuth provider names its own command; anything else, such as AWS or Vertex
   // credentials, goes through Hermes's own picker.
   const command = oauth?.cli_command || "hermes model";
-  return `<p>${provider.authenticated ? "Signed in. To sign in again, run this on the Hephaestus host" : "This provider signs in on the Hephaestus host. Run this"}, then reload the page:</p><pre class="block">HERMES_HOME=~/.hephaestus/hermes ${escapeHtml(command)}</pre>`;
+  return `<p>${provider.authenticated ? "Signed in. To sign in again, run this on the host" : "This provider signs in on the host. Run this"}, then reload the page:</p><pre class="block">HERMES_HOME=~/.hephaestus/hermes ${escapeHtml(command)}</pre>`;
 }
 
 /** What to tell the owner: a refusal says what to fix; anything else is logged, since it may carry details. */

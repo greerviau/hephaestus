@@ -11,12 +11,14 @@ import { Screener } from "../../src/factory/screener.js";
 import { Suggestions } from "../../src/factory/suggestions.js";
 import type { HermesRun } from "../../src/hermes/cli.js";
 import { DEFAULT_METRICS } from "../../src/config/metrics.js";
-import { readSamples } from "../../src/metrics.js";
+import { readSamples, readSamplesFor } from "../../src/metrics.js";
+import { DEFAULT_RESOURCE_ALERTS } from "../../src/config/resource-alerts.js";
 import { SESSION_COOKIE, createDashboardServer } from "../../src/server.js";
 import { type Database, openStore } from "../../src/store.js";
 import type { Environments } from "../../src/t3/adapter.js";
-import type { WorkerView } from "../../src/workers/manager.js";
+import type { WorkerManager, WorkerView } from "../../src/workers/manager.js";
 import { workersRoutes } from "../../src/web/workers.js";
+import { cachedEnvironments } from "../../src/t3/origin.js";
 import { dashboardRoutes } from "../../src/web/dashboard.js";
 import { shellSource } from "../../src/web/shell.js";
 import { BackgroundDeploys } from "../../src/web/deploys.js";
@@ -33,6 +35,8 @@ const GIB = 1024 ** 3;
 
 /** What the test dashboard's Host page shows unless a test gives its own reading. */
 export const HOST: HostReadings = {
+  name: "anvil",
+  os: "Ubuntu 26.04",
   cores: 8,
   load: { oneMinute: 0.5, fiveMinutes: 1, fifteenMinutes: 1.5 },
   memory: { totalBytes: 16 * GIB, freeBytes: 4 * GIB, usedBytes: 12 * GIB, usedPercent: 75 },
@@ -156,6 +160,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     metrics: {
       settings: () => DEFAULT_METRICS,
       samples: (source, since, until) => readSamples(h.db, source, since, until),
+      samplesFor: (sources, since, until) => readSamplesFor(h.db, sources, since, until),
     },
     ...(workers === undefined ? {} : { workers: { views: () => workers } }),
     environments: { environments: () => Promise.resolve(linked()) },
@@ -172,14 +177,28 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     t3WaitMs: 1000,
     ...pages,
   };
+  // As the service does, so the sidebar can count from T3's last answer; each request still asks T3 afresh.
+  factory.environments = cachedEnvironments(factory.environments, 0);
   const server: Server = createDashboardServer({
     db: sessions,
     instanceId: "test",
     shell: shellSource(factory),
     routes: [
       ...dashboardRoutes(factory),
-      // Without worker setup, which needs a real manager; the Workers tests cover that.
-      ...workersRoutes(factory.environments, () => NOW, undefined, factory.t3WaitMs),
+      // Worker actions need a real manager, which the Workers tests cover; here the rows only read views.
+      ...workersRoutes({
+        source: factory.environments,
+        now: () => NOW,
+        ...(workers === undefined
+          ? {}
+          : { workers: { manager: { views: () => workers } as unknown as WorkerManager } }),
+        t3WaitMs: factory.t3WaitMs,
+        usage: factory.usage,
+        host: factory.host,
+        services: factory.services,
+        metrics: factory.metrics,
+        thresholds: () => DEFAULT_RESOURCE_ALERTS,
+      }),
     ],
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -222,6 +241,9 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
   };
 }
 
+/** The merge gate's reason for a PR that touches an escalation path. */
+export const ESCALATION_PATH = "the PR touches an escalation path: .github/workflows/ci.yml";
+
 /** A task escalated to the owner, waiting for approval to merge PR 5 at SHA. */
 export function escalatedTask(h: Harness): number {
   const id = h.tasks.create({ repo: "octo/app", issueNumber: 7, title: "Fix <the> parser" }).id;
@@ -232,9 +254,9 @@ export function escalatedTask(h: Harness): number {
   });
   h.tasks.transition(id, "Reviewing", "PR #5 at 1111111", { prNumber: 5, headSha: SHA });
   h.tasks.transition(id, "Merging", "approved");
-  h.tasks.transition(id, "Escalated", "the PR touches .github/workflows/ci.yml", {
+  h.tasks.transition(id, "Escalated", `to the owner: ${ESCALATION_PATH}`, {
     escalatedTo: "owner",
-    reason: "The PR touches .github/workflows/ci.yml",
+    reason: ESCALATION_PATH,
     ownerAction: "merge",
   });
   h.github.prs.set(5, pr(5, SHA));
@@ -302,4 +324,51 @@ export async function externalIssue(h: Harness): Promise<number> {
   });
   await h.intake.poll();
   return 42;
+}
+
+/** A worker whose next step is the owner's: Claude is not signed in. */
+export function signInWorker(): WorkerView {
+  return {
+    environmentId: "w1",
+    label: "worker one",
+    enabled: true,
+    home: "/home/w",
+    deployedVersion: 1,
+    deployedSha: "abc",
+    instances: {},
+    facts: null,
+    ownerLabels: [],
+    tasks: {},
+    claude: "unknown",
+    codex: "unknown",
+    runnable: [],
+    jobs: { implement: "claude", review: "codex" },
+    ready: false,
+    blocker: "Sign in Claude.",
+    ownerStep: true,
+  };
+}
+
+/** A worker signed in to both providers and ready for threads. */
+export function readyWorker(): WorkerView {
+  return {
+    ...signInWorker(),
+    claude: "signed-in",
+    codex: "signed-in",
+    ready: true,
+    blocker: undefined,
+    ownerStep: false,
+  };
+}
+
+/**
+ * A factory with every setup step done, so Home shows its sections and the
+ * sidebar its badges, its holds, and the project picker.
+ */
+export function setUp(): DashboardOptions {
+  return {
+    configRepo: "octo/hephaestus-config",
+    hermesModel: "claude-sonnet-5",
+    workers: [readyWorker()],
+  };
 }

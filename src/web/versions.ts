@@ -51,9 +51,6 @@ export function publishVersion(options: {
   return { state: "deploying", id: version.id };
 }
 
-/** What approving a version came to. */
-export type Approval = "deploying" | "approved" | "already-deployed";
-
 /**
  * Approves a draft and starts its deploy in the background. Approving again is
  * harmless: a version already approved has its deploy started again, which
@@ -64,16 +61,14 @@ export function approveVersion(
   store: ConfigStore,
   deploys: BackgroundDeploys | undefined,
   id: number,
-): Approval {
+): void {
   const { state } = store.get(id);
-  if (state === "deployed") return "already-deployed";
+  if (state === "deployed") return;
   if (state === "draft") store.approve(id);
   else if (state !== "approved") {
     throw new Error(`Version ${String(id)} is ${state}; only a draft can be approved.`);
   }
-  if (deploys === undefined) return "approved";
-  deploys.start(id);
-  return "deploying";
+  deploys?.start(id);
 }
 
 /**

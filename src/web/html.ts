@@ -4,6 +4,7 @@ import { LIVE_SCRIPT_PATH } from "./live.js";
 import { PENDING_SCRIPT_TAG } from "./pending.js";
 import { PROJECT_FILTER_SCRIPT_TAG } from "./project-filter.js";
 import { THEMES, THEME_PATH, type Theme } from "./theme.js";
+import { TIMES_SCRIPT_TAG } from "./times.js";
 
 const ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -59,6 +60,7 @@ ${refreshSeconds === undefined ? "" : refreshTags(refreshSeconds, refreshUrl)}<t
 <link rel="stylesheet" href="${STYLESHEET_PATH}">
 ${ICON_LINKS}
 ${PENDING_SCRIPT_TAG}
+${TIMES_SCRIPT_TAG}
 </head>
 <body>
 ${body}
@@ -83,11 +85,8 @@ const NAV = [
     "Setup",
     [
       ["/projects", "Projects"],
-      ["/workers", "Workers"],
-      ["/host", "Host"],
-      ["/chat", "Chat"],
-      ["/proposals", "Self-improvement"],
-      ["/config", "Config"],
+      ["/machines", "Machines"],
+      ["/settings", "Settings"],
     ],
   ],
 ] as const;
@@ -99,6 +98,31 @@ export type Section = (typeof NAV)[number][1][number][0];
 export const PROJECT_FILTER_PATH = "/project-filter";
 
 /**
+ * The sidebar's badges. Home's is the sum of Work's, Settings', and
+ * Machines', so each thing that waits for the owner is counted once; Triage
+ * counts the issue trees that wait on it and adds to nothing.
+ */
+export interface ShellCounts {
+  home: number;
+  /** Tasks that wait for the owner and factory-filed issues to admit, in the chosen project. */
+  work: number;
+  /** Issue trees that wait on Triage, in the chosen project. */
+  triage: number;
+  /** Proposals that wait for the owner. */
+  settings: number;
+  /** Workers whose next step is the owner's. */
+  machines: number;
+}
+
+/** An account or sign-in whose new threads a usage reserve holds, and the reset that lifts the hold. */
+export interface ShellHold {
+  /** Such as "Claude account work" or "Codex on worker-2". */
+  subject: string;
+  /** ISO time, or undefined when the provider names no reset. */
+  until: string | undefined;
+}
+
+/**
  * What the sidebar shows besides the page links. A route gets it as
  * `context.shell` and hands it to `layout`.
  */
@@ -107,17 +131,12 @@ export interface Shell {
   paused: boolean | undefined;
   /** Factory threads running now, for the pause dialog. Undefined when unknown. */
   runningThreads: number | undefined;
-  /** How many things need the owner, across every project, leaving out the issues on Triage. */
-  needsYou: number;
-  /** The issue trees that wait on Triage: outside issues and survey findings. */
-  triage: number;
-  /** Proposals waiting for the owner. */
-  proposals: number;
+  counts: ShellCounts;
   /** The factory's projects, as `owner/name`. */
   projects: readonly string[];
   /** The project the picker is set to. Undefined means all projects. */
   project: string | undefined;
-  /** The theme the owner chose. Absent means System. */
+  /** The theme the owner chose. Absent means Auto. */
   theme?: Theme;
   /** The commit the service runs, how far the update branch is ahead of it, and the command that updates it. */
   version?: {
@@ -132,6 +151,13 @@ export interface Shell {
   };
   /** Config deploys under way or just ended; absent when nothing deploys here. */
   deploys?: DeployStatus;
+  /** Providers whose new threads wait on a usage reserve. */
+  holds?: readonly ShellHold[];
+  /**
+   * True until every setup step is done. Home then shows only the steps, and the
+   * sidebar hides the badges, the holds, the behind count, and the project picker.
+   */
+  setup?: boolean;
   /**
    * The page's own address without a result notice: where the picker and the
    * pause control return to, and what a reloading page reloads. Undefined on
@@ -150,15 +176,17 @@ export interface LayoutOptions {
   shell?: Shell | undefined;
   /** Breadcrumbs above the page, ending with the current page as text. */
   crumbs?: readonly Crumb[];
+  /** Safe HTML at the right end of the crumb line, such as a page's menu. */
+  crumbActions?: string;
   /**
    * Reloads the page this often, at `shell.back`, so the query string stays
    * and a result notice is shown once.
    */
   refreshSeconds?: number;
-  /** False on a page that has its own update control, so it shows no update notice. */
-  updateNotice?: boolean;
   /** False on a page with a field to type in, which then never reloads, not even while a deploy runs. */
   reload?: false;
+  /** Lets the page run wider than the rest, for a list beside a detail pane. */
+  wide?: boolean;
 }
 
 function hiddenFields(fields: Record<string, string> | undefined): string {
@@ -170,42 +198,59 @@ function hiddenFields(fields: Record<string, string> | undefined): string {
     .join("");
 }
 
-function navBadge(href: string, shell: Shell | undefined): string {
-  const [count, what] =
-    href === "/"
-      ? [shell?.needsYou ?? 0, "need you"]
-      : href === "/triage"
-        ? [shell?.triage ?? 0, "wait"]
-        : href === "/proposals"
-          ? [shell?.proposals ?? 0, "waiting"]
-          : [0, ""];
+const BADGES: Partial<Record<Section, [keyof ShellCounts, string]>> = {
+  "/": ["home", "need you"],
+  "/triage": ["triage", "wait"],
+  "/work": ["work", "need you"],
+  "/machines": ["machines", "need you"],
+  "/settings": ["settings", "wait"],
+};
+
+function navBadge(href: Section, shell: Shell | undefined): string {
+  const badge = BADGES[href];
+  if (badge === undefined || shell === undefined || shell.setup === true) return "";
+  const count = shell.counts[badge[0]];
   return count > 0
-    ? `<span class="count">${String(count)}<span class="sr-only"> ${what}</span></span>`
+    ? `<span class="count">${String(count)}<span class="sr-only"> ${badge[1]}</span></span>`
     : "";
 }
 
-function projectPicker(shell: Shell, back: string): string {
-  if (shell.projects.length === 0) return "";
+/** The repo names the picker shows: the name alone unless another project has the same one. */
+function pickerOptions(shell: Shell): string {
   const short = (repo: string): string => repo.slice(repo.indexOf("/") + 1);
-  const options = shell.projects
+  return shell.projects
     .map((repo) => {
-      // The repo name alone is enough unless another project has the same one.
       const unique = shell.projects.filter((other) => short(other) === short(repo)).length === 1;
       return `<option value="${escapeHtml(repo)}"${repo === shell.project ? " selected" : ""}>${escapeHtml(unique ? short(repo) : repo)}</option>`;
     })
     .join("");
-  return `<form class="scope" method="post" action="${PROJECT_FILTER_PATH}">${hiddenFields({ back })}<label class="nav-label" for="shell-project">Project</label><select id="shell-project" name="project" data-submit-on-change><option value="">All projects</option>${options}</select><noscript><button type="submit">Apply</button></noscript></form>`;
 }
 
-const THEME_LABELS: Record<Theme, string> = { system: "System", light: "Light", dark: "Dark" };
+/**
+ * The project picker beside the title of the pages it filters. The choice is
+ * one cookie, so it follows the owner from page to page and sets the badges.
+ */
+export function projectPicker(shell: Shell | undefined): string {
+  if (shell === undefined || shell.projects.length === 0 || shell.setup === true) return "";
+  return `<form class="scope" method="post" action="${PROJECT_FILTER_PATH}">${hiddenFields({ back: shell.back ?? "/" })}<label for="head-project">Project</label><select id="head-project" name="project" data-submit-on-change><option value="">All projects</option>${pickerOptions(shell)}</select><noscript><button type="submit">Apply</button></noscript></form>`;
+}
 
+/** The line at the top of the sidebar that says the badges count one project, with a way to clear it. */
+function scopeChip(shell: Shell, back: string): string {
+  if (shell.project === undefined || shell.setup === true) return "";
+  return `<form class="scope-chip" method="post" action="${PROJECT_FILTER_PATH}">${hiddenFields({ back, project: "" })}<span>Counts: ${escapeHtml(shell.project)} only</span><button type="submit" class="link">clear</button></form>`;
+}
+
+const THEME_LABELS: Record<Theme, string> = { system: "Auto", light: "Light", dark: "Dark" };
+
+/** Auto, Light, and Dark as three buttons on one line; each posts its choice. */
 function themePicker(shell: Shell, back: string): string {
   const current = shell.theme ?? "system";
-  const options = THEMES.map(
+  const buttons = THEMES.map(
     (theme) =>
-      `<option value="${theme}"${theme === current ? " selected" : ""}>${THEME_LABELS[theme]}</option>`,
+      `<button type="submit" name="theme" value="${theme}" aria-pressed="${theme === current ? "true" : "false"}">${THEME_LABELS[theme]}</button>`,
   ).join("");
-  return `<form class="theme-pick" method="post" action="${THEME_PATH}">${hiddenFields({ back })}<label class="nav-label" for="shell-theme">Theme</label><select id="shell-theme" name="theme" data-submit-on-change>${options}</select><noscript><button type="submit">Apply</button></noscript></form>`;
+  return `<form class="theme-pick" method="post" action="${THEME_PATH}" role="group" aria-label="Theme">${hiddenFields({ back })}${buttons}</form>`;
 }
 
 const PAUSE_DIALOG = "pause-dialog";
@@ -218,83 +263,65 @@ function runningLine(count: number | undefined): string {
     : `The ${String(count)} running threads finish.`;
 }
 
-/** The commit the service runs, linked to the Update page, and how to update it when the update branch is ahead. */
-function versionLines(version: NonNullable<Shell["version"]>): string {
+/** The commit the service runs and how far behind it is, each linked to the Update page when the service can update itself. */
+function versionLine(version: NonNullable<Shell["version"]>, setup: boolean): string {
   const behind = version.behind ?? 0;
-  const ahead =
-    behind === 0
-      ? ""
-      : `<p class="hint side-update">${behind === 1 ? "1 new commit" : `${String(behind)} new commits`} on origin/${escapeHtml(version.branch ?? "main")}. ${
-          version.updatable === true
-            ? '<a href="/update">Update</a>'
-            : `To update, run <code>${escapeHtml(version.command)}</code> on the Hephaestus host.`
-        }</p>`;
   const short = escapeHtml(version.commit.slice(0, 7));
-  const label = `Version <code>${short}</code>`;
   // The Update page answers Not found when the service cannot update itself, so only link it when it can.
-  const line =
-    version.updatable === true
-      ? `<a href="/update" aria-label="Version ${short}, check for updates">${label}</a>`
-      : label;
-  return `<div class="row-line"><span class="muted">${line}</span></div>${ahead}`;
-}
-
-/** The notice at the top of every page while the update branch has commits the service lacks. */
-function updateNotice(version: NonNullable<Shell["version"]>): string {
-  const behind = version.behind ?? 0;
-  if (behind === 0) return "";
-  const commits = `${behind === 1 ? "1 new commit" : `${String(behind)} new commits`} on origin/${escapeHtml(version.branch ?? "main")}.`;
-  const box = (title: string, html: string, actions?: string): string =>
-    callout("info", title, html, actions).replace(
-      'class="box info"',
-      'class="box info update-notice"',
-    );
-  if (version.updatable !== true) {
-    return box(
-      "Update available",
-      `${commits} To update, run <code>${escapeHtml(version.command)}</code> on the Hephaestus host.`,
-    );
-  }
-  if (version.updating === true) {
-    return box("Updating", `${commits} <a href="/update">Follow the update</a>.`);
-  }
-  return box(
-    "Update available",
-    `${commits} Updating restarts the service.`,
-    `${postButton("/update", "Update now", { variant: "primary" })}<a href="/update">Details</a>`,
-  );
+  const updatable = version.updatable === true;
+  const commit = updatable
+    ? `<a href="/update" aria-label="Version ${short}, check for updates">${short}</a>`
+    : `<code class="muted">${short}</code>`;
+  const label = version.updating === true ? "updating" : `${String(behind)} behind`;
+  const ahead =
+    behind === 0 || setup
+      ? ""
+      : updatable
+        ? `<a href="/update" class="t-you">${label}</a>`
+        : `<span class="t-you" title="To update, run ${escapeHtml(version.command)} on the host.">${label}</span>`;
+  return `<div class="ln">${commit}${ahead}</div>`;
 }
 
 /** How many seconds a page waits before it fetches itself again while a deploy runs. */
 const DEPLOY_REFRESH_SECONDS = 3;
 
 /** The sidebar's deploy status: what runs now, and how the last deploy ended. Empty when there is nothing to say. */
-function deployLines(status: DeployStatus): string {
+function deployLines(status: DeployStatus, back: string): string {
   const lines: string[] = [];
-  const link = (version: number): string => `/config/versions/${String(version)}`;
   const { running, last } = status;
   if (running !== undefined) {
-    const queued = running.queued === 0 ? "" : ` (${String(running.queued)} more waiting)`;
+    const queued =
+      running.queued === 0
+        ? ""
+        : `<span class="muted">${String(running.queued)} more waiting</span>`;
     lines.push(
-      `<div class="row-line">${statusText("run", `Deploying version ${String(running.version)}${queued}`)}</div>`,
+      `<div class="ln">${statusText("run", `Deploying v${String(running.version)}`)}${queued}</div>`,
     );
   }
   if (last?.outcome === "succeeded") {
-    lines.push(
-      `<div class="row-line">${statusText("done", `Deployed version ${String(last.version)}`)}</div>`,
-    );
-  } else if (last !== undefined) {
+    lines.push(`<div class="ln">${statusText("done", `Deployed v${String(last.version)}`)}</div>`);
+  } else if (last !== undefined && running?.version !== last.version) {
     const label =
       last.outcome === "failed"
-        ? `Deploying version ${String(last.version)} failed`
-        : `Version ${String(last.version)} deployed, but not applied to the factory Hermes root`;
+        ? `v${String(last.version)} deploy failed`
+        : `v${String(last.version)} not applied on the host`;
     lines.push(
-      `<div class="row-line">${statusText("bad", label)}</div><p class="hint">The service log has the error. <a href="${link(last.version)}">Open the version</a> to deploy it again.</p>`,
+      `<div class="ln">${statusText("bad", label)}${postButton(`/settings/versions/${String(last.version)}/deploy`, "Retry", { fields: { back }, variant: "link" })}</div>`,
     );
   }
   return lines.length === 0
     ? ""
     : `<div class="deploy-status" role="status">${lines.join("")}</div>`;
+}
+
+/** The footer lines that name each provider whose new threads a usage reserve holds, linked to Accounts. */
+function holdLines(holds: readonly ShellHold[], now: number): string {
+  return holds
+    .map(
+      (hold) =>
+        `<div class="ln"><a href="/machines#accounts" class="t-you">${escapeHtml(hold.subject)} held${hold.until === undefined ? "" : ` until ${when(hold.until, now)}`}</a></div>`,
+    )
+    .join("");
 }
 
 /** The running state with its Pause or Resume control, and the dialog Pause opens. */
@@ -307,7 +334,7 @@ function pauseControl(shell: Shell, back: string): { line: string; dialog: strin
   }
   if (shell.paused) {
     return {
-      line: `${statusText("off", "Paused")}${postButton("/factory/resume", "Resume", { fields: { back } })}`,
+      line: `${statusText("you", "Paused")}${postButton("/factory/resume", "Resume", { fields: { back } })}`,
       dialog: "",
     };
   }
@@ -322,6 +349,12 @@ function pauseControl(shell: Shell, back: string): { line: string; dialog: strin
       submit: "Pause factory",
     }),
   };
+}
+
+/** The phone's top bar link to Home, while something waits for the owner. */
+function needsLink(shell: Shell | undefined): string {
+  if (shell === undefined || shell.setup === true || shell.counts.home === 0) return "";
+  return `<a class="needs" href="/">${String(shell.counts.home)} need you</a>`;
 }
 
 /**
@@ -351,23 +384,36 @@ export function layout(title: string, body: string, options: LayoutOptions = {})
               ? `<span>${escapeHtml(label)}</span>`
               : `<a href="${escapeHtml(href)}">${escapeHtml(label)}</a><span aria-hidden="true">/</span>`,
           )
-          .join("")}</nav>`;
+          .join(
+            "",
+          )}${options.crumbActions === undefined || options.crumbActions === "" ? "" : `<span class="cacts">${options.crumbActions}</span>`}</nav>`;
+  const setup = shell?.setup === true;
+  const foot =
+    shell === undefined
+      ? ""
+      : `${pause === undefined ? "" : `<div class="ln">${pause.line}</div>`}${
+          setup || shell.paused === true || shell.holds === undefined
+            ? ""
+            : holdLines(shell.holds, Date.now())
+        }${shell.deploys === undefined ? "" : deployLines(shell.deploys, back)}${
+          shell.version === undefined ? "" : versionLine(shell.version, setup)
+        }${themePicker(shell, back)}`;
   // The sidebar is a popover so the Menu button can open it on a small screen without a script; the stylesheet keeps it in place on a wide one.
   return page(
     title,
     `<a class="skip" href="#main">Skip to content</a>
 <div class="shell">
-<header class="top">${brand}<button type="button" popovertarget="side">${icon("menu")}Menu</button></header>
+<header class="top">${brand}${needsLink(shell)}<button type="button" popovertarget="side">${icon("menu")}Menu</button></header>
 <aside class="side" id="side" popover>
 <div class="side-head">${brand}<button type="button" class="icon-btn side-close" popovertarget="side" popovertargetaction="hide" aria-label="Close menu">${icon("close")}</button></div>
-${shell === undefined ? "" : projectPicker(shell, back)}
+${shell === undefined ? "" : scopeChip(shell, back)}
 <nav class="side-nav" aria-label="Pages">
 ${groups}
 </nav>
-<div class="side-foot">${pause === undefined ? "" : `<div class="row-line">${pause.line}</div>`}${shell?.version === undefined ? "" : versionLines(shell.version)}${shell?.deploys === undefined ? "" : deployLines(shell.deploys)}${shell === undefined ? "" : themePicker(shell, back)}<div class="row-line"><form method="post" action="/logout"><button type="submit" class="link">Sign out</button></form></div></div>
+<div class="side-foot">${foot}<div class="ln end"><form method="post" action="/logout"><button type="submit" class="link">Sign out</button></form></div></div>
 </aside>${shell === undefined ? "" : PROJECT_FILTER_SCRIPT_TAG}
-<main id="main" tabindex="-1"><div class="page">
-${options.updateNotice === false || shell?.version === undefined ? "" : updateNotice(shell.version)}${crumbs}${body}
+<main id="main" tabindex="-1"><div class="page${options.wide === true ? " wide" : ""}">
+${crumbs}${body}
 </div></main>
 </div>
 ${pause?.dialog ?? ""}`,
@@ -412,30 +458,41 @@ export function icon(name: IconName, className?: string): string {
 
 export interface PageHead {
   title: string;
+  /** Safe HTML shown as the title in place of `title`, such as an issue number linked to GitHub. */
+  titleHtml?: string;
+  /** Safe HTML beside the title, such as the project picker. */
+  scope?: string;
   /** Safe HTML under the title. */
   lede?: string;
   /** Safe HTML at the right, such as buttons. */
   actions?: string;
 }
 
-/** The top of a page: its h1, an optional line under it, and optional actions at the right. */
+/** The top of a page: its h1 with anything beside it, an optional line under it, and optional actions at the right. */
 export function pageHead(head: PageHead): string {
-  return `<div class="head"><div><h1 id="page-title">${escapeHtml(head.title)}</h1>${head.lede === undefined ? "" : `<p class="sub">${head.lede}</p>`}</div>${head.actions === undefined ? "" : `<div class="acts">${head.actions}</div>`}</div>`;
+  const scope = head.scope === undefined || head.scope === "" ? "" : head.scope;
+  return `<div class="head${scope === "" ? "" : " scoped"}"><div class="l"><h1 id="page-title">${head.titleHtml ?? escapeHtml(head.title)}</h1>${scope}</div>${head.actions === undefined || head.actions === "" ? "" : `<div class="acts">${head.actions}</div>`}${head.lede === undefined ? "" : `<p class="sub">${head.lede}</p>`}</div>`;
 }
 
 export interface SectionOptions {
   title: string;
   /** Shown muted after the heading. */
   count?: number | undefined;
+  /** Shows the count in the tone of what waits for the owner. */
+  you?: boolean;
   /** Safe HTML at the right of the heading, such as a link. */
   right?: string | undefined;
   /** Safe HTML. */
   body: string;
+  /** More classes on the section, such as its place in a one-column layout. */
+  className?: string;
+  /** The section's id, for a link to it. */
+  id?: string;
 }
 
 /** A page section: an h2 over a hairline, with an optional count and right-side content. */
 export function section(options: SectionOptions): string {
-  return `<section class="sec"><div class="sec-head"><h2>${escapeHtml(options.title)}${options.count === undefined ? "" : `<span class="n">${String(options.count)}</span>`}</h2>${options.right ?? ""}</div>${options.body}</section>`;
+  return `<section class="sec${options.className === undefined ? "" : ` ${options.className}`}"${options.id === undefined ? "" : ` id="${escapeHtml(options.id)}"`}><div class="sec-head"><h2>${escapeHtml(options.title)}${options.count === undefined ? "" : `<span class="n${options.you === true ? " you" : ""}">${String(options.count)}</span>`}</h2>${options.right ?? ""}</div>${options.body}</section>`;
 }
 
 export type StatusTone = "run" | "you" | "wait" | "done" | "off" | "bad" | "back";
@@ -464,7 +521,22 @@ export function callout(
   html?: string,
   actions?: string,
 ): string {
-  return `<div class="box ${kind}"${kind === "err" ? ' role="alert"' : ""}><div class="box-title">${icon(CALLOUT_ICONS[kind])}<span>${escapeHtml(title)}</span></div>${html === undefined || html === "" ? "" : `<p>${html}</p>`}${actions === undefined || actions === "" ? "" : `<div class="acts">${actions}</div>`}</div>`;
+  return calloutHtml(kind, escapeHtml(title), html, actions);
+}
+
+/** A callout whose title is safe HTML, such as one that holds a time. */
+export function calloutHtml(
+  kind: "info" | "warn" | "err",
+  title: string,
+  html?: string,
+  actions?: string,
+): string {
+  return `<div class="box ${kind}"${kind === "err" ? ' role="alert"' : ""}><div class="box-title">${icon(CALLOUT_ICONS[kind])}<span>${title}</span></div>${html === undefined || html === "" ? "" : `<p>${html}</p>`}${actions === undefined || actions === "" ? "" : `<div class="acts">${actions}</div>`}</div>`;
+}
+
+/** A callout that fits on one line: its text and, at the right, one action. Both must be safe. */
+export function noticeLine(kind: "info" | "warn" | "err", html: string, action = ""): string {
+  return `<div class="box ${kind} line"${kind === "err" ? ' role="alert"' : ""}>${icon(CALLOUT_ICONS[kind])}<span class="grow">${html}</span>${action}</div>`;
 }
 
 /** An empty state. `html` must already be safe. */
@@ -486,8 +558,10 @@ export interface Row {
   href?: string | undefined;
   /** Safe HTML on a muted line under the title. */
   sub?: string | undefined;
-  /** A muted word in a left column, such as "merge". Escaped. */
-  kind?: string | undefined;
+  /** Cuts the line under the title at two lines; the page the row links to has the rest. */
+  clamp?: boolean;
+  /** Hides the row on a phone, for a list that shows fewer rows there. */
+  wide?: boolean;
   /** Safe HTML at the right: a status, a time, buttons, a menu. */
   aside?: string | undefined;
   /** Makes the whole row the link. Only for rows whose `aside` holds no control. */
@@ -511,8 +585,8 @@ export function rowList(rows: readonly Row[]): string {
           : row.href === undefined || whole
             ? `<span class="title">${escapeHtml(row.title)}</span>`
             : `<a class="title" href="${escapeHtml(row.href)}">${escapeHtml(row.title)}</a>`;
-      const inner = `${row.kind === undefined ? "" : `<span class="kind">${escapeHtml(row.kind)}</span>`}<div class="main">${title}${row.sub === undefined || row.sub === "" ? "" : `<span class="subline">${row.sub}</span>`}</div>${row.aside === undefined ? "" : `<div class="aside">${row.aside}</div>`}`;
-      const classes = `row${row.kind === undefined ? "" : " kinded"}`;
+      const inner = `<div class="main">${title}${row.sub === undefined || row.sub === "" ? "" : `<span class="subline${row.clamp === true ? " oneline" : ""}">${row.sub}</span>`}</div>${row.aside === undefined ? "" : `<div class="aside">${row.aside}</div>`}`;
+      const classes = `row${row.wide === true ? " hide-p" : ""}`;
       return whole
         ? `<li><a class="${classes}" href="${escapeHtml(row.href ?? "")}">${inner}</a></li>`
         : `<li class="${classes}">${inner}</li>`;
@@ -523,6 +597,8 @@ export function rowList(rows: readonly Row[]): string {
 export interface GridColumn {
   /** The header text, escaped. */
   label: string;
+  /** Safe HTML shown as the header in place of `label`. */
+  labelHtml?: string;
   right?: boolean;
   /** Classes for the column's cells, such as `c-pr` to drop it on a phone. */
   className?: string;
@@ -556,7 +632,10 @@ export function gridRowList(
     return classes === "" ? "" : ` class="${classes}"`;
   };
   const head = columns
-    .map((column) => `<span${cellClass(column)}>${escapeHtml(column.label)}</span>`)
+    .map(
+      (column) =>
+        `<span${cellClass(column)}>${column.labelHtml ?? escapeHtml(column.label)}</span>`,
+    )
     .join("");
   const body = rows
     .map((row) => {
@@ -576,6 +655,8 @@ export interface Tab {
   /** Escaped. */
   label: string;
   count?: number | undefined;
+  /** Shows the count in the tone of what waits for the owner. */
+  you?: boolean;
   current?: boolean;
 }
 
@@ -584,21 +665,42 @@ export function tabs(items: readonly Tab[], label = "Views"): string {
   return `<nav class="tabs" aria-label="${escapeHtml(label)}">${items
     .map(
       (item) =>
-        `<a href="${escapeHtml(item.href)}"${item.current === true ? ' aria-current="page"' : ""}>${escapeHtml(item.label)}${item.count === undefined ? "" : `<span class="n">${String(item.count)}</span>`}</a>`,
+        `<a href="${escapeHtml(item.href)}"${item.current === true ? ' aria-current="page"' : ""}>${escapeHtml(item.label)}${item.count === undefined ? "" : `<span class="n${item.you === true ? " you" : ""}">${String(item.count)}</span>`}</a>`,
     )
     .join("")}</nav>`;
 }
 
+export interface TabSelect {
+  /** The page the form loads, with the choice in `name`. */
+  action: string;
+  name: string;
+  /** Names the select for screen readers. */
+  label: string;
+  options: readonly { value: string; label: string; count?: number; selected?: boolean }[];
+  /** Safe HTML after the select, on the line under it. */
+  after?: string;
+}
+
 /**
- * A segmented control of links, for a filter with few choices. `label` names the group.
- * `grid` lays the choices out as an even two-column grid on a phone.
+ * The tabs as one select, which takes their place on a phone. It loads the
+ * page it names as soon as the choice changes, and has Apply without scripts.
  */
+export function tabSelect(select: TabSelect): string {
+  const options = select.options
+    .map(
+      (option) =>
+        `<option value="${escapeHtml(option.value)}"${option.selected === true ? " selected" : ""}>${escapeHtml(option.label)}${option.count === undefined ? "" : ` (${String(option.count)})`}</option>`,
+    )
+    .join("");
+  return `<form class="tabsel" method="get" action="${escapeHtml(select.action)}"><select name="${escapeHtml(select.name)}" aria-label="${escapeHtml(select.label)}" data-submit-on-change>${options}</select><noscript><button type="submit">Apply</button></noscript>${select.after ?? ""}</form>`;
+}
+
+/** A segmented control of links, for a filter with few choices. `label` names the group. */
 export function segmented(
   label: string,
   items: readonly { href: string; label: string; current?: boolean }[],
-  options: { grid?: boolean } = {},
 ): string {
-  return `<div class="seg${options.grid === true ? " seg-grid" : ""}" role="group" aria-label="${escapeHtml(label)}">${items
+  return `<div class="seg" role="group" aria-label="${escapeHtml(label)}">${items
     .map(
       (item) =>
         `<a href="${escapeHtml(item.href)}"${item.current === true ? ' aria-current="true"' : ""}>${escapeHtml(item.label)}</a>`,
@@ -607,13 +709,17 @@ export function segmented(
 }
 
 /** Content folded under a summary line. `summary` is escaped; `body` must already be safe. */
-export function fold(summary: string, body: string, open = false): string {
-  return `<details class="fold"${open ? " open" : ""}><summary>${escapeHtml(summary)}</summary><div class="fold-body">${body}</div></details>`;
+export function fold(summary: string, body: string, open = false, className?: string): string {
+  return `<details class="fold${className === undefined ? "" : ` ${className}`}"${open ? " open" : ""}><summary>${escapeHtml(summary)}</summary><div class="fold-body">${body}</div></details>`;
 }
 
-/** A menu entry: a link, a button that POSTs, or a button that opens a `dialog`. Labels are escaped. */
+/**
+ * A menu entry: a link, a button that POSTs, a button that opens a `dialog`, or a line of
+ * detail too long for the row, such as a full ID. Labels and details are escaped.
+ */
 export type MenuItem =
-  | { label: string; href: string }
+  | { label: string; info: string }
+  | { label: string; href: string; danger?: boolean }
   | { label: string; action: string; fields?: Record<string, string>; danger?: boolean }
   | { label: string; dialog: string; danger?: boolean };
 
@@ -622,8 +728,11 @@ export function menu(items: readonly MenuItem[], label = "More actions"): string
   if (items.length === 0) return "";
   const entries = items
     .map((item) => {
+      if ("info" in item) {
+        return `<span class="menu-info"><span class="k">${escapeHtml(item.label)}</span> ${escapeHtml(item.info)}</span>`;
+      }
       if ("href" in item) {
-        return `<a href="${escapeHtml(item.href)}">${escapeHtml(item.label)}</a>`;
+        return `<a${item.danger === true ? ' class="danger"' : ""} href="${escapeHtml(item.href)}">${escapeHtml(item.label)}</a>`;
       }
       if ("dialog" in item) {
         return dialogButton(
@@ -673,7 +782,7 @@ export function dialog(options: DialogOptions): string {
 export function dialogButton(
   id: string,
   label: string,
-  options: { variant?: "primary" | "danger"; disabled?: boolean; title?: string } = {},
+  options: { variant?: "primary" | "danger" | "link"; disabled?: boolean; title?: string } = {},
 ): string {
   return `<button type="button"${options.variant === undefined ? "" : ` class="${options.variant}"`} popovertarget="${escapeHtml(id)}"${options.disabled === true ? " disabled" : ""}${options.title === undefined ? "" : ` title="${escapeHtml(options.title)}"`}>${escapeHtml(label)}</button>`;
 }
@@ -878,8 +987,11 @@ export function saveBar(html: string): string {
 export interface ButtonOptions {
   /** Hidden form fields. */
   fields?: Record<string, string>;
-  variant?: "primary" | "secondary" | "danger";
+  /** `link` reads as a text link, for an action inside a line of text. */
+  variant?: "primary" | "secondary" | "danger" | "link";
   disabled?: boolean;
+  /** Why the button is off, as its tooltip. Escaped. */
+  title?: string;
 }
 
 /** A form with one button that POSTs to `action`. `label` is escaped. */
@@ -888,7 +1000,7 @@ export function postButton(action: string, label: string, options: ButtonOptions
     options.variant === undefined || options.variant === "secondary"
       ? ""
       : ` class="${options.variant}"`;
-  return `<form class="inline" method="post" action="${escapeHtml(action)}">${hiddenFields(options.fields)}<button type="submit"${variant}${options.disabled === true ? " disabled" : ""}>${escapeHtml(label)}</button></form>`;
+  return `<form class="inline" method="post" action="${escapeHtml(action)}">${hiddenFields(options.fields)}<button type="submit"${variant}${options.disabled === true ? " disabled" : ""}${options.title === undefined ? "" : ` title="${escapeHtml(options.title)}"`}>${escapeHtml(label)}</button></form>`;
 }
 
 /** A link styled as a button, such as one that opens a form on a page of its own. `label` is escaped. */
@@ -907,15 +1019,22 @@ export function externalLink(href: string, label: string): string {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** A UTC timestamp labeled UTC: the time alone when it is from today, else the date too. */
-export function when(iso: string, now: number): string {
+/**
+ * A time as a `time` element. The server writes it in UTC and says so; the
+ * times script rewrites the label in the viewer's zone, so a page without
+ * scripts still shows the time, labeled. The label is the time alone for a
+ * time from today, else the date too, as "Nov 28 12:00". `timeOnly` shows the
+ * time alone on any day, for a list that already heads each day.
+ */
+export function when(iso: string, now: number, timeOnly = false): string {
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return escapeHtml(iso);
   const exact = at.toISOString();
   const hm = exact.slice(11, 16);
   const today = new Date(now).toISOString().slice(0, 10) === exact.slice(0, 10);
-  const label = today ? hm : `${MONTHS[at.getUTCMonth()] ?? ""} ${String(at.getUTCDate())} ${hm}`;
-  return `<time datetime="${exact}" title="${exact.slice(0, 10)} ${exact.slice(11, 19)} UTC">${label} UTC</time>`;
+  const label =
+    today || timeOnly ? hm : `${MONTHS[at.getUTCMonth()] ?? ""} ${String(at.getUTCDate())} ${hm}`;
+  return `<time datetime="${exact}" data-local${timeOnly ? '="hm"' : ""} title="${exact.slice(0, 10)} ${exact.slice(11, 19)} UTC">${label} UTC</time>`;
 }
 
 /** "Nov 20" for a UTC day `YYYY-MM-DD`. */

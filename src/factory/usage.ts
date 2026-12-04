@@ -584,6 +584,36 @@ export class UsageMonitor {
     };
   }
 
+  /**
+   * The percent of each window kept back for a shared account, or for a worker's own sign-in of a
+   * provider: new threads stop where a window's use passes 100 minus it. Undefined for an account
+   * or worker the config does not name, or without limits.
+   */
+  reserves(
+    target: { account: string } | { environmentId: string; provider: Provider },
+  ): Record<WindowKind, number> | undefined {
+    let reserves: Reserves | undefined;
+    if ("account" in target) {
+      const entry = this.accountEntry(target.account);
+      if (entry === undefined || this.options.config()?.factory.limits === undefined)
+        return undefined;
+      reserves = resolveReserves(...this.sharedLevels(entry.provider, target.account));
+    } else {
+      const instance = this.instances().find(
+        (candidate) =>
+          candidate.environmentId === target.environmentId &&
+          candidate.provider === target.provider,
+      );
+      reserves = instance === undefined ? undefined : this.holder(instance)?.reserves;
+    }
+    return reserves === undefined
+      ? undefined
+      : {
+          "five-hour": reserves.reserveFiveHourPercent.percent,
+          weekly: reserves.reserveWeeklyPercent.percent,
+        };
+  }
+
   /** Every shared account and worker sign-in that holds new threads now. */
   holds(): UsageHold[] {
     const limits = this.options.config()?.factory.limits;

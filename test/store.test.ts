@@ -932,6 +932,11 @@ describe("schema indexes", () => {
       "tasks",
     ],
     [
+      "a task's reviews",
+      "SELECT head_sha AS headSha, verdict, at FROM review_results WHERE task_id = ? ORDER BY at",
+      "review_results",
+    ],
+    [
       "a task's threads",
       "SELECT * FROM factory_threads WHERE task_id = ? ORDER BY created_at, thread_id",
       "factory_threads",
@@ -1040,6 +1045,12 @@ describe("schema indexes", () => {
          OR (json_extract(arguments, '$.repo') = ? COLLATE NOCASE
              AND json_extract(arguments, '$.issue_number') = ?))`,
       "mcp_calls",
+    ],
+    [
+      "several machines' samples in a time range",
+      `SELECT source, at, cpu_load, memory_percent, disk_percent FROM metric_samples
+       WHERE source IN (?, ?) AND at >= ? AND at <= ? ORDER BY source, at`,
+      "metric_samples",
     ],
   ])("looks up %s through an index", (_name, sql, table) => {
     const details = plan(sql);

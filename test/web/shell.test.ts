@@ -1,9 +1,18 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { WorkerView } from "../../src/workers/manager.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { THEME_COOKIE } from "../../src/web/theme.js";
 import { sampleConfig } from "../config/fixtures.js";
-import { escalatedTask, externalIssue, startDashboard, type Dashboard } from "./dashboard.js";
+import {
+  escalatedTask,
+  externalIssue,
+  linked,
+  NOW,
+  readyWorker,
+  setUp,
+  signInWorker,
+  startDashboard,
+  type Dashboard,
+} from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -37,7 +46,7 @@ async function page(running: Dashboard, path: string, repo?: string): Promise<st
   return response.text();
 }
 
-/** The project the sidebar picker shows as chosen for a request with these cookies, or undefined for all projects. */
+/** The project the head's picker shows as chosen for a request with these cookies, or undefined for all projects. */
 async function picked(running: Dashboard, cookies: string): Promise<string | undefined> {
   const response = await fetch(`${running.base}/activity`, {
     headers: { cookie: `${running.cookie}; ${cookies}` },
@@ -46,52 +55,145 @@ async function picked(running: Dashboard, cookies: string): Promise<string | und
   return /<option value="([^"]+)" selected>/.exec(form)?.[1];
 }
 
-function ownerStepWorker(): WorkerView {
-  return {
-    environmentId: "w1",
-    label: "worker one",
-    enabled: true,
-    home: "/home/w",
-    deployedVersion: 1,
-    deployedSha: "abc",
-    instances: {},
-    facts: null,
-    ownerLabels: [],
-    tasks: {},
-    claude: "unknown",
-    codex: "unknown",
-    runnable: [],
-    jobs: { implement: "claude", review: "codex" },
-    ready: false,
-    blocker: "Sign in Claude.",
-    ownerStep: true,
-  };
+/** The badge on the sidebar link to `href`, or undefined when it has none. */
+function badge(html: string, href: string): number | undefined {
+  const link = new RegExp(`<a href="${href}"[^>]*><span class="lbl">[^<]*</span>(.*?)</a>`).exec(
+    html,
+  );
+  const count = /<span class="count">(\d+)</.exec(link?.[1] ?? "");
+  return count === null ? undefined : Number(count[1]);
+}
+
+/** Adds a draft proposal on top of the deployed version. */
+function propose(running: Dashboard, message: string): void {
+  running.store.createVersion({
+    document: sampleConfig(),
+    author: "improver",
+    message,
+    parentId: running.store.list()[0]?.id ?? 1,
+  });
 }
 
 describe("the page shell", () => {
-  it("counts on Home what needs the owner, and on Self-improvement the drafts that wait", async () => {
-    dashboard = await startDashboard({ workers: [ownerStepWorker()] });
-    const { h, store } = dashboard;
+  it("counts each thing once, so Home is Work plus Settings plus Machines", async () => {
+    dashboard = await startDashboard({
+      ...setUp(),
+      workers: [readyWorker(), { ...signInWorker(), environmentId: "w2", label: "worker two" }],
+    });
+    const { h } = dashboard;
     const task = escalatedTask(h);
     await externalIssue(h);
     h.tasks.notify("Reverted PR #9 in octo/app", task);
-    store.createVersion({
-      document: sampleConfig(),
-      author: "improver",
-      message: "Tighten the brief",
-      parentId: store.list()[0]?.id ?? 1,
-    });
+    propose(dashboard, "Tighten the brief");
+    propose(dashboard, "Shorter reviews");
 
     const html = await page(dashboard, "/activity");
 
-    // An escalated task, a proposal, a worker's step, and a notification; the outside issue is Triage's.
-    expect(html).toContain('<span class="count">4<span class="sr-only"> need you</span></span>');
-    expect(html).toContain('<span class="count">1<span class="sr-only"> wait</span></span>');
-    expect(html).toContain('<span class="count">1<span class="sr-only"> waiting</span></span>');
+    // A task for Work, two proposals for Settings, a worker's step for Machines; the notice counts nowhere.
+    expect(badge(html, "/work")).toBe(1);
+    expect(badge(html, "/settings")).toBe(2);
+    expect(badge(html, "/machines")).toBe(1);
+    expect(badge(html, "/")).toBe(4);
+    // The outside issue is Triage's alone.
+    expect(badge(html, "/triage")).toBe(1);
+    expect(badge(html, "/activity")).toBeUndefined();
+  });
+
+  it("counts a machine T3 says needs the owner on Home's heading and in the badges alike", async () => {
+    const reachable = linked(1).environments[0];
+    if (reachable === undefined) throw new Error("no linked machine");
+    const offline = {
+      ...reachable,
+      environmentId: "w2",
+      label: "worker two",
+      reachable: false,
+      status: "unreachable",
+      expiresAt: new Date(NOW + 30 * 86_400_000).toISOString(),
+    } as const;
+    dashboard = await startDashboard({
+      ...setUp(),
+      workers: [readyWorker(), { ...readyWorker(), environmentId: "w2", label: "worker two" }],
+      environments: {
+        environments: () =>
+          Promise.resolve({ localEnvironmentId: "local", environments: [reachable, offline] }),
+      },
+    });
+
+    const home = await page(dashboard, "/");
+
+    // worker one's link expires in a day and worker two is unreachable: two machines, each once.
+    expect(home).toMatch(/<h2>Needs you<span class="n you">2<\/span>/);
+    expect(badge(home, "/")).toBe(2);
+    expect(badge(home, "/machines")).toBe(2);
+    expect(badge(await page(dashboard, "/activity"), "/machines")).toBe(2);
+  });
+
+  it("lists the eight pages in two groups", async () => {
+    dashboard = await startDashboard(setUp());
+
+    const html = await page(dashboard, "/activity");
+
+    const links = [...html.matchAll(/<a href="([^"]+)"[^>]*><span class="lbl">([^<]+)<\/span>/g)];
+    expect(links.map((link) => `${link[1] ?? ""} ${link[2] ?? ""}`)).toEqual([
+      "/ Home",
+      "/triage Triage",
+      "/work Work",
+      "/activity Activity",
+      "/analytics Analytics",
+      "/projects Projects",
+      "/machines Machines",
+      "/settings Settings",
+    ]);
+  });
+
+  it("hides the badges, the holds, and the picker until setup is done", async () => {
+    dashboard = await startDashboard({ workers: [signInWorker()] });
+    escalatedTask(dashboard.h);
+    propose(dashboard, "Tighten the brief");
+
+    const html = await page(dashboard, "/");
+
+    expect(html).not.toContain('class="count"');
+    expect(html).not.toContain('<form class="scope"');
+    expect(html).not.toContain("need you</a>");
+  });
+
+  it("follows the chosen project in Work's and Triage's badges, but not in Settings' or Machines'", async () => {
+    dashboard = await startDashboard({
+      ...setUp(),
+      workers: [readyWorker(), { ...signInWorker(), environmentId: "w2", label: "worker two" }],
+    });
+    addProject(dashboard, "octo/site");
+    escalatedTask(dashboard.h);
+    await externalIssue(dashboard.h);
+    propose(dashboard, "Tighten the brief");
+
+    const html = await page(dashboard, "/activity", "octo/site");
+
+    expect(badge(html, "/work")).toBeUndefined();
+    expect(badge(html, "/triage")).toBeUndefined();
+    expect(badge(html, "/settings")).toBe(1);
+    expect(badge(html, "/machines")).toBe(1);
+    expect(badge(html, "/")).toBe(2);
+  });
+
+  it("says at the top of the sidebar that the badges count one project, with a way to clear it", async () => {
+    dashboard = await startDashboard(setUp());
+    addProject(dashboard, "octo/site");
+
+    const scoped = await page(dashboard, "/machines", "octo/site");
+    const all = await page(dashboard, "/machines");
+
+    const chip = /<form class="scope-chip".*?<\/form>/s.exec(scoped)?.[0] ?? "";
+    expect(chip).toContain('action="/project-filter"');
+    expect(chip).toContain('<input type="hidden" name="project" value="">');
+    expect(chip).toContain("Counts: octo/site only");
+    expect(chip).toContain(">clear</button>");
+    expect(all).not.toContain("scope-chip");
   });
 
   it("recounts Home when the picker changes, on the page it returns to", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
     addProject(dashboard, "octo/site");
     escalatedTask(dashboard.h);
     const running = dashboard;
@@ -105,28 +207,49 @@ describe("the page shell", () => {
       return next.text();
     }
 
-    expect(await pick("octo/site")).not.toContain("need you</span></span>");
-    expect(await pick("octo/app")).toContain(
-      '<span class="count">1<span class="sr-only"> need you</span></span>',
-    );
-    expect(await pick("")).toContain(
-      '<span class="count">1<span class="sr-only"> need you</span></span>',
-    );
+    expect(badge(await pick("octo/site"), "/")).toBeUndefined();
+    expect(badge(await pick("octo/app"), "/")).toBe(1);
+    expect(badge(await pick(""), "/")).toBe(1);
   });
 
-  it("offers the factory's projects in the picker, returning to the page it is on", async () => {
-    dashboard = await startDashboard();
+  it("offers the factory's projects in the page head's picker, returning to the page it is on", async () => {
+    dashboard = await startDashboard(setUp());
     addProject(dashboard, "octo/site");
 
     const html = await page(dashboard, "/work?tab=finished&notice=paused");
 
-    const form = /<form class="scope".*?<\/form>/s.exec(html)?.[0] ?? "";
-    expect(form).toContain('<input type="hidden" name="back" value="/work?tab=finished">');
-    expect(form).toContain('<option value="">All projects</option>');
-    expect(form).toContain('<option value="octo/app">app</option>');
-    expect(form).toContain('<option value="octo/site">site</option>');
-    expect(form).not.toContain("selected");
+    const head = /<div class="head scoped">.*?<\/form>/s.exec(html)?.[0] ?? "";
+    expect(head).toContain('<h1 id="page-title">Work</h1>');
+    expect(head).toContain('<input type="hidden" name="back" value="/work?tab=finished">');
+    expect(head).toContain('<option value="">All projects</option>');
+    expect(head).toContain('<option value="octo/app">app</option>');
+    expect(head).toContain('<option value="octo/site">site</option>');
+    expect(head).not.toContain("selected");
   });
+
+  it.each(["/", "/triage", "/work", "/activity", "/analytics"])(
+    "gives %s, a page the project filters, the picker beside its title",
+    async (path) => {
+      dashboard = await startDashboard(setUp());
+
+      const html = await page(dashboard, path);
+
+      expect(html).toContain('<form class="scope"');
+      expect(html).toContain('popovertarget="pause-dialog"');
+    },
+  );
+
+  it.each(["/projects", "/machines", "/settings", "/settings/versions"])(
+    "gives %s no picker, since the project does not filter it",
+    async (path) => {
+      dashboard = await startDashboard(setUp());
+
+      const html = await page(dashboard, path);
+
+      expect(html).not.toContain('<form class="scope"');
+      expect(html).toContain('popovertarget="pause-dialog"');
+    },
+  );
 
   it("serves the script that applies a picked project at once", async () => {
     dashboard = await startDashboard();
@@ -156,7 +279,7 @@ describe("the page shell", () => {
   });
 
   it("turns the pause control off when the store cannot be read", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
     dashboard.h.db.close();
 
     const html = await page(dashboard, "/activity");
@@ -171,22 +294,95 @@ describe("the page shell", () => {
     const { status, html } = await dashboard.get("/no-such-page");
 
     expect(status).toBe(404);
-    expect(html).toContain('<form class="scope"');
+    expect(html).toContain('<aside class="side"');
     expect(html).toContain('popovertarget="pause-dialog"');
     expect(html).not.toContain("Use the tabs above");
   });
 
-  it.each(["/", "/work", "/activity", "/analytics", "/proposals", "/projects"])(
-    "gives %s the picker and the pause control",
-    async (path) => {
-      dashboard = await startDashboard();
+  it("names each account a usage reserve holds in the sidebar footer, linked to Accounts", async () => {
+    dashboard = await startDashboard({
+      ...setUp(),
+      usage: {
+        usage: () => [],
+        instances: () => [],
+        reserves: () => undefined,
+        holds: () => [
+          {
+            subject: "Claude account work",
+            why: "",
+            provider: "claude",
+            worker: undefined,
+            window: "weekly",
+            usedPercent: 85,
+            reserve: 20,
+            source: "account",
+            resetsAt: "2026-11-28T00:00:00.000Z",
+          },
+        ],
+      },
+    });
 
-      const html = await page(dashboard, path);
+    const html = await page(dashboard, "/activity");
 
-      expect(html).toContain('<form class="scope"');
-      expect(html).toContain('popovertarget="pause-dialog"');
-    },
-  );
+    expect(html).toMatch(
+      /<a href="\/machines#accounts" class="t-you">Claude account work held until <time datetime="2026-11-28T00:00:00.000Z" data-local [^>]*>Nov 28 00:00 UTC<\/time><\/a>/,
+    );
+  });
+
+  it("shows the update as one sidebar line, and no notice on top of the page", async () => {
+    dashboard = await startDashboard({
+      ...setUp(),
+      version: () => ({ commit: "a70ad08aaaa", behind: 4, command: "hephaestus update" }),
+      updater: {
+        start: () => undefined,
+        status: () => ({ running: false }),
+      },
+    });
+
+    const html = await page(dashboard, "/activity");
+
+    expect(html).toContain(
+      '<a href="/update" aria-label="Version a70ad08, check for updates">a70ad08</a>',
+    );
+    expect(html).toContain('<a href="/update" class="t-you">4 behind</a>');
+    expect(html).not.toContain("update-notice");
+    expect(html).not.toContain("Update available");
+  });
+
+  it("offers Auto, Light, and Dark as one row of buttons", async () => {
+    dashboard = await startDashboard();
+
+    const html = await page(dashboard, "/activity");
+
+    const form = /<form class="theme-pick".*?<\/form>/s.exec(html)?.[0] ?? "";
+    expect(form).toContain('action="/theme"');
+    expect(form).toContain(
+      '<button type="submit" name="theme" value="system" aria-pressed="true">Auto</button>',
+    );
+    expect(form).toContain(
+      '<button type="submit" name="theme" value="dark" aria-pressed="false">Dark</button>',
+    );
+  });
+});
+
+describe("moved pages", () => {
+  it.each([
+    ["/config", "/settings"],
+    ["/config/models/planning?x=1", "/settings/models/planning?x=1"],
+    ["/chat", "/settings/chat"],
+    ["/chat/connect/discord", "/settings/chat/connect/discord"],
+    ["/workers?open=w1", "/machines?open=w1"],
+  ])("sends %s to %s", async (from, to) => {
+    dashboard = await startDashboard();
+
+    const response = await fetch(`${dashboard.base}${from}`, {
+      headers: { cookie: dashboard.cookie },
+      redirect: "manual",
+    });
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(to);
+  });
 });
 
 describe("the project filter", () => {
@@ -276,7 +472,7 @@ describe("the project filter", () => {
   });
 
   it("reads the selection back from the cookie", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
 
     expect(await picked(dashboard, `a=b; ${PROJECT_COOKIE}=octo%2Fapp; c=d`)).toBe("octo/app");
     expect(await picked(dashboard, "a=b")).toBeUndefined();
@@ -284,7 +480,7 @@ describe("the project filter", () => {
   });
 
   it("ignores a cookie naming a repo that is no longer a factory project", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
     addProject(dashboard, "octo/site");
     const cookie = `${PROJECT_COOKIE}=octo%2Fsite`;
     expect(await picked(dashboard, cookie)).toBe("octo/site");
@@ -302,7 +498,7 @@ describe("the project filter", () => {
   });
 
   it("ignores a cookie that does not decode", async () => {
-    dashboard = await startDashboard();
+    dashboard = await startDashboard(setUp());
 
     expect(await picked(dashboard, `${PROJECT_COOKIE}=%E0%A4%A`)).toBeUndefined();
   });
@@ -357,7 +553,7 @@ describe("the theme picker", () => {
       return /<html[^>]*>/.exec(await response.text())?.[0] ?? "";
     }
 
-    for (const path of ["/", "/work", "/analytics", "/config"]) {
+    for (const path of ["/", "/work", "/analytics", "/settings"]) {
       expect(await root(path, "dark")).toBe('<html lang="en" data-theme="dark">');
       expect(await root(path, "light")).toBe('<html lang="en" data-theme="light">');
       expect(await root(path)).toBe('<html lang="en">');

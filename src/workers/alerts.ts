@@ -25,7 +25,7 @@ export function workerAlerts(views: WorkerAlertView[]): ExtraAlert[] {
         key: `${group}-${view.blocker}`,
         text: `${view.label}: ${view.blocker}`,
         group,
-        path: `workers?open=${encodeURIComponent(view.environmentId)}`,
+        path: `machines?open=${encodeURIComponent(view.environmentId)}`,
       },
     ];
   });

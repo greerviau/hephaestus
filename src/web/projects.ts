@@ -33,21 +33,22 @@ import {
   dialogButton,
   empty,
   escapeHtml,
-  externalLink,
   fold,
+  gridRowList,
+  icon,
   input,
   lookup,
   menu,
-  rowList,
+  noticeLine,
   section,
   selectControl,
   setting,
-  statusText,
   when,
   type Crumb,
 } from "./html.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
-import { configSaveBar, savedNotice, shownVersion, type SavedChange } from "./config-page.js";
+import { savedNotice, shownVersion, versionSaveBar, type SavedChange } from "./config-page.js";
+import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -106,6 +107,10 @@ const SETTINGS: { name: SettingName; label: string; help: string }[] = [
 const LIST_SETTINGS = new Set<SettingName>(["escalationPaths", "requiredChecks"]);
 const NUMBER_SETTINGS = new Set<SettingName>(["maxReviewRounds"]);
 
+/** Why the projects shown may not be the ones the factory works on. */
+type Pending =
+  { kind: "undeployed"; html: string } | { kind: "newer"; id: number; base: number; what: string };
+
 /** What each preset does, as the form describes it. */
 const PRESET_TEXT: Record<PresetName, string> = {
   strict: "Every merge waits for you, after checks and a review.",
@@ -131,6 +136,10 @@ const CHANGES: Record<string, SavedChange> = {
     effect: "intake reads the repo's issues on its next poll",
   },
   saved: { title: "Policy saved", effect: "it applies to the next merge decision" },
+  edited: {
+    title: "Project saved",
+    effect: "the next merge decision and the project's next threads use it",
+  },
   skills: { title: "Skills saved", effect: "the project's next factory threads load them" },
   title: {
     title: "T3 title saved",
@@ -153,9 +162,6 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       handle: (context) => editPage(context),
     },
     { method: "POST", path: /^\/projects\/save$/, handle: (context) => save(context) },
-    { method: "POST", path: /^\/projects\/skills$/, handle: (context) => saveSkills(context) },
-    { method: "POST", path: /^\/projects\/title$/, handle: (context) => saveTitle(context) },
-    { method: "POST", path: /^\/projects\/survey$/, handle: (context) => saveSurvey(context) },
     { method: "POST", path: /^\/projects\/remove$/, handle: (context) => remove(context) },
   ];
 
@@ -182,24 +188,19 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       const mine = active.ok
         ? active.value.filter((task) => task.repo.toLowerCase() === repo.toLowerCase())
         : undefined;
-      const changed = Object.keys(project.policy.overrides).length;
       const removeId = `remove-${String(index)}`;
       dialogs.push(removeDialog(removeId, repo, parentId, mine, saveHold(factory.deploys)));
       return {
-        title: repo,
-        href: projectPath(repo),
-        sub: `Merges on its own: ${escapeHtml(summary(resolvePolicy(project.policy)))}`,
-        aside: `${mine === undefined ? "" : `<span class="muted">${String(mine.length)} active</span>`}${statusText(
-          project.policy.preset === "strict"
-            ? "you"
-            : project.policy.preset === "yolo"
-              ? "off"
-              : "run",
-          `${project.policy.preset}${changed === 0 ? "" : ` +${String(changed)}`}`,
-        )}${externalLink(`https://github.com/${repo}`, "GitHub")}${menu(
-          [{ label: "Remove project", dialog: removeId, danger: true }],
-          `More actions for ${repo}`,
-        )}`,
+        cells: [
+          `<a class="title" href="${escapeHtml(projectPath(repo))}">${escapeHtml(repo)}</a>`,
+          `<span class="chip">${escapeHtml(project.policy.preset)}</span>`,
+          escapeHtml(summary(resolvePolicy(project.policy))),
+          mine === undefined ? "" : String(mine.length),
+          `${githubButton(repo)}${menu(
+            [{ label: "Remove project", dialog: removeId, danger: true }],
+            `More actions for ${repo}`,
+          )}`,
+        ],
       };
     });
     const repos = await suggestions(projects.map(([repo]) => repo));
@@ -223,10 +224,35 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       submit: "Add project",
       hold: saveHold(factory.deploys),
     });
-    const body = `${savedNotice(url, factory, change)}${notSaved(problem?.errors ?? [])}${pending()}${
+    const waiting = pending();
+    const body = `${savedNotice(url, factory, change)}${notSaved(problem?.errors ?? [])}${
+      waiting === undefined
+        ? ""
+        : waiting.kind === "undeployed"
+          ? waiting.html
+          : noticeLine(
+              "info",
+              `Version ${String(waiting.id)} ${waiting.what}. Changes here build on version ${String(waiting.base)}, the deployed one.`,
+              `<a href="/settings/versions/${String(waiting.id)}">Open version ${String(waiting.id)}</a>`,
+            )
+    }${
       rows.length === 0
         ? empty("No project yet. Add a repo, and the factory starts reading its issues.")
-        : rowList(rows)
+        : `<div class="projects">${gridRowList(
+            [
+              { label: "Repo", className: "c-repo" },
+              { label: "Preset", className: "c-preset" },
+              { label: "Merges on its own", className: "c-rule" },
+              { label: "Active", right: true, className: "c-active" },
+              {
+                label: "Actions",
+                labelHtml: '<span class="sr-only">Actions</span>',
+                className: "c-acts",
+              },
+            ],
+            rows,
+            "200px 104px minmax(0, 1fr) 56px 88px",
+          )}</div>`
     }${add}${dialogs.join("")}`;
     projectsPage(
       context,
@@ -265,60 +291,61 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
             task.repo.toLowerCase() === repo.toLowerCase() && ACTIVE_STAGES.includes(task.stage),
         ),
     );
-    const parentId = version.value?.id;
+    const base = version.value;
+    if (base === undefined) return;
+    const parentId = base.id;
     const removeId = "remove-project";
-    const lede = `${active.ok ? `${plural(active.value.length, "active task")}<span aria-hidden="true"> &middot; </span>` : ""}${externalLink(`https://github.com/${repo}`, "Open on GitHub")}`;
-    const body = `${notSaved(problem?.errors ?? [])}${pending()}${section({
-      title: "Merge policy",
-      body: `<form class="sec-body" method="post" action="/projects/save">
+    const hold = saveHold(factory.deploys);
+    const waiting = pending();
+    const facts = [
+      ...(active.ok ? [escapeHtml(plural(active.value.length, "active task"))] : []),
+      ...(waiting?.kind === "newer"
+        ? [
+            `changes build on v${String(waiting.base)}; v${String(waiting.id)} ${waiting.what} (<a href="/settings/versions/${String(waiting.id)}">open</a>)`,
+          ]
+        : []),
+    ];
+    const lede =
+      facts.length === 0
+        ? undefined
+        : `<span class="facts">${facts.map((fact) => `<span>${fact}</span>`).join("")}</span>`;
+    const shown = problem?.edit ?? editState(project);
+    const custom = Object.keys(shown.policy.overrides).length;
+    const survey =
+      factory.surveys === undefined
+        ? undefined
+        : store.read("survey", () => factory.surveys?.status(repo));
+    const form = `<form class="form wide" method="post" action="/projects/save">
 <input type="hidden" name="mode" value="edit">
-<input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}">
+<input type="hidden" name="parentId" value="${escapeHtml(String(parentId))}">
 <input type="hidden" name="repo" value="${escapeHtml(repo)}">
-${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
-        label: "Save policy",
-        hold: saveHold(factory.deploys),
-        deploy: deployChoice(problem?.deploy),
-        hint: savingHint(parentId),
-      })}</form>`,
-    })}${section({
+${section({
+  title: "Merge policy",
+  ...(custom === 0 ? {} : { right: `<span class="r">${plural(custom, "custom rule")}</span>` }),
+  body: policyControls(shown.policy, true),
+})}${section({
       title: "Skills",
-      body: skillControls(
-        version.value?.document,
-        repo,
-        parentId,
-        problem?.skills ?? project.skills ?? [],
-        problem?.deploy,
-        saveHold(factory.deploys),
-      ),
+      right: `<span class="r">loaded only by threads for ${escapeHtml(repo)}</span>`,
+      body: skillControls(base.document, shown.skills),
     })}${section({
-      title: "T3 title",
-      body: titleControls(
-        repo,
-        parentId,
-        problem?.t3Title ?? project.t3Title ?? "",
-        problem?.deploy,
-        saveHold(factory.deploys),
-      ),
+      title: "T3",
+      body: titleControls(repo, shown.t3Title),
     })}${section({
       title: "Design survey",
-      body: surveyControls(
-        repo,
-        parentId,
-        problem?.survey ?? surveySettings(project.survey),
-        factory.surveys === undefined
-          ? undefined
-          : store.read("survey", () => factory.surveys?.status(repo)),
-        problem?.deploy,
-        saveHold(factory.deploys),
-      ),
+      ...(surveyHead(shown.survey, survey) === ""
+        ? {}
+        : { right: `<span class="r">${surveyHead(shown.survey, survey)}</span>` }),
+      body: surveyControls(shown.survey, survey),
     })}${section({
       title: "Remove project",
       body: `<div class="row"><div class="main"><span class="subline">Stops new work on the repo. The repo itself is not changed.</span></div><div class="aside">${dialogButton(removeId, "Remove project", { variant: "danger" })}</div></div>`,
-    })}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, saveHold(factory.deploys))}`;
+    })}${versionSaveBar(factory, base, problem?.form)}</form>`;
+    const body = `${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, hold)}${UNCHANGED_SCRIPT_TAG}`;
     const crumbs: Crumb[] = [["Projects", "/projects"], [repo]];
     context.render(repo, body, {
       status: problem === undefined ? 200 : 400,
-      lede,
+      ...(lede === undefined ? {} : { lede }),
+      actions: githubButton(repo, "GitHub"),
       section: "/projects",
       crumbs,
     });
@@ -327,33 +354,28 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
   async function save(context: RouteContext): Promise<void> {
     const form = await context.form();
     if (form === undefined) return;
-    const mode = form.get("mode") === "edit" ? "edit" : "add";
+    if (form.get("mode") === "edit") {
+      await saveEdit(context, form);
+      return;
+    }
     let repo = (form.get("repo") ?? "").trim();
     const parsed = parsePolicy(form);
-    const back = (errors: string[], policy: Policy = parsed.policy): Promise<void> => {
-      const problem = { repo, policy, errors, deploy: form.get("deploy") === "on" };
-      return mode === "add" ? listPage(context, problem) : editPage(context, problem);
-    };
+    const back = (errors: string[]): Promise<void> =>
+      listPage(context, {
+        repo,
+        policy: parsed.policy,
+        errors,
+        deploy: form.get("deploy") === "on",
+      });
     const base = current();
-    const stale = (): Promise<void> => {
-      // An edit form built on an older version comes back with the policy now in force, so a
-      // second submit cannot overwrite a change made meanwhile.
-      const now = current()?.document.projects[repo]?.policy;
-      return back(
-        [
-          mode === "edit"
-            ? "The config changed since the page was loaded. The form now shows the policy in force; make your change again."
-            : "The config changed since the page was loaded. Check the projects and save again.",
-        ],
-        mode === "edit" && now !== undefined ? now : parsed.policy,
-      );
-    };
+    const stale = (): Promise<void> =>
+      back(["The config changed since the page was loaded. Check the projects and save again."]);
     if (base === undefined) return back(["There is no config version to build on yet."]);
     // Staleness first, so correcting another error cannot carry an old policy onto a newer version.
     if (String(base.id) !== (form.get("parentId") ?? "")) return stale();
     if (parsed.errors.length > 0) return back(parsed.errors);
     if (!REPO.test(repo)) return back([`Name the repo as owner/name, such as you/your-repo.`]);
-    if (mode === "add" && factory.github !== undefined) {
+    if (factory.github !== undefined) {
       // GitHub's own spelling, so the same repo cannot be added twice under different casing.
       try {
         repo = await factory.github.canonicalName(repo);
@@ -365,7 +387,7 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
       // The lookup awaited; the version it checked must still be the one the change builds on.
       if (current()?.id !== base.id) return stale();
     }
-    if (mode === "add") {
+    {
       // A repo added before keeps the spelling its tasks and issues were recorded under, so its
       // cap and issue records stay one.
       const known = [
@@ -378,175 +400,88 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
     const existing = Object.keys(document.projects).find(
       (name) => name.toLowerCase() === repo.toLowerCase(),
     );
-    if (mode === "add" && existing !== undefined) {
+    if (existing !== undefined) {
       return back([`${existing} is already a factory project. Edit it from the list instead.`]);
     }
-    if (mode === "edit" && document.projects[repo] === undefined) {
-      return back([`${repo} is not a factory project any more.`]);
-    }
-    document.projects[repo] = { ...document.projects[repo], policy: parsed.policy };
-    await publish(
-      context,
-      form,
-      document,
-      base.id,
-      mode === "add" ? `Add the project ${repo}` : `Change the policy of ${repo}`,
-      mode === "add" ? "added" : "saved",
-      back,
-    );
+    document.projects[repo] = { policy: parsed.policy };
+    await publish(context, form, document, base.id, `Add the project ${repo}`, "added", back);
   }
 
-  async function saveSkills(context: RouteContext): Promise<void> {
-    const form = await context.form();
-    if (form === undefined) return;
+  /** Saves the project page's one form: its policy, skills, T3 title, and design survey. */
+  async function saveEdit(context: RouteContext, form: URLSearchParams): Promise<void> {
     const repo = form.get("repo") ?? "";
-    const skills = [...new Set(form.getAll("skills"))];
-    const base = current();
-    const back = (errors: string[], shown: string[] = skills): Promise<void> =>
+    const parsed = parsePolicy(form);
+    const typed = typedEdit(form, parsed.policy);
+    const back = (
+      errors: string[],
+      edit: EditState = typed,
+      // null for a form that comes back as the project is in force, not as it was sent.
+      sent: URLSearchParams | null = form,
+    ): Promise<void> =>
       editPage(context, {
         repo,
-        policy: current()?.document.projects[repo]?.policy ?? { preset: "standard", overrides: {} },
-        skills: shown,
+        policy: edit.policy,
+        edit,
         errors,
-        deploy: form.get("deploy") === "on",
+        ...(sent === null ? {} : { form: sent }),
       });
-    if (base?.document.projects[repo] === undefined) {
+    const base = current();
+    const project = base?.document.projects[repo];
+    if (base === undefined || project === undefined) {
       redirect(context.response, "/projects");
       return;
     }
     if (String(base.id) !== (form.get("parentId") ?? "")) {
-      // The ticks come back as they are in force, so a second submit cannot undo a change made meanwhile.
+      // Staleness first, and the form comes back as the project is in force, so a second submit
+      // cannot undo a change made meanwhile.
       await back(
         [
-          "The config changed since the page was loaded. The form now shows the skills in force; make your change again.",
+          "The config changed since the page was loaded. The form now shows the project as it is in force; make your change again.",
         ],
-        base.document.projects[repo].skills ?? [],
+        editState(project),
+        null,
       );
       return;
     }
-    const document = structuredClone(base.document);
-    const project = document.projects[repo];
-    if (project === undefined) return;
-    // No skills leaves the project as a config without project skills has it.
-    if (skills.length === 0) delete project.skills;
-    else project.skills = skills;
-    await publish(context, form, document, base.id, `Change the skills of ${repo}`, "skills", back);
-  }
-
-  async function saveTitle(context: RouteContext): Promise<void> {
-    const form = await context.form();
-    if (form === undefined) return;
-    const repo = form.get("repo") ?? "";
-    const title = (form.get("t3Title") ?? "").trim();
-    const base = current();
-    const back = (errors: string[], shown: string = title): Promise<void> =>
-      editPage(context, {
-        repo,
-        policy: current()?.document.projects[repo]?.policy ?? { preset: "standard", overrides: {} },
-        t3Title: shown,
-        errors,
-        deploy: form.get("deploy") === "on",
-      });
-    if (base?.document.projects[repo] === undefined) {
-      redirect(context.response, "/projects");
-      return;
-    }
-    if (String(base.id) !== (form.get("parentId") ?? "")) {
-      // The field comes back with the title in force, so a second submit cannot undo a change made meanwhile.
-      await back(
-        [
-          "The config changed since the page was loaded. The form now shows the T3 title in force; make your change again.",
-        ],
-        base.document.projects[repo].t3Title ?? "",
-      );
-      return;
-    }
-    const document = structuredClone(base.document);
-    const project = document.projects[repo];
-    if (project === undefined) return;
-    if (title === "") delete project.t3Title;
-    else project.t3Title = title;
-    await publish(
-      context,
-      form,
-      document,
-      base.id,
-      `Change the T3 title of ${repo}`,
-      "title",
-      back,
-    );
-  }
-
-  async function saveSurvey(context: RouteContext): Promise<void> {
-    const form = await context.form();
-    if (form === undefined) return;
-    const repo = form.get("repo") ?? "";
-    const schedule = (form.get("schedule") ?? "").trim();
-    const maxText = (form.get("maxIssues") ?? "").trim();
-    const shown: SurveySettings = {
-      enabled: form.get("enabled") === "on",
-      schedule,
-      maxIssues: /^\d+$/.test(maxText) ? Number(maxText) : NaN,
-    };
-    const base = current();
-    const back = (errors: string[], survey: SurveySettings = shown): Promise<void> =>
-      editPage(context, {
-        repo,
-        policy: current()?.document.projects[repo]?.policy ?? { preset: "standard", overrides: {} },
-        survey,
-        errors,
-        deploy: form.get("deploy") === "on",
-      });
-    if (base?.document.projects[repo] === undefined) {
-      redirect(context.response, "/projects");
-      return;
-    }
-    if (String(base.id) !== (form.get("parentId") ?? "")) {
-      await back(
-        [
-          "The config changed since the page was loaded. The form now shows the survey settings in force; make your change again.",
-        ],
-        surveySettings(base.document.projects[repo].survey),
-      );
-      return;
-    }
-    const errors: string[] = [];
-    if (parseCron(schedule) === undefined) {
-      errors.push(
-        "Give the schedule as five cron fields (minute, hour, day of month, month, weekday), such as 0 3 * * 1.",
-      );
-    }
-    if (
-      !Number.isInteger(shown.maxIssues) ||
-      shown.maxIssues < 1 ||
-      shown.maxIssues > MAX_SURVEY_ISSUES
-    ) {
-      errors.push(
-        `Give the issues per run as a whole number from 1 to ${String(MAX_SURVEY_ISSUES)}.`,
-      );
-    }
+    const errors = [...parsed.errors, ...surveyErrors(typed.survey)];
     if (errors.length > 0) {
       await back(errors);
       return;
     }
+    const parts = changedParts(editState(project), typed);
+    const [only] = parts;
+    if (only === undefined) {
+      await back([`Nothing to save: the form matches version ${String(base.id)}.`]);
+      return;
+    }
     const document = structuredClone(base.document);
-    const project = document.projects[repo];
-    if (project === undefined) return;
-    const unchanged =
-      !shown.enabled &&
-      shown.schedule === DEFAULT_SURVEY.schedule &&
-      shown.maxIssues === DEFAULT_SURVEY.maxIssues;
-    // An untouched survey that is off leaves the project as a config without one has it.
-    if (unchanged) delete project.survey;
-    else project.survey = shown;
+    const next = { ...project, policy: typed.policy };
+    // An empty field leaves the project as a config without it has it.
+    if (typed.skills.length === 0) delete next.skills;
+    else next.skills = typed.skills;
+    if (typed.t3Title === "") delete next.t3Title;
+    else next.t3Title = typed.t3Title;
+    const offByDefault =
+      !typed.survey.enabled &&
+      typed.survey.schedule === DEFAULT_SURVEY.schedule &&
+      typed.survey.maxIssues === DEFAULT_SURVEY.maxIssues;
+    if (offByDefault) delete next.survey;
+    else next.survey = typed.survey;
+    document.projects[repo] = next;
+    const message =
+      parts.length > 1
+        ? `Change the ${listed(parts.map((part) => PARTS[part].noun))} of ${repo}`
+        : only === "survey" && typed.survey.enabled !== editState(project).survey.enabled
+          ? `${typed.survey.enabled ? "Turn on" : "Turn off"} the design survey of ${repo}`
+          : `Change the ${PARTS[only].noun} of ${repo}`;
     await publish(
       context,
       form,
       document,
       base.id,
-      `${shown.enabled ? "Turn on" : "Turn off"} the design survey of ${repo}`,
-      "survey",
-      back,
+      message,
+      parts.length > 1 ? "edited" : PARTS[only].change,
+      (problems) => back(problems),
     );
   }
 
@@ -606,38 +541,43 @@ ${policyControls(problem?.policy ?? project.policy, true)}${configSaveBar({
       throw error;
     }
     if (published.state === "draft") {
-      redirect(response, `/config/versions/${String(published.id)}`);
+      redirect(response, `/settings/versions/${String(published.id)}`);
     } else {
       redirect(response, `/projects?change=${change}&saved=${String(published.id)}`);
     }
   }
 
   /**
-   * A note when the projects shown are not the ones the factory works on: no version is deployed
-   * yet, or a version newer than the one edits build on is waiting. A deploy under way says nothing
+   * Why the projects shown may not be the ones the factory works on: no version is deployed yet,
+   * which the page says in a callout, or a version newer than the one edits build on waits, which
+   * the list says in a line and a project's page in its facts. A deploy under way says nothing
    * here, since the page already shows the version it deploys and the sidebar shows how it ends.
    */
-  function pending(): string {
-    if (saveHold(factory.deploys) !== undefined) return "";
+  function pending(): Pending | undefined {
+    if (saveHold(factory.deploys) !== undefined) return undefined;
     const latest = read("versions", () => factory.store.latest());
     const base = read("config", () => current());
-    if (!latest.ok || !base.ok || latest.value === undefined) return "";
+    if (!latest.ok || !base.ok || latest.value === undefined) return undefined;
     if (base.value !== undefined && base.value.state !== "deployed") {
       const id = String(base.value.id);
-      return callout(
-        "err",
-        "Not deployed yet",
-        `Version ${id} is ${base.value.state}, and no version is deployed, so the factory works on none of these projects yet. Name the config repo at the top of <a href="/config">Config</a>, then deploy <a href="/config/versions/${id}">version ${id}</a> from its Versions tab.`,
-      );
+      return {
+        kind: "undeployed",
+        html: callout(
+          "err",
+          "Not deployed yet",
+          `Version ${id} is ${base.value.state}, and no version is deployed, so the factory works on none of these projects yet. Name the config repo at the top of <a href="/settings">Settings</a>, then deploy <a href="/settings/versions/${id}">version ${id}</a> from its Versions tab.`,
+        ),
+      };
     }
     const { id, state } = latest.value;
-    if ((state !== "draft" && state !== "approved") || id === base.value?.id) return "";
-    const what = state === "draft" ? "is a draft" : "is approved but not deployed";
-    return callout(
-      "info",
-      `Version ${String(id)} ${what}`,
-      `Changes here build on version ${String(base.value?.id ?? "none")}, not on version ${String(id)}. <a href="/config/versions/${String(id)}">Open version ${String(id)}</a>.`,
-    );
+    if ((state !== "draft" && state !== "approved") || base.value === undefined) return undefined;
+    if (id === base.value.id) return undefined;
+    return {
+      kind: "newer",
+      id,
+      base: base.value.id,
+      what: state === "draft" ? "is a draft" : "is approved but not deployed",
+    };
   }
 
   /** Repos the gh account can see, for the repo field's suggestions; none when gh cannot be read. */
@@ -664,15 +604,107 @@ function mergeInFlight(task: Task): boolean {
 interface Problem {
   repo: string;
   policy: Policy;
-  /** The skills the project's skills form held, when that form was refused. */
-  skills?: string[];
-  /** The title the project's T3 title form held, when that form was refused. */
-  t3Title?: string;
-  /** The settings the project's survey form held, when that form was refused. */
-  survey?: SurveySettings;
+  /** What the project page's form held, when it was refused. */
+  edit?: EditState;
+  /** The project page's refused form, so its save bar keeps the deploy choice. */
+  form?: URLSearchParams;
   errors: string[];
-  /** Whether the owner asked to approve and deploy, so an error page keeps that choice. */
+  /** Whether the owner asked to approve and deploy, so the add dialog keeps that choice. */
   deploy?: boolean;
+}
+
+/** What the project page's one form edits. */
+interface EditState {
+  policy: Policy;
+  skills: string[];
+  t3Title: string;
+  survey: SurveySettings;
+}
+
+type Part = "policy" | "skills" | "title" | "survey";
+
+/** How a save names each part of the form it changed, and the notice it leads to. */
+const PARTS: Record<Part, { noun: string; change: keyof typeof CHANGES }> = {
+  policy: { noun: "policy", change: "saved" },
+  skills: { noun: "skills", change: "skills" },
+  title: { noun: "T3 title", change: "title" },
+  survey: { noun: "design survey", change: "survey" },
+};
+
+function editState(project: FactoryConfig["projects"][string]): EditState {
+  return {
+    policy: project.policy,
+    skills: project.skills ?? [],
+    t3Title: project.t3Title ?? "",
+    survey: surveySettings(project.survey),
+  };
+}
+
+function typedEdit(form: URLSearchParams, policy: Policy): EditState {
+  const maxText = (form.get("maxIssues") ?? "").trim();
+  return {
+    policy,
+    skills: [...new Set(form.getAll("skills"))],
+    t3Title: (form.get("t3Title") ?? "").trim(),
+    survey: {
+      enabled: form.get("enabled") === "on",
+      schedule: (form.get("schedule") ?? "").trim(),
+      maxIssues: /^\d+$/.test(maxText) ? Number(maxText) : NaN,
+    },
+  };
+}
+
+/** The parts of the form whose values differ from the project in force. */
+function changedParts(was: EditState, now: EditState): Part[] {
+  const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
+    a.length === b.length && a.every((item) => b.includes(item));
+  const samePolicy =
+    was.policy.preset === now.policy.preset &&
+    POLICY_SETTING_NAMES.every(
+      (name) =>
+        JSON.stringify(was.policy.overrides[name]) === JSON.stringify(now.policy.overrides[name]),
+    );
+  const changed: Record<Part, boolean> = {
+    policy: !samePolicy,
+    skills: !sameSet(was.skills, now.skills),
+    title: was.t3Title !== now.t3Title,
+    survey: JSON.stringify(was.survey) !== JSON.stringify(now.survey),
+  };
+  return (Object.keys(changed) as Part[]).filter((part) => changed[part]);
+}
+
+function surveyErrors(survey: SurveySettings): string[] {
+  const errors: string[] = [];
+  if (parseCron(survey.schedule) === undefined) {
+    errors.push(
+      "Give the schedule as five cron fields (minute, hour, day of month, month, weekday), such as 0 3 * * 1.",
+    );
+  }
+  if (
+    !Number.isInteger(survey.maxIssues) ||
+    survey.maxIssues < 1 ||
+    survey.maxIssues > MAX_SURVEY_ISSUES
+  ) {
+    errors.push(
+      `Give the issues per run as a whole number from 1 to ${String(MAX_SURVEY_ISSUES)}.`,
+    );
+  }
+  return errors;
+}
+
+/** Names as a sentence lists them: "A", "A and B", or "A, B, and C". */
+function listed(names: readonly string[]): string {
+  return names.length < 3
+    ? names.join(" and ")
+    : `${names.slice(0, -1).join(", ")}, and ${names.at(-1) ?? ""}`;
+}
+
+/** A link to the repo on GitHub as a button: an icon alone on the list, with `label` on the project page. */
+function githubButton(repo: string, label?: string): string {
+  const href = escapeHtml(`https://github.com/${repo}`);
+  return label === undefined
+    ? `<a class="btn icon-btn" href="${href}" target="_blank" rel="noopener noreferrer" title="Open on GitHub" aria-label="Open ${escapeHtml(repo)} on GitHub (opens in a new tab)">${icon("ext")}</a>`
+    : `<a class="btn" href="${href}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}${icon("ext")}<span class="sr-only"> (opens in a new tab)</span></a>`;
 }
 
 function projectsPage(context: RouteContext, status: number, body: string, actions?: string): void {
@@ -734,82 +766,32 @@ function removeDialog(
 }
 
 /**
- * The form that picks the skills a project's factory threads load. A skill every factory thread
- * loads is named rather than offered, unless the project loads it too, so saving keeps it.
+ * The skills a project's factory threads load. A skill every factory thread loads is named
+ * rather than offered, unless the project loads it too, so saving keeps it.
  */
-function skillControls(
-  config: FactoryConfig | undefined,
-  repo: string,
-  parentId: number | undefined,
-  loaded: readonly string[],
-  deploy: boolean | undefined,
-  hold: string | undefined,
-): string {
-  const every = config?.factory.threadSkills ?? [];
-  const names = Object.keys(config?.skills ?? {})
+function skillControls(config: FactoryConfig, loaded: readonly string[]): string {
+  const every = config.factory.threadSkills;
+  const names = Object.keys(config.skills)
     .filter((name) => !every.includes(name) || loaded.includes(name))
     .sort((a, b) => a.localeCompare(b));
   const choices = names
     .map((name) => {
-      const description = skillDescription(config?.skills[name] ?? {});
-      return `<label class="check"><input type="checkbox" name="skills" value="${escapeHtml(name)}"${loaded.includes(name) ? " checked" : ""}><span><strong>${escapeHtml(name)}</strong>${description === undefined ? "" : ` <span class="muted">${escapeHtml(description)}</span>`}</span></label>`;
+      const description = skillDescription(config.skills[name] ?? {});
+      return `<label class="check"><input type="checkbox" name="skills" value="${escapeHtml(name)}"${loaded.includes(name) ? " checked" : ""}><strong>${escapeHtml(name)}</strong><span class="muted">${description === undefined ? "" : escapeHtml(description)}</span></label>`;
     })
     .join("");
   const shared =
-    every.length === 0 ? "" : ` Every thread already loads ${escapeHtml(every.join(", "))}.`;
-  const intro = `<p class="hint">Loaded only by threads for ${escapeHtml(repo)}.${shared}</p>`;
+    every.length === 0
+      ? ""
+      : `<p class="note">Every thread already loads ${escapeHtml(every.join(", "))}.</p>`;
   if (names.length === 0) {
-    return `<div class="sec-body">${intro}<p class="hint">No other skills yet. Add one on <a href="/config/agents">Agents</a>.</p></div>`;
+    return `<p class="note">No other skills yet. Add one on <a href="/settings/agents">Agents</a>.</p>${shared}`;
   }
-  return `<form class="sec-body" method="post" action="/projects/skills"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${intro}<fieldset><legend class="sr-only">Skills</legend>${choices}</fieldset>${configSaveBar(
-    {
-      label: "Save skills",
-      hold,
-      deploy: deployChoice(deploy),
-      hint: savingHint(parentId),
-    },
-  )}</form>`;
+  return `<fieldset class="checks skill-checks"><legend class="sr-only">Skills</legend>${choices}</fieldset>${shared}`;
 }
 
-/** `status` is undefined where nothing runs surveys, so the form shows no run state. */
-function surveyControls(
-  repo: string,
-  parentId: number | undefined,
-  survey: SurveySettings,
-  status: Read<SurveyStatus | undefined> | undefined,
-  deploy: boolean | undefined,
-  hold: string | undefined,
-): string {
-  const intro = `<p class="hint">Reads the default branch of ${escapeHtml(repo)} on a schedule for design drift that no single pull request shows, such as one concept spread over several modules, and files each finding as an issue with acceptance criteria. Findings wait for you on <a href="/triage">Triage</a>. The survey changes no code, and skips a finding an open issue already covers.</p>`;
-  const zone = hostTimeZone();
-  const fields = `${checkbox("enabled", "Run the design survey", { value: "on", checked: survey.enabled })}${input(
-    "schedule",
-    "Schedule",
-    {
-      value: survey.schedule,
-      placeholder: DEFAULT_SURVEY.schedule,
-      maxlength: 100,
-      autocomplete: "off",
-      hint: `Five cron fields (minute, hour, day of month, month, weekday), read in the host's time zone (${escapeHtml(zone)}). ${escapeHtml(DEFAULT_SURVEY.schedule)} runs every Monday at 03:00.`,
-    },
-  )}${input("maxIssues", "Most issues per run", {
-    type: "number",
-    value: Number.isNaN(survey.maxIssues) ? "" : String(survey.maxIssues),
-    inputmode: "numeric",
-    hint: `From 1 to ${String(MAX_SURVEY_ISSUES)}. A run files no more than this.`,
-  })}`;
-  return `<form class="sec-body" method="post" action="/projects/survey"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${intro}${surveyState(survey, status)}${fields}${configSaveBar(
-    {
-      label: "Save survey",
-      hold,
-      deploy: deployChoice(deploy),
-      hint: savingHint(parentId),
-    },
-  )}</form>`;
-}
-
-/** Empty when there is no run to report. */
-function surveyState(
+/** The survey's run state for its section head: the next run, or one under way, and the last. */
+function surveyHead(
   survey: SurveySettings,
   status: Read<SurveyStatus | undefined> | undefined,
 ): string {
@@ -817,49 +799,64 @@ function surveyState(
   const now = Date.now();
   const { nextRunAt, running, last } = status.value;
   const parts: string[] = [];
-  if (running) parts.push(statusText("run", "Running now"));
+  if (running) parts.push("running now");
   else if (survey.enabled && nextRunAt !== undefined)
-    parts.push(`Next run ${when(nextRunAt, now)}.`);
+    parts.push(`next run ${when(nextRunAt, now)}`);
   if (last !== undefined && last.endedAt !== null) {
-    const filed =
-      last.filed.length === 0
-        ? "filed nothing"
-        : `filed ${last.filed.map((number) => `<a href="https://github.com/${escapeHtml(last.repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}`;
     parts.push(
       last.outcome === "failed"
-        ? `Last run ${when(last.endedAt, now)} failed: ${escapeHtml(last.error ?? "")}${last.filed.length === 0 ? "" : ` It ${filed}.`}`
-        : `Last run ${when(last.endedAt, now)} ${filed}.`,
+        ? "last run failed"
+        : last.filed.length === 0
+          ? "last run filed nothing"
+          : `last run filed ${last.filed.map((number) => `<a href="https://github.com/${escapeHtml(last.repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}`,
     );
   }
-  return parts.length === 0 ? "" : `<p class="hint">${parts.join(" ")}</p>`;
+  return parts.join(" &middot; ");
 }
 
-/** The form that names the project's factory clone in T3; blank leaves the default. */
-function titleControls(
-  repo: string,
-  parentId: number | undefined,
-  title: string,
-  deploy: boolean | undefined,
-  hold: string | undefined,
+/** What the design survey does, why its last run failed when it did, and its three settings. */
+function surveyControls(
+  survey: SurveySettings,
+  status: Read<SurveyStatus | undefined> | undefined,
 ): string {
+  const intro = `<p class="note">Reads the default branch for design drift no single PR shows, such as one concept spread over several modules, and files each finding as an issue that waits on <a href="/triage">Triage</a>. It changes no code.</p>`;
+  const last = status?.ok === true ? status.value?.last : undefined;
+  const failed =
+    last?.outcome === "failed" && last.endedAt !== null
+      ? `<p class="note">Last run ${when(last.endedAt, Date.now())} failed: ${escapeHtml(last.error ?? "")}${
+          last.filed.length === 0
+            ? ""
+            : ` It filed ${last.filed.map((number) => `<a href="https://github.com/${escapeHtml(last.repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}.`
+        }</p>`
+      : "";
+  const zone = hostTimeZone();
+  return `${intro}${failed}${setting(
+    "survey-enabled",
+    "Run the design survey",
+    "",
+    checkbox("enabled", "On", { value: "on", checked: survey.enabled }),
+  )}${setting(
+    "schedule",
+    "Schedule",
+    `Five cron fields, in the host's time zone (${escapeHtml(zone)}). ${escapeHtml(DEFAULT_SURVEY.schedule)} runs every Monday at 03:00.`,
+    `<input type="text" id="schedule" name="schedule" class="w-240" value="${escapeHtml(survey.schedule)}" placeholder="${escapeHtml(DEFAULT_SURVEY.schedule)}" maxlength="100" autocomplete="off" required>`,
+  )}${setting(
+    "maxIssues",
+    "Most issues per run",
+    `From 1 to ${String(MAX_SURVEY_ISSUES)}.`,
+    `<input type="number" id="maxIssues" name="maxIssues" class="w-72" min="1" max="${String(MAX_SURVEY_ISSUES)}" inputmode="numeric" value="${Number.isNaN(survey.maxIssues) ? "" : String(survey.maxIssues)}" required>`,
+  )}`;
+}
+
+/** The project's factory clone's name in T3; blank leaves the default. */
+function titleControls(repo: string, title: string): string {
   const fallback = t3ProjectTitle(repo, undefined);
-  return `<form class="sec-body" method="post" action="/projects/title"><input type="hidden" name="parentId" value="${escapeHtml(String(parentId ?? ""))}"><input type="hidden" name="repo" value="${escapeHtml(repo)}">${input(
+  return setting(
     "t3Title",
     "Title in T3",
-    {
-      value: title,
-      placeholder: fallback,
-      maxlength: MAX_T3_TITLE,
-      autocomplete: "off",
-      required: false,
-      hint: `The name a worker's T3 lists the factory's clone under. Leave it blank for ${fallback}. A worker that already has the clone keeps the title it was registered under.`,
-    },
-  )}${configSaveBar({
-    label: "Save title",
-    hold,
-    deploy: deployChoice(deploy),
-    hint: savingHint(parentId),
-  })}</form>`;
+    `The name a worker's T3 lists the clone under. Blank uses ${escapeHtml(fallback)}. A worker that already has the clone keeps its title.`,
+    `<input type="text" id="t3Title" name="t3Title" class="w-240" value="${escapeHtml(title)}" placeholder="${escapeHtml(fallback)}" maxlength="${String(MAX_T3_TITLE)}" autocomplete="off">`,
+  );
 }
 
 /** The settings that let a PR merge without the owner, in a few words. */
@@ -882,16 +879,8 @@ function presetValue(preset: PresetName, name: SettingName): string {
   return String(value);
 }
 
-/** What each preset sets, since the page cannot update the hint when the preset changes. */
-function presetHint(name: SettingName): string {
-  const values = PRESET_CHOICES.map(([preset]) => presetValue(preset, name));
-  return values.every((value) => value === values[0])
-    ? `Every preset: ${values[0] ?? ""}.`
-    : `By preset: ${PRESET_CHOICES.map(([preset], index) => `${preset}: ${values[index] ?? ""}`).join("; ")}.`;
-}
-
 /**
- * The preset choices, and each setting that can differ from the preset behind a fold.
+ * The preset choices, and each rule the preset sets under a fold, open when a rule differs.
  * `inSection` hides the legend where a section heading already names the form.
  */
 function policyControls(policy: Policy, inSection = false): string {
@@ -901,25 +890,35 @@ function policyControls(policy: Policy, inSection = false): string {
   ).join("");
   const changed = Object.keys(policy.overrides).length;
   return `<fieldset><legend${inSection ? ' class="sr-only"' : ""}>Policy preset</legend><div class="choices">${choices}</div></fieldset>${fold(
-    `Customize the preset${changed === 0 ? "" : ` (${String(changed)} changed)`}`,
-    SETTINGS.map((entry) => settingRow(entry, policy)).join(""),
+    "Rules",
+    SETTINGS.map((entry) => ruleRow(entry, policy)).join(""),
     changed > 0,
+    "rules",
   )}`;
 }
 
-function settingRow(entry: (typeof SETTINGS)[number], policy: Policy): string {
+/**
+ * One rule: its control offers the preset, naming the value the saved preset gives, and a rule
+ * that differs from the preset carries a custom chip and the preset value in its hint.
+ */
+function ruleRow(entry: (typeof SETTINGS)[number], policy: Policy): string {
   const { name } = entry;
   const override = policy.overrides[name];
+  const custom = override !== undefined;
   const id = `s-${name}`;
-  const hint = `${entry.help === "" ? "" : `${escapeHtml(entry.help)} `}${escapeHtml(presetHint(name))}`;
-  if (LIST_SETTINGS.has(name)) {
-    const custom = Array.isArray(override);
-    const shown = custom ? override.join("\n") : "";
+  const preset = presetValue(policy.preset, name);
+  const list = LIST_SETTINGS.has(name);
+  // A list's select cannot hold its value, so its hint always gives it.
+  const hint = [entry.help, custom || list ? `Preset: ${preset}.` : ""]
+    .filter((part) => part !== "")
+    .join(" ");
+  const row = (labelFor: string, control: string, below = ""): string =>
+    `<div class="setting"><div><label for="${labelFor}">${escapeHtml(entry.label)}</label>${custom ? ' <span class="chip">custom</span>' : ""}${hint === "" ? "" : `<span class="hint">${escapeHtml(hint)}</span>`}${below}</div>${control}</div>`;
+  if (list) {
+    const shown = Array.isArray(override) ? override.join("\n") : "";
     // The list sits under the hint because no script is there to show it only for a custom list.
-    return setting(
+    return row(
       `${id}-mode`,
-      entry.label,
-      `${hint}<textarea id="${id}" name="${name}" rows="2" aria-label="${escapeHtml(entry.label)}: custom list, one per line">${escapeHtml(shown)}</textarea><input type="hidden" name="${name}.shown" value="${escapeHtml(shown)}">`,
       selectControl(
         `${name}.mode`,
         [
@@ -929,24 +928,21 @@ function settingRow(entry: (typeof SETTINGS)[number], policy: Policy): string {
         custom ? "custom" : "preset",
         { id: `${id}-mode` },
       ),
+      `<textarea id="${id}" name="${name}" rows="2" aria-label="${escapeHtml(entry.label)}: custom list, one per line">${escapeHtml(shown)}</textarea><input type="hidden" name="${name}.shown" value="${escapeHtml(shown)}">`,
     );
   }
   if (NUMBER_SETTINGS.has(name)) {
-    return setting(
+    return row(
       id,
-      entry.label,
-      hint,
-      `<input type="number" id="${id}" name="${name}" min="0" step="1" value="${override === undefined ? "" : escapeHtml(String(override))}" placeholder="Preset">`,
+      `<input type="number" id="${id}" name="${name}" class="w-136" min="0" step="1" value="${custom ? escapeHtml(String(override)) : ""}" placeholder="Preset (${escapeHtml(preset)})">`,
     );
   }
-  return setting(
+  return row(
     id,
-    entry.label,
-    hint,
     selectControl(
       name,
       [
-        ["", "Preset"],
+        ["", `Preset (${preset})`],
         ["on", "On"],
         ["off", "Off"],
       ],

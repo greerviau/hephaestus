@@ -90,16 +90,17 @@ test "$(status --header "cookie: $cookie" "$base/api/session")" = 200 \
   || fail "/api/session with a session was not 200"
 
 echo "== config"
-versions=$(curl --silent --header "cookie: $cookie" "$base/config/versions")
-echo "$versions" | grep -q 'href="/config/versions/1"' || fail "config does not list version 1"
-curl --silent --header "cookie: $cookie" "$base/api/config/versions/1" | grep -q '"triage"' \
+versions=$(curl --silent --header "cookie: $cookie" "$base/settings/versions")
+echo "$versions" | grep -q 'href="/settings/versions/1"' || fail "settings do not list version 1"
+curl --silent --header "cookie: $cookie" "$base/settings/versions/1" | grep -q '&quot;triage&quot;' \
   || fail "first version lacks the imported skill"
-test "$(status "$base/config")" = 303 || fail "/config without a session did not redirect"
-test "$(status "$base/api/config/versions")" = 401 || fail "/api/config/versions without a session was not 401"
+test "$(status "$base/settings")" = 303 || fail "/settings without a session did not redirect"
+moved=$(curl --silent --output /dev/null --write-out '%{redirect_url}' --header "cookie: $cookie" "$base/config/versions")
+test "$moved" = "$base/settings/versions" || fail "/config/versions did not redirect to /settings/versions"
 
-echo "== workers (no T3 in this container)"
-test "$(status --header "cookie: $cookie" "$base/workers")" = 502 || fail "/workers did not report T3 unreachable"
-curl --silent --header "cookie: $cookie" "$base/" | grep -q "T3 could not be reached" || fail "overview did not say T3 is unreachable"
+echo "== machines (no T3 in this container)"
+test "$(status --header "cookie: $cookie" "$base/machines")" = 502 || fail "/machines did not report T3 unreachable"
+curl --silent --header "cookie: $cookie" "$base/" | grep -q "Name the config repo" || fail "Home did not show the setup steps"
 test "$(status "$base/api/environments")" = 401 || fail "/api/environments without a session was not 401"
 
 echo "== the session survives a service restart"

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { Intake } from "./intake.js";
+import { OWNER_ABANDONED } from "./pipeline.js";
 import { TRANSITIONS, TransitionError, type Task } from "./tasks.js";
 import { tool } from "./tool.js";
 
@@ -198,9 +199,7 @@ export const CONTROL_TOOLS = [
         args,
         `Cancel ${taskLabel(task)}: it is abandoned and no more threads start for it. Reason: ${args.reason}`,
         async (version) =>
-          summary(
-            await pipeline.abandon(task.id, `The owner abandoned it: ${args.reason}`, version),
-          ),
+          summary(await pipeline.abandon(task.id, `${OWNER_ABANDONED}${args.reason}`, version)),
         String(task.version),
       );
     },

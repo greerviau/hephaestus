@@ -29,6 +29,7 @@ import {
 import { utcMinute } from "../time.js";
 import {
   CHANGES_REQUESTED_DETAIL,
+  ROUNDS_RAN_OUT,
   MERGE_CONFLICT_DETAIL,
   UNPARKED_DETAIL,
   taskRef,
@@ -271,6 +272,9 @@ interface StageChange {
 export function escalationReason(detail: string): string {
   return detail.replace(/^to the (?:owner|lead): /, "");
 }
+
+/** How the reason of a task the owner abandoned starts, before the owner's own words. */
+export const OWNER_ABANDONED = "The owner abandoned it: ";
 
 const AFTER_CHECKS: readonly string[] = [
   ...Object.values(PAST_CHECKS),
@@ -1303,6 +1307,7 @@ export class Pipeline {
     });
   }
 
+  /** Abandons a task, refusing when it changed since `version` was read. */
   abandon(taskId: number, reason: string, version?: string): Promise<Task> {
     return this.withTask(taskId, () => {
       if (version !== undefined && version !== String(this.tasks.get(taskId).version)) {
@@ -2358,7 +2363,7 @@ export class Pipeline {
       return this.escalate(
         task,
         "lead",
-        `the reviewer still asks for changes after ${String(task.rounds)} rounds: ${review.findings}`,
+        `${ROUNDS_RAN_OUT} ${String(task.rounds)} rounds: ${review.findings}`,
         { ...done, earlierRounds: task.earlierRounds + 1 },
       );
     }

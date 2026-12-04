@@ -68,7 +68,7 @@ async function sessionCookie(): Promise<string> {
 describe("dashboard without a session", () => {
   it.each([
     ["/", "/login"],
-    ["/workers", "/login?next=%2Fworkers"],
+    ["/machines", "/login?next=%2Fmachines"],
     ["/anything/else", "/login?next=%2Fanything%2Felse"],
   ])("redirects page %s to the login page", async (path, location) => {
     const response = await fetch(`${base}${path}`, { redirect: "manual" });

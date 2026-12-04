@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ROLE_NAMES, ROLES, type FactoryConfig } from "../../src/config/document.js";
 import { ROLE_TOOLS, changeTools } from "../../src/factory/mcp.js";
 import { MAX_FORM_BYTES } from "../../src/web/http.js";
+import { escapeHtml } from "../../src/web/html.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -25,10 +26,9 @@ function agentsConfig(): FactoryConfig {
 
 /** The row of the Agents tab that links to an instruction set's page. */
 function agentRow(html: string, name: string): string {
-  const row = new RegExp(
-    `<li class="row">(?:(?!</li>).)*href="/config/agents/${name}"(?:(?!</li>).)*</li>`,
-    "s",
-  ).exec(html);
+  const row = new RegExp(`<a class="grid-row" href="/settings/agents/${name}".*?</a>`, "s").exec(
+    html,
+  );
   return row?.[0] ?? "";
 }
 
@@ -128,7 +128,7 @@ describe("A stale editor form", () => {
       if (files !== undefined) files["SKILL.md"] = "# Triage, rewritten\n";
     });
 
-    const refused = await post("/config/skills/triage", {
+    const refused = await post("/settings/skills/triage", {
       parentId: String(base),
       file: "SKILL.md",
       text: "# Triage, my <stale> draft\n",
@@ -140,7 +140,7 @@ describe("A stale editor form", () => {
     expect(refused.status).toBe(400);
     expect(newest().id).toBe(newer);
     // The editor holds the saved text; what was typed is kept where it cannot be sent.
-    const again = editorFields(html, "/config/skills/triage");
+    const again = editorFields(html, "/settings/skills/triage");
     expect(again.parentId).toBe(String(newer));
     expect(again.text).toBe("# Triage, rewritten\n");
     expect(html).toContain("The config changed since the page was loaded");
@@ -152,7 +152,7 @@ describe("A stale editor form", () => {
     );
     expect(html).not.toMatch(/<textarea[^>]*name="text"[^>]*>\n# Triage, my/);
 
-    await post("/config/skills/triage", again);
+    await post("/settings/skills/triage", again);
 
     expect(newest().document.skills.triage?.["SKILL.md"]).toBe("# Triage, rewritten\n");
     for (const version of dashboard.store.list()) {
@@ -166,7 +166,7 @@ describe("A stale editor form", () => {
       config.roles.lead.skills = ["brief"];
     });
 
-    const refused = await post("/config/agents/lead", {
+    const refused = await post("/settings/agents/lead", {
       parentId: String(base),
       text: "Lead, my stale draft.",
       skills: ["triage"],
@@ -177,7 +177,7 @@ describe("A stale editor form", () => {
 
     expect(refused.status).toBe(400);
     expect(html).toContain("The config changed since the page was loaded");
-    const again = editorFields(html, "/config/agents/lead");
+    const again = editorFields(html, "/settings/agents/lead");
     expect(again).toMatchObject({
       parentId: String(newer),
       text: "Lead, rewritten.",
@@ -188,7 +188,7 @@ describe("A stale editor form", () => {
     );
     expect(html).toContain("You had ticked: triage.");
 
-    await post("/config/agents/lead", again);
+    await post("/settings/agents/lead", again);
 
     expect(newest().document.roles.lead).toMatchObject({
       persona: "Lead, rewritten.",
@@ -197,20 +197,20 @@ describe("A stale editor form", () => {
   });
 
   it("keeps the version a form was built from when it is refused for another reason", async () => {
-    const refused = await post("/config/agents/lead", {
+    const refused = await post("/settings/agents/lead", {
       parentId: String(base),
       text: "Typed.",
       skills: ["ghost"],
       message: "m",
     });
-    const again = editorFields(await refused.text(), "/config/agents/lead");
+    const again = editorFields(await refused.text(), "/settings/agents/lead");
     expect(again).toMatchObject({ parentId: String(base), text: "Typed." });
 
     // An edit lands before the owner corrects the form; the corrected form is stale, not current.
     const newer = editMeanwhile((config) => {
       config.roles.lead.persona = "Lead, rewritten.";
     });
-    const corrected = await post("/config/agents/lead", { ...again, skills: [] });
+    const corrected = await post("/settings/agents/lead", { ...again, skills: [] });
 
     expect(corrected.status).toBe(400);
     expect(newest().id).toBe(newer);
@@ -221,12 +221,12 @@ describe("A stale editor form", () => {
       config.roles.lead.skills = ["brief"];
     });
 
-    const deleted = await post("/config/skills/brief/delete", { parentId: String(base) });
-    const renamed = await post("/config/skills/brief/rename", {
+    const deleted = await post("/settings/skills/brief/delete", { parentId: String(base) });
+    const renamed = await post("/settings/skills/brief/rename", {
       parentId: String(base),
       name: "briefing",
     });
-    const created = await post("/config/skills", { parentId: String(base), name: "fresh" });
+    const created = await post("/settings/skills", { parentId: String(base), name: "fresh" });
 
     expect([deleted.status, renamed.status, created.status]).toEqual([400, 400, 400]);
     expect(newest().id).toBe(newer);
@@ -239,7 +239,7 @@ describe("Text too large to save", () => {
   it("refuses text over the limit of a skill file, says the limit, and keeps the text", async () => {
     const text = "x".repeat(256 * 1024 + 1);
 
-    const skill = await post("/config/skills/brief", {
+    const skill = await post("/settings/skills/brief", {
       parentId: String(base),
       file: "SKILL.md",
       text,
@@ -251,14 +251,18 @@ describe("Text too large to save", () => {
     expect(html).toContain("The text is larger than 256 KB, the most one file holds.");
     expect(html).toContain(`${text}</textarea>`);
 
-    const set = await post("/config/agents/lead", { parentId: String(base), text, message: "Big" });
+    const set = await post("/settings/agents/lead", {
+      parentId: String(base),
+      text,
+      message: "Big",
+    });
     expect(set.status).toBe(400);
     expect(await set.text()).toContain("The text is larger than 256 KB");
     expect(newest().id).toBe(base);
   });
 
   it("says a form larger than it reads is too large", async () => {
-    const response = await post("/config/skills/brief", {
+    const response = await post("/settings/skills/brief", {
       parentId: String(base),
       file: "SKILL.md",
       text: "x".repeat(MAX_FORM_BYTES + 1),
@@ -274,7 +278,7 @@ describe("Text too large to save", () => {
 
 describe("Agents tab", () => {
   it("lists each instruction set with how many skills it loads", async () => {
-    const { status, html } = await dashboard.get("/config/agents");
+    const { status, html } = await dashboard.get("/settings/agents");
 
     expect(status).toBe(200);
     for (const [name, title] of [
@@ -283,58 +287,55 @@ describe("Agents tab", () => {
       ["improver", "Improver"],
       ["threads", "Coding threads"],
     ]) {
-      expect(html).toContain(`href="/config/agents/${name ?? ""}"`);
-      expect(html).toContain(`href="/config/agents/${name ?? ""}">${title ?? ""}</a>`);
+      expect(agentRow(html, name ?? "")).toContain(`<span class="title">${title ?? ""}</span>`);
     }
-    expect(html).toContain("1 skill<");
+    expect(agentRow(html, "communicator")).toContain('<span class="r">1</span>');
     expect(html).not.toContain('http-equiv="refresh"');
   });
 
-  it("says each role's job, what starts it, the tools it changes things with, and its model", async () => {
-    const { html } = await dashboard.get("/config/agents");
+  it("says on each role's page what starts it, the tools it changes things with, and its model", async () => {
+    const lead = (await dashboard.get("/settings/agents/lead")).html;
 
-    const lead = agentRow(html, "lead");
     expect(lead).toContain("admitted or returned task");
     expect(lead).toContain("<code>queue_work</code>");
-    expect(lead).not.toContain("<code>get_status</code>");
-    expect(lead).toContain('href="/config/models/planning"');
-    expect(agentRow(html, "communicator")).toContain("chat message");
-    expect(agentRow(html, "improver")).toContain("nightly job");
-    expect(agentRow(html, "improver")).toContain("<code>propose_version</code>");
+    expect(lead.slice(0, lead.indexOf("It also reads"))).not.toContain("<code>get_status</code>");
+    expect(lead).toContain('href="/settings/models/planning"');
+    expect((await dashboard.get("/settings/agents/communicator")).html).toContain("chat message");
+    const improver = (await dashboard.get("/settings/agents/improver")).html;
+    expect(improver).toContain("nightly job");
+    expect(improver).toContain("<code>propose_version</code>");
   });
 
-  it("describes every role in the role list from its tools, so a new role needs no page text", async () => {
-    const { html } = await dashboard.get("/config/agents");
-
+  it("describes every role on its page from its tools, so a new role needs no page text", async () => {
     for (const role of ROLE_NAMES) {
-      const row = agentRow(html, role);
-      expect(row).toContain(`>${ROLES[role].title}</a>`);
-      expect(row).toContain(ROLES[role].startedBy);
+      const page = (await dashboard.get(`/settings/agents/${role}`)).html;
+      expect(page).toContain(`${ROLES[role].title} instructions</h1>`);
+      expect(page).toContain(escapeHtml(ROLES[role].startedBy));
       expect(changeTools(role).length).toBeGreaterThan(0);
+      const tools = page.slice(page.indexOf("<h2>Tools"), page.indexOf("It also reads"));
       for (const tool of ROLE_TOOLS[role]) {
-        const shown = row.includes(`<code>${tool}</code>`);
+        const shown = tools.includes(`<code>${tool}</code>`);
         expect(shown).toBe(changeTools(role).includes(tool));
       }
     }
   });
 
   it("says coding threads run as T3 threads on workers and links to the coding models", async () => {
-    const { html } = await dashboard.get("/config/agents");
+    const threads = (await dashboard.get("/settings/agents/threads")).html;
 
-    const threads = agentRow(html, "threads");
     expect(threads).toContain("T3 threads on workers");
-    expect(threads).toContain('href="/config/models"');
+    expect(threads).toContain('href="/settings/models"');
   });
 
   it("lists each skill with its description, which instruction sets load it, and its file count", async () => {
-    const { html } = await dashboard.get("/config/agents");
+    const { html } = await dashboard.get("/settings/agents");
 
-    expect(html).toContain('href="/config/skills/triage"');
+    expect(html).toContain('href="/settings/skills/triage"');
     expect(html).toContain("Decide whether an issue is &lt;ready&gt;.");
-    expect(html).toContain("used by Communicator, Coding threads &middot; 2 files");
-    expect(html).toContain("not used &middot; 1 file<");
+    expect(html).toMatch(/<span>Communicator, Coding threads<\/span><span class="r">2<\/span>/);
+    expect(html).toMatch(/<span class="muted">not used<\/span><\/span><span class="r">1<\/span>/);
     expect(html).toContain('popovertarget="new-skill">New skill</button>');
-    expect(html).toContain('action="/config/skills"');
+    expect(html).toContain('action="/settings/skills"');
   });
 
   it("says so when there are no skills", async () => {
@@ -342,7 +343,7 @@ describe("Agents tab", () => {
     none.skills = {};
     none.roles.communicator.skills = [];
     none.factory.threadSkills = [];
-    await post("/config/json", {
+    await post("/settings/json", {
       document: JSON.stringify(none),
       message: "No skills",
       parentId: String(base),
@@ -350,17 +351,17 @@ describe("Agents tab", () => {
     dashboard.store.approve(base + 1);
     dashboard.store.markDeployed(base + 1);
 
-    expect((await dashboard.get("/config/agents")).html).toContain("No skills yet.");
+    expect((await dashboard.get("/settings/agents")).html).toContain("No skills yet.");
   });
 });
 
 describe("Instructions editor", () => {
   it("shows a role's instructions and which skills it loads", async () => {
-    const { status, html } = await dashboard.get("/config/agents/communicator");
+    const { status, html } = await dashboard.get("/settings/agents/communicator");
 
     expect(status).toBe(200);
     expect(html).toContain("Communicator instructions</h1>");
-    expect(html).toContain('<a href="/config/agents">Agents</a>');
+    expect(html).toContain('<a href="/settings/agents">Agents</a>');
     expect(html).toContain("Plan the work.</textarea>");
     expect(html).toContain('name="skills" value="triage" checked');
     expect(html).toContain('name="skills" value="brief">');
@@ -369,17 +370,17 @@ describe("Instructions editor", () => {
     expect(html).toContain("Deploy now");
   });
 
-  it("has no subheading and says what the instruction set does beside the editor", async () => {
-    const { html } = await dashboard.get("/config/agents/communicator");
+  it("says what starts it under the title and what the instruction set does beside the editor", async () => {
+    const { html } = await dashboard.get("/settings/agents/communicator");
 
-    expect(html).not.toContain('<p class="sub">');
+    expect(html).toContain(
+      '<p class="sub"><span class="facts"><span><span class="k">started by</span>',
+    );
     expect(html).toMatch(
-      /<span class="hint"[^>]*>Answers the owner in chat, turns requests into GitHub issues on factory projects, and makes the changes the owner agrees to\. Your text follows the shipped instructions\./,
+      /<p class="hint"[^>]*>Answers the owner in chat, turns requests into GitHub issues on factory projects, and makes the changes the owner agrees to\. Leave it empty/,
     );
-    const threads = (await dashboard.get("/config/agents/threads")).html;
-    expect(threads).toMatch(
-      /<span class="hint"[^>]*>Added to every implement and review thread\. /,
-    );
+    const threads = (await dashboard.get("/settings/agents/threads")).html;
+    expect(threads).toMatch(/<p class="hint"[^>]*>Added to every implement and review thread\. /);
   });
 
   it("shows a role's shipped instructions read-only, and says which of the owner's paragraphs repeat them", async () => {
@@ -387,7 +388,7 @@ describe("Instructions editor", () => {
       config.roles.lead.persona =
         "You are the lead for a software factory run by Hephaestus.\n\nAsk for tests.\n";
     });
-    const { html } = await dashboard.get("/config/agents/lead");
+    const { html } = await dashboard.get("/settings/agents/lead");
 
     expect(html).toContain("Shipped with Hephaestus");
     expect(html).toMatch(/<pre[^>]*>[^<]*`start_work`/);
@@ -396,7 +397,7 @@ describe("Instructions editor", () => {
   });
 
   it("shows the factory thread instructions and the skills threads load", async () => {
-    const { html } = await dashboard.get("/config/agents/threads");
+    const { html } = await dashboard.get("/settings/agents/threads");
 
     expect(html).toContain("Coding threads instructions</h1>");
     expect(html).toContain(
@@ -416,7 +417,7 @@ describe("Instructions editor", () => {
   });
 
   it("saves a role's instructions and skills as a deployed version with the message", async () => {
-    const response = await post("/config/agents/lead", {
+    const response = await post("/settings/agents/lead", {
       parentId: String(base),
       text: "Lead <carefully>.\r\nWrite a brief.\r\n",
       skills: ["brief", "triage"],
@@ -425,7 +426,9 @@ describe("Instructions editor", () => {
     });
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe(`/config/agents/lead?saved=${String(base + 1)}`);
+    expect(response.headers.get("location")).toBe(
+      `/settings/agents/lead?saved=${String(base + 1)}`,
+    );
     const saved = newest();
     expect(saved).toMatchObject({ state: "deployed", message: "Sharpen the lead" });
     // A browser sends a textarea's lines with CRLF; the config keeps LF.
@@ -434,7 +437,7 @@ describe("Instructions editor", () => {
       skills: ["brief", "triage"],
     });
     expect(saved.document.roles.communicator).toEqual(agentsConfig().roles.communicator);
-    const { html } = await dashboard.get(`/config/agents/lead?saved=${String(base + 1)}`);
+    const { html } = await dashboard.get(`/settings/agents/lead?saved=${String(base + 1)}`);
     expect(html).toContain(`Version ${String(base + 1)} is saved and deployed.`);
     expect(html).toContain("Lead &lt;carefully&gt;.");
   });
@@ -474,28 +477,28 @@ describe("Instructions editor", () => {
       deploy: "on",
     });
 
-    const one = await post("/config/agents/lead", fields("One."));
-    const two = await post("/config/agents/lead", fields("Two."));
+    const one = await post("/settings/agents/lead", fields("One."));
+    const two = await post("/settings/agents/lead", fields("Two."));
 
     expect(one.status).toBe(303);
     expect(two.status).toBe(400);
     expect(await two.text()).toContain(
       "Version 3 is deploying. Saving opens again once the deploy ends.",
     );
-    expect((await dashboard.get("/config/agents/lead")).html).toContain("Deploying version");
+    expect((await dashboard.get("/settings/agents/lead")).html).toContain("Deploying v");
     release();
     await dashboard.deploysSettled();
     expect(overlap).toBe(false);
   });
 
   it("saves the thread instructions and thread skills, as a draft when Deploy now is not ticked", async () => {
-    const response = await post("/config/agents/threads", {
+    const response = await post("/settings/agents/threads", {
       parentId: String(base),
       text: "# New rules\n",
       message: "",
     });
 
-    expect(response.headers.get("location")).toBe(`/config/versions/${String(base + 1)}`);
+    expect(response.headers.get("location")).toBe(`/settings/versions/${String(base + 1)}`);
     const saved = newest();
     expect(saved.state).toBe("draft");
     expect(saved.message).toBe("Change the coding threads instructions");
@@ -505,7 +508,7 @@ describe("Instructions editor", () => {
   });
 
   it("refuses a skill the config does not have, and keeps what was typed", async () => {
-    const response = await post("/config/agents/lead", {
+    const response = await post("/settings/agents/lead", {
       parentId: String(base),
       text: "Typed <text>.",
       skills: ["ghost"],
@@ -523,7 +526,7 @@ describe("Instructions editor", () => {
   });
 
   it("refuses a form built on an older version", async () => {
-    const response = await post("/config/agents/lead", {
+    const response = await post("/settings/agents/lead", {
       parentId: "1",
       text: "Stale.",
       message: "m",
@@ -535,15 +538,15 @@ describe("Instructions editor", () => {
   });
 
   it("answers 404 for an instruction set that does not exist", async () => {
-    expect((await dashboard.get("/config/agents/nobody")).status).toBe(404);
+    expect((await dashboard.get("/settings/agents/nobody")).status).toBe(404);
     expect(
-      (await post("/config/agents/nobody", { parentId: String(base), text: "x" })).status,
+      (await post("/settings/agents/nobody", { parentId: String(base), text: "x" })).status,
     ).toBe(404);
   });
 
   it("answers 404 for a role name that is not a role, and saves nothing", async () => {
-    expect((await dashboard.get("/config/agents/planner")).status).toBe(404);
-    const saved = await post("/config/agents/planner", {
+    expect((await dashboard.get("/settings/agents/planner")).status).toBe(404);
+    const saved = await post("/settings/agents/planner", {
       parentId: String(base),
       text: "Be brief.",
       message: "Brief",
@@ -555,29 +558,29 @@ describe("Instructions editor", () => {
 
 describe("Skill editor", () => {
   it("shows SKILL.md, the other files as links, and who loads the skill", async () => {
-    const { status, html } = await dashboard.get("/config/skills/triage");
+    const { status, html } = await dashboard.get("/settings/skills/triage");
 
     expect(status).toBe(200);
     expect(html).toContain(">triage</h1>");
     expect(html).toContain("Used by Communicator and Coding threads.");
-    expect(html).toContain('<a href="/config/skills/triage" aria-current="true">SKILL.md</a>');
-    expect(html).toContain('<a href="/config/skills/triage?file=examples%2Fgood.md">');
+    expect(html).toContain('<a href="/settings/skills/triage" aria-current="true">SKILL.md</a>');
+    expect(html).toContain('<a href="/settings/skills/triage?file=examples%2Fgood.md">');
     expect(html).toContain("# Triage\n</textarea>");
     expect(html).toContain('name="file" value="SKILL.md"');
-    expect(html).toContain('action="/config/skills/triage/rename"');
-    expect(html).toContain('action="/config/skills/triage/delete"');
-    expect(html).toContain('action="/config/skills/triage/files"');
+    expect(html).toContain('action="/settings/skills/triage/rename"');
+    expect(html).toContain('action="/settings/skills/triage/delete"');
+    expect(html).toContain('action="/settings/skills/triage/files"');
   });
 
   it("shows the file the link names", async () => {
-    const { html } = await dashboard.get("/config/skills/triage?file=examples%2Fgood.md");
+    const { html } = await dashboard.get("/settings/skills/triage?file=examples%2Fgood.md");
 
     expect(html).toContain("A good one.\n</textarea>");
     expect(html).toContain('name="file" value="examples/good.md"');
   });
 
   it("saves one file and leaves the others", async () => {
-    const response = await post("/config/skills/triage", {
+    const response = await post("/settings/skills/triage", {
       parentId: String(base),
       file: "examples/good.md",
       text: "A better one.\r\n",
@@ -586,7 +589,7 @@ describe("Skill editor", () => {
     });
 
     expect(response.headers.get("location")).toBe(
-      `/config/skills/triage?file=examples%2Fgood.md&saved=${String(base + 1)}`,
+      `/settings/skills/triage?file=examples%2Fgood.md&saved=${String(base + 1)}`,
     );
     const saved = newest();
     expect(saved.message).toBe("Better example");
@@ -597,15 +600,15 @@ describe("Skill editor", () => {
   });
 
   it("adds a file: the picker opens an empty editor for the new path, and saving creates it", async () => {
-    const opened = await post("/config/skills/brief/files", { path: " examples/new.md " });
-    expect(opened.headers.get("location")).toBe("/config/skills/brief?file=examples%2Fnew.md");
+    const opened = await post("/settings/skills/brief/files", { path: " examples/new.md " });
+    expect(opened.headers.get("location")).toBe("/settings/skills/brief?file=examples%2Fnew.md");
     expect(newest().id).toBe(base);
 
-    const { html } = await dashboard.get("/config/skills/brief?file=examples%2Fnew.md");
+    const { html } = await dashboard.get("/settings/skills/brief?file=examples%2Fnew.md");
     expect(html).toContain("examples/new.md (new)");
     expect(html).toContain('name="file" value="examples/new.md"');
 
-    await post("/config/skills/brief", {
+    await post("/settings/skills/brief", {
       parentId: String(base),
       file: "examples/new.md",
       text: "New.",
@@ -621,11 +624,11 @@ describe("Skill editor", () => {
   });
 
   it("refuses a file path that leaves the skill folder", async () => {
-    const opened = await post("/config/skills/brief/files", { path: "../escape.md" });
+    const opened = await post("/settings/skills/brief/files", { path: "../escape.md" });
     expect(opened.status).toBe(400);
     expect(await opened.text()).toContain("must be a relative path");
 
-    const saved = await post("/config/skills/brief", {
+    const saved = await post("/settings/skills/brief", {
       parentId: String(base),
       file: "../escape.md",
       text: "x",
@@ -633,23 +636,23 @@ describe("Skill editor", () => {
     });
     expect(saved.status).toBe(400);
     expect(newest().id).toBe(base);
-    expect((await dashboard.get("/config/skills/brief?file=..%2Fescape.md")).status).toBe(404);
+    expect((await dashboard.get("/settings/skills/brief?file=..%2Fescape.md")).status).toBe(404);
   });
 
   it("refuses a file path that needs another file to be a folder, or the reverse", async () => {
-    const inside = await post("/config/skills/brief/files", { path: "SKILL.md/notes.md" });
+    const inside = await post("/settings/skills/brief/files", { path: "SKILL.md/notes.md" });
     expect(inside.status).toBe(400);
     expect(await inside.text()).toContain(
       "&quot;SKILL.md/notes.md&quot; is inside &quot;SKILL.md&quot;, which is a file, not a folder",
     );
 
-    const above = await post("/config/skills/triage/files", { path: "examples" });
+    const above = await post("/settings/skills/triage/files", { path: "examples" });
     expect(above.status).toBe(400);
     expect(await above.text()).toContain(
       "&quot;examples/good.md&quot; is inside &quot;examples&quot;, which is a file, not a folder",
     );
 
-    const saved = await post("/config/skills/brief", {
+    const saved = await post("/settings/skills/brief", {
       parentId: String(base),
       file: "SKILL.md/notes.md",
       text: "x",
@@ -662,7 +665,7 @@ describe("Skill editor", () => {
   });
 
   it("creates a skill with a SKILL.md that carries its name and description", async () => {
-    const response = await post("/config/skills", {
+    const response = await post("/settings/skills", {
       parentId: String(base),
       name: "write-brief",
       description: "Use when: a task needs a brief.",
@@ -670,7 +673,7 @@ describe("Skill editor", () => {
     });
 
     expect(response.headers.get("location")).toBe(
-      `/config/skills/write-brief?saved=${String(base + 1)}`,
+      `/settings/skills/write-brief?saved=${String(base + 1)}`,
     );
     const saved = newest();
     expect(saved.message).toBe("Add the skill write-brief");
@@ -678,13 +681,13 @@ describe("Skill editor", () => {
       "SKILL.md":
         '---\nname: write-brief\ndescription: "Use when: a task needs a brief."\n---\n\n# write-brief\n',
     });
-    expect((await dashboard.get("/config/agents")).html).toContain(
+    expect((await dashboard.get("/settings/agents")).html).toContain(
       "Use when: a task needs a brief.",
     );
   });
 
   it("refuses a new skill with a name that is taken or not a simple name", async () => {
-    const taken = await post("/config/skills", {
+    const taken = await post("/settings/skills", {
       parentId: String(base),
       name: "triage",
       description: "Again.",
@@ -692,7 +695,7 @@ describe("Skill editor", () => {
     expect(taken.status).toBe(400);
     expect(await taken.text()).toContain("A skill named triage already exists.");
 
-    const bad = await post("/config/skills", {
+    const bad = await post("/settings/skills", {
       parentId: String(base),
       name: "no spaces",
       description: "x",
@@ -703,7 +706,7 @@ describe("Skill editor", () => {
   });
 
   it("renames a skill everywhere it is loaded, and in its SKILL.md", async () => {
-    const response = await post("/config/skills/triage/rename", {
+    const response = await post("/settings/skills/triage/rename", {
       parentId: String(base),
       name: "triage-issues",
       message: "",
@@ -711,7 +714,7 @@ describe("Skill editor", () => {
     });
 
     expect(response.headers.get("location")).toBe(
-      `/config/skills/triage-issues?saved=${String(base + 1)}`,
+      `/settings/skills/triage-issues?saved=${String(base + 1)}`,
     );
     const { document, message } = newest();
     expect(message).toBe("Rename the skill triage to triage-issues");
@@ -740,11 +743,11 @@ describe("Skill editor", () => {
     });
     dashboard.store.approve(loaded.id);
     dashboard.store.markDeployed(loaded.id);
-    expect((await dashboard.get("/config/skills/triage")).html).toContain(
+    expect((await dashboard.get("/settings/skills/triage")).html).toContain(
       "Communicator, Coding threads, threads for octo/app, and threads for octo/lib load it",
     );
 
-    await post("/config/skills/triage/rename", {
+    await post("/settings/skills/triage/rename", {
       parentId: String(loaded.id),
       name: "triage-issues",
       deploy: "on",
@@ -753,7 +756,7 @@ describe("Skill editor", () => {
     expect(renamed.document.projects["octo/app"]?.skills).toEqual(["triage-issues"]);
     expect(renamed.document.projects["octo/lib"]?.skills).toEqual(["brief", "triage-issues"]);
 
-    await post("/config/skills/triage-issues/delete", {
+    await post("/settings/skills/triage-issues/delete", {
       parentId: String(renamed.id),
       deploy: "on",
     });
@@ -764,7 +767,7 @@ describe("Skill editor", () => {
   });
 
   it("refuses to rename a skill onto another skill", async () => {
-    const response = await post("/config/skills/triage/rename", {
+    const response = await post("/settings/skills/triage/rename", {
       parentId: String(base),
       name: "brief",
     });
@@ -775,37 +778,37 @@ describe("Skill editor", () => {
   });
 
   it("says in the delete confirm which instruction sets load the skill", async () => {
-    expect((await dashboard.get("/config/skills/triage")).html).toContain(
+    expect((await dashboard.get("/settings/skills/triage")).html).toContain(
       "Communicator and Coding threads load it; deleting it unloads it from them.",
     );
-    expect((await dashboard.get("/config/skills/brief")).html).toContain(
+    expect((await dashboard.get("/settings/skills/brief")).html).toContain(
       "No instruction set loads it.",
     );
   });
 
   it("deletes a skill and unloads it from every instruction set that loads it", async () => {
-    const response = await post("/config/skills/triage/delete", {
+    const response = await post("/settings/skills/triage/delete", {
       parentId: String(base),
       message: "",
       deploy: "on",
     });
 
-    expect(response.headers.get("location")).toBe(`/config/agents?saved=${String(base + 1)}`);
+    expect(response.headers.get("location")).toBe(`/settings/agents?saved=${String(base + 1)}`);
     const { document, message, state } = newest();
     expect(state).toBe("deployed");
     expect(message).toBe("Delete the skill triage");
     expect(Object.keys(document.skills)).toEqual(["brief"]);
     expect(document.roles.communicator.skills).toEqual([]);
     expect(document.factory.threadSkills).toEqual([]);
-    expect((await dashboard.get("/config/skills/triage")).status).toBe(404);
+    expect((await dashboard.get("/settings/skills/triage")).status).toBe(404);
   });
 
   it("answers 404 for a skill that does not exist", async () => {
-    expect((await dashboard.get("/config/skills/ghost")).status).toBe(404);
+    expect((await dashboard.get("/settings/skills/ghost")).status).toBe(404);
     for (const action of ["", "/rename", "/delete", "/files"]) {
-      const response = await post(`/config/skills/ghost${action}`, { parentId: String(base) });
+      const response = await post(`/settings/skills/ghost${action}`, { parentId: String(base) });
       expect(response.status).toBe(404);
     }
-    expect((await dashboard.get("/config/skills/constructor")).status).toBe(404);
+    expect((await dashboard.get("/settings/skills/constructor")).status).toBe(404);
   });
 });

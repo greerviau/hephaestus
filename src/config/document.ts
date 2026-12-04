@@ -490,7 +490,7 @@ export function validateConfig(value: unknown): FactoryConfig {
         problems.push(`${path}.provider must be "claude" or "codex"`);
       }
       if (typeof account.home !== "string" || !account.home.startsWith("/")) {
-        problems.push(`${path}.home must be an absolute path on the Hephaestus host`);
+        problems.push(`${path}.home must be an absolute path on the host`);
       }
       if (
         !Array.isArray(account.workers) ||

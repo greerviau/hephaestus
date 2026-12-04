@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeDiffs, diffBlocks } from "../../src/web/improvement.js";
+import { changeDiffs, diffBlocks } from "../../src/web/version-diff.js";
 import { STYLESHEET } from "../../src/web/style.js";
 
 const skill = (body: string): string => `---\nname: write-brief\n---\n\n${body}`;

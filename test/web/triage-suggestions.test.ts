@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { SuggestionInput } from "../../src/factory/screener.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { sampleConfig } from "../config/fixtures.js";
-import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
+import { NOW, setUp, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -14,7 +14,7 @@ afterEach(async () => {
 const HOUR = 3_600_000;
 
 async function start(): Promise<Dashboard> {
-  dashboard = await startDashboard();
+  dashboard = await startDashboard(setUp());
   return dashboard;
 }
 
@@ -340,7 +340,7 @@ describe("Triage suggestions", () => {
     await d.post("/triage/ask", { issue: "octo/app#7", question: "Why?", made });
     suggest(d, 7, { verdict: "admit" });
 
-    expect((await d.get("/")).html).toContain("Suggested: admit 0, reject 0, ask for detail 1.");
+    expect((await d.get("/")).html).toContain("Suggested: admit 0, reject 0, ask 1.");
   });
 
   it("refuses an empty question and posts nothing", async () => {
@@ -413,6 +413,22 @@ describe("Triage suggestions", () => {
     expect(list(admits)).not.toContain("#8");
   });
 
+  it("filters to the issues whose suggestion is still being read", async () => {
+    const d = await start();
+    await outside(d, 5, 9);
+    await outside(d, 6, 8);
+    suggest(d, 5);
+
+    const page = (await d.get("/triage")).html;
+    expect(page).toContain(
+      'href="/triage?verdict=reading">Reading<span class="muted">&nbsp;1</span>',
+    );
+    expect(page).toContain('<option value="reading">Reading (1)</option>');
+    const reading = list((await d.get("/triage?verdict=reading")).html);
+    expect(reading).toContain("#6");
+    expect(reading).not.toContain("#5");
+  });
+
   it("shows the counts of each suggested verdict on Home's Triage row", async () => {
     const d = await start();
     await outside(d, 5, 9);
@@ -423,7 +439,7 @@ describe("Triage suggestions", () => {
 
     const { html } = await d.get("/");
 
-    expect(html).toContain("Suggested: admit 1, reject 0, ask for detail 1.");
+    expect(html).toContain("Suggested: admit 1, reject 0, ask 1. Still reading: 1.");
   });
 
   it("shows no suggestion, verdict filter, or verdict counts while suggestions are off", async () => {
@@ -448,5 +464,24 @@ describe("Triage suggestions", () => {
     expect((await d.get("/")).html).not.toContain("Suggested:");
     const response = await d.post("/triage/suggest-again", { issue: "octo/app#7" });
     expect(response.headers.get("location")).toBe("/triage?notice=suggestions-off");
+  });
+});
+
+describe("Triage filter on a phone", () => {
+  it("offers the verdict filter as a select that keeps the sort", async () => {
+    const d = await start();
+    await outside(d, 1, 5);
+    await outside(d, 2, 4);
+    suggest(d, 1, { verdict: "reject" });
+    suggest(d, 2, { verdict: "admit" });
+
+    const { html } = await d.get("/triage?sort=new&verdict=reject");
+
+    expect(html).toContain(
+      '<form class="tabsel" method="get" action="/triage"><select name="verdict" aria-label="Filter by suggestion" data-submit-on-change><option value="">All (2)</option><option value="admit">Admit (1)</option><option value="reject" selected>Reject (1)</option><option value="ask">Ask (0)</option><option value="reading">Reading (0)</option></select>',
+    );
+    expect(html).toMatch(
+      /<form class="tabsel"[^]*?<input type="hidden" name="sort" value="new">[^]*?<\/form>/,
+    );
   });
 });

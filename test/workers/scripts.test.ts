@@ -762,7 +762,7 @@ for line in sys.stdin:
       claude: {
         at: "now",
         error:
-          "T3's settings on this worker give the Factory Claude instance no CLAUDE_CODE_OAUTH_TOKEN; sign in Claude on the Workers page to store one",
+          "T3's settings on this worker give the Factory Claude instance no CLAUDE_CODE_OAUTH_TOKEN; sign in Claude on the Machines page to store one",
       },
       codex: { at: "now", error: "Codex is not signed in on this worker" },
     });

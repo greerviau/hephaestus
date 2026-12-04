@@ -42,6 +42,9 @@ export function cachedEnvironments(
   // A failure is kept briefly too, so a page that gave up waiting sees it on the next load.
   const errorTtlMs = Math.min(ttlMs, 10_000);
   return {
+    latest() {
+      return cached !== undefined && "value" in cached ? cached.value : undefined;
+    },
     environments() {
       if (cached !== undefined) {
         const age = now() - cached.at;

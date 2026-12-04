@@ -100,7 +100,12 @@ async function start(
   server = createDashboardServer({
     db,
     instanceId: "test",
-    routes: workersRoutes(source, () => NOW, withWorkers ? controls : undefined, options.t3WaitMs),
+    routes: workersRoutes({
+      source,
+      now: () => NOW,
+      workers: withWorkers ? controls : undefined,
+      t3WaitMs: options.t3WaitMs,
+    }),
   });
   const running = server;
   await new Promise<void>((resolve) => running.listen(0, "127.0.0.1", resolve));
@@ -117,7 +122,7 @@ async function start(
 describe("Workers page", () => {
   const source = { environments: () => Promise.resolve(environments()) };
 
-  async function page(base: string, cookie: string, path = "/workers"): Promise<string> {
+  async function page(base: string, cookie: string, path = "/machines"): Promise<string> {
     return (await fetch(`${base}${path}`, { headers: { cookie } })).text();
   }
 
@@ -126,12 +131,13 @@ describe("Workers page", () => {
 
     const html = await page(base, cookie);
 
-    expect(html).toContain("worker &lt;one&gt;");
-    expect(html.match(/<details class="xrow"/g)).toHaveLength(2);
+    expect(html).toContain('<span class="title">worker &lt;one&gt;</span>');
+    expect(html.match(/<details class="xrow mrow"/g)).toHaveLength(2);
     expect(html).toContain("Unreachable");
-    expect(html).toContain("full-access");
+    expect(html).toContain("full access");
     expect(html).toContain(new Date(NOW + 5 * DAY).toISOString());
-    expect(html).toContain("Expires in 5 days");
+    expect(html).toContain('<span class="t-you">5 d</span>');
+    expect(html).toContain(">30 d<");
     expect(html.match(/<h1/g)).toHaveLength(1);
   });
 
@@ -147,17 +153,19 @@ describe("Workers page", () => {
     expect((await fetch(`${base}/environments`, { headers: { cookie } })).status).toBe(404);
   });
 
-  it("opens the rows that need attention and the one the address names", async () => {
+  it("opens only the row the address names, so a reload keeps it open", async () => {
     const { base, cookie } = await start(source);
 
     const plain = await page(base, cookie);
-    const named = await page(base, cookie, "/workers?open=w1");
+    const named = await page(base, cookie, "/machines?open=w1");
 
-    // w2's link expires within the week, so its row is open without being asked.
-    expect(plain.match(/<details class="xrow" open>/g)).toHaveLength(1);
-    expect(plain).toContain('<a class="title" href="/workers?open=w1">worker &lt;one&gt;</a>');
-    expect(named.match(/<details class="xrow" open>/g)).toHaveLength(2);
-    expect(named).toContain('<a class="title" href="/workers">worker &lt;one&gt;</a>');
+    // w2's link expires within the week, which its row says without opening.
+    expect(plain).not.toContain('<details class="xrow mrow" open>');
+    expect(named.match(/<details class="xrow mrow" open>/g)).toHaveLength(1);
+    expect(named.indexOf('<details class="xrow mrow" open>')).toBeLessThan(
+      named.indexOf("worker &lt;one&gt;"),
+    );
+    expect(named.indexOf("worker &lt;one&gt;")).toBeLessThan(named.indexOf("worker two"));
   });
 
   it("warns in the row when the T3 link expires soon", async () => {
@@ -181,12 +189,12 @@ describe("Workers page", () => {
       environments: () => Promise.reject(new Error("401 body: Bearer secret-token-value")),
     });
 
-    const response = await fetch(`${base}/workers`, { headers: { cookie } });
+    const response = await fetch(`${base}/machines`, { headers: { cookie } });
     const html = await response.text();
 
     expect(response.status).toBe(502);
     expect(html).toContain("T3 could not be reached");
-    expect(html).toContain('<a class="btn" href="/workers">Reload</a>');
+    expect(html).toContain('<a class="btn" href="/machines">Reload</a>');
     expect(html).not.toContain("secret-token-value");
     const api = await (await fetch(`${base}/api/environments`, { headers: { cookie } })).text();
     expect(api).not.toContain("secret-token-value");
@@ -207,7 +215,7 @@ describe("Workers page", () => {
       { t3WaitMs: 20 },
     );
 
-    const response = await fetch(`${base}/workers`, { headers: { cookie } });
+    const response = await fetch(`${base}/machines`, { headers: { cookie } });
     const html = await response.text();
 
     expect(response.status).toBe(200);
@@ -218,19 +226,19 @@ describe("Workers page", () => {
   it("shows the store error and no worker actions when workers cannot be read", async () => {
     const { base, cookie } = await start(source, true, { brokenStore: true });
 
-    const response = await fetch(`${base}/workers`, { headers: { cookie } });
+    const response = await fetch(`${base}/machines`, { headers: { cookie } });
     const html = await response.text();
 
     expect(response.status).toBe(503);
     expect(html).toContain("Hephaestus could not read its store");
     expect(html).not.toContain("SQLITE_CORRUPT");
-    expect(html).not.toContain("/workers/w1/");
+    expect(html).not.toContain("/machines/w1/");
   });
 
   it("needs a session", async () => {
     const { base } = await start(source);
 
-    expect((await fetch(`${base}/workers`, { redirect: "manual" })).status).toBe(303);
+    expect((await fetch(`${base}/machines`, { redirect: "manual" })).status).toBe(303);
     expect((await fetch(`${base}/api/environments`)).status).toBe(401);
   });
 
@@ -263,7 +271,7 @@ describe("worker setup", () => {
     });
   }
 
-  async function page(base: string, cookie: string, path = "/workers"): Promise<string> {
+  async function page(base: string, cookie: string, path = "/machines"): Promise<string> {
     return (await fetch(`${base}${path}`, { headers: { cookie } })).text();
   }
 
@@ -272,31 +280,31 @@ describe("worker setup", () => {
 
     const html = await page(base, cookie);
 
-    expect(html.match(/<details class="xrow" open>/g)).toHaveLength(2);
-    expect(html).toContain("Not a worker");
+    expect(html.match(/<details class="xrow mrow" open>/g)).toHaveLength(2);
+    expect(html).toContain("Reachable, not a worker");
     expect(html).toMatch(
-      /<form class="inline" method="post" action="\/workers\/w1\/enable"><button type="submit" class="primary">Use as a worker<\/button>/,
+      /<form class="inline" method="post" action="\/machines\/w1\/enable"><button type="submit" class="primary">Make worker<\/button>/,
     );
   });
 
   it("marks a machine as a worker, returns to its open row, and names its next step", async () => {
     const { base, cookie } = await start(source, true);
 
-    const response = await post(base, cookie, "/workers/w1/enable");
+    const response = await post(base, cookie, "/machines/w1/enable");
     const html = await page(base, cookie);
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("/workers?open=w1");
+    expect(response.headers.get("location")).toBe("/machines?open=w1");
     expect(manager?.worker("w1")).toMatchObject({ label: "worker <one>", enabled: true });
-    expect(html).toContain("No config version is deployed yet.");
-    expect(html).toContain("Use as a worker");
-    expect(html).toContain('action="/workers/w1/deploy"');
-    expect(html).toContain('action="/workers/w1/check"');
+    expect(html).toContain("<dt>Next step</dt><dd>No config version is deployed yet.</dd>");
+    expect(html).toContain('action="/machines/w2/enable"');
+    expect(html).toContain('action="/machines/w1/deploy"');
+    expect(html).toContain('action="/machines/w1/check"');
   });
 
   it("asks before it stops using a machine as a worker", async () => {
     const { base, cookie } = await start(source, true);
-    await post(base, cookie, "/workers/w1/enable");
+    await post(base, cookie, "/machines/w1/enable");
 
     const html = await page(base, cookie);
 
@@ -304,17 +312,17 @@ describe("worker setup", () => {
       /<details class="menu"[^>]*>.*popovertarget="stop-0">Stop using as a worker<\/button>/s,
     );
     expect(html).toMatch(
-      /id="stop-0" popover[^>]*><form method="post" action="\/workers\/w1\/disable">/,
+      /id="stop-0" popover[^>]*><form method="post" action="\/machines\/w1\/disable">/,
     );
     expect(html).toContain("No new thread starts on it.");
-    expect((await post(base, cookie, "/workers/w1/disable")).status).toBe(303);
+    expect((await post(base, cookie, "/machines/w1/disable")).status).toBe(303);
     expect(manager?.worker("w1")).toMatchObject({ enabled: false });
   });
 
   it("starts a Codex sign-in and shows the device code once the thread prints it", async () => {
     const { base, cookie } = await start(source, true);
-    await post(base, cookie, "/workers/w1/enable");
-    await post(base, cookie, "/workers/w1/sign-in-codex");
+    await post(base, cookie, "/machines/w1/enable");
+    await post(base, cookie, "/machines/w1/sign-in-codex");
     expect(launches.at(-1)?.message).toContain("codex login --device-auth");
 
     new ThreadEvents(db as Database).upsertItems("w1", "t1", [
@@ -338,22 +346,22 @@ describe("worker setup", () => {
 
   it("explains the Claude sign-in on a page of its own that does not reload", async () => {
     const { base, cookie } = await start(source, true);
-    await post(base, cookie, "/workers/w1/enable");
+    await post(base, cookie, "/machines/w1/enable");
 
     const list = await page(base, cookie);
-    const form = await fetch(`${base}/workers/w1/sign-in-claude?back=%2Fworkers%3Fopen%3Dw1`, {
+    const form = await fetch(`${base}/machines/w1/sign-in-claude?back=%2Fmachines%3Fopen%3Dw1`, {
       headers: { cookie },
     });
     const html = await form.text();
 
-    expect(list).toContain('href="/workers/w1/sign-in-claude?back=%2Fworkers%3Fopen%3Dw1"');
+    expect(list).toContain('href="/machines/w1/sign-in-claude?back=%2Fmachines%3Fopen%3Dw1"');
     expect(form.status).toBe(200);
     expect(html).not.toContain('http-equiv="refresh"');
     expect(html).toContain("claude setup-token");
     expect(html).toContain("worker &lt;one&gt;");
-    expect(html).toContain('<form method="post" action="/workers/w1/sign-in-claude">');
-    expect(html).toContain('<input type="hidden" name="back" value="/workers?open=w1">');
-    expect(html).toContain('<a class="btn" href="/workers?open=w1">Cancel</a>');
+    expect(html).toContain('<form method="post" action="/machines/w1/sign-in-claude">');
+    expect(html).toContain('<input type="hidden" name="back" value="/machines?open=w1">');
+    expect(html).toContain('<a class="btn" href="/machines?open=w1">Cancel</a>');
     expect(html.match(/<h1/g)).toHaveLength(1);
     expect(html).toContain('<h1 id="page-title">Sign in Claude</h1>');
     for (const text of [list, html]) expect(text).not.toMatch(/Factory (Claude|Codex)/i);
@@ -361,18 +369,18 @@ describe("worker setup", () => {
 
   it("starts the Claude sign-in and returns to where the form was opened from", async () => {
     const { base, cookie } = await start(source, true);
-    await post(base, cookie, "/workers/w1/enable");
+    await post(base, cookie, "/machines/w1/enable");
     const before = launches.length;
 
-    const response = await post(base, cookie, "/workers/w1/sign-in-claude", {
-      back: "/workers?open=w1",
+    const response = await post(base, cookie, "/machines/w1/sign-in-claude", {
+      back: "/machines?open=w1",
     });
-    const outside = await post(base, cookie, "/workers/w1/sign-in-claude", {
+    const outside = await post(base, cookie, "/machines/w1/sign-in-claude", {
       back: "https://evil.example/",
     });
 
-    expect(response.headers.get("location")).toBe("/workers?open=w1");
-    expect(outside.headers.get("location")).toBe("/workers?open=w1");
+    expect(response.headers.get("location")).toBe("/machines?open=w1");
+    expect(outside.headers.get("location")).toBe("/machines?open=w1");
     expect(launches).toHaveLength(before + 1);
     expect(await page(base, cookie)).toContain("Hephaestus: sign in Claude");
   });
@@ -380,7 +388,7 @@ describe("worker setup", () => {
   it("answers 404 for the Claude sign-in page of a machine T3 does not link", async () => {
     const { base, cookie } = await start(source, true);
 
-    const response = await fetch(`${base}/workers/nope/sign-in-claude`, { headers: { cookie } });
+    const response = await fetch(`${base}/machines/nope/sign-in-claude`, { headers: { cookie } });
 
     expect(response.status).toBe(404);
   });
@@ -396,7 +404,7 @@ describe("worker setup", () => {
 
   it("shows a worker's OS, architecture, and tools, and says when it has not reported them", async () => {
     const { base, cookie } = await start(source, true);
-    await post(base, cookie, "/workers/w1/enable");
+    await post(base, cookie, "/machines/w1/enable");
     expect(await page(base, cookie)).toMatch(
       /<dt>System<\/dt><dd><span class="muted">Not reported<\/span>/,
     );
@@ -418,28 +426,18 @@ describe("worker setup", () => {
       .run(JSON.stringify(facts));
     const html = await page(base, cookie);
 
-    expect(html).toContain('<span class="sys">macOS 15.1 (arm64)</span>');
-    expect(html).toMatch(
-      /<dt>System<\/dt><dd>macOS 15\.1 \(arm64\)<span class="kv-sub">Reported <time[^>]*>Nov 24 09:30 UTC<\/time><\/span>/,
-    );
+    expect(html).toContain('<span class="subline">worker &middot; macOS 15.1</span>');
+    expect(html).toContain("<dt>System</dt><dd>macOS 15.1 (arm64)</dd>");
     expect(html).toContain(
-      '<dt>Tools</dt><dd>Xcode 16.1, Docker, Node.js 22.11.0, git 2.39.5<span class="kv-sub">Not found: MSVC</span><span class="kv-sub">Not reported: Python</span></dd>',
+      '<dt>Tools</dt><dd>Xcode 16.1, Docker, Node.js 22.11.0, git 2.39.5 <span class="muted">(no MSVC)</span> <span class="muted">(not reported: Python)</span></dd>',
     );
-  });
-
-  it("links a worker's row to its resource history", async () => {
-    const { base, cookie } = await start(source, true);
-    expect(await page(base, cookie)).not.toContain("/history");
-    await post(base, cookie, "/workers/w1/enable");
-
-    expect(await page(base, cookie)).toContain(
-      '<dt>History</dt><dd><a href="/workers/w1/history">CPU, memory, and disk over time</a></dd>',
-    );
+    // The report carried no readings, so the row says it has none instead of the report's time.
+    expect(html).toContain('<dt>Readings</dt><dd><span class="muted">not reported yet</span></dd>');
   });
 
   it("shows a worker's CPU, memory, and disk with when each was reported", async () => {
     const { base, cookie } = await start(source, true);
-    await post(base, cookie, "/workers/w1/enable");
+    await post(base, cookie, "/machines/w1/enable");
     const at = new Date(NOW - 10 * 60 * 1000).toISOString();
     const facts: WorkerFacts = {
       at,
@@ -457,25 +455,24 @@ describe("worker setup", () => {
       .run(JSON.stringify(facts));
     const html = await page(base, cookie);
 
-    expect(html).toContain('<span class="sys">Load 0.50, memory 75%, disk unavailable</span>');
+    // A 5-minute load of 0.75 on 8 cores is 9%; the disk the worker could not read is a dash.
+    expect(html).toContain('style="width:9%"></span></span>9%</span>');
+    expect(html).toContain('style="width:75%"></span></span>75%</span>');
+    expect(html).toContain('<span class="cell"><span class="muted">-</span></span>');
+    expect(html).toContain("<dt>CPU</dt><dd>load 0.50, 0.75, 1.00 (1, 5, 15 min)</dd>");
+    expect(html).toContain("<dt>Free</dt><dd>4.0 GiB memory</dd>");
     expect(html).toMatch(
-      /<dt>CPU<\/dt><dd>Load 0\.50 \(1 min\), 0\.75 \(5 min\), 1\.00 \(15 min\) on 8 cores<span class="kv-sub">Reported <time[^>]*>/,
-    );
-    expect(html).toMatch(
-      /<dt>Memory<\/dt><dd>75% used, 4\.0 GiB available of 16\.0 GiB<span class="kv-sub">Reported <time/,
-    );
-    expect(html).toMatch(
-      /<dt>Disk<\/dt><dd><span class="t-bad">Unavailable<\/span><span class="kv-sub">The worker could not read it in its report at <time/,
+      /<dt>Readings<\/dt><dd><span class="muted"><time[^>]*>23:50 UTC<\/time>, about every 30 minutes/,
     );
   });
 
   it("shows no CPU, memory, or disk value for a worker that has not reported, is offline, or stopped reporting", async () => {
     const { base, cookie } = await start(source, true);
-    await post(base, cookie, "/workers/w1/enable");
-    await post(base, cookie, "/workers/w2/enable");
-    expect(await page(base, cookie)).toMatch(
-      /<dt>Disk<\/dt><dd><span class="t-bad">Unavailable<\/span><span class="kv-sub">Not reported yet<\/span>/,
-    );
+    await post(base, cookie, "/machines/w1/enable");
+    await post(base, cookie, "/machines/w2/enable");
+    const unreported = await page(base, cookie);
+    expect(unreported).toContain('<span class="span3 muted">not reported yet</span>');
+    expect(unreported).toContain('<span class="span3 muted">no readings</span>');
 
     const facts = (at: string): string =>
       JSON.stringify({
@@ -496,32 +493,34 @@ describe("worker setup", () => {
     update.run(facts(new Date(NOW - 5 * 60 * 1000).toISOString()), "w2");
     const html = await page(base, cookie);
 
-    expect(html).not.toContain("95% used");
-    expect(html).not.toContain("87.5%");
-    expect(html).toMatch(/<span class="kv-sub">No report since <time/);
-    expect(html).toContain('<span class="kv-sub">The worker is offline</span>');
-    expect(html.match(/Load unavailable, memory unavailable, disk unavailable/g)).toHaveLength(2);
+    expect(html).not.toContain('class="meter');
+    expect(html).not.toContain("95%");
+    expect(html).not.toContain("88%");
+    expect(html).toMatch(/<span class="span3 muted">no report since <time/);
+    expect(html).toMatch(/<span class="span3 muted">since <time[^>]*>[^<]*<\/time>, no readings/);
+    expect(html).toContain('<dt>CPU</dt><dd><span class="muted">No report since <time');
+    expect(html).not.toContain("The worker is offline");
   });
 
   it("adds and removes the owner's labels on a worker", async () => {
     const { base, cookie } = await start(source, true);
-    expect((await post(base, cookie, "/workers/w1/add-label", { label: "gpu" })).status).toBe(409);
-    await post(base, cookie, "/workers/w1/enable");
+    expect((await post(base, cookie, "/machines/w1/add-label", { label: "gpu" })).status).toBe(409);
+    await post(base, cookie, "/machines/w1/enable");
 
-    const added = await post(base, cookie, "/workers/w1/add-label", { label: "  gpu " });
-    await post(base, cookie, "/workers/w1/add-label", { label: "<big disk>" });
+    const added = await post(base, cookie, "/machines/w1/add-label", { label: "  gpu " });
+    await post(base, cookie, "/machines/w1/add-label", { label: "<big disk>" });
     expect(added.status).toBe(303);
-    expect(added.headers.get("location")).toBe("/workers?open=w1");
+    expect(added.headers.get("location")).toBe("/machines?open=w1");
     expect(manager?.worker("w1")?.ownerLabels).toEqual(["gpu", "<big disk>"]);
     let html = await page(base, cookie);
     expect(html).toContain('<span class="chip">gpu</span>');
     expect(html).toContain('<span class="chip">&lt;big disk&gt;</span>');
     expect(html).toMatch(
-      /<form class="inline" method="post" action="\/workers\/w1\/remove-label"><input type="hidden" name="label" value="gpu"><button type="submit" class="chip-x" aria-label="Remove label gpu">/,
+      /<form class="inline" method="post" action="\/machines\/w1\/remove-label"><input type="hidden" name="label" value="gpu"><button type="submit" class="chip-x" aria-label="Remove label gpu">/,
     );
-    expect(html).toContain('action="/workers/w1/add-label"');
+    expect(html).toContain('action="/machines/w1/add-label"');
 
-    await post(base, cookie, "/workers/w1/remove-label", { label: "gpu" });
+    await post(base, cookie, "/machines/w1/remove-label", { label: "gpu" });
     html = await page(base, cookie);
     expect(manager?.worker("w1")?.ownerLabels).toEqual(["<big disk>"]);
     expect(html).not.toContain('<span class="chip">gpu</span>');
@@ -530,7 +529,7 @@ describe("worker setup", () => {
   it("refuses a machine T3 does not link, and an action it does not know", async () => {
     const { base, cookie } = await start(source, true);
 
-    expect((await post(base, cookie, "/workers/nope/enable")).status).toBe(404);
-    expect((await post(base, cookie, "/workers/w1/explode")).status).toBe(404);
+    expect((await post(base, cookie, "/machines/nope/enable")).status).toBe(404);
+    expect((await post(base, cookie, "/machines/w1/explode")).status).toBe(404);
   });
 });

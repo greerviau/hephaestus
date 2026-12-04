@@ -1,3 +1,4 @@
+import type { NewCommit } from "../version-check.js";
 import type { UsageMonitor } from "../factory/usage.js";
 import type { HostReadings, ServiceStates } from "../host-health.js";
 import type { MetricHistory } from "./history.js";
@@ -9,9 +10,10 @@ import type { Analytics } from "../factory/analytics.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { FactoryMcp } from "../factory/mcp.js";
 import type { PullRequestEvidence } from "../factory/pr-evidence.js";
-import { isSurveyFinding, type Intake, type TrackedIssue } from "../factory/intake.js";
+import type { Intake, TrackedIssue } from "../factory/intake.js";
 import type { Suggestions } from "../factory/suggestions.js";
 import type { DesignSurveys } from "../factory/survey.js";
+import { PAST_CHECKS } from "../factory/gate.js";
 import {
   MergeSettledError,
   checksPassedAtGate,
@@ -32,6 +34,7 @@ import {
   menu,
   postButton,
   statusText,
+  when,
   type MenuItem,
   type Row,
 } from "./html.js";
@@ -53,6 +56,7 @@ export interface FactoryPages {
         behind?: number;
         upToDate?: boolean;
         missing?: boolean;
+        commits?: readonly NewCommit[];
         command: string;
       }
     | undefined;
@@ -93,11 +97,11 @@ export interface FactoryPages {
     | "runningThreads"
   >;
   /** The shared accounts' latest usage reads and the reserve holds they put on new threads. */
-  usage?: Pick<UsageMonitor, "usage" | "instances" | "holds">;
+  usage?: Pick<UsageMonitor, "usage" | "instances" | "holds" | "reserves">;
   events: ThreadEvents;
   mcp: Pick<FactoryMcp, "calls" | "evidence">;
   store: ConfigStore;
-  analytics: (options: { repo?: string; days: number }) => Analytics;
+  analytics: (options: { repo?: string; days: number; zone: string }) => Analytics;
   workers?: Pick<WorkerManager, "views">;
   environments: EnvironmentSource;
   /** Deploys versions to every worker in the background; an approval starts one. */
@@ -130,11 +134,11 @@ export interface FactoryPages {
   github?: { repos(): Promise<string[]>; canonicalName(repo: string): Promise<string> };
   /** The screenshots and evidence links on a task's PR, for the Proof section; absent in tests that leave it out. */
   evidence?: Pick<PullRequestEvidence, "list" | "image">;
-  /** The host's numbers for the Host page; absent, it reads the system. */
+  /** The host's numbers, for its row on Machines and its history page; absent, the host is not listed. */
   host?: () => HostReadings;
-  /** What systemd says of Hephaestus's services, for the Host page; absent, it asks systemd. */
+  /** What systemd says of Hephaestus's services, for the host's row. */
   services?: () => Promise<ServiceStates>;
-  /** The host's and workers' resource samples, for the charts on Host and a worker's history page. */
+  /** The host's and workers' resource samples, for the charts on Machines and the history pages. */
   metrics: MetricHistory;
   now?: () => number;
   /** How long a page waits for T3 before it shows that section as loading. */
@@ -338,6 +342,75 @@ export function mergeButton(task: Task, back: string): string {
   );
 }
 
+const CAUSES: readonly [prefix: string, cause: (rest: string) => string][] = [
+  [
+    PAST_CHECKS.escalationPath,
+    (rest) => `Escalation path touched: ${rest} waits for your approval.`,
+  ],
+  [PAST_CHECKS.deployRequirements, (rest) => `Deploy requirements to approve: ${rest}.`],
+  [PAST_CHECKS.deployUnparseable, (rest) => `Deploy requirements unreadable: ${rest}.`],
+];
+
+/** The short cause a merge the gate gives the owner names in the task page's callout title. */
+const MERGE_CAUSES: readonly [prefix: string, cause: string][] = [
+  [PAST_CHECKS.escalationPath, "escalation path touched"],
+  [PAST_CHECKS.deployRequirements, "deploy requirements to approve"],
+  [PAST_CHECKS.deployMissing, "no deploy requirements section"],
+  [PAST_CHECKS.deployUnparseable, "deploy requirements unreadable"],
+  [PAST_CHECKS.filesIncomplete, "file list incomplete"],
+  [PAST_CHECKS.held, "you held it"],
+  [PAST_CHECKS.ownerApproves, "the policy asks you"],
+];
+
+/** What a task that waits for the owner waits on, as the task page's callout names it. */
+export function decisionTitle(task: Task): string {
+  if (task.ownerQuestion) return "The lead has a question";
+  if (task.ownerAction === null) return NEEDS_DECISION;
+  const reason = task.reason ?? "";
+  const cause = MERGE_CAUSES.find(([prefix]) => reason.startsWith(prefix))?.[1];
+  return `${task.ownerAction === "revert-merge" ? "Revert" : "Merge"} waits for you${cause === undefined ? "" : `: ${cause}`}`;
+}
+
+/**
+ * Why a task waits for the owner, cause first: the fact the owner decides on,
+ * then what it waits for. A reason the gate words otherwise reads as it is.
+ */
+function causeLine(task: Task): string {
+  const reason = (task.reason ?? "").trim();
+  if (reason === "") return "Escalated to you.";
+  if (task.ownerQuestion) return `Question from the lead: ${reason}`;
+  for (const [prefix, cause] of CAUSES) {
+    if (reason.startsWith(`${prefix}: `)) return cause(reason.slice(prefix.length + 2));
+  }
+  return asSentence(reason);
+}
+
+/** Text the pipeline recorded, as a sentence: capitalized, and ending in a stop. */
+export function asSentence(text: string): string {
+  const sentence = `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+  return sentence === "" || /[.?!]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
+/**
+ * A task that waits for the owner, as Home and Work's Needs you list it: its
+ * id, repo, and cause on one clamped line, and its owner actions.
+ */
+export function ownerTaskRow(item: Task, back: string, handoff?: HandoffState): Row {
+  const failed = handoffFailedText(handoff);
+  return {
+    title: taskLabel(item),
+    href: `/work/${String(item.id)}`,
+    sub: `task ${String(item.id)} &middot; ${escapeHtml(item.repo)} &middot; ${escapeHtml(causeLine(item))}${failed === "" ? "" : `<br>${failed}`}`,
+    clamp: true,
+    aside: escalationActions(item, back, handoff),
+  };
+}
+
+/** Tasks that wait for the owner in the order lists show them: a merge holds finished work back, so it leads. */
+export function ownerTaskOrder(tasks: readonly Task[]): Task[] {
+  return [...tasks].sort((a, b) => Number(b.ownerAction !== null) - Number(a.ownerAction !== null));
+}
+
 /** The line that says a Send to lead the owner pressed failed, for under the task's reason. */
 export function handoffFailedText(handoff: HandoffState | undefined): string {
   return handoff === "failed"
@@ -364,7 +437,8 @@ export function escalationActions(item: Task, back: string, handoff?: HandoffSta
     if (actions.sendToLead) rest.push(lead);
     if (actions.abandon) rest.push(abandon);
   } else if (actions.sendToLead) {
-    primary = buttonLink(lead.href, lead.label, { variant: "primary" });
+    // Merge is the one primary in a list; sending back to the lead is not the default answer.
+    primary = buttonLink(lead.href, lead.label);
     if (actions.abandon) rest.push(abandon);
   } else if (actions.abandon) {
     primary = buttonLink(abandon.href, abandon.label, { variant: "danger" });
@@ -373,46 +447,38 @@ export function escalationActions(item: Task, back: string, handoff?: HandoffSta
 }
 
 /**
- * An issue that waits for the owner, as a list row: its number and title link to GitHub, with its
- * repo and why it waits underneath. `admission` is where an Admit the owner sent stands.
+ * A factory-filed issue whose project was removed, as a list row: its number and title link to
+ * GitHub, with its repo, who filed it and when underneath. Adding the project back does not admit
+ * it, so Admit stays beside Reject. `admission` is where an Admit the owner sent stands.
  */
-export function heldIssueRow(issue: TrackedIssue, back: string, admission?: AdmissionState): Row {
+export function heldIssueRow(
+  issue: TrackedIssue,
+  back: string,
+  now: number,
+  admission?: AdmissionState,
+): Row {
   const label = `#${String(issue.number)} ${issue.title}`;
   const failed =
     admission === "failed"
       ? `<br>${statusText("bad", `Admitting #${String(issue.number)} failed`)} The service log has the error.`
       : "";
+  const filed = issue.filedBy === "owner" ? "requested by you" : "filed by the factory";
   return {
-    kind: "issue",
     title: label,
     titleHtml: externalLink(issueUrl(issue.repo, issue.number), label),
-    sub: `${escapeHtml(issue.repo)} &middot; ${escapeHtml(issueWhy(issue))}${failed}`,
+    sub: `${escapeHtml(issue.repo)} &middot; ${filed} ${when(issue.createdAt, now)} &middot; project removed, <a href="/projects">add it back</a>${failed}`,
     aside: issueActions(issue, back, admission),
   };
 }
 
 /** The buttons that admit or reject an issue that waits for the owner; none while an admission runs. */
-export function issueActions(
-  issue: TrackedIssue,
-  back: string,
-  admission?: AdmissionState,
-): string {
+function issueActions(issue: TrackedIssue, back: string, admission?: AdmissionState): string {
   if (admission === "admitting") return statusText("run", `Admitting #${String(issue.number)}`);
   const fields = { repo: issue.repo, number: String(issue.number), back };
   return (
     postButton("/work/issues/admit", "Admit", { fields, variant: "primary" }) +
     postButton("/work/issues/reject", "Reject", { fields })
   );
-}
-
-/** Why an issue waits for the owner, as text. */
-export function issueWhy(issue: TrackedIssue): string {
-  if (isSurveyFinding(issue)) return "Found by the design survey of its project.";
-  // Any other factory-filed issue waits only when its project was removed before it could be admitted.
-  if (issue.provenance === "factory") {
-    return `${issue.filedBy === "owner" ? "You requested it" : "Filed by the factory"}. Its project was removed, so it waits for you.`;
-  }
-  return `Opened by ${issue.author} outside Hephaestus.`;
 }
 
 /** What each running thread of a task is: its job, worker, and provider. */
@@ -574,7 +640,7 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   "suggestions-off": {
     kind: "err",
     title: "Suggestions are off",
-    text: "Turn them on in Config, on the Factory tab, to get a suggestion for each issue.",
+    text: "Turn them on in Settings, on the Factory tab, to get a suggestion for each issue.",
   },
   asked: {
     kind: "info",
@@ -616,36 +682,16 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     title: "Issue filed, and waiting for you",
     text: "The project was removed while the issue was filed, so it was not admitted. Add the project back on Projects to work on it, or reject the issue.",
   },
-  dismissed: { kind: "info", title: "Notification dismissed", text: "It no longer needs you." },
+  dismissed: { kind: "info", title: "Notice dismissed", text: "Activity keeps it as a record." },
+  "dismissed-all": {
+    kind: "info",
+    title: "Notices dismissed",
+    text: "Activity keeps them as a record.",
+  },
   "action-failed": {
     kind: "err",
     title: "That did not work",
     text: "Hephaestus could not record the change. The service log has the error.",
-  },
-  approved: {
-    kind: "info",
-    title: "Proposal approved",
-    text: "It deploys in the background; the sidebar shows how that ends. Workers pick the version up once their running factory threads finish.",
-  },
-  "already-deployed": {
-    kind: "info",
-    title: "Already approved and deployed",
-    text: "Nothing changed.",
-  },
-  "not-deployed": {
-    kind: "err",
-    title: "Approved, but not deployed",
-    text: "The version is approved, but nothing here can deploy it. Deploy it from its page in Config.",
-  },
-  "proposal-rejected": {
-    kind: "info",
-    title: "Proposal rejected",
-    text: "It will never deploy.",
-  },
-  "proposal-refused": {
-    kind: "err",
-    title: "The proposal was not changed",
-    text: "It is no longer a draft. The page shows its current state.",
   },
 };
 
@@ -839,6 +885,24 @@ export function factoryActionRoutes(factory: FactoryPages): Route[] {
           "action-failed",
         );
       },
+    },
+    {
+      method: "POST",
+      path: /^\/notifications\/dismiss-all$/,
+      handle: (context) =>
+        act(
+          context,
+          "/",
+          (fields) => {
+            // Only the notices the page showed: one that arrived since stays.
+            for (const id of fields.getAll("id")) {
+              if (/^\d+$/.test(id)) tasks.dismissNotification(Number(id));
+            }
+            return Promise.resolve();
+          },
+          "dismissed-all",
+          "action-failed",
+        ),
     },
   ];
 }

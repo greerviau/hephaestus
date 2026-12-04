@@ -1,18 +1,17 @@
 import { setupChecklist } from "./setup.js";
 import type { Task } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
-import { expiresIn, expiringSoon, readEnvironments } from "./workers.js";
+import { readEnvironments } from "./workers.js";
 import {
-  taskActions,
-  taskLabel,
-  escalationActions,
-  handoffFailedText,
   heldIssueRow,
+  ownerTaskOrder,
+  ownerTaskRow,
   notice,
   read,
   runningThreads,
   stagePill,
   t3Error,
+  taskLabel,
   underWay,
   type FactoryPages,
 } from "./factory.js";
@@ -28,9 +27,11 @@ import {
   section,
   when,
   type Row,
+  type Shell,
 } from "./html.js";
 import type { Route } from "./http.js";
-import { ownerItems, ownerSources } from "./needs-owner.js";
+import { diffBlocks } from "./version-diff.js";
+import { ownerItems, ownerSources, type MachineProblem, type OwnerItems } from "./needs-owner.js";
 import { ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import { SENDING_RELOAD_SECONDS, handoffsFor } from "./handoffs.js";
 import { verdictCounts, waitingLine } from "./triage.js";
@@ -38,17 +39,14 @@ import { verdictCounts, waitingLine } from "./triage.js";
 /** The page reloads this often, and sooner while it waits for T3 to answer. */
 const RELOAD_SECONDS = 10;
 const LOADING_RELOAD_SECONDS = 5;
+/** Recently finished shows this many tasks, and fewer on a phone. */
+const FINISHED_ROWS = 5;
+const PHONE_FINISHED_ROWS = 3;
 
 const DOT = " &middot; ";
 
-function workerStep(view: WorkerView): string {
-  if (view.tasks["claude-sign-in"]?.status === "running") {
-    return `Paste the Claude setup token into the thread "Hephaestus: sign in Claude" on ${view.label} in T3.`;
-  }
-  if (view.tasks["codex-sign-in"]?.status === "running") {
-    return "Approve the Codex sign-in code shown on the Workers page.";
-  }
-  return view.blocker ?? "";
+function group(label: string, rows: readonly Row[]): string {
+  return rows.length === 0 ? "" : `<div class="ghead">${escapeHtml(label)}</div>${rowList(rows)}`;
 }
 
 /**
@@ -68,30 +66,135 @@ function limitNotice(view: WorkerView): string {
   return callout("info", `${view.label}: usage limit reached`, escapeHtml(text));
 }
 
+/** One row per machine that needs the owner. Signing in cannot reach an offline worker, so the row offers only Open. */
+function machineRows(problems: readonly MachineProblem[]): Row[] {
+  return problems.map(({ id, label, lines }) => {
+    const href = `/machines?open=${encodeURIComponent(id)}`;
+    return {
+      title: label,
+      href,
+      sub: escapeHtml(lines.join(" ")),
+      clamp: true,
+      aside: buttonLink(href, "Open"),
+    };
+  });
+}
+
+/** The System section: the update and a failed deploy, each with its action, then the notices in a fold. */
+function systemSection(
+  shell: Shell | undefined,
+  notices: OwnerItems["notifications"],
+  now: number,
+): string {
+  const rows: Row[] = [];
+  const last = shell?.deploys?.last;
+  if (last !== undefined && last.outcome !== "succeeded" && shell?.deploys?.running === undefined) {
+    const href = `/settings/versions/${String(last.version)}`;
+    rows.push({
+      title: `Deploying v${String(last.version)} failed`,
+      href,
+      sub:
+        last.outcome === "failed"
+          ? "The deploy stopped before every worker had the version. The service log has the error."
+          : "The workers have the version, but the host could not apply it.",
+      aside: `${postButton(`${href}/deploy`, "Retry", { fields: { back: "/" }, variant: "primary" })}<a href="${href}">Details</a>`,
+    });
+  }
+  const version = shell?.version;
+  const behind = version?.behind ?? 0;
+  if (version !== undefined && behind > 0) {
+    const commits = behind === 1 ? "1 new commit" : `${String(behind)} new commits`;
+    const branch = escapeHtml(`origin/${version.branch ?? "main"}`);
+    rows.push({
+      title: "Update available",
+      href: version.updatable === true ? "/update" : undefined,
+      sub:
+        version.updatable === true
+          ? `${commits} on ${branch}. Updating restarts the service.`
+          : `${commits} on ${branch}. To update, run <code>${escapeHtml(version.command)}</code> on the host.`,
+      ...(version.updatable === true
+        ? {
+            aside:
+              version.updating === true
+                ? `<span class="muted">Updating</span>`
+                : `${postButton("/update", "Update now")}<a href="/update">Details</a>`,
+          }
+        : {}),
+    });
+  }
+  const latest = notices[0];
+  const fold =
+    latest === undefined
+      ? ""
+      : `<details class="fold notices"><summary>${notices.length === 1 ? "1 notice" : `${String(notices.length)} notices`}, latest ${when(latest.at, now)}</summary>${rowList(
+          notices.map((item) => ({
+            title: item.text,
+            href: item.taskId === null ? undefined : `/work/${String(item.taskId)}`,
+            sub: when(item.at, now),
+            aside: postButton(`/notifications/${String(item.id)}/dismiss`, "Dismiss", {
+              fields: { back: "/" },
+              variant: "link",
+            }),
+          })),
+        )}<div class="fold-foot"><form class="inline" method="post" action="/notifications/dismiss-all"><input type="hidden" name="back" value="/">${notices
+          .map((item) => `<input type="hidden" name="id" value="${String(item.id)}">`)
+          .join(
+            "",
+          )}<button type="submit">Dismiss all ${String(notices.length)}</button></form></div></details>`;
+  if (rows.length === 0 && fold === "") return "";
+  return section({
+    title: "System",
+    body: `${rows.length === 0 ? "" : rowList(rows)}${fold}`,
+  });
+}
+
 export function overviewRoutes(factory: FactoryPages): Route[] {
   const now = factory.now ?? Date.now;
   return [
     {
       method: "GET",
       path: /^\/$/,
-      handle: async ({ render, store, url, shell }) => {
+      handle: async (context) => {
+        const { render, store, url } = context;
+        const workersRead = store.read("workers", () => factory.workers?.views() ?? []);
+        const setupWorkers = workersRead.ok ? workersRead.value : [];
+        const paused = store.read("the pause switch", () => factory.pipeline.paused());
+        const isPaused = paused.ok && paused.value;
+        const setup = setupChecklist(factory, setupWorkers);
+
+        // Until setup is done, the steps are the whole page: nothing else can run yet.
+        if (setup !== undefined) {
+          render(
+            "Home",
+            [notice(url), store.banner, ...setupWorkers.map(limitNotice), setup].join(""),
+            { section: "/", refreshSeconds: RELOAD_SECONDS },
+          );
+          return;
+        }
+
         const t3 = await readEnvironments(factory.environments, factory.t3WaitMs ?? 2000);
         const admissions = admissionsFor(factory.intake);
         const handoffs = handoffsFor(factory.pipeline);
+        // Home and the sidebar count T3's machines from one snapshot, so the shell is read after T3.
+        const snapshot =
+          t3.state === "ok"
+            ? t3.value.environments
+            : t3.state === "loading"
+              ? (factory.environments.latest?.()?.environments ?? [])
+              : [];
+        const { shell } = context;
         const project = shell?.project;
-        const sources = ownerSources(factory, project, store);
+        const sources = ownerSources(factory, project, snapshot, store);
         const { issues, proposals, notifications, workers } = sources;
-        const owner = ownerItems(sources);
+        const owner = ownerItems(sources, now());
         const tasks = store.read("tasks", () =>
           factory.tasks.list().filter((item) => project === undefined || item.repo === project),
         );
-        const paused = store.read("the pause switch", () => factory.pipeline.paused());
         const blocked = read("the pause and start limits", () =>
           factory.pipeline.startsHaltedBecause(),
         );
-        const labels = new Map(
-          (workers.ok ? workers.value : []).map((view) => [view.environmentId, view.label]),
-        );
+        const views = workers.ok ? workers.value : [];
+        const labels = new Map(views.map((view) => [view.environmentId, view.label]));
 
         const inProgress = tasks.ok ? tasks.value.filter(underWay) : [];
         const finished = tasks.ok
@@ -102,80 +205,35 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         const threads = store.read("threads", () =>
           inProgress.map((item) => runningThreads(factory.events.forTask(item.id), labels)),
         );
-        const needs: Row[] = [];
-        if (owner.outside.length > 0) {
-          const suggestions = factory.suggestions;
-          needs.push({
-            kind: "triage",
-            title: waitingLine(owner.outside.length),
-            ...(suggestions?.enabled() === true
-              ? { sub: escapeHtml(verdictCounts(suggestions, owner.outside)) }
-              : {}),
-            href: "/triage",
-            aside: buttonLink("/triage", "Triage issues", { variant: "primary" }),
-          });
-        }
-        for (const item of owner.tasks) {
-          const handoff = handoffs.state(item);
-          const failed = handoffFailedText(handoff);
-          const reason = `${escapeHtml(item.reason ?? "Escalated to you.")}${failed === "" ? "" : `<br>${failed}`}`;
-          needs.push({
-            kind: taskActions(item).approveMerge ? "merge" : "task",
-            title: taskLabel(item),
-            href: `/work/${String(item.id)}`,
-            // The repo says nothing new when the page shows one project.
-            sub: project === undefined ? `${reason}${DOT}${escapeHtml(item.repo)}` : reason,
-            aside: escalationActions(item, "/", handoff),
-          });
-        }
-        for (const issue of owner.issues) {
-          needs.push(heldIssueRow(issue, "/", admissions.state(issue.repo, issue.number)));
-        }
-        for (const version of owner.proposals) {
-          const href = `/proposals/${String(version.id)}`;
-          needs.push({
-            kind: "proposal",
-            title: `Proposal v${String(version.id)}: ${version.title}`,
+
+        const taskRows = ownerTaskOrder(owner.tasks).map((item) =>
+          ownerTaskRow(item, "/", handoffs.state(item)),
+        );
+        const issueRows = owner.issues.map((issue) =>
+          heldIssueRow(issue, "/", now(), admissions.state(issue.repo, issue.number)),
+        );
+        const changes = store.read("the proposals' changes", () =>
+          owner.proposals.map((version) => diffBlocks(factory.store.diff(version.id)).length),
+        );
+        const configRows: Row[] = owner.proposals.map((version, index) => {
+          const href = `/settings/versions/${String(version.id)}`;
+          const count = changes.ok ? changes.value[index] : undefined;
+          return {
+            title: `v${String(version.id)} ${version.title}`,
             href,
-            sub:
-              version.author === "improver"
-                ? "Config change from the improver."
-                : "Starter skills from an update.",
-            aside: buttonLink(href, "Review proposal"),
-          });
-        }
-        if (t3.state === "ok") {
-          for (const environment of t3.value.environments) {
-            if (!expiringSoon(environment, now())) continue;
-            needs.push({
-              kind: "worker",
-              title: `${environment.label}: the T3 link ${expiresIn(environment, now())}`,
-              href: "/workers",
-              sub: "Relink it before then, or its factory threads stop.",
-              aside: buttonLink("/workers", "Open workers"),
-            });
-          }
-        }
-        for (const view of owner.workers) {
-          needs.push({
-            kind: "worker",
-            title: view.label,
-            href: "/workers",
-            sub: escapeHtml(workerStep(view)),
-            aside: buttonLink("/workers", "Open workers"),
-          });
-        }
-        for (const item of owner.notifications) {
-          needs.push({
-            kind: "notice",
-            title: item.text,
-            href: item.taskId === null ? undefined : `/work/${String(item.taskId)}`,
-            sub: when(item.at, now()),
-            aside: postButton(`/notifications/${String(item.id)}/dismiss`, "Dismiss", {
-              fields: { back: "/" },
-            }),
-          });
-        }
+            sub: [
+              version.author === "improver" ? "proposal" : "starter skills from an update",
+              when(version.createdAt, now()),
+              ...(count === undefined
+                ? []
+                : [count === 1 ? "1 change" : `${String(count)} changes`]),
+            ].join(DOT),
+            clamp: true,
+            aside: buttonLink(href, "Review"),
+          };
+        });
+        const machines = machineRows(owner.machines);
+        const needsCount = taskRows.length + issueRows.length + configRows.length + machines.length;
 
         const isWaiting = (item: Task): boolean =>
           item.waiting !== null || item.stage === "Escalated";
@@ -188,19 +246,18 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           [tasks, sources.tasks, issues, proposals, notifications, workers].some(
             (part) => !part.ok,
           );
-        const isPaused = paused.ok && paused.value;
         const boxes = [
           // The paused box below already says what pausing did.
           isPaused && url.searchParams.get("notice") === "paused" ? "" : notice(url),
           store.banner,
           t3.state === "error" ? t3Error(t3.reason) : "",
-          ...(workers.ok ? workers.value.map(limitNotice) : []),
+          ...views.map(limitNotice),
           isPaused
             ? callout(
                 "warn",
                 "The factory is paused",
                 "No thread starts or resumes until you resume it. Running threads finish.",
-                postButton("/factory/resume", "Resume factory", {
+                postButton("/factory/resume", "Resume", {
                   fields: { back: "/" },
                   variant: "primary",
                 }),
@@ -212,15 +269,40 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
 
         const checking = t3.state === "loading" ? loading("Checking T3 links...") : "";
         const needsBody =
-          needs.length > 0
-            ? rowList(needs) + checking
+          needsCount > 0
+            ? group("Tasks", taskRows) +
+              group("Filed issues, project removed", issueRows) +
+              group("Config", configRows) +
+              group("Machines", machines) +
+              checking
             : checking !== ""
               ? checking
               : !tasks.ok
                 ? empty("Tasks could not be read.")
                 : incomplete
                   ? `<p class="calm">${icon("warn")}Some of what may need you could not be read. Reload to try again.</p>`
-                  : `<p class="calm">${icon("ok", "t-done")}Nothing needs you. The factory asks here when it does.</p>`;
+                  : `<p class="calm">${icon("ok", "t-done")}Nothing needs you. Issues to triage, escalations, proposals, and machine problems show here.</p>`;
+
+        const suggestions = factory.suggestions;
+        const triage =
+          owner.outside.length === 0
+            ? ""
+            : section({
+                title: "Triage",
+                count: owner.outside.length,
+                you: true,
+                body: rowList([
+                  {
+                    title: waitingLine(owner.outside.length),
+                    titleHtml: `<span class="sm">${escapeHtml(
+                      suggestions?.enabled() === true
+                        ? verdictCounts(suggestions, owner.outside)
+                        : `${waitingLine(owner.outside.length)}.`,
+                    )}</span>`,
+                    aside: buttonLink("/triage", "Triage issues"),
+                  },
+                ]),
+              });
 
         const progress = !tasks.ok
           ? empty("Tasks could not be read.")
@@ -237,7 +319,10 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
                     title: taskLabel(item),
                     href: `/work/${String(item.id)}`,
                     wholeRow: true,
-                    sub: (doing.length > 0 ? doing : [fallback ?? item.repo])
+                    sub: [
+                      item.repo,
+                      ...(doing.length > 0 ? doing : fallback === null ? [] : [fallback]),
+                    ]
                       .map(escapeHtml)
                       .join(DOT),
                     aside: stagePill(item),
@@ -249,11 +334,12 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           : finished.length === 0
             ? empty("Finished tasks appear here with their outcome.")
             : rowList(
-                finished.slice(0, 5).map((item) => ({
+                finished.slice(0, FINISHED_ROWS).map((item, index) => ({
                   title: taskLabel(item),
                   href: `/work/${String(item.id)}`,
                   wholeRow: true,
-                  sub: when(item.updatedAt, now()),
+                  wide: index >= PHONE_FINISHED_ROWS,
+                  sub: `${escapeHtml(item.repo)}${DOT}${when(item.updatedAt, now())}`,
                   aside: stagePill(item),
                 })),
               );
@@ -261,9 +347,11 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         const sections =
           section({
             title: "Needs you",
-            count: incomplete ? undefined : needs.length,
+            count: incomplete || needsCount === 0 ? undefined : needsCount,
+            you: true,
             body: needsBody,
           }) +
+          triage +
           `<div class="cols">${section({
             title: "In progress",
             count: tasks.ok ? inProgress.length : undefined,
@@ -280,31 +368,20 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
                 ? undefined
                 : `<a href="/work?tab=finished">All ${String(finished.length)} finished</a>`,
             body: recent,
-          })}</div>`;
+          })}</div>` +
+          systemSection(shell, owner.notifications, now());
 
-        const setup = setupChecklist(factory, workers.ok ? workers.value : []);
-        // A new factory has nothing to list, so the checklist is the whole page until something is.
-        const quiet =
-          setup !== undefined &&
-          needs.length === 0 &&
-          inProgress.length === 0 &&
-          finished.length === 0 &&
-          !incomplete;
-        render(
-          "Home",
-          setup === undefined ? boxes + sections : boxes + setup.html + (quiet ? "" : sections),
-          {
-            ...(setup === undefined ? {} : { heading: "Set up the factory" }),
-            section: "/",
-            refreshSeconds: admissions.busy()
-              ? ADMITTING_RELOAD_SECONDS
-              : handoffs.busy()
-                ? SENDING_RELOAD_SECONDS
-                : t3.state === "loading"
-                  ? LOADING_RELOAD_SECONDS
-                  : RELOAD_SECONDS,
-          },
-        );
+        render("Home", boxes + sections, {
+          section: "/",
+          picker: true,
+          refreshSeconds: admissions.busy()
+            ? ADMITTING_RELOAD_SECONDS
+            : handoffs.busy()
+              ? SENDING_RELOAD_SECONDS
+              : t3.state === "loading"
+                ? LOADING_RELOAD_SECONDS
+                : RELOAD_SECONDS,
+        });
       },
     },
   ];

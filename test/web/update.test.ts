@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { startDashboard, type Dashboard } from "./dashboard.js";
+import { setUp, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -32,6 +32,11 @@ function fakeUpdater(state: {
   };
 }
 
+/** The facts line under the page title. */
+function facts(html: string): string | undefined {
+  return /<p class="sub"><span class="facts">.*?<\/p>/s.exec(html)?.[0];
+}
+
 /** The HTML of the page section with this heading. */
 function sectionNamed(html: string, title: string): string | undefined {
   return new RegExp(
@@ -48,20 +53,20 @@ const version = () => ({
 describe("Update", () => {
   it("links from the sidebar when origin/main is ahead, and starts an update from its page", async () => {
     const fake = fakeUpdater({ running: false });
-    dashboard = await startDashboard({ updater: fake.updater, version });
+    dashboard = await startDashboard({ ...setUp(), updater: fake.updater, version });
 
     const home = await dashboard.get("/");
-    expect(home.html).toContain('<a href="/update">Update</a>');
+    expect(home.html).toContain('<a href="/update" class="t-you">2 behind</a>');
     const page = await dashboard.get("/update");
     expect(page.status).toBe(200);
     // The button sits at the right of the page head, as on other pages with one main action.
-    const head = /<div class="head">[^]*?<\/div><\/div>/.exec(page.html)?.[0];
+    const head = /<div class="head">[^]*?(?:<\/div><\/div>|<p class="sub">)/.exec(page.html)?.[0];
     expect(head).toContain('action="/update"');
     expect(head).toContain("Update now");
-    const versionSection = sectionNamed(page.html, "Version");
-    expect(versionSection).toContain("<dt>Running</dt><dd><code>abcdef1</code></dd>");
-    expect(versionSection).toContain("<dt>origin/main</dt><dd>2 new commits</dd>");
-    expect(versionSection).toContain("node /srv/hephaestus/dist/cli.js update");
+    const versionSection = facts(page.html);
+    expect(versionSection).toContain('<span class="k">running</span><code>abcdef1</code>');
+    expect(versionSection).toContain('<span class="k">origin/main</span>2 new commits');
+    expect(page.html).toContain("node /srv/hephaestus/dist/cli.js update");
 
     const response = await dashboard.post("/update");
     expect(response.status).toBe(303);
@@ -77,7 +82,7 @@ describe("Update", () => {
     });
 
     const page = await dashboard.get("/update");
-    const head = /<div class="head">[^]*?<\/div><\/div>/.exec(page.html)?.[0];
+    const head = /<div class="head">[^]*?(?:<\/div><\/div>|<p class="sub">)/.exec(page.html)?.[0];
     expect(head).toContain("Up to date at <code>abcdef1</code>");
     expect(head).toMatch(/<button type="submit" class="primary" disabled>Update now<\/button>/);
   });
@@ -86,12 +91,10 @@ describe("Update", () => {
     dashboard = await startDashboard({ updater: fakeUpdater({ running: false }).updater, version });
 
     const page = await dashboard.get("/update");
-    const head = /<div class="head">[^]*?<\/div><\/div>/.exec(page.html)?.[0];
+    const head = /<div class="head">[^]*?(?:<\/div><\/div>|<p class="sub">)/.exec(page.html)?.[0];
     expect(head).not.toContain("Up to date");
     expect(head).toMatch(/<button type="submit" class="primary">Update now<\/button>/);
-    expect(sectionNamed(page.html, "Version")).toContain(
-      "<dt>origin/main</dt><dd>2 new commits</dd>",
-    );
+    expect(facts(page.html)).toContain('<span class="k">origin/main</span>2 new commits');
   });
 
   it("does not claim to be up to date when the last check failed", async () => {
@@ -108,23 +111,22 @@ describe("Update", () => {
     expect(page.html).toMatch(/<button type="submit" class="primary">Update now<\/button>/);
   });
 
-  it("has no subheading and names the branch it updates to in Version", async () => {
+  it("names the branch it updates to under the title", async () => {
     dashboard = await startDashboard({ updater: fakeUpdater({ running: false }).updater, version });
 
     const page = await dashboard.get("/update");
-    expect(page.html).not.toContain('<p class="sub">');
-    expect(page.html).toMatch(/<h2>Version<\/h2>[^]*<dt>origin\/main<\/dt>/);
+    expect(facts(page.html)).toContain('<span class="k">origin/main</span>');
   });
 
-  it("names the branch in Version even when the running version is unknown", async () => {
+  it("names the branch under the title even when the running version is unknown", async () => {
     dashboard = await startDashboard({ updater: fakeUpdater({ running: false }).updater });
 
     const page = await dashboard.get("/update");
-    expect(page.html).toMatch(/<h2>Version<\/h2>[^]*<dt>origin\/main<\/dt><dd>Unknown<\/dd>/);
-    expect(page.html).not.toContain("<dt>Running</dt>");
+    expect(facts(page.html)).toContain('<span class="k">origin/main</span>Unknown');
+    expect(page.html).not.toContain('<span class="k">running</span>');
   });
 
-  it("shows an update notice with an Update now button on every page once origin/main is ahead", async () => {
+  it("says in the sidebar of every page how far behind the service is, with no notice on top", async () => {
     const fake = fakeUpdater({ running: false });
     let calls = 0;
     const updater = {
@@ -137,35 +139,28 @@ describe("Update", () => {
     let behind = 0;
     let updating = false;
     dashboard = await startDashboard({
+      ...setUp(),
       updater,
       version: () => ({ ...version(), behind }),
       updating: () => updating,
     });
 
-    expect((await dashboard.get("/")).html).not.toContain("update-notice");
+    expect((await dashboard.get("/")).html).not.toContain("behind");
 
     behind = 2;
-    for (const path of ["/", "/work", "/config"]) {
+    for (const path of ["/", "/work", "/settings"]) {
       const page = await dashboard.get(path);
-      const notice = /<div class="box info update-notice"[^]*?<\/div><\/div>/.exec(page.html)?.[0];
-      expect(notice, path).toContain("Update available");
-      expect(notice, path).toContain("2 new commits on origin/main");
-      expect(notice, path).toContain('action="/update"');
-      expect(notice, path).toContain("Update now");
+      expect(page.html, path).toContain('<a href="/update" class="t-you">2 behind</a>');
+      expect(page.html, path).not.toContain("update-notice");
     }
-    // Rendering the notice reads the update lock, never systemd.
+    // Rendering the line reads the update lock, never systemd.
     expect(calls).toBe(0);
-
-    // The Update page has its own button, so it shows no notice.
-    const own = await dashboard.get("/update");
-    expect(own.html).not.toContain("update-notice");
+    expect((await dashboard.get("/update")).html).not.toContain("update-notice");
 
     // An update holds the lock whether the dashboard or a shell started it.
     updating = true;
-    const running = await dashboard.get("/");
-    expect(running.html).toContain("Updating");
-    expect(running.html).toContain('<a href="/update">');
-    expect(running.html).not.toContain("Update now");
+    const running = await dashboard.get("/work");
+    expect(running.html).toContain('<a href="/update" class="t-you">updating</a>');
   });
 
   it("shows a running update's log and reloads until it finishes, then shows the result", async () => {
@@ -197,8 +192,8 @@ describe("Update", () => {
 
     const page = await dashboard.get("/update");
     expect(page.html).not.toContain('class="box');
-    expect(sectionNamed(page.html, "Version")).toContain(
-      "<dt>origin/main</dt><dd>Nothing newer at the last check</dd>",
+    expect(facts(page.html)).toContain(
+      '<span class="k">origin/main</span>Nothing newer at the last check',
     );
     const lastRun = sectionNamed(page.html, "Last run");
     expect(/<div class="sec-head">[^]*?<\/div>/.exec(lastRun ?? "")?.[0]).toContain(
@@ -217,7 +212,7 @@ describe("Update", () => {
     });
 
     const page = await dashboard.get("/update");
-    expect(sectionNamed(page.html, "Version")).toContain("<dt>origin/main</dt><dd>Unknown</dd>");
+    expect(facts(page.html)).toContain('<span class="k">origin/main</span>Unknown');
   });
 
   it("says when the last update stopped before it finished", async () => {
@@ -317,16 +312,14 @@ describe("the update branch", () => {
     behind = 0;
     const page = await dashboard.get("/update");
     expect(sectionNamed(page.html, "Branch")).toContain('value="try-fix"');
-    expect(sectionNamed(page.html, "Version")).toContain(
-      "<dt>origin/try-fix</dt><dd>Nothing newer at the last check</dd>",
+    expect(facts(page.html)).toContain(
+      '<span class="k">origin/try-fix</span>Nothing newer at the last check',
     );
     expect(page.html).toContain("Up to date at <code>abcdef1</code>");
 
     behind = 4;
     const ahead = await dashboard.get("/update");
-    expect(sectionNamed(ahead.html, "Version")).toContain(
-      "<dt>origin/try-fix</dt><dd>4 new commits</dd>",
-    );
+    expect(facts(ahead.html)).toContain('<span class="k">origin/try-fix</span>4 new commits');
     expect(ahead.html).not.toContain("Up to date at");
   });
 
@@ -356,9 +349,43 @@ describe("the update branch", () => {
 
     const page = await dashboard.get("/update");
     expect(page.html).toContain("origin has no branch named gone");
-    expect(sectionNamed(page.html, "Version")).toContain(
-      "<dt>origin/gone</dt><dd>No such branch on origin</dd>",
+    expect(facts(page.html)).toContain(
+      '<span class="k">origin/gone</span>No such branch on origin',
     );
     expect(page.html).not.toContain("Up to date at");
+  });
+});
+
+describe("Update page layout", () => {
+  const commits = [
+    { sha: "2222222bbbb", date: "2026-11-25T10:00:00Z", title: "feat(web): show the new commits" },
+    { sha: "1111111aaaa", date: "2026-11-24T09:00:00Z", title: "fix: keep <the> log short" },
+  ];
+
+  it("says what runs, what is newer, and that updating restarts the service, under the title", async () => {
+    dashboard = await startDashboard({ updater: fakeUpdater({ running: false }).updater, version });
+
+    const { html } = await dashboard.get("/update");
+
+    expect(html).toContain(
+      '<p class="sub"><span class="facts"><span><span class="k">running</span><code>abcdef1</code></span><span><span class="k">origin/main</span>2 new commits</span><span class="muted">updating restarts the service</span></span></p>',
+    );
+    expect(html).not.toContain("<h2>Version</h2>");
+  });
+
+  it("lists the new commits by title, and says how many more there are", async () => {
+    dashboard = await startDashboard({
+      updater: fakeUpdater({ running: false }).updater,
+      version: () => ({ ...version(), behind: 3, commits }),
+    });
+
+    const { html } = await dashboard.get("/update");
+
+    expect(html).toMatch(
+      /<li class="row"><div class="main"><span class="title">feat\(web\): show the new commits<\/span><span class="subline"><code>2222222<\/code> &middot; <time[^>]*>/,
+    );
+    expect(html).toContain('<span class="title">fix: keep &lt;the&gt; log short</span>');
+    expect(html).toContain('<p class="note">And 1 older commit.</p>');
+    expect(html).toContain("node /srv/hephaestus/dist/cli.js update");
   });
 });

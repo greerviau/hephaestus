@@ -72,7 +72,7 @@ export interface FactoryModelOptions {
 
 const PROFILES = ROLE_NAMES.join(",");
 const OUT_OF_DATE =
-  "Hermes did not answer as expected. Update Hermes, or set the model with `HERMES_HOME=~/.hephaestus/hermes hermes model` on the Hephaestus host.";
+  "Hermes did not answer as expected. Update Hermes, or set the model with `HERMES_HOME=~/.hephaestus/hermes hermes model` on the host.";
 
 /**
  * Gives the factory Hermes a provider and model through the Hephaestus
@@ -196,7 +196,7 @@ export class FactoryModel {
         } catch (error) {
           console.error("Restarting the factory gateway after a sign-in failed", error);
           login.error =
-            "Signed in, but the factory's chat did not restart. Restart it on the Chat page.";
+            "Signed in, but the factory's chat did not restart. Restart it in Settings, on the Chat tab.";
         }
         return;
       }

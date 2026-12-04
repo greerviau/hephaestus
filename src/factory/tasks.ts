@@ -9,6 +9,8 @@ import type { Stage } from "../hermes/board.js";
 export const MERGE_CONFLICT_DETAIL = "the PR conflicts with its base branch";
 /** The task event detail when a PR is sent back because its reviewer asked for changes. */
 export const CHANGES_REQUESTED_DETAIL = "the reviewer asked for changes";
+/** How an escalation's reason starts when the review rounds ran out; the round count and findings follow. */
+export const ROUNDS_RAN_OUT = "the reviewer still asks for changes after";
 /** The task event detail when the owner unparks a task and its work goes on with their answer. */
 export const UNPARKED_DETAIL = "the owner answered, and the work goes on";
 
@@ -145,6 +147,13 @@ export interface TaskEvent {
 }
 
 /** Review findings that do not block, as one review gave them at one head. */
+/** One review of a task's PR: the head commit it read, its verdict, and when it ended. */
+export interface ReviewResult {
+  headSha: string;
+  verdict: "approve" | "changes";
+  at: string;
+}
+
 export interface AdvisoryFindings {
   taskId: number;
   headSha: string;
@@ -806,6 +815,16 @@ export class TaskStore {
       );
   }
 
+  /** Every review a task's PR got, oldest first: the head it read and its verdict. */
+  reviews(taskId: number): ReviewResult[] {
+    return this.db
+      .prepare(
+        `SELECT head_sha AS headSha, verdict, at FROM review_results
+         WHERE task_id = ? ORDER BY at`,
+      )
+      .all(taskId) as unknown as ReviewResult[];
+  }
+
   /** Keeps the "Found, not fixed" items a task's PR body lists at a head in place of the list an earlier head gave, even when empty. */
   recordNotFixed(taskId: number, headSha: string, items: string[]): void {
     this.db
@@ -970,31 +989,27 @@ export class TaskStore {
   }
 
   /**
-   * The newest notifications, dismissed or not, for the Activity page. With
-   * `repo`, only those about one of that project's tasks.
+   * The newest notifications, dismissed or not, for the Activity page. With `repo`, only those
+   * about one of that project's tasks; `text` keeps those whose text contains it, ignoring ASCII
+   * case.
    */
-  /** The newest notifications. `text` keeps those whose text contains it, ignoring ASCII case. */
   recentNotifications(
     limit = 200,
     repo?: string,
     text?: string,
-  ): { id: number; at: string; taskId: number | null; text: string; dismissed: boolean }[] {
-    return (
-      this.db
-        .prepare(
-          `SELECT id, at, task_id AS taskId, text, dismissed FROM notifications
+  ): { at: string; taskId: number | null; text: string }[] {
+    return this.db
+      .prepare(
+        `SELECT at, task_id AS taskId, text FROM notifications
            WHERE (@repo IS NULL OR task_id IN (SELECT id FROM tasks WHERE repo = @repo))
              AND (@text IS NULL OR instr(lower(text), lower(@text)) > 0)
            ORDER BY id DESC LIMIT @limit`,
-        )
-        .all({ limit, repo: repo ?? null, text: text ?? null }) as {
-        id: number;
-        at: string;
-        taskId: number | null;
-        text: string;
-        dismissed: number;
-      }[]
-    ).map((row) => ({ ...row, dismissed: row.dismissed === 1 }));
+      )
+      .all({ limit, repo: repo ?? null, text: text ?? null }) as {
+      at: string;
+      taskId: number | null;
+      text: string;
+    }[];
   }
 
   dismissNotification(id: number): void {

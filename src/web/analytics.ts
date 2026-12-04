@@ -4,9 +4,11 @@ import { CHART_TIP_SCRIPT_TAG } from "./chart-tip.js";
 import type { FactoryPages } from "./factory.js";
 import { dayLabel, empty, escapeHtml, section, segmented } from "./html.js";
 import type { Route } from "./http.js";
+import { zoneOf } from "./times.js";
 
-/** The periods on offer, in the order shown. The first is the default. */
-const SPANS = ["30", "7", "90"] as const;
+/** The periods on offer, in the order shown. */
+const SPANS = ["7", "30", "90"] as const;
+const DEFAULT_SPAN = "30";
 
 function hours(value: number): string {
   return `${value.toFixed(1)} h`;
@@ -20,7 +22,7 @@ function totals(data: Analytics): string {
   const { totals: sums, cycleHours } = data;
   return `<ul class="totals">${[
     total(String(sums.prs), "PRs"),
-    total(String(sums.reviews), "Reviews", "Times a PR entered review"),
+    total(String(sums.reviews), "Review rounds"),
     total(String(sums.merges), "Merged"),
     total(String(sums.reverts), "Reverted"),
     total(String(sums.abandoned), "Abandoned"),
@@ -63,17 +65,27 @@ function charts(data: Analytics): string {
   const table = tableFold(
     "Show as a table",
     "Daily numbers",
-    ["Day", "Merged", "Reverted", "Abandoned", "PRs", "Reviews", "Escalations", "Cycle"],
+    [
+      "Day",
+      "Merged",
+      "Reverted",
+      "Abandoned",
+      "Review rounds",
+      "At the merge gate",
+      "Escalations",
+      "Median hours",
+    ],
     data.days
       .map((day, index) => [
         labels[index] ?? day.day,
         String(day.merges),
         String(day.reverts),
         String(day.abandoned),
-        String(day.prs),
         String(day.reviews),
+        String(day.prs),
         String(day.escalations),
-        day.cycleHours === null ? "No reading" : hours(day.cycleHours),
+        // Blank on a day nothing finished, as the chart leaves a gap there.
+        day.cycleHours === null ? "" : day.cycleHours.toFixed(1),
       ])
       .reverse(),
   );
@@ -134,21 +146,22 @@ export function analyticsRoutes(factory: FactoryPages): Route[] {
     {
       method: "GET",
       path: /^\/analytics$/,
-      handle: ({ render, store, url, shell }) => {
-        const span = SPANS.find((value) => value === url.searchParams.get("days")) ?? SPANS[0];
+      handle: ({ render, store, url, shell, request }) => {
+        const span = SPANS.find((value) => value === url.searchParams.get("days")) ?? DEFAULT_SPAN;
         const days = Number(span);
         const repo = shell?.project;
+        const zone = zoneOf(request);
         const data = store.read("analytics", () =>
-          factory.analytics(repo === undefined ? { days } : { repo, days }),
+          factory.analytics(repo === undefined ? { days, zone } : { repo, days, zone }),
         );
-        const filters = `<div class="bar"><div class="grp">${segmented(
+        const period = segmented(
           "Period",
           SPANS.map((value) => ({
-            href: value === SPANS[0] ? "/analytics" : `/analytics?days=${value}`,
+            href: value === DEFAULT_SPAN ? "/analytics" : `/analytics?days=${value}`,
             label: `${value} days`,
             current: value === span,
           })),
-        )}</div><span class="muted">Days are UTC</span></div>`;
+        );
 
         let body: string;
         if (!data.ok) body = empty("The numbers could not be read.");
@@ -166,7 +179,11 @@ export function analyticsRoutes(factory: FactoryPages): Route[] {
             ? empty("Nothing to chart yet.")
             : `${totals(data.value)}${charts(data.value)}${CHART_TIP_SCRIPT_TAG}`;
         }
-        render("Analytics", `${store.banner}${filters}${body}`, { section: "/analytics" });
+        render("Analytics", `${store.banner}${body}`, {
+          section: "/analytics",
+          picker: true,
+          actions: period,
+        });
       },
     },
   ];

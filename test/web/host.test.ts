@@ -17,6 +17,8 @@ const probe: HostProbe = {
   disk: () => ({ total: 100 * GIB, free: 40 * GIB }),
   uptimeSeconds: () => 90_000,
   processUptimeSeconds: () => 3_700,
+  hostname: () => "anvil",
+  osRelease: () => 'NAME="Ubuntu"\nVERSION_ID="26.04"\n',
 };
 
 const systemd: ServiceProbe = (unit) =>
@@ -38,64 +40,61 @@ async function hostPage(source: HostProbe, services: ServiceProbe = systemd): Pr
     host: () => readHost({ path: "/", probe: source }),
     services: () => readServices(services),
   });
-  const { status, html } = await dashboard.get("/host");
+  const { status, html } = await dashboard.get("/machines?open=host");
   expect(status).toBe(200);
-  return main(html);
+  const main = html.slice(html.indexOf('<main id="main"'));
+  const row = main.indexOf('<details class="xrow mrow" open>');
+  expect(row).toBeGreaterThan(-1);
+  return main.slice(row, main.indexOf("</details>", row));
 }
 
-function main(html: string): string {
-  return html.slice(html.indexOf('<main id="main"'));
-}
-
-/** The value beside a label in the page's key-value lists. */
-function value(html: string, section: string, label: string): string {
-  const at = html.indexOf(`<h2>${section}`);
-  expect(at, section).toBeGreaterThan(-1);
-  const match = new RegExp(`<dt>${label}</dt><dd>(.*?)</dd>`).exec(html.slice(at));
-  expect(match, `${section} ${label}`).not.toBeNull();
+/** The value beside a label in the open host row's facts, without its tags. */
+function value(row: string, label: string): string {
+  const match = new RegExp(`<dt>${label}</dt><dd>(.*?)</dd>`).exec(row);
+  expect(match, label).not.toBeNull();
   return (match?.[1] ?? "").replace(/<[^>]+>/g, "");
 }
 
-describe("Host page", () => {
-  it("is linked from the sidebar and marked current there", async () => {
-    dashboard = await startDashboard();
-    const { html } = await dashboard.get("/");
-    expect(html).toContain('<a href="/host"><span class="lbl">Host</span>');
-    const host = (await dashboard.get("/host")).html;
-    expect(host).toContain('<a href="/host" aria-current="page">');
-    expect(host).toContain("<title>Host - Hephaestus</title>");
+describe("the host's row on Machines", () => {
+  it("is the first row, named for the host and its OS, under Machines in the sidebar", async () => {
+    const row = await hostPage(probe);
+    expect(row).toContain('<span class="title">anvil</span>');
+    expect(row).toContain("host &middot; Ubuntu 26.04");
+    const page = (await (dashboard as Dashboard).get("/machines")).html;
+    expect(page).toContain('<a href="/machines" aria-current="page">');
+    expect(page.indexOf(">anvil<")).toBeLessThan(page.indexOf(">worker one<"));
   });
 
   it("shows CPU, memory, disk, uptime, and both services", async () => {
-    const html = await hostPage(probe);
-    expect(value(html, "CPU", "Cores")).toBe("8");
-    expect(value(html, "CPU", "Load average")).toBe("0.50 (1 min), 1.00 (5 min), 1.50 (15 min)");
-    expect(value(html, "Memory", "Used")).toBe("75%, 12.0 GiB of 16.0 GiB");
-    expect(value(html, "Memory", "Free")).toBe("4.0 GiB");
-    expect(value(html, "Disk", "Used")).toBe("60%");
-    expect(value(html, "Disk", "Free")).toBe("40.0 GiB of 100.0 GiB");
-    expect(value(html, "Uptime", "Host up")).toBe("1 d 1 h");
-    expect(value(html, "Services", "Hephaestus")).toBe("Active");
-    expect(value(html, "Services", "Hermes gateway")).toBe("Failed");
-    expect(html).toContain('<span class="st t-done">');
-    expect(html).toContain('<span class="st t-bad">');
+    const row = await hostPage(probe);
+    expect(value(row, "CPU")).toBe("8 cores, load 0.50, 1.00, 1.50 (1, 5, 15 min)");
+    expect(value(row, "Memory")).toBe("12.0 of 16.0 GiB, 4.0 GiB free");
+    expect(value(row, "Disk")).toBe("60.0 of 100.0 GiB, 40.0 GiB free");
+    expect(value(row, "Uptime")).toBe("1 d 1 h");
+    expect(value(row, "Services")).toBe("Hephaestus Hermes gateway: failed");
+    expect(row).toContain('<span class="st t-done">');
+    expect(row).toContain('<span class="st t-bad">');
+    // Load 1.00 over 8 cores; memory and disk as used.
+    expect(row).toContain('style="width:13%"></span></span>13%</span>');
+    expect(row).toContain('style="width:75%"></span></span>75%</span>');
+    expect(row).toContain('style="width:60%"></span></span>60%</span>');
   });
 
   it("refreshes itself with a script and, without one, a meta refresh", async () => {
     dashboard = await startDashboard();
-    const { html } = await dashboard.get("/host");
+    const { html } = await dashboard.get("/machines?open=host");
     expect(html).toContain(
-      '<noscript><meta http-equiv="refresh" content="10;url=/host"></noscript>',
+      '<noscript><meta http-equiv="refresh" content="10;url=/machines?open=host"></noscript>',
     );
     expect(html).toMatch(/<script src="\/assets\/live\.js" data-live-seconds="10"/);
     // Every value is in the HTML the server sends, so a browser without scripts shows them all.
-    expect(main(html)).toContain("92.4%");
+    expect(html).toContain("92%</span>");
   });
 
   it("says a CPU value could not be read instead of showing zero", async () => {
-    const html = await hostPage({ ...probe, cpuCount: () => 0, loadAverage: failing });
-    expect(value(html, "CPU", "Cores")).toBe("Could not be read");
-    expect(value(html, "CPU", "Load average")).toBe("Could not be read");
+    const row = await hostPage({ ...probe, cpuCount: () => 0, loadAverage: failing });
+    expect(value(row, "CPU")).toBe("Could not be read");
+    expect(row).not.toContain('style="width:0%"');
     expect((await hostPage({ ...probe, loadAverage: () => [] })).includes("0.00")).toBe(false);
   });
 
@@ -105,9 +104,7 @@ describe("Host page", () => {
       { ...probe, freeMemory: failing },
       { ...probe, freeMemory: () => 32 * GIB },
     ]) {
-      const html = await hostPage(broken);
-      expect(value(html, "Memory", "Used")).toBe("Could not be read");
-      expect(value(html, "Memory", "Free")).toBe("Could not be read");
+      expect(value(await hostPage(broken), "Memory")).toBe("Could not be read");
       await dashboard?.close();
       dashboard = undefined;
     }
@@ -119,9 +116,7 @@ describe("Host page", () => {
       { ...probe, disk: failing },
       { ...probe, disk: () => ({ total: 0, free: 0 }) },
     ]) {
-      const html = await hostPage(broken);
-      expect(value(html, "Disk", "Used")).toBe("Could not be read");
-      expect(value(html, "Disk", "Free")).toBe("Could not be read");
+      expect(value(await hostPage(broken), "Disk")).toBe("Could not be read");
       await dashboard?.close();
       dashboard = undefined;
     }
@@ -132,8 +127,7 @@ describe("Host page", () => {
       { ...probe, uptimeSeconds: () => 0 },
       { ...probe, uptimeSeconds: failing },
     ]) {
-      const html = await hostPage(broken);
-      expect(value(html, "Uptime", "Host up")).toBe("Could not be read");
+      expect(value(await hostPage(broken), "Uptime")).toBe("Could not be read");
       await dashboard?.close();
       dashboard = undefined;
     }
@@ -144,17 +138,17 @@ describe("Host page", () => {
       () => Promise.resolve(undefined),
       () => Promise.reject(new Error("no")),
     ]) {
-      const html = await hostPage(probe, broken);
-      expect(value(html, "Services", "Hephaestus")).toBe("Unknown: systemd could not be asked");
-      expect(value(html, "Services", "Hermes gateway")).toBe("Unknown: systemd could not be asked");
+      const row = await hostPage(probe, broken);
+      expect(value(row, "Services")).toBe("Hephaestus: unknown Hermes gateway: unknown");
+      expect(row).toContain("Service state unknown");
       await dashboard?.close();
       dashboard = undefined;
     }
   });
 
   it("escapes a state systemd reports", async () => {
-    const html = await hostPage(probe, () => Promise.resolve("<odd>"));
-    expect(html).toContain("&lt;odd&gt;");
-    expect(html).not.toContain("<odd>");
+    const row = await hostPage(probe, () => Promise.resolve("<odd>"));
+    expect(row).toContain("&lt;odd&gt;");
+    expect(row).not.toContain("<odd>");
   });
 });

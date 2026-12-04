@@ -13,7 +13,10 @@ export const UNCHANGED_SCRIPT_TAG = `<script src="${UNCHANGED_SCRIPT_PATH}" defe
  * a form the browser refilled after a reload still counts as changed. Without
  * scripts the button stays on, and the server answers an unchanged save.
  * A required field left blank, or holding only spaces, keeps it off too.
- * Buttons a live refresh swaps in are watched the same way.
+ * Buttons a live refresh swaps in are watched the same way. The form's
+ * `data-unsaved` line, in its save bar, says how many fields differ and names
+ * them by their `data-label`, aria-label, or label, each name once. Discard
+ * resets the form, after which the button and the line are checked again.
  */
 export const UNCHANGED_SCRIPT = `(function () {
   function fieldState(field, rendered) {
@@ -30,6 +33,31 @@ export const UNCHANGED_SCRIPT = `(function () {
       return picked.join("\\n");
     }
     return rendered ? field.defaultValue : field.value;
+  }
+
+  function labelOf(field) {
+    var own = field.getAttribute ? field.getAttribute("data-label") || field.getAttribute("aria-label") : null;
+    if (own) return own;
+    if (field.labels && field.labels.length > 0) return field.labels[0].textContent.trim();
+    return field.name;
+  }
+
+  function changedLabels(form, ignored) {
+    var names = [];
+    for (var i = 0; i < form.elements.length; i++) {
+      var field = form.elements[i];
+      if (!field.name || field.disabled || ignored.indexOf(field.name) !== -1) continue;
+      if (field.type === "submit" || field.type === "button" || field.type === "reset") continue;
+      if (fieldState(field, true) === fieldState(field, false)) continue;
+      var name = labelOf(field);
+      if (names.indexOf(name) === -1) names.push(name);
+    }
+    return names;
+  }
+
+  function unsavedText(names) {
+    if (names.length === 0) return "";
+    return names.length + " unsaved change" + (names.length === 1 ? "" : "s") + ": " + names.join(", ");
   }
 
   function formState(form, ignored, rendered) {
@@ -51,6 +79,7 @@ export const UNCHANGED_SCRIPT = `(function () {
     var ignored = (button.getAttribute("data-unchanged-ignore") || "").split(" ");
     var ownTitle = button.getAttribute("title");
     var rendered = formState(form, ignored, true);
+    var status = form.querySelector ? form.querySelector("[data-unsaved]") : null;
 
     function blank() {
       for (var i = 0; i < form.elements.length; i++) {
@@ -62,6 +91,7 @@ export const UNCHANGED_SCRIPT = `(function () {
 
     function check() {
       var same = formState(form, ignored, false) === rendered;
+      if (status) status.textContent = same ? "" : unsavedText(changedLabels(form, ignored));
       var empty = !same && blank();
       button.disabled = same || empty;
       if (same) button.setAttribute("title", why);
@@ -72,6 +102,10 @@ export const UNCHANGED_SCRIPT = `(function () {
 
     form.addEventListener("input", check);
     form.addEventListener("change", check);
+    // A reset event comes before the fields go back, so the check waits a turn.
+    form.addEventListener("reset", function () {
+      setTimeout(check, 0);
+    });
     window.addEventListener("pageshow", check);
     check();
   }

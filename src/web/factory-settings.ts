@@ -1,5 +1,4 @@
-import { hostTimeZone } from "../factory/reports.js";
-import { keepsUtc, nextRun, parseCron } from "./schedule-time.js";
+import { nextRun, parseCron, wallClock, type Cron, type CronField } from "./schedule-time.js";
 import {
   ROLE_NAMES,
   type BackupModelChoice,
@@ -29,7 +28,9 @@ import {
   modelSelect,
   placeholderOption,
   section,
+  sentenceList,
   setting,
+  when,
 } from "./html.js";
 import { isDeepStrictEqual } from "node:util";
 import { jobBackup, jobChoice, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
@@ -66,7 +67,8 @@ const NUMBERS = [
     key: "startsPerDay",
     label: "Thread starts per day",
     full: "Factory threads started per day",
-    hint: "Across all workers, by UTC day.",
+    // The hint is the next UTC midnight, written where the row is drawn.
+    hint: "",
   },
   {
     key: "reserveFiveHourPercent",
@@ -98,25 +100,18 @@ function numberSetting(
 }
 
 const RESERVES = [
-  { key: "reserveFiveHourPercent", label: "5-hour reserve (%)", id: "5h" },
-  { key: "reserveWeeklyPercent", label: "Weekly reserve (%)", id: "weekly" },
+  { key: "reserveFiveHourPercent", label: "5-hour reserve (%)", column: "5-hour" },
+  { key: "reserveWeeklyPercent", label: "Weekly reserve (%)", column: "Weekly" },
 ] as const;
 
 /** One pair of reserve fields the Factory tab edits, by its form field prefix. */
 interface ReserveLine {
   prefix: string;
-  /** The line's name within its row, such as "Claude"; empty for a row of one line. */
-  name: string;
+  /** The row's name in the table, such as "forge-1 (Claude)". */
+  title: string;
   saved: UsageReserves;
   /** What a blank field falls back to, for its placeholder. */
   fallback: (key: keyof UsageReserves) => string;
-}
-
-/** A provider's default, a shared account, or a worker whose reserves the Factory tab edits. */
-interface ReserveRow {
-  title: string;
-  hint: string;
-  lines: ReserveLine[];
 }
 
 /**
@@ -137,41 +132,19 @@ function workerEntryTitle(
   return both ? `${worker.label} (${key})` : worker.label;
 }
 
-function reserveRows(
+/** The reserves that override the defaults: each shared account, then each worker's three lines. */
+function overrideLines(
   config: FactoryConfig,
   workers: readonly Pick<WorkerView, "environmentId" | "label">[],
-): ReserveRow[] {
+): ReserveLine[] {
   const { accounts, limits, providerReserves } = config.factory;
   const byDefault = (provider: UsageProvider, key: keyof UsageReserves): number =>
     providerReserves[provider]?.[key] ?? limits[key];
-  const defaults = USAGE_PROVIDERS.map((provider) => ({
-    title: `${PROVIDER_LABELS[provider]} default`,
-    hint: escapeHtml(
-      `For every ${PROVIDER_LABELS[provider]} account and worker that sets no reserve of its own.`,
-    ),
-    lines: [
-      {
-        prefix: `providerReserves.${provider}`,
-        name: "",
-        saved: providerReserves[provider] ?? {},
-        fallback: (key: keyof UsageReserves) => String(limits[key]),
-      },
-    ],
-  }));
   const shared = Object.entries(accounts).map(([name, account]) => ({
+    prefix: `accounts.${name}`,
     title: `${PROVIDER_LABELS[account.provider]} account ${name}`,
-    hint:
-      account.workers.length === 0
-        ? "Used by no worker."
-        : escapeHtml(`Used by ${account.workers.join(", ")}.`),
-    lines: [
-      {
-        prefix: `accounts.${name}`,
-        name: "",
-        saved: account,
-        fallback: (key: keyof UsageReserves) => String(byDefault(account.provider, key)),
-      },
-    ],
+    saved: account,
+    fallback: (key: keyof UsageReserves) => String(byDefault(account.provider, key)),
   }));
   const saved = Object.keys(config.factory.workers);
   const keys = new Set(saved);
@@ -186,112 +159,190 @@ function reserveRows(
     }));
   });
   const unknown = [...keys].map((key) => ({ key, title: key, names: [key] }));
-  return [
-    ...defaults,
-    ...shared,
-    ...[...known, ...unknown].map(({ key, title, names }) => {
-      const entry = config.factory.workers[key] ?? {};
-      const account = (provider: UsageProvider) =>
-        Object.values(accounts).find(
-          (each) => each.provider === provider && each.workers.some((name) => names.includes(name)),
-        );
-      const next = (provider: UsageProvider, key: keyof UsageReserves): number =>
-        account(provider)?.[key] ?? byDefault(provider, key);
-      const mapped = USAGE_PROVIDERS.some((provider) => account(provider) !== undefined);
-      return {
-        title,
-        hint: mapped
-          ? "Comes before its shared account's reserves."
-          : "For the sign-ins made on this worker.",
-        lines: [
-          {
-            prefix: `workers.${key}`,
-            name: "Both",
-            saved: entry,
-            fallback: (name: keyof UsageReserves) => {
-              const [claude, codex] = USAGE_PROVIDERS.map((provider) => next(provider, name));
-              return claude === codex ? String(claude) : `${String(claude)}/${String(codex)}`;
-            },
-          },
-          ...USAGE_PROVIDERS.map((provider) => ({
-            prefix: `workers.${key}.${provider}`,
-            name: PROVIDER_LABELS[provider],
-            saved: entry[provider] ?? {},
-            fallback: (name: keyof UsageReserves) => String(entry[name] ?? next(provider, name)),
-          })),
-        ],
-      };
-    }),
-  ];
-}
-
-function reserveSetting(row: ReserveRow, value: Value): string {
-  const slug = (prefix: string) => prefix.replace(/[^A-Za-z0-9_-]+/g, "-");
-  const lines = row.lines.map((line, index) => {
-    const inputs = RESERVES.map(({ key, label, id }) => {
-      const name = `${line.prefix}.${key}`;
-      // A worker's first line holds its reserves for both providers, so its fields keep the row's name alone.
-      const which = index === 0 ? "" : ` ${line.name}`;
-      return `<label class="inline-field">${escapeHtml(label)}<input type="number" id="${escapeHtml(`f-reserve-${slug(line.prefix)}-${id}`)}" name="${escapeHtml(name)}" min="0" max="100" step="1" value="${escapeHtml(value(name, line.saved[key] === undefined ? "" : String(line.saved[key])))}" placeholder="${escapeHtml(line.fallback(key))}" aria-label="${escapeHtml(`${row.title}${which} ${label}`)}"></label>`;
-    }).join("");
-    return `<div class="reserves">${line.name === "" ? "" : `<span class="reserve-line">${escapeHtml(line.name)}</span>`}${inputs}</div>`;
+  const own = [...known, ...unknown].flatMap(({ key, title, names }): ReserveLine[] => {
+    const entry = config.factory.workers[key] ?? {};
+    const account = (provider: UsageProvider) =>
+      Object.values(accounts).find(
+        (each) => each.provider === provider && each.workers.some((name) => names.includes(name)),
+      );
+    const next = (provider: UsageProvider, key: keyof UsageReserves): number =>
+      account(provider)?.[key] ?? byDefault(provider, key);
+    return [
+      {
+        prefix: `workers.${key}`,
+        title: `${title} (Both)`,
+        saved: entry,
+        fallback: (name: keyof UsageReserves) => {
+          const [claude, codex] = USAGE_PROVIDERS.map((provider) => next(provider, name));
+          return claude === codex ? String(claude) : `${String(claude)}/${String(codex)}`;
+        },
+      },
+      ...USAGE_PROVIDERS.map((provider) => ({
+        prefix: `workers.${key}.${provider}`,
+        title: `${title} (${PROVIDER_LABELS[provider]})`,
+        saved: entry[provider] ?? {},
+        fallback: (name: keyof UsageReserves) => String(entry[name] ?? next(provider, name)),
+      })),
+    ];
   });
-  return setting(
-    `f-reserve-${slug(row.lines[0]?.prefix ?? "")}-5h`,
-    row.title,
-    row.hint,
-    lines.length === 1 ? (lines[0] ?? "") : `<div class="reserve-lines">${lines.join("")}</div>`,
-  );
+  return [...shared, ...own];
 }
 
-/** The Factory tab's fields: the thread limits, usage reserves, the triage alert wait, suggestions, and each scheduled job. */
-export function limitsAndSchedulesFields(
+function slug(prefix: string): string {
+  return prefix.replace(/[^A-Za-z0-9_-]+/g, "-");
+}
+
+function reserveInputs(line: ReserveLine, value: Value): string {
+  return RESERVES.map(({ key, label, column }) => {
+    const name = `${line.prefix}.${key}`;
+    return `<td class="r" data-l="${column}"><input type="number" id="${escapeHtml(`f-reserve-${slug(line.prefix)}-${key}`)}" name="${escapeHtml(name)}" min="0" max="100" step="1" value="${escapeHtml(value(name, line.saved[key] === undefined ? "" : String(line.saved[key])))}" placeholder="${escapeHtml(line.fallback(key))}" aria-label="${escapeHtml(`${line.title} ${label}`)}"></td>`;
+  }).join("");
+}
+
+function reserveHead(first: string): string {
+  return `<colgroup><col><col class="n"><col class="n"><col class="n"></colgroup><thead><tr><th>${first}</th>${RESERVES.map(({ column }) => `<th class="r">${column}</th>`).join("")}<th></th></tr></thead>`;
+}
+
+/**
+ * The Usage reserves section: the default for every account and each provider's in one table,
+ * then a fold with the overrides for one account or worker. Only the overrides that are set
+ * show once the page's script runs; the rest wait in a select to add one. Without the script,
+ * every row shows.
+ */
+function reserveFields(
   config: FactoryConfig,
-  submitted?: URLSearchParams,
-  workers: readonly Pick<WorkerView, "environmentId" | "label">[] = [],
+  workers: readonly Pick<WorkerView, "environmentId" | "label">[],
+  value: Value,
 ): string {
+  const { limits, providerReserves } = config.factory;
+  const every = RESERVES.map(({ key, label, column }) => {
+    const name = `limits.${key}`;
+    return `<td class="r" data-l="${column}"><input type="number" id="f-${key}" name="${name}" min="0" max="100" step="1" value="${escapeHtml(value(name, String(limits[key])))}" aria-label="Every account ${escapeHtml(label)}" required></td>`;
+  }).join("");
+  const providers = USAGE_PROVIDERS.map((provider) => {
+    const line: ReserveLine = {
+      prefix: `providerReserves.${provider}`,
+      title: PROVIDER_LABELS[provider],
+      saved: providerReserves[provider] ?? {},
+      fallback: (key) => String(limits[key]),
+    };
+    return `<tr><td><span class="title">${escapeHtml(line.title)}</span></td>${reserveInputs(line, value)}<td></td></tr>`;
+  }).join("");
+  const defaults = `<table class="form-t">${reserveHead("Applies to")}<tbody><tr><td><span class="title">Every account</span> <span class="muted">default</span></td>${every}<td></td></tr>${providers}</tbody></table><p class="note">A blank field uses the default.</p>`;
+  const lines = overrideLines(config, workers);
+  const isSet = (line: ReserveLine): boolean =>
+    RESERVES.some(({ key }) => line.saved[key] !== undefined);
+  const set = lines.filter(isSet).length;
+  const rows = lines
+    .map((line) => {
+      const id = `override-${slug(line.prefix)}`;
+      return `<tr${isSet(line) ? "" : " data-unset"} id="${escapeHtml(id)}"><td><span class="title">${escapeHtml(line.title)}</span></td>${reserveInputs(line, value)}<td class="r"><button type="button" class="link" data-remove-override hidden>Remove</button></td></tr>`;
+    })
+    .join("");
+  const add = `<select data-add-override aria-label="Add an override" hidden><option value="">Add an override for...</option>${lines
+    .filter((line) => !isSet(line))
+    .map(
+      (line) =>
+        `<option value="${escapeHtml(`override-${slug(line.prefix)}`)}">${escapeHtml(line.title)}</option>`,
+    )
+    .join("")}</select>`;
+  const overrides =
+    lines.length === 0
+      ? ""
+      : fold(
+          `Overrides for one account or worker (${String(set)} set)`,
+          `<table class="form-t">${reserveHead("Account or worker")}<tbody>${rows}</tbody></table><div class="add-override">${add}</div><p class="note">Order of use: a worker&#39;s reserve for one provider, then for both, then its account&#39;s, then the provider&#39;s, then the default.</p>`,
+          set > 0,
+          "overrides",
+        );
+  return section({
+    title: "Usage reserves",
+    right:
+      '<span class="r">% of a window kept back; no new thread starts below it &middot; <a href="/machines#accounts">Usage now</a></span>',
+    id: "reserves",
+    body: `${defaults}${overrides}`,
+  });
+}
+
+/** Where the Factory tab's times are read: the host's zone, which schedules run in, and the viewer's. */
+interface Zones {
+  host: string;
+  viewer: string;
+  now: number;
+}
+
+/**
+ * The Factory tab's fields, in the page's order: the thread limits, the usage reserves, triage
+ * and research, the scheduled jobs, and the resource alerts. `triage` holds the triage alert and
+ * suggestions, and `research` and `alerts` the sections their own modules draw.
+ */
+export function factoryFields(options: {
+  config: FactoryConfig;
+  submitted: URLSearchParams | undefined;
+  workers: readonly Pick<WorkerView, "environmentId" | "label">[];
+  zones: Zones;
+  research: string;
+  alerts: string;
+}): string {
+  const { config, submitted, workers, zones } = options;
   const { factory } = config;
   const value = valueFrom(submitted);
-  const limits = [
-    ...NUMBERS.map(({ key, label, hint }) =>
+  const midnight = new Date(zones.now);
+  midnight.setUTCHours(24, 0, 0, 0);
+  const limits = NUMBERS.filter(({ key }) => !key.startsWith("reserve"))
+    .map(({ key, label, hint }) =>
       numberSetting(
         `f-${key}`,
         `limits.${key}`,
         label,
-        hint,
+        key === "startsPerDay"
+          ? `All workers. The count resets at ${when(midnight.toISOString(), zones.now, true)}.`
+          : escapeHtml(hint),
         value(`limits.${key}`, String(factory.limits[key])),
       ),
-    ),
-    numberSetting(
-      "f-triage-alert",
-      "triageAlertMinutes",
-      "Tell me after (minutes)",
-      "Alerts you when the lead leaves a task untriaged this long. 0 turns it off.",
-      value("triageAlertMinutes", String(factory.triageAlertMinutes)),
-    ),
-  ].join("");
-  const jobs = ROLE_NAMES.flatMap((role) =>
-    (config.roles[role].cron ?? []).map((job) => jobSetting(role, job, value, submitted)),
-  ).join("");
+    )
+    .join("");
   const suggestions = setting(
     "f-suggestions",
     "Suggestions on Triage",
-    "Reads each outside issue and design survey finding with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail.",
-    `<input type="checkbox" id="f-suggestions" name="suggestions" value="1"${
+    "Read each outside issue and survey finding, and suggest admitting, rejecting, or asking.",
+    `<label class="check"><input type="checkbox" id="f-suggestions" name="suggestions" value="1"${
       (submitted === undefined ? factory.suggestions : submitted.get("suggestions") === "1")
         ? " checked"
         : ""
-    }>`,
+    }>On</label>`,
   );
-  const reserves = `<fieldset class="sec"><legend>Usage reserves</legend><p class="note">A worker's reserve for one provider comes first, then its reserve for both, then its shared account's, then the provider's default, then the one in Limits. A blank field uses the next one, which its placeholder shows; where Claude's and Codex's differ, a worker's Both line shows Claude's, then Codex's.</p>${reserveRows(
+  const alert = numberSetting(
+    "f-triage-alert",
+    "triageAlertMinutes",
+    "Untriaged task alert, minutes",
+    "When the lead leaves a task this long. 0 turns it off.",
+    value("triageAlertMinutes", String(factory.triageAlertMinutes)),
+  );
+  const differ = !sameClock(zones);
+  const jobs = ROLE_NAMES.flatMap((role) =>
+    (config.roles[role].cron ?? []).map((job) => jobSetting(role, job, value, submitted, zones)),
+  ).join("");
+  return `${section({ title: "Limits", body: `<div class="grid2">${limits}</div>` })}${reserveFields(
     config,
     workers,
-  )
-    .map((row) => reserveSetting(row, value))
-    .join("")}</fieldset>`;
-  return `<fieldset class="sec"><legend>Limits</legend>${limits}</fieldset>${reserves}<fieldset class="sec"><legend>Triage</legend>${suggestions}</fieldset>${
-    jobs === "" ? "" : `<fieldset class="sec"><legend>Schedules</legend>${jobs}</fieldset>`
-  }`;
+    value,
+  )}${section({
+    title: "Triage and research",
+    body: `<div class="grid2">${suggestions}${alert}</div>${options.research}`,
+  })}${
+    jobs === ""
+      ? ""
+      : section({
+          title: "Schedules",
+          ...(differ
+            ? {
+                right: `<span class="r">Times are the host&#39;s, ${escapeHtml(zones.host)}.</span>`,
+              }
+            : {}),
+          body: `<div class="grid2">${jobs}</div>`,
+        })
+  }${options.alerts}`;
 }
 
 /** Applies the Factory tab's form to a copy of `config`. Values the config itself rejects surface when the version is created. */
@@ -416,62 +467,125 @@ function hhmm(hour: number, minute: number): string {
 }
 
 /** The time of day, as HH:MM, of a schedule that runs once a day at a fixed minute; else undefined. */
-export function dailyTime(schedule: string): string | undefined {
+function dailyTime(schedule: string): string | undefined {
   const clock = dailyClock(schedule);
   return clock === undefined ? undefined : hhmm(clock.hour, clock.minute);
-}
-
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** "Mon Nov 30 14:00 UTC" for instant `ms`. */
-function utcDay(ms: number): string {
-  const at = new Date(ms);
-  return `${WEEKDAYS[at.getUTCDay()] ?? ""} ${MONTHS[at.getUTCMonth()] ?? ""} ${String(at.getUTCDate())} ${at.toISOString().slice(11, 16)} UTC`;
-}
-
-/** A plain sentence that says when a job runs, in UTC like every other dashboard time. */
-export function scheduleSummary(job: CronJob, timeZone = hostTimeZone(), now = Date.now()): string {
-  if (job.enabled === false) return "Off: this job does not run.";
-  const utc = keepsUtc(timeZone, now);
-  const host = `host time (${timeZone})`;
-  const cron = parseCron(job.schedule);
-  const at = cron === undefined ? undefined : nextRun(cron, timeZone, now);
-  const clock = dailyClock(job.schedule);
-  if (clock !== undefined) {
-    const local = hhmm(clock.hour, clock.minute);
-    if (utc) return `Runs every day at ${local} UTC.`;
-    if (at === undefined) return `Runs every day at ${local} ${host}.`;
-    return `Runs every day at ${new Date(at).toISOString().slice(11, 16)} UTC, ${local} ${host}.`;
-  }
-  const custom = `Runs on the custom schedule ${job.schedule}`;
-  // An every form counts from when Hermes starts it, so no zone applies.
-  if (cron === undefined && /^every \S+/.test(job.schedule.trim())) return `${custom}.`;
-  const read = `${custom}, read in ${utc ? "UTC" : host}.`;
-  return at === undefined ? read : `${read} Next run ${utcDay(at)}.`;
 }
 
 const CUSTOM_HINT =
   "Replaces the time of day when filled in. Five cron fields (minute, hour, day of month, month, weekday), such as 30 2 * * *, or a form such as every 2h.";
 
-/** A scheduled job's row: an on switch, a time of day, a custom schedule in a fold, and what it adds up to. */
+const DAY_NAMES = [
+  "Sundays",
+  "Mondays",
+  "Tuesdays",
+  "Wednesdays",
+  "Thursdays",
+  "Fridays",
+  "Saturdays",
+];
+
+/** Whether the viewer's clock reads the same as the host's, so schedules need no second time. */
+function sameClock(zones: Zones): boolean {
+  return wallClock(zones.now, zones.host) === wallClock(zones.now, zones.viewer);
+}
+
+/** "HH:MM" on the wall clock of `timeZone` at instant `ms`. */
+function clockIn(ms: number, timeZone: string): string {
+  return new Date(wallClock(ms, timeZone)).toISOString().slice(11, 16);
+}
+
+/** One value of a cron field, or undefined when it holds more or every value. */
+function single(field: CronField): number | undefined {
+  return !field.all && !field.last && field.values.length === 1 ? field.values[0] : undefined;
+}
+
+/**
+ * A cron schedule in words, read in the host's zone, such as "Mondays at 03:00". Undefined for
+ * a schedule these words do not cover, such as one that runs more than once a day.
+ */
+function cronWords(cron: Cron): string | undefined {
+  const [minuteField, hourField, dom, month, weekday] = cron.fields;
+  const minute = single(minuteField);
+  const hour = single(hourField);
+  if (minute === undefined || hour === undefined || !month.all || cron.nth.size > 0) {
+    return undefined;
+  }
+  const at = `at ${hhmm(hour, minute)}`;
+  if (dom.all && weekday.all) return `Every day ${at}`;
+  if (dom.all && !weekday.last) {
+    const days = [...new Set(weekday.values.map((day) => day % 7))].sort((x, y) => x - y);
+    return `${sentenceList(days.map((day) => DAY_NAMES[day] ?? ""))} ${at}`;
+  }
+  const day = single(dom);
+  if (day !== undefined && weekday.all) return `Day ${String(day)} of each month ${at}`;
+  return undefined;
+}
+
+/**
+ * When a job runs, as safe HTML: a daily time, or a custom schedule in words with its expression,
+ * read in the host's zone. When the viewer's clock differs, a daily time adds the viewer's, and a
+ * custom one gives its next run in the viewer's zone. A job that is off gives no next run.
+ */
+export function scheduleSummary(job: CronJob, zones: Zones): string {
+  const on = job.enabled !== false;
+  const cron = parseCron(job.schedule);
+  const at = cron === undefined ? undefined : nextRun(cron, zones.host, zones.now);
+  const yours = (ms: number): string => `${clockIn(ms, zones.viewer)} your time`;
+  const clock = dailyClock(job.schedule);
+  if (clock !== undefined) {
+    const time = hhmm(clock.hour, clock.minute);
+    return at === undefined || sameClock(zones)
+      ? `Every day at ${time}.`
+      : `Every day at ${time}, ${yours(at)}.`;
+  }
+  const expression = `<code>${escapeHtml(job.schedule)}</code>`;
+  // An every form counts from when Hermes starts it, so it has no time of day.
+  if (cron === undefined) return `A custom schedule (${expression}).`;
+  const words = cronWords(cron);
+  const said =
+    words === undefined
+      ? `A custom schedule (${expression}).`
+      : `${words}, a custom schedule (${expression}).`;
+  return on && at !== undefined
+    ? `${said} Next run ${when(new Date(at).toISOString(), zones.now)}.`
+    : said;
+}
+
+/**
+ * A scheduled job's row: its On switch and, for a daily job, a 24-hour time. A custom schedule
+ * shows in words with an Edit fold that holds it and a time of day to go back to.
+ */
 function jobSetting(
   role: string,
   job: CronJob,
   value: Value,
   submitted: URLSearchParams | undefined,
+  zones: Zones,
 ): string {
   const id = `f-cron-${role}-${job.name}`;
   const base = `cron.${role}.${job.name}`;
+  const label = `${role}: ${job.name}`;
   const time = dailyTime(job.schedule);
   const on = submitted === undefined ? job.enabled !== false : submitted.has(`${base}.on`);
   const custom = value(`${base}.custom`, time === undefined ? job.schedule : "");
-  const control = `<div class="schedule">${checkbox(`${base}.on`, "On", { checked: on })}<input type="time" id="${escapeHtml(id)}" name="${escapeHtml(`${base}.time`)}" value="${escapeHtml(value(`${base}.time`, time ?? ""))}" aria-label="${escapeHtml(`${role}: ${job.name} time of day`)}">${fold(
-    "Custom schedule",
-    `<input type="text" class="w-220" name="${escapeHtml(`${base}.custom`)}" value="${escapeHtml(custom)}" aria-label="${escapeHtml(`${role}: ${job.name} custom schedule`)}" placeholder="every 2h"><span class="hint">${escapeHtml(CUSTOM_HINT)}</span>`,
-    custom.trim() !== "",
-  )}</div>`;
-  return setting(id, `${role}: ${job.name}`, escapeHtml(scheduleSummary(job)), control);
+  const daily = custom.trim() === "";
+  const clock = `<input type="text" class="w-72" id="${escapeHtml(id)}" name="${escapeHtml(`${base}.time`)}" value="${escapeHtml(value(`${base}.time`, time ?? ""))}" inputmode="numeric" pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" placeholder="HH:MM" aria-label="${escapeHtml(`${label} time of day, 24-hour`)}">`;
+  const customField = `<input type="text" class="w-220" name="${escapeHtml(`${base}.custom`)}" value="${escapeHtml(custom)}" aria-label="${escapeHtml(`${label} custom schedule`)}" placeholder="every 2h"><span class="hint">${escapeHtml(CUSTOM_HINT)}</span>`;
+  const edit = fold(
+    daily ? "Custom schedule" : "Edit",
+    daily
+      ? customField
+      : `${customField}<label class="inline-field">Or a time of day${clock}</label>`,
+    !daily && submitted !== undefined,
+    "inline",
+  );
+  return setting(
+    id,
+    label,
+    `${scheduleSummary(job, zones)} ${edit}`,
+    `<span class="schedule">${checkbox(`${base}.on`, "On", { checked: on })}${daily ? clock : ""}</span>`,
+  );
 }
 
 /** A custom schedule Hermes reads: five cron fields, or an every form. */
@@ -685,7 +799,12 @@ function backupRow(
     return `<option value="${each}"${off && each !== provider ? " disabled" : ""}${each === provider ? " selected" : ""}>${PROVIDER_LABELS[each]}</option>`;
   }).join("");
   const providerChoice = `<select name="${name}.provider" aria-label="${label} provider" data-provider><option value=""${provider === undefined ? " selected" : ""}>None</option>${options}</select>`;
-  return `<li class="row job" data-provider-row><div class="main"><span class="title">${label}</span><span class="subline">Takes over when ${job}'s model is out of usage.</span></div><div class="aside">${providerChoice}${modelChoice(name, label, provider, modelName, false)}${effortSelect(name, label, provider, modelName, effort)}</div></li>`;
+  const id = `backup-${key}`;
+  const adder = `add-${id}`;
+  const unset = provider === undefined ? " data-unset" : "";
+  const remove = '<button type="button" class="link" data-remove-override hidden>Remove</button>';
+  // The page's script hides an unset backup behind its Add row; without it the row shows None.
+  return `<li class="row job" data-provider-row data-backup id="${id}" data-adder="${adder}"${unset}><div class="main"><span class="title">${label}</span><span class="subline">Used when ${job} runs out of usage.</span></div><div class="aside">${providerChoice}${modelChoice(name, label, provider, modelName, false)}${effortSelect(name, label, provider, modelName, effort)}${remove}</div></li><li class="row add-backup" id="${adder}" hidden><button type="button" class="link" data-add-row="${id}">Add ${/^[AEIOU]/.test(job) ? "an" : "a"} ${job} backup</button></li>`;
 }
 
 /**
@@ -754,7 +873,7 @@ export function codingModelsFields(
     body: `${
       unavailable.length === 0
         ? ""
-        : `<p class="note">${unavailable.map((each) => PROVIDER_LABELS[each]).join(" and ")} is not signed in on any worker, so it is unavailable. Sign it in on <a href="/workers">Workers</a> to choose it.</p>`
+        : `<p class="note">${unavailable.map((each) => PROVIDER_LABELS[each]).join(" and ")} is not signed in on any worker, so it is unavailable. Sign it in on <a href="/machines">Machines</a> to choose it.</p>`
     }<ul class="rows">${rows}</ul>${fold(
       "Provider options",
       `<p class="hint">T3 option ids, one id=value per line.</p>${options}`,

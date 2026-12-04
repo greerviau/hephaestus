@@ -28,7 +28,7 @@ export const DEFAULT_RESEARCH: ResearchSettings = {
   sendPrivateContent: false,
 };
 
-/** The config path each research setting has, as refusals and the Config page name it. */
+/** The config path each research setting has, as refusals and the Settings page name it. */
 export const RESEARCH_PATHS = {
   access: "factory.research.access",
   allowlist: "factory.research.allowlist",

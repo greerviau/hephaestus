@@ -6,12 +6,10 @@ import { triageRoutes } from "./triage.js";
 import { workRoutes } from "./work.js";
 import { activityRoutes } from "./activity.js";
 import { analyticsRoutes } from "./analytics.js";
-import { improvementRoutes } from "./improvement.js";
 import { projectsRoutes } from "./projects.js";
 import { messagingRoutes } from "./messaging.js";
 import { configRoutes } from "./settings.js";
-import { shellRoutes } from "./shell.js";
-import { hostRoutes } from "./host.js";
+import { movedRoutes, shellRoutes } from "./shell.js";
 import { historyRoutes } from "./history.js";
 
 /** Every factory page and owner action. */
@@ -22,14 +20,13 @@ export function dashboardRoutes(factory: FactoryPages): Route[] {
     ...workRoutes(factory),
     ...activityRoutes(factory),
     ...analyticsRoutes(factory),
-    ...improvementRoutes(factory),
     ...projectsRoutes(factory),
-    ...hostRoutes(factory),
     ...historyRoutes(factory),
     ...messagingRoutes(factory),
     ...configRoutes(factory),
     ...factoryActionRoutes(factory),
     ...shellRoutes(factory),
     ...updateRoutes(factory),
+    ...movedRoutes(),
   ];
 }

@@ -16,7 +16,7 @@ import {
 } from "../config/agents.js";
 import { MAX_SKILL_FILE_BYTES } from "../config/defaults.js";
 import { ROLES } from "../config/document.js";
-import { changeTools } from "../factory/mcp.js";
+import { ROLE_TOOLS, changeTools } from "../factory/mcp.js";
 import {
   DELETION_RULES,
   DOCS_RULES,
@@ -57,8 +57,8 @@ import {
   field,
   fold,
   input,
+  gridRowList,
   menu,
-  rowList,
   section,
   segmented,
   sentenceList,
@@ -75,20 +75,46 @@ const SETS: Record<InstructionSetName, { title: string; does: string }> = {
   },
 };
 
-/** An instruction set's line on the Agents tab: what the agent does, what starts it, and the model it runs on. */
-function agentLine(name: InstructionSetName): string {
+/** Each set's line in the Agents table: what it does, in a sentence or two. */
+const LINES: Record<InstructionSetName, string> = {
+  communicator: "Answers you in chat and turns requests into issues.",
+  lead: "Queues, defers, and briefs tasks, and handles escalations.",
+  improver: "Reads the day's threads each night and proposes config changes.",
+  screener: "Suggests a decision for each outside issue and survey finding. Reads only.",
+  surveyor:
+    "Surveys a project's code on its schedule and files design findings to Triage. Reads only.",
+  threads: "Added to every implement and review thread on workers.",
+};
+
+const PLANNING_LINK = `<a href="${PLANNING_PATH}">the planning and chat model</a>`;
+const CODING_LINK = '<a href="/settings/models">the coding models</a>';
+
+/** What starts a set's agent and the model it runs on, for the line under its page's title. */
+function agentFacts(name: InstructionSetName): string {
+  const fact = (key: string, value: string): string =>
+    `<span><span class="k">${key}</span>${value}</span>`;
   if (name === "threads") {
-    return `The engineer and the reviewer. Each task's implement and review threads run as T3 threads on workers, not on this host's Hermes. ${escapeHtml(SETS.threads.does)} Runs on <a href="/config/models">the coding models</a>.`;
+    return `<span class="facts">${fact("runs as", "T3 threads on workers, not on this host&#39;s Hermes")}${fact("model", '<a href="/settings/models">coding</a>')}</span>`;
   }
-  const { does, startedBy } = ROLES[name];
-  const tools = changeTools(name)
-    .map((tool) => `<code>${tool}</code>`)
-    .join(", ");
-  return `${escapeHtml(does)} Started by ${escapeHtml(startedBy)}. Changes things with ${tools}. Runs on <a href="${PLANNING_PATH}">the planning and chat model</a>.`;
+  return `<span class="facts">${fact("started by", escapeHtml(ROLES[name].startedBy))}${fact("model", `<a href="${PLANNING_PATH}">planning and chat</a>`)}</span>`;
 }
 
-const SEP = " &middot; ";
-const AGENTS = "/config/agents";
+/** A role's tools: the ones that change things, then the ones that only read. */
+function toolsPart(name: InstructionSetName): string {
+  if (name === "threads") return "";
+  const changes = changeTools(name);
+  const reads = ROLE_TOOLS[name].filter((tool) => !changes.includes(tool));
+  const codes = (tools: readonly string[]): string =>
+    tools.map((tool) => `<code>${tool}</code>`).join(", ");
+  return section({
+    title: "Tools",
+    count: changes.length,
+    right: '<span class="r">what it can change</span>',
+    body: `<p class="para">${codes(changes)}.${reads.length === 0 ? "" : ` It also reads with ${codes(reads)}.`}</p>`,
+  });
+}
+
+const AGENTS = "/settings/agents";
 const SKILL_NAME = "[A-Za-z0-9][A-Za-z0-9_.-]*";
 const SKILL_FILE = "SKILL.md";
 const TEXT_LIMIT = `${String(MAX_SKILL_FILE_BYTES / 1024)} KB`;
@@ -107,7 +133,7 @@ function loadedBy(config: FactoryConfig, skill: string): string[] {
 }
 
 function skillHref(name: string, file: string = SKILL_FILE): string {
-  const path = `/config/skills/${encodeURIComponent(name)}`;
+  const path = `/settings/skills/${encodeURIComponent(name)}`;
   return file === SKILL_FILE ? path : `${path}?file=${encodeURIComponent(file)}`;
 }
 
@@ -144,8 +170,9 @@ function shippedPart(name: InstructionSetName, text: string): string {
   const order = threads
     ? "A summary of what each thread's first message says."
     : "The role gets these first, then yours.";
+  const lines = shipped.split("\n").length;
   return `${fold(
-    "Shipped with Hephaestus",
+    `Shipped with Hephaestus (read-only, ${count(lines, "line")})`,
     `<p class="hint">${order} Read-only; they change when Hephaestus updates.</p><pre class="block">${escapeHtml(shipped)}</pre>`,
   )}${repeated}`;
 }
@@ -217,24 +244,28 @@ function edit(run: () => FactoryConfig): { config: FactoryConfig } | { errors: s
 
 /** The Agents tab: each agent's instructions and the skills, with an editor for each. */
 export function agentsRoutes(factory: FactoryPages): Route[] {
-  const skill = `^/config/skills/(${SKILL_NAME})`;
+  const skill = `^/settings/skills/(${SKILL_NAME})`;
   return [
     {
       method: "GET",
-      path: /^\/config\/agents$/,
+      path: /^\/settings\/agents$/,
       handle: (context) => {
         list(context);
       },
     },
     {
       method: "GET",
-      path: /^\/config\/agents\/([a-z]+)$/,
+      path: /^\/settings\/agents\/([a-z]+)$/,
       handle: (context) => {
         showSet(context);
       },
     },
-    { method: "POST", path: /^\/config\/agents\/([a-z]+)$/, handle: (context) => saveSet(context) },
-    { method: "POST", path: /^\/config\/skills$/, handle: (context) => createSkill(context) },
+    {
+      method: "POST",
+      path: /^\/settings\/agents\/([a-z]+)$/,
+      handle: (context) => saveSet(context),
+    },
+    { method: "POST", path: /^\/settings\/skills$/, handle: (context) => createSkill(context) },
     {
       method: "GET",
       path: new RegExp(`${skill}$`),
@@ -260,7 +291,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
   }
 
   function crumbs(last: string): Crumb[] {
-    return [["Config", "/config"], ["Agents", AGENTS], [last]];
+    return [["Settings", "/settings"], ["Agents", AGENTS], [last]];
   }
 
   function list(context: RouteContext, refused?: Refused): void {
@@ -273,23 +304,35 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
     const sets = INSTRUCTION_SETS.map((name) => {
       const loaded = instructionSet(config, name).skills.length;
       return {
-        title: SETS[name].title,
         href: `${AGENTS}/${name}`,
-        sub: agentLine(name),
-        ...(loaded === 0 ? {} : { aside: `<span class="muted">${count(loaded, "skill")}</span>` }),
+        cells: [
+          `<span class="title">${escapeHtml(SETS[name].title)}</span>`,
+          escapeHtml(LINES[name]),
+          name === "threads" ? "coding" : "planning",
+          // A project adds its own skills to its threads on its page.
+          name === "threads"
+            ? `${String(loaded)} <span class="muted">+ project</span>`
+            : String(loaded),
+        ],
       };
     });
     const names = Object.keys(config.skills);
     const skills = names.map((name) => {
       const files = skillFiles(config, name) ?? {};
-      const users = loadedBy(config, name);
       const description = skillDescription(files);
+      const users = [
+        ...skillUsers(config, name).map((user) => escapeHtml(SETS[user].title)),
+        ...skillProjects(config, name).map(
+          (repo) =>
+            `${escapeHtml(repo)}&#39;s threads <a href="/projects/${escapeHtml(repo)}">project</a>`,
+        ),
+      ];
       return {
-        title: name,
-        href: skillHref(name),
-        wholeRow: true,
-        ...(description === undefined ? {} : { sub: escapeHtml(description) }),
-        aside: `<span class="muted">${users.length === 0 ? "not used" : `used by ${users.join(", ")}`}${SEP}${count(Object.keys(files).length, "file")}</span>`,
+        cells: [
+          `<a class="title" href="${escapeHtml(skillHref(name))}">${escapeHtml(name)}</a>${description === undefined ? "" : `<span class="subline">${escapeHtml(description)}</span>`}`,
+          users.length === 0 ? '<span class="muted">not used</span>' : users.join(", "),
+          String(Object.keys(files).length),
+        ],
       };
     });
     const typed = refused?.form;
@@ -307,7 +350,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         required: false,
         hint: "One sentence agents read to decide whether to load it.",
       })}${versionChoice("new-skill", current)}`,
-      action: "/config/skills",
+      action: "/settings/skills",
       hold: saveHold(factory.deploys),
       fields: { parentId: String(current.id) },
       submit: "Create skill",
@@ -319,17 +362,33 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
       `${savedNotice(context.url, factory)}${problems("Not saved", refused?.errors)}${section({
         title: "Instructions",
         count: sets.length,
-        body: rowList(sets),
+        className: "agents",
+        body: `${gridRowList(
+          [
+            { label: "Agent" },
+            { label: "What it does", className: "desc" },
+            { label: "Model", className: "c-model" },
+            { label: "Skills", right: true },
+          ],
+          sets,
+          "120px minmax(0, 1fr) 80px 96px",
+        )}<p class="note">planning: ${PLANNING_LINK}. coding: ${CODING_LINK}.</p>`,
       })}${section({
         title: "Skills",
         count: skills.length,
+        id: "skills",
+        className: "skills",
         right: dialogButton("new-skill", "New skill"),
         body:
           skills.length === 0
             ? empty(
                 "No skills yet. A skill is a folder of instructions an agent loads when a job calls for it.",
               )
-            : rowList(skills),
+            : gridRowList(
+                [{ label: "Skill" }, { label: "Used by" }, { label: "Files", right: true }],
+                skills,
+                "minmax(0, 1fr) minmax(0, 1fr) 64px",
+              ),
       })}${newSkill}`,
       refused === undefined ? 200 : 400,
     );
@@ -354,26 +413,34 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
     const choices = Object.keys(config.skills)
       .map((skill) => {
         const description = skillDescription(skillFiles(config, skill) ?? {});
-        return `<label class="check"><input type="checkbox" name="skills" value="${escapeHtml(skill)}"${loaded.includes(skill) ? " checked" : ""}><span><strong>${escapeHtml(skill)}</strong>${description === undefined ? "" : ` <span class="muted">${escapeHtml(description)}</span>`}</span></label>`;
+        return `<label class="check"><input type="checkbox" name="skills" value="${escapeHtml(skill)}"${loaded.includes(skill) ? " checked" : ""}><strong>${escapeHtml(skill)}</strong><span class="muted">${description === undefined ? "" : escapeHtml(description)}</span></label>`;
       })
       .join("");
+    const skills = section({
+      title: "Skills it loads",
+      count: saved.skills.length,
+      right: `<a href="${AGENTS}#skills">Manage skills</a>`,
+      body:
+        choices === ""
+          ? `<p class="hint">No skills yet. Add one on <a href="${AGENTS}">Agents</a>.</p>`
+          : `<fieldset class="checks skill-checks"><legend class="sr-only">Skills it loads</legend>${choices}</fieldset>`,
+    });
+    const instructions = section({
+      title: "Your instructions",
+      right: `<span class="r">added after the shipped ${name === "threads" ? "rules" : "ones"}</span>`,
+      body: `<textarea id="instructions" class="config short" name="text" spellcheck="false" aria-label="Your instructions" aria-describedby="instructions-hint">\n${escapeHtml(kept === undefined ? saved.text : formText(kept, "text"))}</textarea><p class="hint" id="instructions-hint">${escapeHtml(does)} ${name === "threads" ? "Written to CLAUDE.md for Claude and AGENTS.md for Codex on each worker. Leave it empty to use the shipped rules alone." : "Leave it empty to use the shipped instructions alone."}</p>`,
+    });
     configPage(
       context,
       `${title} instructions`,
-      `${savedNotice(context.url, factory)}${stale ? conflict(current, typed, "the instructions and skills") : ""}${problems("Not saved", refused?.errors)}${shippedPart(name, saved.text)}<form class="form wide" method="post" action="${AGENTS}/${name}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, kept))}">${editor(
-        "instructions",
-        "Your instructions",
-        kept === undefined ? saved.text : formText(kept, "text"),
-        name === "threads"
-          ? `${escapeHtml(does)} Written to CLAUDE.md for Claude and AGENTS.md for Codex on each worker. Leave it empty to use the shipped rules alone.`
-          : `${escapeHtml(does)} Your text follows the shipped instructions. Leave it empty to use them alone.`,
-      )}<fieldset class="sec"><legend>Skills it loads</legend><div class="checks">${
-        choices === ""
-          ? `<p class="hint">No skills yet. Add one on <a href="${AGENTS}">Agents</a>.</p>`
-          : choices
-      }</div></fieldset>${input("message", "What changed", {
-        value: typed?.get("message") ?? "",
-      })}${versionSaveBar(factory, "Save instructions", current, typed)}</form>${
+      `${savedNotice(context.url, factory)}${stale ? conflict(current, typed, "the instructions and skills") : ""}${problems("Not saved", refused?.errors)}${toolsPart(name)}<form class="form wide" method="post" action="${AGENTS}/${name}"><input type="hidden" name="parentId" value="${escapeHtml(builtFrom(current, kept))}">${skills}${instructions}${shippedPart(name, saved.text)}${versionSaveBar(
+        factory,
+        current,
+        typed,
+        {
+          message: typed?.get("message") ?? "",
+        },
+      )}</form>${
         stale
           ? typedText(
               typed,
@@ -383,7 +450,11 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
             )
           : ""
       }`,
-      { status: refused === undefined ? 200 : 400, crumbs: crumbs(title) },
+      {
+        status: refused === undefined ? 200 : 400,
+        crumbs: crumbs(title),
+        lede: agentFacts(name),
+      },
     );
   }
 
@@ -465,7 +536,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         current: path === file,
       })),
     );
-    const here = `/config/skills/${encodeURIComponent(name)}`;
+    const here = `/settings/skills/${encodeURIComponent(name)}`;
     const parent = { parentId: String(current.id) };
     const dialogs = [
       dialog({
@@ -515,9 +586,10 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
         "skill-text",
         file,
         editing === undefined ? (isNew ? "" : (files[file] ?? "")) : formText(editing, "text"),
-      )}${input("message", "What changed", {
-        value: sent?.get("message") ?? "",
-      })}${versionSaveBar(factory, "Save skill", current, sent, !isNew)}</form>${stale ? typedText(sent) : ""}${dialogs}`,
+      )}${versionSaveBar(factory, current, sent, {
+        fresh: !isNew,
+        message: sent?.get("message") ?? "",
+      })}</form>${stale ? typedText(sent) : ""}${dialogs}`,
       {
         status: refused === undefined ? 200 : 400,
         crumbs: crumbs(name),
@@ -617,7 +689,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
             message: form.get("message")?.trim() || `Add the skill ${name}`,
             base,
             form,
-            saved: `/config/skills/${encodeURIComponent(name)}`,
+            saved: `/settings/skills/${encodeURIComponent(name)}`,
           });
     if (errors !== undefined) list(context, { errors, form });
   }
@@ -648,7 +720,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
               (renaming ? `Rename the skill ${name} to ${to}` : `Delete the skill ${name}`),
             base,
             form,
-            saved: renaming ? `/config/skills/${encodeURIComponent(to)}` : AGENTS,
+            saved: renaming ? `/settings/skills/${encodeURIComponent(to)}` : AGENTS,
           });
     if (errors !== undefined) showSkill(context, { errors, form });
   }

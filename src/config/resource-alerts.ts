@@ -1,4 +1,4 @@
-/** The resource metrics Hephaestus alerts on, in the order alerts and the Config page name them. */
+/** The resource metrics Hephaestus alerts on, in the order alerts and the Settings page name them. */
 export const RESOURCE_METRICS = ["diskPercent", "memoryPercent", "cpuPercent"] as const;
 export type ResourceMetric = (typeof RESOURCE_METRICS)[number];
 

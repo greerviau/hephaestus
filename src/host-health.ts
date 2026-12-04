@@ -1,5 +1,5 @@
-import { statfsSync } from "node:fs";
-import { cpus, freemem, loadavg, totalmem, uptime } from "node:os";
+import { readFileSync, statfsSync } from "node:fs";
+import { cpus, freemem, hostname, loadavg, totalmem, uptime } from "node:os";
 import { ExecError, exec } from "./exec.js";
 import type { Database } from "./store.js";
 import { ThreadEvents } from "./t3/events.js";
@@ -25,6 +25,9 @@ export interface HostProbe {
   uptimeSeconds(): number;
   /** Seconds since Hephaestus's own process started. */
   processUptimeSeconds(): number;
+  hostname(): string;
+  /** The text of /etc/os-release, or undefined where there is none. */
+  osRelease(): string | undefined;
 }
 
 /** What `systemctl --user is-active` says of a unit, or undefined when systemd cannot be asked. */
@@ -45,6 +48,14 @@ export const systemProbe: HostProbe = {
   },
   uptimeSeconds: () => uptime(),
   processUptimeSeconds: () => process.uptime(),
+  hostname: () => hostname(),
+  osRelease() {
+    try {
+      return readFileSync("/etc/os-release", "utf8");
+    } catch {
+      return undefined;
+    }
+  },
 };
 
 export const systemServiceState: ServiceProbe = async (unit) => {
@@ -214,6 +225,10 @@ export function hostHealth(
 
 /** A reading the dashboard shows; null where the probe failed or gave a value no machine has. */
 export interface HostReadings {
+  /** The machine's name, or null when it cannot be read. */
+  name: string | null;
+  /** The OS and its version, such as "Ubuntu 26.04", or null when they cannot be read. */
+  os: string | null;
   cores: number | null;
   load: { oneMinute: number; fiveMinutes: number; fifteenMinutes: number } | null;
   memory: { totalBytes: number; freeBytes: number; usedBytes: number; usedPercent: number } | null;
@@ -229,11 +244,24 @@ function attempt<T>(read: () => T): T | undefined {
   }
 }
 
+/** "Ubuntu 26.04" from os-release's NAME and VERSION_ID; undefined without a NAME. */
+function osName(release: string | undefined): string | undefined {
+  if (release === undefined) return undefined;
+  const field = (key: string): string | undefined => {
+    const value = new RegExp(`^${key}=(.*)$`, "m").exec(release)?.[1]?.trim();
+    return value?.replace(/^"(.*)"$/, "$1");
+  };
+  const name = field("NAME");
+  if (name === undefined || name === "") return undefined;
+  const version = field("VERSION_ID");
+  return version === undefined || version === "" ? name : `${name} ${version}`;
+}
+
 const positive = (value: number | undefined): value is number =>
   value !== undefined && Number.isFinite(value) && value > 0;
 
 /**
- * The host's numbers for the Host page, the metrics sampler, and resource alerts. Unlike
+ * The host's numbers for the Machines page, the metrics sampler, and resource alerts. Unlike
  * `hostHealth`, which the chat report reads, each one is null when it cannot be read, so the page
  * never shows a zero the system did not report.
  */
@@ -245,6 +273,8 @@ export function readHost(options: { path: string; probe?: HostProbe }): HostRead
   const free = attempt(() => probe.freeMemory());
   const disk = attempt(() => probe.disk(options.path));
   const uptimeSeconds = attempt(() => probe.uptimeSeconds());
+  const name = attempt(() => probe.hostname())?.trim();
+  const os = osName(attempt(() => probe.osRelease()));
   const [one, five, fifteen] = load ?? [];
   const loadRead =
     one !== undefined &&
@@ -260,6 +290,8 @@ export function readHost(options: { path: string; probe?: HostProbe }): HostRead
     disk.free >= 0 &&
     disk.free <= disk.total;
   return {
+    name: name === undefined || name === "" ? null : name,
+    os: os ?? null,
     cores: positive(cores) ? cores : null,
     load: loadRead ? { oneMinute: one, fiveMinutes: five, fifteenMinutes: fifteen } : null,
     memory: memoryRead

@@ -14,6 +14,14 @@ interface Field {
   disabled: boolean;
   required?: boolean;
   options?: { value: string; selected: boolean; defaultSelected: boolean }[];
+  labels?: { textContent: string }[];
+  attributes?: Record<string, string>;
+  getAttribute?: (name: string) => string | null;
+}
+
+/** The status line a save bar holds, which the script fills with what is unsaved. */
+class FakeStatus {
+  textContent = "";
 }
 
 class FakeButton {
@@ -36,7 +44,11 @@ class FakeButton {
 
 class FakeForm {
   readonly listeners: Record<string, (() => void)[]> = {};
+  status: FakeStatus | null = null;
   constructor(readonly elements: Field[]) {}
+  querySelector(selector: string): FakeStatus | null {
+    return selector === "[data-unsaved]" ? this.status : null;
+  }
   addEventListener(type: string, listener: () => void): void {
     (this.listeners[type] ??= []).push(listener);
   }
@@ -61,8 +73,17 @@ function box(name: string, checked: boolean): Field {
   return { ...text(name, "on"), type: "checkbox", checked, defaultChecked: checked };
 }
 
-function boot(fields: Field[], options: { title?: string; marked?: boolean } = {}) {
+function labelled(field: Field, label: string): Field {
+  return { ...field, labels: [{ textContent: label }] };
+}
+
+function boot(
+  fields: Field[],
+  options: { title?: string; marked?: boolean; status?: FakeStatus } = {},
+) {
   const form = new FakeForm(fields);
+  form.status = options.status ?? null;
+  const timers: (() => void)[] = [];
   const button = new FakeButton();
   button.form = form;
   if (options.marked !== false) {
@@ -88,6 +109,9 @@ function boot(fields: Field[], options: { title?: string; marked?: boolean } = {
         (windowListeners[type] ??= []).push(listener);
       },
     },
+    setTimeout: (run: () => void) => {
+      timers.push(run);
+    },
   };
   runInNewContext(UNCHANGED_SCRIPT, context);
   const pageshow = (persisted: boolean): void => {
@@ -98,7 +122,10 @@ function boot(fields: Field[], options: { title?: string; marked?: boolean } = {
     page.buttons = buttons;
     for (const listener of documentListeners["hephaestus:live-swap"] ?? []) listener();
   };
-  return { form, button, pageshow, swap };
+  const flush = (): void => {
+    for (const run of timers.splice(0)) run();
+  };
+  return { form, button, pageshow, swap, flush };
 }
 
 describe("the script that turns a save button off until something changes", () => {
@@ -227,5 +254,46 @@ describe("the script that turns a save button off until something changes", () =
     expect(swapped.disabled).toBe(false);
     expect(swapped.form.listeners.input).toHaveLength(1);
     expect(button.form?.listeners.input).toHaveLength(1);
+  });
+
+  it("says how many changes are unsaved and names them by their labels, once each", () => {
+    const threads = labelled(text("limits.threads", "4"), "Threads in total");
+    const research = [
+      labelled({ ...box("research.access", true), type: "radio", value: "off" }, "Off"),
+      labelled({ ...box("research.access", false), type: "radio", value: "open" }, "Open"),
+    ];
+    research.forEach((field) => {
+      field.attributes = { "data-label": "Research mode" };
+      field.getAttribute = (name) => field.attributes?.[name] ?? null;
+    });
+    const status = new FakeStatus();
+    const { form } = boot([threads, ...research], { status });
+
+    expect(status.textContent).toBe("");
+
+    threads.value = "6";
+    form.fire("input");
+    expect(status.textContent).toBe("1 unsaved change: Threads in total");
+
+    research.forEach((field) => {
+      field.checked = field.value === "open";
+    });
+    form.fire("change");
+    expect(status.textContent).toBe("2 unsaved changes: Threads in total, Research mode");
+  });
+
+  it("checks again once Discard has put the form back", () => {
+    const threads = labelled(text("limits.threads", "4"), "Threads in total");
+    const status = new FakeStatus();
+    const { form, button, flush } = boot([threads], { status });
+    threads.value = "6";
+    form.fire("input");
+
+    threads.value = "4";
+    form.fire("reset");
+    flush();
+
+    expect(status.textContent).toBe("");
+    expect(button.disabled).toBe(true);
   });
 });

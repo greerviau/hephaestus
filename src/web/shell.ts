@@ -1,7 +1,8 @@
 import { here, read, type FactoryPages } from "./factory.js";
-import { PROJECT_FILTER_PATH, backTo, type Shell } from "./html.js";
+import { PROJECT_FILTER_PATH, backTo, type Shell, type ShellHold } from "./html.js";
 import { cookie, redirect, type Route, type ShellSource } from "./http.js";
-import { ownerCount, ownerItems, ownerSources } from "./needs-owner.js";
+import { ownerCounts, ownerItems, ownerSources } from "./needs-owner.js";
+import { setupPending } from "./setup.js";
 import { THEME_COOKIE, THEME_PATH, parseTheme, themeOf } from "./theme.js";
 
 export const PROJECT_COOKIE = "hephaestus_project";
@@ -29,6 +30,21 @@ function chosen(raw: string | undefined, projects: readonly string[]): string | 
   return projects.includes(repo) ? repo : undefined;
 }
 
+/**
+ * The holds the sidebar names: each account or sign-in whose new threads a
+ * usage reserve holds, with the reset that lifts it.
+ */
+function shellHolds(factory: Pick<FactoryPages, "usage">): ShellHold[] | undefined {
+  const usage = factory.usage;
+  if (usage === undefined) return undefined;
+  const holds = read("usage holds", () => usage.holds());
+  if (!holds.ok) return undefined;
+  return holds.value.map((hold) => ({
+    subject: hold.subject,
+    until: hold.resetsAt ?? undefined,
+  }));
+}
+
 /** Reads what the sidebar shows for a request; the server calls it once per page. */
 export function shellSource(factory: FactoryPages): ShellSource {
   return (request, url): Shell => {
@@ -36,8 +52,12 @@ export function shellSource(factory: FactoryPages): ShellSource {
     const running = read("running threads", () => factory.pipeline.runningThreads());
     const projects = factoryProjects(factory);
     const project = chosen(cookie(request, PROJECT_COOKIE), projects);
-    // The count on Home is Home's own list of what needs the owner, for the project it shows.
-    const needs = ownerItems(ownerSources(factory, project));
+    const sources = ownerSources(
+      factory,
+      project,
+      factory.environments.latest?.()?.environments ?? [],
+    );
+    const needs = ownerItems(sources, (factory.now ?? Date.now)());
     const version = factory.version?.();
     const { updating: locked } = factory;
     const status =
@@ -46,15 +66,16 @@ export function shellSource(factory: FactoryPages): ShellSource {
         : read("the update lock", locked);
     const updating = status?.ok === true ? status.value : undefined;
     const deploys = factory.deploys?.status();
+    const holds = shellHolds(factory);
     return {
       paused: paused.ok ? paused.value : undefined,
       runningThreads: running.ok ? running.value : undefined,
-      needsYou: ownerCount(needs),
-      triage: needs.outside.length,
-      proposals: needs.proposals.length,
+      counts: ownerCounts(needs),
       projects,
       project,
       theme: themeOf(request),
+      setup: setupPending(factory, sources.workers.ok ? sources.workers.value : []),
+      ...(holds === undefined || holds.length === 0 ? {} : { holds }),
       ...(version === undefined
         ? {}
         : {
@@ -74,9 +95,31 @@ export function shellSource(factory: FactoryPages): ShellSource {
 }
 
 /**
- * The sidebar's project and theme pickers: each sets or clears its cookie,
- * then returns to the page. System clears the theme cookie, since no cookie
- * already means System.
+ * Addresses of pages that moved, which alerts, bookmarks, and chat messages
+ * may still link: each answers a GET with a redirect to the page's new
+ * address, query string kept.
+ */
+const MOVED: readonly [RegExp, string][] = [
+  [/^\/config(\/.*)?$/, "/settings"],
+  [/^\/chat(\/.*)?$/, "/settings/chat"],
+  [/^\/workers(\/.*)?$/, "/machines"],
+  [/^\/proposals(\/.*)?$/, "/settings/versions"],
+];
+
+export function movedRoutes(): Route[] {
+  return MOVED.map(([path, to]) => ({
+    method: "GET",
+    path,
+    handle: ({ params, url, response }) => {
+      redirect(response, `${to}${params[0] ?? ""}${url.search}`);
+    },
+  }));
+}
+
+/**
+ * The project and theme pickers: each sets or clears its cookie, then
+ * returns to the page. Auto clears the theme cookie, since no cookie
+ * already means Auto.
  */
 export function shellRoutes(factory: Pick<FactoryPages, "store">): Route[] {
   return [

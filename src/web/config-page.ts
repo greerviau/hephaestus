@@ -10,64 +10,73 @@ import {
   escapeHtml,
   icon,
   input,
-  saveBar,
   tabs,
 } from "./html.js";
 import { redirect, type PageOptions, type Route, type RouteContext } from "./http.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
 
-export type ConfigTab = "factory" | "models" | "agents" | "versions" | "json";
+export type ConfigTab = "factory" | "models" | "agents" | "chat" | "versions" | "json";
 
+/** The forms first, then the versions they save, then the whole config. */
 const TABS: readonly (readonly [ConfigTab, string, string])[] = [
-  ["factory", "/config", "Factory"],
-  ["models", "/config/models", "Models"],
-  ["agents", "/config/agents", "Agents"],
-  ["versions", "/config/versions", "Versions"],
-  ["json", "/config/json", "JSON"],
+  ["factory", "/settings", "Factory"],
+  ["models", "/settings/models", "Models"],
+  ["agents", "/settings/agents", "Agents"],
+  ["chat", "/settings/chat", "Chat"],
+  ["versions", "/settings/versions", "Versions"],
+  ["json", "/settings/json", "JSON"],
 ];
 
 const REPO_DIALOG = "config-repo";
-const REPO_PATH = "/config/repo";
+const REPO_PATH = "/settings/repo";
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REPO_HINT = "As owner/name. Created, private, on the first deploy.";
+
+/** What the pages that change the chat and planning model say about when a change applies. */
+export const AT_ONCE = "Applies at once, outside config versions.";
 
 export const STALE =
   "The config changed since the page was loaded. Check what you changed and save again.";
 
 /**
- * The config repo above the tabs: its name with a Change dialog, or a warning
- * that holds the form while none is named. Nothing deploys without one, so it
- * shows on every tab.
+ * A warning that holds the forms while no config repo is named. Nothing
+ * deploys without one, so it shows on every tab.
  */
-function repoRow(factory: FactoryPages, back: string): string {
+function repoWarning(factory: FactoryPages, back: string): string {
   if (factory.configRepo === undefined) return "";
   const slug = factory.configRepo();
-  const canChange = factory.setConfigRepo !== undefined;
-  if (slug === undefined || slug === "") {
-    return callout(
-      "warn",
-      "Name the config repo",
-      "Workers fetch config versions from a private GitHub repo. Nothing deploys until one is named. It is created on the first deploy.",
-      canChange
-        ? `<form class="repo-form" method="post" action="${REPO_PATH}"><input type="hidden" name="back" value="${escapeHtml(back)}">${input("slug", "Private config repo, as owner/name", { placeholder: "owner/hephaestus-config" })}<button type="submit" class="primary">Save repo</button></form>`
-        : "",
-    );
-  }
-  const change = canChange
-    ? `<div class="aside">${dialogButton(REPO_DIALOG, "Change")}</div>${dialog({
-        id: REPO_DIALOG,
-        title: "Config repo",
-        body: input("slug", "Private config repo", { value: slug, hint: REPO_HINT }),
-        action: REPO_PATH,
-        fields: { back },
-        submit: "Save repo",
-      })}`
-    : "";
-  return `<div class="row repo-row"><div class="main"><span class="subline">Config repo</span><code>${escapeHtml(slug)}</code></div>${change}</div>`;
+  if (slug !== undefined && slug !== "") return "";
+  return callout(
+    "warn",
+    "Name the config repo",
+    "Workers fetch config versions from a private GitHub repo. Nothing deploys until one is named. It is created on the first deploy.",
+    factory.setConfigRepo === undefined
+      ? ""
+      : `<form class="repo-form" method="post" action="${REPO_PATH}"><input type="hidden" name="back" value="${escapeHtml(back)}">${input("slug", "Private config repo, as owner/name", { placeholder: "owner/hephaestus-config" })}<button type="submit" class="primary">Save repo</button></form>`,
+  );
 }
 
-/** Sends one Config tab: the page head, the config repo, the tabs, then `body`. */
+/** The config repo as a fact on Versions, with a Change dialog; nothing while none is named. */
+export function repoFact(factory: FactoryPages): string {
+  if (factory.configRepo === undefined) return "";
+  const slug = factory.configRepo();
+  if (slug === undefined || slug === "") return "";
+  const change =
+    factory.setConfigRepo === undefined
+      ? ""
+      : ` ${dialogButton(REPO_DIALOG, "Change", { variant: "link" })}${dialog({
+          id: REPO_DIALOG,
+          title: "Config repo",
+          body: input("slug", "Private config repo", { value: slug, hint: REPO_HINT }),
+          action: REPO_PATH,
+          fields: { back: "/settings/versions" },
+          submit: "Save repo",
+        })}`;
+  return `<span><span class="k">config repo</span><code>${escapeHtml(slug)}</code>${change}</span>`;
+}
+
+/** Sends one Settings tab: the page head, the tabs, a warning while no config repo is named, then `body`. */
 export function configTab(
   factory: FactoryPages,
   context: RouteContext,
@@ -75,14 +84,21 @@ export function configTab(
   body: string,
   status = 200,
 ): void {
-  const here = TABS.find(([name]) => name === tab)?.[1] ?? "/config";
+  const here = TABS.find(([name]) => name === tab)?.[1] ?? "/settings";
+  // The same count as the sidebar's Settings badge: the proposals that wait for the owner.
+  const waiting = context.store.value("proposals", () => factory.store.draftProposals().length, 0);
   context.render(
-    "Config",
-    `${repoRow(factory, here)}${tabs(
-      TABS.map(([name, href, label]) => ({ href, label, current: name === tab })),
-      "Config sections",
-    )}${body}${UNCHANGED_SCRIPT_TAG}`,
-    { section: "/config", status },
+    "Settings",
+    `${tabs(
+      TABS.map(([name, href, label]) => ({
+        href,
+        label,
+        current: name === tab,
+        ...(name === "versions" && waiting > 0 ? { count: waiting, you: true } : {}),
+      })),
+      "Settings sections",
+    )}${repoWarning(factory, here)}${body}${UNCHANGED_SCRIPT_TAG}`,
+    { section: "/settings", status },
   );
 }
 
@@ -93,7 +109,7 @@ export function configPage(
   body: string,
   options: PageOptions = {},
 ): void {
-  context.render(title, `${body}${UNCHANGED_SCRIPT_TAG}`, { section: "/config", ...options });
+  context.render(title, `${body}${UNCHANGED_SCRIPT_TAG}`, { section: "/settings", ...options });
 }
 
 /** Sends a page that says an action did not happen, with a way back. `backLabel` is escaped. */
@@ -164,7 +180,7 @@ export function savedNotice(
   if (!/^\d{1,9}$/.test(id)) return "";
   const version = Number(id);
   const title = change?.title ?? "Saved";
-  const link = `<a href="/config/versions/${id}">`;
+  const link = `<a href="/settings/versions/${id}">`;
   const effect = (deployed: boolean): string => {
     if (change === undefined) return "";
     const text = escapeHtml(change.effect);
@@ -230,47 +246,51 @@ export function unchangedAttributes(
 }
 
 /**
- * The foot of a form that saves a config version: its button, the Deploy now
- * choice, and `hint`. While a deploy runs or waits, the button is off and the
- * hint gives the save hold instead. `label` and `hint` are escaped.
+ * The one save bar of a page that saves a config version: what is unsaved, which the page's
+ * script fills in, the Deploy now choice, Discard, and the button. It sticks to the foot of the
+ * window. While a deploy runs or waits, the button is off and the bar gives the save hold
+ * instead. `label` and `hint` are escaped.
  */
 export function configSaveBar(options: {
   label: string;
   hold: string | undefined;
   deploy: string;
-  hint: string;
+  hint?: string;
   attributes?: string;
+  /** The What changed field's value, which becomes the version's message; no field when absent. */
+  message?: string;
 }): string {
   const { label, hold } = options;
   const button =
     hold === undefined
       ? `<button type="submit" class="primary"${options.attributes ?? ""}>${escapeHtml(label)}</button>`
       : `<button type="submit" class="primary" disabled title="${escapeHtml(hold)}">${escapeHtml(label)}</button>`;
-  const hint =
-    hold === undefined
-      ? `<span class="hint">${escapeHtml(options.hint)}</span>`
-      : `<span class="hint" role="status">${escapeHtml(hold)}</span>`;
-  return saveBar(`${button}${options.deploy}${hint}`);
+  const status = escapeHtml(hold ?? options.hint ?? "");
+  const message =
+    options.message === undefined
+      ? ""
+      : `<label class="message"><span>What changed</span><input type="text" name="message" value="${escapeHtml(options.message)}"></label>`;
+  return `<div class="savebar sticky"><span class="grow" data-unsaved role="status">${status}</span>${message}${options.deploy}<button type="reset" class="link">Discard</button>${button}</div>`;
 }
 
 /**
- * The foot of a form that saves a config version built from `base`. `label` is
- * escaped. `fresh` is false for a form whose rendered values already differ
- * from `base`, such as a new skill file, which saving creates.
+ * The save bar of a form that saves a config version built from `base`. Its button names the
+ * version the save creates and the one it builds on, and `message` adds the What changed field.
+ * `fresh` is false for a form whose rendered
+ * values already differ from `base`, such as a new skill file, which saving creates.
  */
 export function versionSaveBar(
-  factory: Pick<FactoryPages, "deploys">,
-  label: string,
+  factory: Pick<FactoryPages, "deploys" | "store">,
   base: ConfigVersion,
   submitted: URLSearchParams | undefined,
-  fresh = true,
+  options: { fresh?: boolean; message?: string } = {},
 ): string {
   return configSaveBar({
-    label,
+    label: `Save as v${String(factory.store.nextId())} on v${String(base.id)}`,
     hold: saveHold(factory.deploys),
     deploy: deployChoice(submitted),
-    hint: `Builds on v${String(base.id)}.`,
-    attributes: fresh ? unchangedAttributes(base, submitted) : "",
+    attributes: options.fresh === false ? "" : unchangedAttributes(base, submitted),
+    ...(options.message === undefined ? {} : { message: options.message }),
   });
 }
 
@@ -329,7 +349,7 @@ export function saveVersion(
     if (error instanceof Error) return [error.message];
     throw error;
   }
-  const page = `/config/versions/${String(published.id)}`;
+  const page = `/settings/versions/${String(published.id)}`;
   if (published.state !== "deploying") redirect(context.response, page);
   else {
     redirect(
@@ -345,12 +365,12 @@ export function configRepoRoutes(factory: FactoryPages): Route[] {
   return [
     {
       method: "POST",
-      path: /^\/config\/repo$/,
+      path: /^\/settings\/repo$/,
       handle: async (context) => {
         const form = await context.form();
         if (form === undefined) return;
         const slug = form.get("slug")?.trim() ?? "";
-        const back = backTo(form.get("back"), "/config");
+        const back = backTo(form.get("back"), "/settings");
         if (factory.setConfigRepo === undefined || !REPO.test(slug)) {
           refusal(
             context,

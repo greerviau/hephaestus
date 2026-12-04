@@ -131,7 +131,7 @@ describe("factory settings", () => {
       "factory.limits.reserveFiveHourPercent must be a whole number from 0 to 100",
       "factory.limits.reserveWeeklyPercent must be a whole number from 0 to 100",
       'factory.accounts.other.provider must be "claude" or "codex"',
-      "factory.accounts.other.home must be an absolute path on the Hephaestus host",
+      "factory.accounts.other.home must be an absolute path on the host",
       "factory.accounts.other.workers must be a list of worker labels or environment ids",
     ]);
   });
