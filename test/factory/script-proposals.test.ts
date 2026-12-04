@@ -159,11 +159,20 @@ describe("script proposals", () => {
   });
 
   it("does not take an issue filed for an earlier suggestion of the same title", async () => {
-    const { scripts, tasks } = setup();
+    const { h, scripts, tasks } = setup();
     const first = scripts.propose(input(tasks));
-    await scripts.approve(first.id);
+    const filed = await scripts.approve(first.id);
     const again = scripts.propose(input(tasks));
+    // Its approval fails before GitHub, so it has a recorded filing whose text matches the first issue.
+    const projects = h.config.projects;
+    h.config.projects = {};
+    await expect(scripts.approve(again.id)).rejects.toThrow(/not a factory project/);
+    h.config.projects = projects;
+    expect(scripts.get(again.id).filingAt).not.toBeNull();
+    expect(scripts.issue(again.id)).toEqual(scripts.issue(first.id));
     expect(scripts.waiting().map((each) => each.id)).toEqual([again.id]);
+    expect(scripts.get(again.id)).toMatchObject({ state: "draft", issueNumber: null });
+    expect(scripts.get(first.id)).toMatchObject({ state: "filed", issueNumber: filed.number });
   });
 
   it("keeps the suggestion a draft when filing fails, so it can be approved again", async () => {
