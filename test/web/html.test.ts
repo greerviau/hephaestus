@@ -109,7 +109,6 @@ describe("layout", () => {
     expect(html).not.toContain("behind");
     expect(html).not.toContain("held");
     expect(html).not.toContain('class="count"');
-    expect(html).not.toContain("scope-chip");
   });
 
   it("sets the sidebar logo on the wordmark's descender line, close to the wordmark", () => {

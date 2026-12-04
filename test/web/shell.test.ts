@@ -177,19 +177,21 @@ describe("the page shell", () => {
     expect(badge(html, "/")).toBe(2);
   });
 
-  it("says at the top of the sidebar that the badges count one project, with a way to clear it", async () => {
+  it("shows the sidebar's logo, groups, and badges with no notice about the chosen project", async () => {
     dashboard = await startDashboard(setUp());
     addProject(dashboard, "octo/site");
+    propose(dashboard, "Tighten the brief");
 
     const scoped = await page(dashboard, "/machines", "octo/site");
-    const all = await page(dashboard, "/machines");
+    const side = /<aside class="side".*?<\/aside>/s.exec(scoped)?.[0] ?? "";
 
-    const chip = /<form class="scope-chip".*?<\/form>/s.exec(scoped)?.[0] ?? "";
-    expect(chip).toContain('action="/project-filter"');
-    expect(chip).toContain('<input type="hidden" name="project" value="">');
-    expect(chip).toContain("Counts: octo/site only");
-    expect(chip).toContain(">clear</button>");
-    expect(all).not.toContain("scope-chip");
+    expect(side).toContain('class="side-head"');
+    expect(side).toContain("Factory");
+    expect(side).toContain('<a href="/triage"');
+    expect(badge(scoped, "/")).toBe(1);
+    expect(badge(scoped, "/settings")).toBe(1);
+    expect(side).not.toContain("octo/site");
+    expect(side).not.toContain(">clear</button>");
   });
 
   it("recounts Home when the picker changes, on the page it returns to", async () => {

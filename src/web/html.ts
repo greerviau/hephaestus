@@ -235,12 +235,6 @@ export function projectPicker(shell: Shell | undefined): string {
   return `<form class="scope" method="post" action="${PROJECT_FILTER_PATH}">${hiddenFields({ back: shell.back ?? "/" })}<label for="head-project">Project</label><select id="head-project" name="project" data-submit-on-change><option value="">All projects</option>${pickerOptions(shell)}</select><noscript><button type="submit">Apply</button></noscript></form>`;
 }
 
-/** The line at the top of the sidebar that says the badges count one project, with a way to clear it. */
-function scopeChip(shell: Shell, back: string): string {
-  if (shell.project === undefined || shell.setup === true) return "";
-  return `<form class="scope-chip" method="post" action="${PROJECT_FILTER_PATH}">${hiddenFields({ back, project: "" })}<span>Counts: ${escapeHtml(shell.project)} only</span><button type="submit" class="link">clear</button></form>`;
-}
-
 const THEME_LABELS: Record<Theme, string> = { system: "Auto", light: "Light", dark: "Dark" };
 
 /** Auto, Light, and Dark as three buttons on one line; each posts its choice. */
@@ -406,7 +400,6 @@ export function layout(title: string, body: string, options: LayoutOptions = {})
 <header class="top">${brand}${needsLink(shell)}<button type="button" popovertarget="side">${icon("menu")}Menu</button></header>
 <aside class="side" id="side" popover>
 <div class="side-head">${brand}<button type="button" class="icon-btn side-close" popovertarget="side" popovertargetaction="hide" aria-label="Close menu">${icon("close")}</button></div>
-${shell === undefined ? "" : scopeChip(shell, back)}
 <nav class="side-nav" aria-label="Pages">
 ${groups}
 </nav>
