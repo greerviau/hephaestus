@@ -18,11 +18,11 @@ A container issue plus every issue under it, at any depth. A sub-issue can be in
 
 ## Factory-filed issue
 
-An issue Hephaestus filed for a role, such as one the communicator files from a chat or one the lead files to split a task, which the lead files as a sub-issue of the task's issue. Intake records it with `provenance = 'factory'` and admits it when it is filed, except an audit finding.
+An issue Hephaestus filed for a role, such as one the communicator files from a chat or one the lead files to split a task, which the lead files as a sub-issue of the task's issue. Intake records it with `provenance = 'factory'` and admits it when it is filed, except a finding of an audit whose findings wait on Triage.
 
 ## Admission
 
-The decision that an issue becomes a task: the owner's for an outside issue or an audit finding, and intake's for any other factory-filed issue or for an issue under an admitted container issue. Admitting creates the task and its board task for the lead, and keeps the issue's title and body with the task. Rejecting changes the issue's state in Hephaestus, and on the Triage page can also post the owner's reason as a comment and close the issue on GitHub when the owner asks.
+The decision that an issue becomes a task: the owner's for an outside issue or a finding of an audit whose findings wait on Triage, and intake's for any other factory-filed issue or for an issue under an admitted container issue. Admitting creates the task and its board task for the lead, and keeps the issue's title and body with the task. Rejecting changes the issue's state in Hephaestus, and on the Triage page can also post the owner's reason as a comment and close the issue on GitHub when the owner asks.
 
 ## Hermes role
 
@@ -62,7 +62,7 @@ A recurring, read-only, goal-based check of one project's default branch, under 
 
 ## Audit finding
 
-An issue the auditor files with `file_finding`, with an `## Evidence` section that meets its audit's evidence bar. Intake records it as factory-filed, with `filed_by = 'auditor'` and the name of the audit that filed it, and never admits it on filing: it waits for the owner on the Triage page, like an outside issue, labeled with its audit.
+An issue the auditor files with `file_finding`, with an `## Evidence` section that meets its audit's evidence bar. Intake records it as factory-filed, with `filed_by = 'auditor'` and the name of the audit that filed it, and admits it on filing only when its audit's admission is auto; otherwise it waits for the owner on the Triage page, like an outside issue, labeled with its audit.
 
 ## Suggestion
 

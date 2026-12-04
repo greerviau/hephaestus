@@ -57,7 +57,7 @@ describe("Agents tab instructions", () => {
       '<span class="title">Communicator</span></span><span class="desc">Answers you in chat and turns requests into issues.</span><span class="c-model">planning</span><span class="r">1</span>',
     );
     expect(html).toContain(
-      "Runs each project&#39;s audits on their schedules and files findings to Triage. Reads only.",
+      "Runs each project&#39;s audits on their schedules and files findings to Triage or as tasks, by each audit&#39;s admission. Reads only.",
     );
     expect(html).toContain(
       '<span class="c-model">coding</span><span class="r">1 <span class="muted">+ project</span></span>',
