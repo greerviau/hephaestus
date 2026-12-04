@@ -389,6 +389,41 @@ describe("rolePrompt", () => {
     expect(improver).toContain("cite each task that shows it by number");
   });
 
+  it("give the improver the whole factory as its goal, with evidence for each area and for a settings change", () => {
+    const improver = collapse(shippedInstructions("improver"));
+    expect(improver).toContain(
+      "Your goal is to improve the factory as a whole, not only to prevent failures.",
+    );
+    expect(improver).toContain(
+      "- Reliability: failed and escalated tasks, reverts, and review findings, from `list_tasks`, `get_status`, and `list_open_findings`.",
+    );
+    expect(improver).toContain(
+      "- Development workflow: how many review rounds a task needed and how its threads went, from the threads `get_status` and `list_threads` give for each task",
+    );
+    expect(improver).toContain(
+      "- Time: each thread's working minutes, each task's minutes summed over the window, and the median of each kind of thread, from `list_threads`.",
+    );
+    expect(improver).toContain(
+      "- Token cost: each thread's tokens and cost, each task's sums, and the medians, from `list_threads`.",
+    );
+    expect(improver).toContain(
+      "The friction signals below are how to read the workflow, time, and cost evidence",
+    );
+    expect(improver).toContain(
+      "You may propose a change to a setting, such as a limit or a role's model, when the evidence shows it affects time or cost. Such a proposal cites that evidence",
+    );
+    expect(improver.indexOf("Your goal is to improve the factory")).toBeLessThan(
+      improver.indexOf("Each night, read the record"),
+    );
+  });
+
+  it("keep the improver's proposal rules", () => {
+    const improver = collapse(shippedInstructions("improver"));
+    expect(improver).toContain("Keep the message under 150 words. Keep each proposal small.");
+    expect(improver).toContain("A proposal changes nothing until the owner approves it.");
+    expect(improver).toContain("Keep each one small and separate");
+  });
+
   it("tell the improver to look for friction in Done work, name its signals, and cite its cost", () => {
     const improver = collapse(shippedInstructions("improver"));
     expect(improver).toContain(
