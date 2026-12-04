@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { AUDIT_PRESETS } from "../../src/config/audit.js";
 import { AuditRuns, Audits, type AuditRun, type AuditStatus } from "../../src/factory/audit.js";
 import type { HermesRun } from "../../src/hermes/cli.js";
+import { STYLESHEET } from "../../src/web/style.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 import { postAudit } from "./project-form.js";
 
@@ -314,12 +315,36 @@ describe("An audit's Recent runs", () => {
 });
 
 describe("The new audit page", () => {
-  it("offers the Design drift, Test cleanup, Module deepening, and Blank presets, starting from Design drift", async () => {
+  it("offers six presets, starting from Design drift", async () => {
     dashboard = await startDashboard();
     const drift = (await current().get("/projects/octo/app/new-audit")).html;
-    expect(drift).toContain(
-      '<div class="seg" role="group" aria-label="Preset"><a href="/projects/octo/app/new-audit?preset=design-drift" aria-current="true">Design drift</a><a href="/projects/octo/app/new-audit?preset=test-cleanup">Test cleanup</a><a href="/projects/octo/app/new-audit?preset=module-deepening">Module deepening</a><a href="/projects/octo/app/new-audit?preset=blank">Blank</a></div>',
+    const picker = /<div class="presets" role="group" aria-label="Preset">(.*?)<\/div>/s.exec(
+      drift,
+    )?.[1];
+    const cards = [
+      ...(picker ?? "").matchAll(
+        /<a class="preset" href="([^"]*)"([^>]*)><strong>([^<]*)<\/strong>/g,
+      ),
+    ];
+    expect(cards.map((card) => card[3])).toEqual([
+      "Design drift",
+      "Test cleanup",
+      "Module deepening",
+      "Dependency check",
+      "Dead code",
+      "Blank",
+    ]);
+    expect(cards.map((card) => card[1])).toEqual(
+      [
+        "design-drift",
+        "test-cleanup",
+        "module-deepening",
+        "dependency-check",
+        "dead-code",
+        "blank",
+      ].map((id) => `/projects/octo/app/new-audit?preset=${id}`),
     );
+    expect(cards.map((card) => card[2])).toEqual([' aria-current="true"', "", "", "", "", ""]);
     expect(drift).toContain('name="name" class="w-240" value="Design drift"');
     expect(drift).toContain("Find design drift: problems that no single pull request shows");
     expect(drift).toContain('<input type="checkbox" name="enabled" value="on">');
@@ -337,7 +362,7 @@ describe("The new audit page", () => {
   it("fills the goal and evidence bar from Module deepening when it is chosen", async () => {
     dashboard = await startDashboard();
     const page = (await current().get("/projects/octo/app/new-audit?preset=module-deepening")).html;
-    expect(page).toContain('aria-current="true">Module deepening</a>');
+    expect(page).toContain('aria-current="true"><strong>Module deepening</strong>');
     expect(page).toContain('name="name" class="w-240" value="Module deepening"');
     const goal = /<textarea id="goal"[^>]*>([^<]*)<\/textarea>/.exec(page)?.[1] ?? "";
     const evidence = /<textarea id="evidence"[^>]*>([^<]*)<\/textarea>/.exec(page)?.[1] ?? "";
@@ -352,12 +377,12 @@ describe("The new audit page", () => {
     dashboard = await startDashboard();
     const page = (await current().get("/projects/octo/app/new-audit")).html;
     expect(page).toContain(
-      '<a href="/projects/octo/app/new-audit?preset=test-cleanup">Test cleanup</a>',
+      '<a class="preset" href="/projects/octo/app/new-audit?preset=test-cleanup"><strong>Test cleanup</strong>',
     );
 
     const cleanup = (await current().get("/projects/octo/app/new-audit?preset=test-cleanup")).html;
     expect(cleanup).toContain(
-      '<a href="/projects/octo/app/new-audit?preset=test-cleanup" aria-current="true">Test cleanup</a>',
+      '<a class="preset" href="/projects/octo/app/new-audit?preset=test-cleanup" aria-current="true"><strong>Test cleanup</strong>',
     );
     expect(cleanup).toContain('name="name" class="w-240" value="Test cleanup"');
     const goal = /<textarea id="goal"[^>]*>([^<]*)<\/textarea>/.exec(cleanup)?.[1] ?? "";
@@ -378,6 +403,51 @@ describe("The new audit page", () => {
     expect(evidence).toContain("the other test that covers that behavior");
     expect(evidence).toContain("why the test guards no behavior");
     expect(evidence).toContain("Propose deleting or merging a test only on that evidence");
+  });
+
+  it("fills the name, goal, and evidence bar from Dependency check, which leaves version bumps and vulnerabilities out", async () => {
+    dashboard = await startDashboard();
+    const page = (await current().get("/projects/octo/app/new-audit?preset=dependency-check")).html;
+    expect(page).toContain('aria-current="true"><strong>Dependency check</strong>');
+    expect(page).toContain('name="name" class="w-240" value="Dependency check"');
+    const goal = /<textarea id="goal"[^>]*>([^<]*)<\/textarea>/.exec(page)?.[1] ?? "";
+    const evidence = /<textarea id="evidence"[^>]*>([^<]*)<\/textarea>/.exec(page)?.[1] ?? "";
+    for (const kind of [
+      "Packages the manifest declares that no code imports",
+      "Two packages that do the same job",
+      "A package used for a few lines the code could own",
+      "A runtime package declared as a dev dependency, or the reverse",
+      "A lockfile that holds several versions of one package",
+    ]) {
+      expect(goal).toContain(kind);
+    }
+    expect(goal).toContain("Leave version bumps and known vulnerabilities out");
+    expect(evidence).toContain("Name the manifest line");
+    expect(evidence).toContain("Show the search for its imports");
+    expect(evidence).toContain("quote every line that uses it");
+  });
+
+  it("fills the name, goal, and evidence bar from Dead code, whose evidence bar checks entry points, config, and code loaded by name", async () => {
+    dashboard = await startDashboard();
+    const page = (await current().get("/projects/octo/app/new-audit?preset=dead-code")).html;
+    expect(page).toContain('aria-current="true"><strong>Dead code</strong>');
+    expect(page).toContain('name="name" class="w-240" value="Dead code"');
+    const goal = /<textarea id="goal"[^>]*>([^<]*)<\/textarea>/.exec(page)?.[1] ?? "";
+    const evidence = /<textarea id="evidence"[^>]*>([^<]*)<\/textarea>/.exec(page)?.[1] ?? "";
+    for (const kind of [
+      "Exports no other file imports",
+      "Functions with no callers",
+      "Branches behind flags or settings that can no longer be set",
+      "Commented-out blocks",
+      "Files nothing loads",
+    ]) {
+      expect(goal).toContain(kind);
+    }
+    expect(evidence).toContain("Show the search for every reference");
+    expect(evidence).toContain("outside its own definition and its own tests");
+    expect(evidence).toContain("the entry points");
+    expect(evidence).toContain("the config");
+    expect(evidence).toContain("anything loaded by name, such as routes, plugins, or tools");
   });
 
   it("answers 404 for a project that is not a factory project, or an audit it does not have", async () => {
@@ -745,5 +815,20 @@ describe("An audit added on the dashboard", () => {
     expect(html).toContain("<span>found by the Design drift audit</span>");
     const page = await live.get("/projects/octo/app/audits/Design%20drift");
     expect(page.html).toContain("Read src/. Filed the branch name built twice.");
+  });
+});
+
+describe("Preset picker layout", () => {
+  /** The rule for the preset grid in the media block that opens with at, or outside any block when at is empty. */
+  const columns = (at: string): string | undefined => {
+    const block = at === "" ? STYLESHEET : STYLESHEET.slice(STYLESHEET.indexOf(at));
+    const end = at === "" ? block.length : block.indexOf("\n}");
+    return /\.presets \{[^}]*grid-template-columns: ([^;]*);/.exec(block.slice(0, end))?.[1];
+  };
+
+  it("puts the presets in three columns, two below 1100px, and one on a phone", () => {
+    expect(columns("")).toBe("repeat(3, minmax(0, 1fr))");
+    expect(columns("@media (max-width: 1100px)")).toBe("repeat(2, minmax(0, 1fr))");
+    expect(columns("@media (max-width: 600px)")).toBe("minmax(0, 1fr)");
   });
 });

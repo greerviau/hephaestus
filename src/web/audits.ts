@@ -40,7 +40,6 @@ import {
   postButton,
   rowList,
   section,
-  segmented,
   selectControl,
   setting,
   statusText,
@@ -389,14 +388,10 @@ export function auditRoutes(factory: FactoryPages): Route[] {
     const zone = hostTimeZone();
     const picker =
       isNew && problem === undefined && preset !== undefined
-        ? `<div class="facts"><span class="muted">Start from</span>${segmented(
-            "Preset",
-            AUDIT_PRESETS.map((each) => ({
-              href: newAuditPath(repo, each.id),
-              label: each.label,
-              current: each.id === preset.id,
-            })),
-          )}</div>`
+        ? `<div class="pick"><span class="muted">Start from</span><div class="presets" role="group" aria-label="Preset">${AUDIT_PRESETS.map(
+            (each) =>
+              `<a class="preset" href="${escapeHtml(newAuditPath(repo, each.id))}"${each.id === preset.id ? ' aria-current="true"' : ""}><strong>${escapeHtml(each.label)}</strong><span class="hint">${escapeHtml(each.summary)}</span></a>`,
+          ).join("")}</div></div>`
         : "";
     const { audits } = factory;
     const recent =

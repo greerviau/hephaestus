@@ -160,6 +160,8 @@ export interface AuditPreset {
   id: string;
   /** How the preset picker names it. */
   label: string;
+  /** The line under the label in the preset picker. */
+  summary: string;
   name: string;
   goal: string;
   evidence: string;
@@ -169,6 +171,7 @@ export const AUDIT_PRESETS: readonly AuditPreset[] = [
   {
     id: "design-drift",
     label: "Design drift",
+    summary: "One concept written out in several modules, and docs that no longer match the code.",
     name: "Design drift",
     goal: `Find design drift: problems that no single pull request shows, because they built up across many of them. Look for:
 
@@ -183,6 +186,7 @@ Read the project's README and docs first, with any rules they give for how the c
   {
     id: "test-cleanup",
     label: "Test cleanup",
+    summary: "Tests that cost upkeep and guard no behavior.",
     name: "Test cleanup",
     goal: `Find tests that cost upkeep and guard no behavior. Look for:
 
@@ -200,6 +204,7 @@ Read the project's README and docs first, with any rules they give for how tests
   {
     id: "module-deepening",
     label: "Module deepening",
+    summary: "Places where callers must know too much, found from the files that change most.",
     name: "Module deepening",
     goal: `Find modules to deepen: places where callers must know too much, because what one module could hide is spread out or repeated. Look for:
 
@@ -213,5 +218,46 @@ Start from get_change_hotspots, which gives each file's churn and the file pairs
 Apply the deletion test to each candidate: imagine inlining the module into its callers, or merging the files that change together. Keep the candidate only when the deeper module reduces what its callers must know. Drop moves, renames, and style cleanups: they change where code lives, not what callers must know.`,
     evidence: `Give the churn or co-change from get_change_hotspots that shows the friction: the files, and how many of the recent commits changed them or changed them together. Name each caller that repeats the fact, with the lines it repeats, quoted from the default branch, and say what the callers would no longer need to know after the change.`,
   },
-  { id: "blank", label: "Blank", name: "", goal: "", evidence: "" },
+  {
+    id: "dependency-check",
+    label: "Dependency check",
+    summary: "Dependencies that cost more than they give.",
+    name: "Dependency check",
+    goal: `Find dependencies that cost more than they give. Look for:
+
+- Packages the manifest declares that no code imports.
+- Two packages that do the same job, such as two HTTP clients or two date libraries.
+- A package used for a few lines the code could own.
+- A runtime package declared as a dev dependency, or the reverse.
+- A lockfile that holds several versions of one package.
+
+Leave version bumps and known vulnerabilities out: Dependabot already covers them on GitHub, and they need registry and advisory data this audit cannot read.
+
+Read the project's README and docs first, with any rules they give for adding dependencies.`,
+    evidence: `Name the manifest line that declares each package, quoted with its file. Show the search for its imports: what you searched for, and either that it found none, or every place each overlapping package is used. For a package to replace, quote every line that uses it, so the finding shows how much code would take its place.`,
+  },
+  {
+    id: "dead-code",
+    label: "Dead code",
+    summary: "Exports, functions, branches, and files nothing runs.",
+    name: "Dead code",
+    goal: `Find code nothing runs. Look for:
+
+- Exports no other file imports.
+- Functions with no callers.
+- Branches behind flags or settings that can no longer be set.
+- Commented-out blocks.
+- Files nothing loads.
+
+Read the project's README and docs first, with how the project starts and what it loads by name.`,
+    evidence: `Show the search for every reference to the code, by its name and by any text that could load it, finding none outside its own definition and its own tests. Before calling the code dead, check the entry points, such as the manifest's scripts and the files it names as the program's start, the config, and anything loaded by name, such as routes, plugins, or tools, and say what each check found. Quote the code from the default branch.`,
+  },
+  {
+    id: "blank",
+    label: "Blank",
+    summary: "Write the goal and evidence bar yourself.",
+    name: "",
+    goal: "",
+    evidence: "",
+  },
 ];
