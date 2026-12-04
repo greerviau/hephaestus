@@ -14,7 +14,7 @@ import type { Pipeline } from "./factory/pipeline.js";
 import { PullRequestEvidence } from "./factory/pr-evidence.js";
 import type { ScheduledReports } from "./factory/reports.js";
 import type { Suggestions } from "./factory/suggestions.js";
-import type { DesignSurveys } from "./factory/survey.js";
+import type { Audits } from "./factory/audit.js";
 import { USAGE_POLL_MS, type UsageMonitor } from "./factory/usage.js";
 import { hermesRunner } from "./hermes/cli.js";
 import { FactoryModel, spawnLogin } from "./hermes/factory-model.js";
@@ -60,7 +60,7 @@ export interface LoopParts {
   pipeline: Pick<Pipeline, "tick">;
   intake: Pick<Intake, "poll">;
   suggestions: Pick<Suggestions, "sweep">;
-  surveys: Pick<DesignSurveys, "tick">;
+  audits: Pick<Audits, "tick">;
   resourceAlerts: Pick<ResourceAlerts, "check">;
   workers: Pick<WorkerManager, "tick">;
   reports: Pick<ScheduledReports, "tick">;
@@ -128,7 +128,7 @@ export function serviceLoops(parts: LoopParts): Loop[] {
         await parts.suggestions.sweep();
       },
     },
-    { failure: "Running design surveys failed", every: 60_000, pass: () => parts.surveys.tick() },
+    { failure: "Running audits failed", every: 60_000, pass: () => parts.audits.tick() },
     {
       failure: "Checking the host and worker resources failed",
       every: 60_000,
@@ -285,7 +285,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     pipeline: engine.pipeline,
     intake: engine.intake,
     suggestions: engine.suggestions,
-    surveys: engine.surveys,
+    audits: engine.audits,
     resourceAlerts,
     workers,
     reports: engine.reports,
@@ -315,7 +315,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     tasks: engine.tasks,
     intake: engine.intake,
     suggestions: engine.suggestions,
-    surveys: engine.surveys,
+    audits: engine.audits,
     pipeline: engine.pipeline,
     usage: engine.usage,
     events,

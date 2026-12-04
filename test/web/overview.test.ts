@@ -398,10 +398,11 @@ describe("Home", () => {
     expect(mine).toContain('<span class="count">1<span class="sr-only"> wait</span></span>');
   });
 
-  it("counts a design survey finding in Home's Triage row", async () => {
+  it("counts an audit finding in Home's Triage row", async () => {
     dashboard = await startDashboard(setUp());
     await dashboard.h.intake.fileFinding(
       "octo/app",
+      "Design drift",
       "Branch name built twice",
       "## Problem\n\nTwo modules build it.\n\n## Acceptance criteria\n\n1. One module builds it.",
     );

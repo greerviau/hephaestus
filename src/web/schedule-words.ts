@@ -102,13 +102,15 @@ function wordsHtml(schedule: string, timeZone: string, now: number): string {
     : `${cron}, next run ${when(new Date(described.next).toISOString(), now)}`;
 }
 
-/** A schedule in a few words for a section head, or undefined when it is not cron. */
-export function scheduleHead(schedule: string, timeZone: string, now: number): string | undefined {
+/**
+ * A schedule in a few words for a list or a heading, as text: its words, or "Custom schedule" for
+ * a shape the words do not cover, since only the schedule's field shows the cron. Undefined when
+ * it is not cron.
+ */
+export function cronSummary(schedule: string, timeZone: string, now: number): string | undefined {
   const described = describeCron(schedule, timeZone, now);
   if (described === undefined) return undefined;
-  return "words" in described
-    ? escapeHtml(described.words)
-    : `Custom schedule <code>${escapeHtml(described.custom)}</code>`;
+  return "words" in described ? described.words : "Custom schedule";
 }
 
 export const SCHEDULE_WORDS_SCRIPT_PATH = "/assets/schedule-words.js";

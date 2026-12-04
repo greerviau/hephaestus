@@ -41,7 +41,7 @@ export function defaultConfig(skills: ImportedSkill[]): FactoryConfig {
       ],
     },
     screener: role(),
-    surveyor: role(),
+    auditor: role(),
   };
   const names = new Set<string>();
   for (const skill of skills) {

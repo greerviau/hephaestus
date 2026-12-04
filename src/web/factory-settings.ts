@@ -305,7 +305,7 @@ export function factoryFields(options: {
   const suggestions = setting(
     "f-suggestions",
     "Suggestions on Triage",
-    "Read each outside issue and survey finding, and suggest admitting, rejecting, or asking.",
+    "Read each outside issue and audit finding, and suggest admitting, rejecting, or asking.",
     `<label class="check"><input type="checkbox" id="f-suggestions" name="suggestions" value="1"${
       (submitted === undefined ? factory.suggestions : submitted.get("suggestions") === "1")
         ? " checked"
@@ -482,8 +482,8 @@ function clockIn(ms: number, timeZone: string): string {
 }
 
 /**
- * When a job runs, as safe HTML: a daily time, or a custom schedule in words with its expression,
- * read in the host's zone. When the viewer's clock differs, a daily time adds the viewer's, and a
+ * When a job runs, as safe HTML: a daily time, or a custom schedule in words, read in the host's
+ * zone. Only the custom field shows the expression. When the viewer's clock differs, a daily time adds the viewer's, and a
  * custom one gives its next run in the viewer's zone. A job that is off gives no next run.
  */
 export function scheduleSummary(job: CronJob, zones: Zones): string {
@@ -498,11 +498,10 @@ export function scheduleSummary(job: CronJob, zones: Zones): string {
       ? `${described.words}.`
       : `${described.words}, ${yours(at)}.`;
   }
-  const expression = `<code>${escapeHtml(job.schedule)}</code>`;
   const said =
     described === undefined || !("words" in described)
-      ? `A custom schedule (${expression}).`
-      : `${described.words}, a custom schedule (${expression}).`;
+      ? "A custom schedule."
+      : `${described.words}, a custom schedule.`;
   return on && at !== undefined
     ? `${said} Next run ${when(new Date(at).toISOString(), zones.now)}.`
     : said;
