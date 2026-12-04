@@ -3,7 +3,7 @@ import { PLATFORMS, PLATFORM_NAMES, type PlatformName } from "../messaging.js";
 import { utcMinute } from "../time.js";
 import { CHART_METRICS, chartData, type ChartMetric } from "./chart.js";
 import { barFigure, CHART_DIR, deliverChart } from "./chart-image.js";
-import { prUrl } from "../web/factory.js";
+import { prUrl } from "./github.js";
 import {
   doneTasks,
   factoryStats,

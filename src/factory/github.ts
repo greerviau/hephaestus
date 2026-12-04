@@ -2056,3 +2056,8 @@ export class GitHub {
     return found[0];
   }
 }
+
+/** A PR's page on GitHub. */
+export function prUrl(repo: string, number: number): string {
+  return `https://github.com/${repo}/pull/${String(number)}`;
+}

@@ -703,6 +703,24 @@ describe("changelog reports", () => {
     ]);
   });
 
+  it("marks only the merge a revert follows when the task merged twice before it", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    await call("schedule_report", DAILY_CHANGELOG);
+    const { tasks, done, revert } = factory(db, clock);
+    const id = done({ pr: 30, at: "2026-11-29T10:00:00Z" });
+    clock.now = Date.parse("2026-11-29T12:00:00Z");
+    tasks.recordMerge("octo/app", 32, "sha2", id, false, false, "fix: PR 32");
+    revert("octo/app", 34, id, "2026-11-29T14:00:00Z");
+    await runAt(reports, clock);
+    expect(sent.map((each) => each.text.split("\n").slice(1))).toEqual([
+      [
+        "2 PRs merged in octo/app in the last 24h:",
+        "- fix: PR 30 (PR #30, issue #30) https://github.com/octo/app/pull/30",
+        "- Reverted: fix: PR 32 (PR #32, issue #30) https://github.com/octo/app/pull/32",
+      ],
+    ]);
+  });
+
   it("lists a merge recorded with no PR title by its task's title", async () => {
     const { call, clock, reports, sent, db } = await start();
     await call("schedule_report", DAILY_CHANGELOG);

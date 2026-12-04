@@ -279,10 +279,6 @@ export function taskLabel(task: Task): string {
   return `${task.issueNumber === null ? `Task ${String(task.id)}` : `#${String(task.issueNumber)}`} ${task.title}`;
 }
 
-export function prUrl(repo: string, number: number): string {
-  return `https://github.com/${repo}/pull/${String(number)}`;
-}
-
 export function issueUrl(repo: string, number: number): string {
   return `https://github.com/${repo}/issues/${String(number)}`;
 }
