@@ -11,6 +11,7 @@ import {
 } from "../factory/intake.js";
 import type { Suggestion } from "../factory/screener.js";
 import type { SuggestionState } from "../factory/suggestions.js";
+import { markdownHtml } from "./markdown.js";
 import { ADMIT_WAIT_MS, ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import {
   issueUrl,
@@ -490,7 +491,7 @@ function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): str
 function bodyHtml(issue: TrackedIssue): string {
   if (issue.body === null) return empty("Hephaestus reads the issue's text on its next check.");
   if (issue.body.trim() === "") return empty("The issue has no description.");
-  return `<div class="issue-body">${escapeHtml(issue.body)}</div>`;
+  return `<div class="issue-body">${markdownHtml(issue.body)}</div>`;
 }
 
 function rejectForm(issues: readonly TrackedIssue[], back: string, cancel: string): string {

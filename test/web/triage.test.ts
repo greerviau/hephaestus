@@ -111,7 +111,9 @@ describe("Triage", () => {
     expect(listed(html)).toEqual([42, 43]);
     const pane = detail(html);
     expect(pane).toContain("#42</span>Crash on &lt;empty&gt; input");
-    expect(pane).toContain("Steps:\n1. Type &lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(pane).toContain(
+      '<div class="issue-body"><p>Steps:</p><ol><li>Type &lt;script&gt;alert(1)&lt;/script&gt;</li></ol></div>',
+    );
     expect(pane).toContain("<span>stranger</span>");
     expect(pane).toContain('href="https://github.com/octo/app/issues/42"');
     expect(html).not.toContain("<script>alert(1)");
@@ -128,6 +130,21 @@ describe("Triage", () => {
     expect(listed(html)).toEqual([43, 42]);
     expect(html).toContain('<option value="new" selected>Newest first</option>');
     expect(html).toContain(`href="/triage?sort=new&amp;issue=${key(42)}"`);
+  });
+
+  it("shows the issue's Markdown formatted, without its raw marks", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5, {
+      body: "## Problem\n\n- Top\n  - Nested `factory_threads`\n\n**Admit** it.",
+    });
+
+    const pane = detail((await dashboard.get("/triage")).html);
+
+    expect(pane).toContain(
+      '<div class="issue-body"><h5>Problem</h5><ul><li>Top<ul><li>Nested <code>factory_threads</code></li></ul></li></ul><p><strong>Admit</strong> it.</p></div>',
+    );
+    expect(pane).not.toContain("## Problem");
+    expect(pane).not.toContain("`");
   });
 
   it("opens the issue a row links to, with a way back to the list on a phone", async () => {
@@ -801,7 +818,9 @@ describe("Triage layout", () => {
     expect(STYLESHEET).toContain(
       ".tri { display: grid; grid-template-columns: 480px minmax(0, 1fr);",
     );
-    expect(STYLESHEET).toContain(".issue-body { white-space: pre-wrap; overflow-wrap: anywhere;");
+    expect(STYLESHEET).toContain(
+      ".issue-body { display: grid; gap: 12px; overflow-wrap: anywhere;",
+    );
     expect(STYLESHEET).toContain(".pick .t { color: var(--ink); font-weight: 500;");
     expect(phone).toContain(".tri-list, .tri-detail { min-width: 0; }");
   });
