@@ -3,6 +3,7 @@ import type { WorkerView } from "../../src/workers/manager.js";
 import { MERGE, SHA, implementResult, pr, reviewResult } from "../factory/harness.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { MAX_FORM_BYTES } from "../../src/web/http.js";
+import { STYLESHEET } from "../../src/web/style.js";
 import { sampleConfig } from "../config/fixtures.js";
 import {
   atOneThreadLimit,
@@ -200,8 +201,15 @@ describe("Home", () => {
     const { html } = await dashboard.get("/");
 
     expect(html).toContain(
-      `<a class="row" href="/work/${String(running)}"><div class="main"><span class="title">#8 Add a cache</span><span class="subline">octo/app<span class="line">Implement on <span class="nobr">mark-01,</span> Codex</span></span></div>`,
+      `<a class="row" href="/work/${String(running)}"><div class="main"><span class="title">#8 Add a cache</span><span class="subline">octo/app<span class="line"><span class="at-spaces">Implement on <span class="nobr">mark-01,</span> Codex</span></span></span></div>`,
     );
+  });
+
+  it("wraps a progress row's activity at spaces only, never inside a machine name", () => {
+    // The subline breaks anywhere and browsers break after a hyphen; both must be off here.
+    expect(STYLESHEET).toContain(".row .subline .line { display: block; }");
+    expect(STYLESHEET).toContain(".at-spaces { overflow-wrap: normal; }");
+    expect(STYLESHEET).toContain(".at-spaces .nobr { white-space: nowrap; }");
   });
 
   it("shows why a task went back to the lead on its progress row's second line", async () => {

@@ -21,16 +21,17 @@ export function escapeHtml(text: string): string {
 }
 
 /**
- * `text` escaped, with each hyphenated word kept whole, so a line breaks at
- * its spaces and never inside a name such as a machine's.
+ * The text escaped, in a span that breaks only at its spaces, never inside a
+ * word such as a machine's name, hyphenated or not.
  */
 export function wrapAtSpaces(text: string): string {
-  return text
+  const words = text
     .split(" ")
     .map((word) =>
       word.includes("-") ? `<span class="nobr">${escapeHtml(word)}</span>` : escapeHtml(word),
     )
     .join(" ");
+  return `<span class="at-spaces">${words}</span>`;
 }
 
 /**
