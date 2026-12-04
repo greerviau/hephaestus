@@ -986,6 +986,27 @@ Quote the lines.`,
       ]);
     });
 
+    it("runs a scheduled run that starts while a request waits in the request's place", async () => {
+      const h = harness((config) => {
+        setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
+      });
+      const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const { audits: audit } = audits(h, hermes, clock);
+      await audit.tick();
+      clock.now = new Date("2026-12-07T02:59:00Z");
+      expect(audit.request("octo/app", "Design drift")).toBe("queued");
+
+      clock.now = new Date("2026-12-07T03:00:30Z");
+      await audit.tick();
+      await audit.tick();
+      expect(hermes).toHaveBeenCalledTimes(1);
+      expect(audit.status("octo/app").get("Design drift")).toMatchObject({
+        queued: false,
+        nextRunAt: "2026-12-08T03:00:00.000Z",
+      });
+    });
+
     it("runs an audit that is off once, and schedules nothing for it", async () => {
       const h = harness((config) => {
         setAudits(config, "octo/app", [{ enabled: false }]);
