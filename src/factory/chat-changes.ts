@@ -1,9 +1,13 @@
 import type { Database } from "../store.js";
+import { AUDIT_PRESETS, auditFaults, type AuditConfig } from "../config/audit.js";
 import { setAt } from "../config/diff.js";
 import {
   ConfigValidationError,
+  REPO,
   ROLE_NAMES,
   isSafeRelativePath,
+  projectFor,
+  projectKey,
   validateConfig,
   type FactoryConfig,
   type RoleName,
@@ -67,7 +71,8 @@ type Target =
   | { kind: "skill"; skill: string; file: string }
   | { kind: "instruction"; name: string }
   | { kind: "persona"; role: RoleName }
-  | { kind: "setting"; name: string };
+  | { kind: "setting"; name: string }
+  | { kind: "audit"; repo: string; name: string };
 
 /** What chat may edit, for the agent to list and for the docs. */
 const TARGET_FORMS = [
@@ -75,6 +80,7 @@ const TARGET_FORMS = [
   "instruction:<name>",
   "persona:<role> (the owner's own instructions for a role, which follow the shipped ones)",
   `setting:<${Object.keys(SETTINGS).join("|")}>`,
+  "audit:<owner>/<repo>/<audit name> (one audit of a project, as JSON with name, goal, evidence, and optionally schedule, maxIssues, admission, and enabled; empty text removes it)",
 ] as const;
 
 function parseTarget(text: string): Target {
@@ -112,6 +118,15 @@ function parseTarget(text: string): Target {
       ? { kind, name: rest }
       : refuse("that setting is not editable");
   }
+  if (kind === "audit") {
+    const parts = rest.split("/");
+    const repo = parts.slice(0, 2).join("/");
+    const name = parts.slice(2).join("/");
+    if (!REPO.test(repo) || auditFaults({ name }, []).includes("name")) {
+      return refuse("an audit is named audit:<owner>/<repo>/<audit name>");
+    }
+    return { kind, repo, name };
+  }
   return refuse("it is not in the allowlist");
 }
 
@@ -125,10 +140,15 @@ function targetId(target: Target): string {
       return `persona:${target.role}`;
     case "setting":
       return `setting:${target.name}`;
+    case "audit":
+      return `audit:${target.repo}/${target.name}`;
   }
 }
 
-/** The target's current text, or undefined when it does not exist yet. */
+/**
+ * The target's current text, or undefined when it does not exist yet. An audit that does not
+ * exist is empty text, since chat changes store a removal as empty text.
+ */
 function currentText(config: FactoryConfig, target: Target): string | undefined {
   switch (target.kind) {
     case "skill":
@@ -148,10 +168,16 @@ function currentText(config: FactoryConfig, target: Target): string | undefined 
       for (const key of path) value = (value as Record<string, unknown> | undefined)?.[key];
       return JSON.stringify(value, null, 2);
     }
+    case "audit": {
+      const audit = projectFor(config.projects, target.repo)?.audits?.find(
+        (each) => each.name === target.name,
+      );
+      return audit === undefined ? "" : JSON.stringify(audit, null, 2);
+    }
   }
 }
 
-/** A copy of the config with the target set to `text`, or removed when `text` is undefined. */
+/** A copy of the config with the target set to `text`, or removed when `text` is undefined or, for an audit, empty. */
 function withText(config: FactoryConfig, target: Target, text: string | undefined): FactoryConfig {
   const copy = structuredClone(config) as unknown as Record<string, unknown>;
   switch (target.kind) {
@@ -173,6 +199,18 @@ function withText(config: FactoryConfig, target: Target, text: string | undefine
     case "setting":
       setAt(copy, SETTINGS[target.name] ?? [], text === undefined ? undefined : JSON.parse(text));
       break;
+    case "audit": {
+      const repo = projectKey(config.projects, target.repo);
+      if (repo === undefined) throw new ChangeError(`There is no project ${target.repo}.`);
+      const audits = [...(config.projects[repo]?.audits ?? [])];
+      const index = audits.findIndex((each) => each.name === target.name);
+      const entry = text === undefined || text === "" ? [] : [JSON.parse(text) as AuditConfig];
+      // An edit keeps the audit's place in the project's list.
+      if (index < 0) audits.push(...entry);
+      else audits.splice(index, 1, ...entry);
+      setAt(copy, ["projects", repo, "audits"], audits.length === 0 ? undefined : audits);
+      break;
+    }
   }
   return copy as unknown as FactoryConfig;
 }
@@ -195,6 +233,26 @@ function checkFormat(target: Target, text: string): string {
     } catch (error) {
       throw new ChangeError(
         `A setting is JSON, and this is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return JSON.stringify(value, null, 2);
+  }
+  if (target.kind === "audit") {
+    if (text.trim() === "") return "";
+    let value: unknown;
+    try {
+      value = JSON.parse(text);
+    } catch (error) {
+      throw new ChangeError(
+        `An audit is JSON, and this is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new ChangeError("An audit is a JSON object.");
+    }
+    if ((value as Record<string, unknown>).name !== target.name) {
+      throw new ChangeError(
+        `The audit's name must be ${JSON.stringify(target.name)}, as its target says. To rename an audit, remove it and add it under the new name.`,
       );
     }
     return JSON.stringify(value, null, 2);
@@ -301,8 +359,8 @@ interface ChatChangesOptions {
 }
 
 /**
- * Changes to the factory's own skills, instructions, personas, and settings
- * that the owner agrees to in a chat. A change is proposed with its exact
+ * Changes to the factory's own skills, instructions, personas, settings, and
+ * project audits that the owner agrees to in a chat. A change is proposed with its exact
  * diff, written only after the same conversation approves it, checked against
  * the config's rules before it is written, and kept as a config version with a
  * record, so it can be reverted. Only the allowlisted targets can change, and
@@ -321,8 +379,15 @@ export class ChatChanges {
     return version;
   }
 
-  /** The targets that exist now, and the forms a new one may take. */
-  targets(): { forms: readonly string[]; existing: string[] } {
+  /**
+   * The targets that exist now, the forms a new one may take, and the presets a new audit
+   * may start from.
+   */
+  targets(): {
+    forms: readonly string[];
+    existing: string[];
+    auditPresets: { name: string; goal: string; evidence: string }[];
+  } {
     const config = this.deployed().document;
     const existing = [
       ...Object.entries(config.skills).flatMap(([skill, files]) =>
@@ -333,15 +398,22 @@ export class ChatChanges {
       ...Object.keys(config.instructions).map((name) => `instruction:${name}`),
       ...ROLE_NAMES.map((role) => `persona:${role}`),
       ...Object.keys(SETTINGS).map((name) => `setting:${name}`),
+      ...Object.entries(config.projects).flatMap(([repo, project]) =>
+        (project.audits ?? []).map((audit) => `audit:${repo}/${audit.name}`),
+      ),
     ];
-    return { forms: TARGET_FORMS, existing };
+    const auditPresets = AUDIT_PRESETS.filter((preset) => preset.name !== "").map(
+      ({ name, goal, evidence }) => ({ name, goal, evidence }),
+    );
+    return { forms: TARGET_FORMS, existing, auditPresets };
   }
 
   /** The current text of a target. */
   read(target: string): { target: string; exists: boolean; content: string | null } {
-    const parsed = parseTarget(target);
+    const parsed = this.parse(target);
     const content = currentText(this.deployed().document, parsed);
-    return { target: targetId(parsed), exists: content !== undefined, content: content ?? null };
+    const exists = content !== undefined && !(parsed.kind === "audit" && content === "");
+    return { target: targetId(parsed), exists, content: exists ? content : null };
   }
 
   /**
@@ -353,13 +425,16 @@ export class ChatChanges {
     change: ChatChange;
     diff: string;
   } {
-    const parsed = parseTarget(input.target);
+    const parsed = this.parse(input.target);
     const id = targetId(parsed);
     const conversation = input.conversation.trim();
     if (conversation === "") throw new ChangeError("A conversation is required.");
     const text = checkFormat(parsed, input.content);
     const base = this.deployed();
     const before = currentText(base.document, parsed);
+    if (parsed.kind === "audit" && before === "" && text === "") {
+      throw new ChangeError(`There is no audit ${JSON.stringify(parsed.name)} in ${parsed.repo}.`);
+    }
     if (before === text)
       throw new ChangeError(`${id} already has that content; nothing to change.`);
     this.validate(withText(base.document, parsed, text));
@@ -530,6 +605,16 @@ export class ChatChanges {
       Row | undefined;
     if (row === undefined) throw new ChangeError(`There is no change ${String(id)}.`);
     return row;
+  }
+
+  /** A target read from the caller, with an audit's repo in the config's own spelling, so one audit is one target. */
+  private parse(text: string): Target {
+    const target = parseTarget(text);
+    if (target.kind !== "audit") return target;
+    return {
+      ...target,
+      repo: projectKey(this.deployed().document.projects, target.repo) ?? target.repo,
+    };
   }
 
   private validate(config: FactoryConfig): void {
