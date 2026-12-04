@@ -11,6 +11,7 @@ import { messagingRoutes } from "./messaging.js";
 import { configRoutes } from "./settings.js";
 import { movedRoutes, shellRoutes } from "./shell.js";
 import { historyRoutes } from "./history.js";
+import { scheduleWordsRoutes } from "./schedule-words.js";
 
 /** Every factory page and owner action. */
 export function dashboardRoutes(factory: FactoryPages): Route[] {
@@ -27,6 +28,7 @@ export function dashboardRoutes(factory: FactoryPages): Route[] {
     ...factoryActionRoutes(factory),
     ...shellRoutes(factory),
     ...updateRoutes(factory),
+    ...scheduleWordsRoutes(),
     ...movedRoutes(),
   ];
 }

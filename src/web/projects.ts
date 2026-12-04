@@ -24,6 +24,7 @@ import {
 import type { SurveyStatus } from "../factory/survey.js";
 import { hostTimeZone } from "../factory/reports.js";
 import { parseCron } from "./schedule-time.js";
+import { SCHEDULE_WORDS_SCRIPT_TAG, scheduleField, scheduleHead } from "./schedule-words.js";
 import type { Task } from "../factory/tasks.js";
 import { ACTIVE_STAGES, read, type FactoryPages, type Read } from "./factory.js";
 import {
@@ -317,6 +318,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       factory.surveys === undefined
         ? undefined
         : store.read("survey", () => factory.surveys?.status(repo));
+    const head = surveyHead(shown.survey, survey);
     const form = `<form class="form wide" method="post" action="/projects/save">
 <input type="hidden" name="mode" value="edit">
 <input type="hidden" name="parentId" value="${escapeHtml(String(parentId))}">
@@ -334,15 +336,13 @@ ${section({
       body: titleControls(repo, shown.t3Title),
     })}${section({
       title: "Design survey",
-      ...(surveyHead(shown.survey, survey) === ""
-        ? {}
-        : { right: `<span class="r">${surveyHead(shown.survey, survey)}</span>` }),
+      ...(head === "" ? {} : { right: `<span class="r">${head}</span>` }),
       body: surveyControls(shown.survey, survey),
     })}${section({
       title: "Remove project",
       body: `<div class="row"><div class="main"><span class="subline">Stops new work on the repo. The repo itself is not changed.</span></div><div class="aside">${dialogButton(removeId, "Remove project", { variant: "danger" })}</div></div>`,
     })}${versionSaveBar(factory, base, problem?.form)}</form>`;
-    const body = `${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, hold)}${UNCHANGED_SCRIPT_TAG}`;
+    const body = `${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, hold)}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_WORDS_SCRIPT_TAG}`;
     const crumbs: Crumb[] = [["Projects", "/projects"], [repo]];
     context.render(repo, body, {
       status: problem === undefined ? 200 : 400,
@@ -785,15 +785,20 @@ function skillControls(config: FactoryConfig, loaded: readonly string[]): string
   return `<fieldset class="checks skill-checks"><legend class="sr-only">Skills</legend>${choices}</fieldset>${shared}`;
 }
 
-/** The survey's run state for its section head: the next run, or one under way, and the last. */
+/**
+ * The survey's schedule in words and its run state for its section head: the next run, or one
+ * under way, and the last.
+ */
 function surveyHead(
   survey: SurveySettings,
   status: Read<SurveyStatus | undefined> | undefined,
 ): string {
-  if (status === undefined || !status.ok || status.value === undefined) return "";
   const now = Date.now();
+  const words = scheduleHead(survey.schedule, hostTimeZone(), now);
+  const parts: string[] = words === undefined ? [] : [survey.enabled ? words : `${words}, off`];
+  if (status === undefined || !status.ok || status.value === undefined)
+    return parts.join(" &middot; ");
   const { nextRunAt, running, last } = status.value;
-  const parts: string[] = [];
   if (running) parts.push("running now");
   else if (survey.enabled && nextRunAt !== undefined)
     parts.push(`next run ${when(nextRunAt, now)}`);
@@ -833,8 +838,17 @@ function surveyControls(
   )}${setting(
     "schedule",
     "Schedule",
-    `Five cron fields, in the host's time zone (${escapeHtml(zone)}). ${escapeHtml(DEFAULT_SURVEY.schedule)} runs every Monday at 03:00.`,
-    `<input type="text" id="schedule" name="schedule" class="w-240" value="${escapeHtml(survey.schedule)}" placeholder="${escapeHtml(DEFAULT_SURVEY.schedule)}" maxlength="100" autocomplete="off" required>`,
+    `Five cron fields, in the host's time zone (${escapeHtml(zone)}).`,
+    scheduleField(
+      {
+        id: "schedule",
+        name: "schedule",
+        value: survey.schedule,
+        placeholder: DEFAULT_SURVEY.schedule,
+      },
+      zone,
+      Date.now(),
+    ),
   )}${setting(
     "maxIssues",
     "Most issues per run",

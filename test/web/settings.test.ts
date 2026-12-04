@@ -839,10 +839,13 @@ describe("scheduleSummary", () => {
   it("says a monthly schedule in words, and gives a schedule it has no words for as its expression", () => {
     const off = (schedule: string) => ({ ...daily(schedule), enabled: false });
     expect(scheduleSummary(off("15 4 1 * *"), zones("UTC", NOVEMBER))).toBe(
-      "Day 1 of each month at 04:15, a custom schedule (<code>15 4 1 * *</code>).",
+      "1st of each month at 04:15, a custom schedule (<code>15 4 1 * *</code>).",
     );
     expect(scheduleSummary(off("0 */6 * * *"), zones("UTC", NOVEMBER))).toBe(
-      "A custom schedule (<code>0 */6 * * *</code>).",
+      "Every 6 hours, at minute 0, a custom schedule (<code>0 */6 * * *</code>).",
+    );
+    expect(scheduleSummary(off("0 4 1-7 * 1"), zones("UTC", NOVEMBER))).toBe(
+      "A custom schedule (<code>0 4 1-7 * 1</code>).",
     );
   });
 
