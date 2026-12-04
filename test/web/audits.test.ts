@@ -92,7 +92,7 @@ describe("The project page's Audits section", () => {
     };
     expect(row("Design drift")).toContain("Mondays at 03:00");
     expect(row("Design drift")).toContain("3 per run");
-    expect(row("Design drift")).toContain("Waits on Triage");
+    expect(row("Design drift")).toContain("Wait on Triage");
     expect(row("Design drift")).toMatch(/<time datetime="2026-12-07T03:00:00.000Z"/);
     expect(row("Design drift")).toContain(
       'Filed <a href="https://github.com/octo/app/issues/41">#41</a>, <a href="https://github.com/octo/app/issues/42">#42</a>',
@@ -101,11 +101,41 @@ describe("The project page's Audits section", () => {
     expect(row("Test cleanup")).toContain("5 per run");
     expect(row("Test cleanup")).toContain("Running now");
     expect(row("Odd days")).toContain("Custom schedule");
-    expect(row("Odd days")).toContain("Admitted on its own");
+    expect(row("Odd days")).toContain("Admit on filing");
     expect(row("Odd days")).toContain("Off");
     expect(row("Odd days")).toContain("Never run");
     for (const cron of ["0 3 * * 1", "0 4 1 * *", "0 4 1-7 * 1"]) {
       expect(outsideFields(html)).not.toContain(cron);
+    }
+  });
+
+  it("shows a skipped last run with its reason on the project page and the audit's page", async () => {
+    const skipped: AuditStatus = {
+      running: false,
+      last: {
+        id: 2,
+        repo: "octo/app",
+        audit: "Design drift",
+        maxIssues: 0,
+        calls: 0,
+        filed: [],
+        held: [],
+        startedAt: "2026-11-30T03:00:00.000Z",
+        endedAt: "2026-11-30T03:00:00.000Z",
+        durationMs: 0,
+        outcome: "skipped",
+        error: "3 of its tasks are unfinished",
+      },
+    };
+    dashboard = await startDashboard({
+      audits: { status: () => new Map([["Design drift", skipped]]) },
+    });
+    deployAudits([audit({ enabled: true, admission: "auto" })]);
+
+    for (const path of ["/projects/octo/app", "/projects/octo/app/audits/Design%20drift"]) {
+      const { html } = await current().get(path);
+      expect(html, path).toContain("Skipped: 3 of its tasks are unfinished");
+      expect(html, path).not.toContain("Filed nothing");
     }
   });
 
@@ -329,6 +359,7 @@ describe("An audit added on the dashboard", () => {
     const audits = new Audits({
       db: live.h.db,
       runs,
+      intake: live.h.intake,
       config: () => live.store.current()?.document,
       hermes: () => hermes,
       timeZone: () => "UTC",

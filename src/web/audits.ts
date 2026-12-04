@@ -52,8 +52,8 @@ const REPO = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
 
 /** How the pages name each admission choice. */
 const ADMISSION_TEXT: Record<AuditAdmission, string> = {
-  triage: "Waits on Triage",
-  auto: "Admitted on its own",
+  triage: "Wait on Triage",
+  auto: "Admit on filing",
 };
 
 /** The change each audit save makes, by the change its redirect to the project page carries. */
@@ -108,6 +108,7 @@ function lastText(repo: string, status: AuditStatus | undefined): string {
   const last = status?.last;
   if (last === undefined || last.endedAt === null) return '<span class="muted">Never run</span>';
   if (last.outcome === "failed") return statusText("bad", "Failed");
+  if (last.outcome === "skipped") return `Skipped: ${escapeHtml(last.error ?? "")}`;
   if (last.filed.length === 0) return "Filed nothing";
   return `Filed ${last.filed.map((number) => `<a href="https://github.com/${escapeHtml(repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}`;
 }
@@ -140,7 +141,7 @@ export function auditsSection(
       ],
     };
   });
-  const intro = `<p class="note">Each audit reads the default branch on its schedule for the goal you give it, and files each finding that meets its evidence bar as an issue that waits on <a href="/triage">Triage</a>. Audits change no code and run none.</p>`;
+  const intro = `<p class="note">Each audit reads the default branch on its schedule for the goal you give it, and files each finding that meets its evidence bar as an issue that waits on <a href="/triage">Triage</a> or, as its admission says, becomes a task. Audits change no code and run none.</p>`;
   return section({
     title: "Audits",
     right: add,
@@ -580,7 +581,7 @@ function auditControls({ audit, maxText }: AuditForm, zone: string, now: number)
   )}${setting(
     "admission",
     "Admission",
-    "Every finding waits on Triage for now, whichever you choose.",
+    "Wait on Triage: you admit or reject each finding. Admit on filing: each finding becomes a task when it is filed. A run's cap shrinks by the findings still waiting, or with Admit on filing, by the unfinished tasks of its findings; a run with none left is skipped.",
     selectControl(
       "admission",
       AUDIT_ADMISSIONS.map((each) => [each, ADMISSION_TEXT[each]] as const),
