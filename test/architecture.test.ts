@@ -260,6 +260,13 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "commit history read outside ChangeHotspots",
+    fix: "Read change history through ChangeHotspots in src/factory/hotspots.ts, which keeps its day-long cache.",
+    applies: (file) => inSrc(file) && file !== "src/factory/hotspots.ts",
+    find: (source) => matches(source, /\.recentChanges\b|\{[^}]*\brecentChanges\b[^}]*\}\s*=/g),
+    baseline: {},
+  },
+  {
     name: "export with no importer",
     fix: "Remove the export keyword, or delete the code if nothing uses it.",
     applies: inSrc,
