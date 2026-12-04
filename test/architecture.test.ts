@@ -205,11 +205,14 @@ const RULES: Rule[] = [
     baseline: { "src/factory/audit.ts": 1 },
   },
   {
-    name: "schedule field outside scheduleField",
-    fix: "Render the cron field with scheduleField from src/web/schedule-words.ts.",
-    applies: (file) => inSrc(file) && file !== "src/web/schedule-words.ts",
+    name: "schedule field outside the schedule picker",
+    fix: "Render the schedule with schedulePicker or cronPicker from src/web/schedule-picker.ts.",
+    applies: (file) => inSrc(file) && file !== "src/web/schedule-picker.ts",
     find: (source) =>
-      matches(source, /data-schedule-words|["'`]\/schedule-words\b|<input[^>]*name="schedule"/g),
+      matches(
+        source,
+        /data-schedule-words|["'`]\/schedule-words\b|<input[^>]*name="(?:schedule|days)"/g,
+      ),
     baseline: {},
   },
   {
@@ -387,7 +390,7 @@ describe("architecture ratchet", () => {
         return found;
       };
       const words = rule("schedule put into words outside describeCron");
-      const field = rule("schedule field outside scheduleField");
+      const field = rule("schedule field outside the schedule picker");
       const page = (code: string): Map<string, string> => new Map([["src/web/projects.ts", code]]);
 
       for (const code of [
@@ -426,6 +429,7 @@ describe("architecture ratchet", () => {
         '`<input type="text" id="schedule" name="schedule" value="${value}">`',
         'fetch("/schedule-words?cron=" + value)',
         '`<span data-schedule-words="x">`',
+        '`<input type="checkbox" name="days" value="${day}">`',
       ])
         expect([...measure(field, page(code)).keys()], code).toEqual(["src/web/projects.ts"]);
     });

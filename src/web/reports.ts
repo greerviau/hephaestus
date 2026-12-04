@@ -29,6 +29,7 @@ import {
   type Row,
 } from "./html.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
+import { schedulePicker } from "./schedule-picker.js";
 import { SUGGEST_SCRIPT_TAG } from "./suggest.js";
 import { zoneOf } from "./times.js";
 
@@ -43,8 +44,6 @@ const TYPES: readonly (readonly [value: string, label: string])[] = [
   ),
   ["changelog", "Changelog of merged PRs"],
 ];
-
-const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const NOTICES: Record<string, string> = {
   created: "Report created",
@@ -322,18 +321,13 @@ export function reportRoutes(factory: FactoryPages): Route[] {
         ),
       ),
     ];
-    const days = `<fieldset class="days"><legend>Days</legend><div class="day-checks">${WEEKDAYS.map(
-      (day, index) =>
-        `<label class="check"><input type="checkbox" name="days" value="${day}"${fields.days.includes(day) ? " checked" : ""}>${DAY_LABELS[index] ?? day}</label>`,
-    ).join("")}</div><span class="hint">None ticked runs it every day.</span></fieldset>`;
     const title = report === undefined ? "New report" : `Report ${String(report.id)}`;
     const action = report === undefined ? `${LIST}/new` : `${LIST}/${String(report.id)}`;
     const form = `<form class="form" method="post" action="${action}">
 ${select("type", "Type", TYPES, fields.type)}
 ${select("scope", "Project", [["", "All projects"], ...scopes.map((repo) => [repo, repo] as const)], fields.scope, { hint: "A report of one project, or of every factory project." })}
 ${input("window", "Window (optional)", { value: fields.window, required: false, placeholder: "7d", hint: "How far back each run looks, such as 24h, 7d, or 30d. Empty is 24h for a changelog and 7d for the rest." })}
-${days}
-${input("time", "Time of day", { value: fields.time, placeholder: "09:00", hint: "HH:MM on a 24-hour clock, read in the time zone below." })}
+${schedulePicker(fields, { placeholder: "09:00", timeHint: "HH:MM on a 24-hour clock, read in the time zone below." })}
 ${input("time_zone", "Time zone", { value: fields.timeZone, list: "zones", autocomplete: "off", hint: "An IANA time zone, such as Europe/Berlin. A new report starts with yours." })}
 ${select(
   "platform",

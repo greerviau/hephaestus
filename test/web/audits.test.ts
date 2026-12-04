@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { AUDIT_PRESETS } from "../../src/config/audit.js";
 import { AuditRuns, Audits, type AuditRun, type AuditStatus } from "../../src/factory/audit.js";
 import type { HermesRun } from "../../src/hermes/cli.js";
+import { parseCron } from "../../src/web/schedule-time.js";
 import { STYLESHEET } from "../../src/web/style.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 import { postAudit } from "./project-form.js";
@@ -64,9 +65,9 @@ const endedRun = (fields: Partial<AuditRun>): AuditRun => ({
   ...fields,
 });
 
-/** The project page's text outside the schedule field, which may hold a cron. */
+/** The page's text outside the schedule field, which may hold a cron. */
 function outsideFields(html: string): string {
-  return html.replace(/<div class="schedule-field">.*?<\/div>/gs, "");
+  return html.replace(/<div class="schedule-field".*?aria-live="polite">.*?<\/span><\/div>/gs, "");
 }
 
 describe("The project page's Audits section", () => {
@@ -522,7 +523,8 @@ describe("Saving an audit", () => {
       [{ name: "design DRIFT" }, "The project already has an audit named design DRIFT."],
       [{ goal: " " }, "Give the audit a goal of at most 4000 characters."],
       [{ evidence: "" }, "Give the audit an evidence bar of at most 4000 characters."],
-      [{ schedule: "every day" }, "Give the schedule as five cron fields"],
+      [{ cron: "every day" }, "Give the Advanced cron as five fields"],
+      [{ time: "25:00" }, "Give the time of day as HH:MM on a 24-hour clock, such as 03:00."],
       [{ maxIssues: "0" }, "Give the issues per run as a whole number from 1 to 20."],
       [{ maxIssues: "21" }, "Give the issues per run as a whole number from 1 to 20."],
       [{ name: ".." }, "Give the audit a name of 1 to 60 characters that is not only dots."],
@@ -552,7 +554,7 @@ describe("Saving an audit", () => {
     expect(page).toContain(
       '<span class="hint" id="schedule-words" aria-live="polite">Mondays at 03:00</span>',
     );
-    expect(page).toContain('<script src="/assets/schedule-words.js" defer></script>');
+    expect(page).toContain('<script src="/assets/schedule-picker.js" defer></script>');
     expect(outsideFields(page)).not.toContain("0 3 * * 1");
 
     const same = await postAudit(current(), "/projects/octo/app/audits/Design%20drift", {
@@ -563,7 +565,7 @@ describe("Saving an audit", () => {
 
     const renamed = await postAudit(current(), "/projects/octo/app/audits/Design%20drift", {
       name: "Drift",
-      schedule: "0 4 1 * *",
+      cron: "0 4 1 * *",
       deploy: "on",
     });
     expect(renamed.status).toBe(303);
@@ -612,7 +614,8 @@ describe("Saving an audit", () => {
       original: "Design drift",
       goal: "Find more drift.",
       evidence: "Quote the lines.",
-      schedule: "0 3 * * 1",
+      days: "mon",
+      time: "03:00",
       maxIssues: "3",
       admission: "triage",
       parentId: String(base?.id ?? 0),
@@ -634,38 +637,166 @@ describe("Saving an audit", () => {
   });
 });
 
-describe("Run now", () => {
-  /** A dashboard whose audits are the real scheduler on its own store, with a stopped clock. */
-  async function withScheduler(): Promise<{ audits: Audits; hermes: Mock<HermesRun> }> {
-    const holder: { audits?: Audits } = {};
-    const real = (): Audits => {
-      if (holder.audits === undefined) throw new Error("no scheduler");
-      return holder.audits;
-    };
-    dashboard = await startDashboard({
-      deploy: markDeployed,
-      audits: {
-        status: (repo) => real().status(repo),
-        recent: (repo, name) => real().recent(repo, name),
-        request: (repo, name) => real().request(repo, name),
-      },
-    });
-    const live = current();
-    const clock = { now: new Date("2026-12-06T12:00:00Z") };
-    const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
-    const audits = new Audits({
-      db: live.h.db,
-      runs: new AuditRuns({ db: live.h.db, now: () => clock.now }),
-      intake: live.h.intake,
-      config: () => live.store.current()?.document,
-      hermes: () => hermes,
-      timeZone: () => "UTC",
-      now: () => clock.now,
-    });
-    holder.audits = audits;
-    return { audits, hermes };
-  }
+/** A dashboard whose audits are the real scheduler on its own store, with a stopped clock. */
+async function withScheduler(): Promise<{ audits: Audits; hermes: Mock<HermesRun> }> {
+  const holder: { audits?: Audits } = {};
+  const real = (): Audits => {
+    if (holder.audits === undefined) throw new Error("no scheduler");
+    return holder.audits;
+  };
+  dashboard = await startDashboard({
+    deploy: markDeployed,
+    audits: {
+      status: (repo) => real().status(repo),
+      recent: (repo, name) => real().recent(repo, name),
+      request: (repo, name) => real().request(repo, name),
+    },
+  });
+  const live = current();
+  const clock = { now: new Date("2026-12-06T12:00:00Z") };
+  const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+  const audits = new Audits({
+    db: live.h.db,
+    runs: new AuditRuns({ db: live.h.db, now: () => clock.now }),
+    intake: live.h.intake,
+    config: () => live.store.current()?.document,
+    hermes: () => hermes,
+    timeZone: () => "UTC",
+    now: () => clock.now,
+  });
+  holder.audits = audits;
+  return { audits, hermes };
+}
 
+describe("The audit schedule picker", () => {
+  const PATH = "/projects/octo/app/audits/Design%20drift";
+  const stored = () => current().store.current()?.document.projects["octo/app"]?.audits?.[0];
+  const ticked = (html: string): string[] =>
+    [...html.matchAll(/<input type="checkbox" name="days" value="(\w+)" checked>/g)].map(
+      (match) => match[1] ?? "",
+    );
+
+  it("shows a new audit's schedule as days and a time of day, with no cron box", async () => {
+    dashboard = await startDashboard();
+    const html = (await current().get("/projects/octo/app/new-audit")).html;
+    expect(ticked(html)).toEqual(["mon"]);
+    expect(html).toContain('name="time" value="03:00"');
+    expect(html).toContain('<details class="fold"><summary>Advanced: cron</summary>');
+    expect(html).toContain('name="cron" value=""');
+    expect(html).toContain('<span class="hint">None ticked runs it every day.</span>');
+    expect(html).toContain("in the host's time zone (");
+    expect(html).not.toContain('name="schedule"');
+  });
+
+  it("shows a saved 0 3 * * 1 as Monday at 03:00, and a daily schedule as every day ticked", async () => {
+    dashboard = await startDashboard();
+    deployAudits([audit({}), audit({ name: "Daily", schedule: "15 22 * * *" })]);
+    const weekly = (await current().get(PATH)).html;
+    expect(ticked(weekly)).toEqual(["mon"]);
+    expect(weekly).toContain('name="time" value="03:00"');
+    expect(weekly).toContain('name="cron" value=""');
+    const daily = (await current().get("/projects/octo/app/audits/Daily")).html;
+    expect(ticked(daily)).toEqual(["sun", "mon", "tue", "wed", "thu", "fri", "sat"]);
+    expect(daily).toContain('name="time" value="22:15"');
+    expect(daily).toContain("Every day at 22:15");
+  });
+
+  it("saves the picked days and time as cron, whose next run falls on them", async () => {
+    const { audits } = await withScheduler();
+    deployAudits([audit({ enabled: true })]);
+    const saved = await postAudit(current(), PATH, {
+      days: ["sat", "thu"],
+      time: "05:30",
+      deploy: "on",
+    });
+    expect(saved.status).toBe(303);
+    await current().deploysSettled();
+    expect(stored()?.schedule).toBe("30 5 * * 4,6");
+    expect(parseCron(stored()?.schedule ?? "")).toBeDefined();
+    await audits.tick();
+    expect(audits.status("octo/app").get("Design drift")?.nextRunAt).toBe(
+      "2026-12-10T05:30:00.000Z",
+    );
+    expect((await current().get(PATH)).html).toContain("Thursdays and Saturdays at 05:30");
+  });
+
+  it("saves no ticked days as every day, whose next run is the next time of day", async () => {
+    const { audits } = await withScheduler();
+    deployAudits([audit({ enabled: true })]);
+    const saved = await postAudit(current(), PATH, { days: null, time: "18:45", deploy: "on" });
+    expect(saved.status).toBe(303);
+    await current().deploysSettled();
+    expect(stored()?.schedule).toBe("45 18 * * *");
+    await audits.tick();
+    expect(audits.status("octo/app").get("Design drift")?.nextRunAt).toBe(
+      "2026-12-06T18:45:00.000Z",
+    );
+  });
+
+  it.each(["*/15 * * * *", "0 0 1 * *"])(
+    "shows %s, which the picker cannot express, in Advanced, and a save that leaves it keeps it",
+    async (schedule) => {
+      dashboard = await startDashboard({ deploy: markDeployed });
+      deployAudits([audit({ schedule })]);
+      const html = (await current().get(PATH)).html;
+      expect(html).toContain('<details class="fold" open><summary>Advanced: cron</summary>');
+      expect(html).toContain(`name="cron" value="${schedule}"`);
+      expect(ticked(html)).toEqual([]);
+
+      const saved = await postAudit(current(), PATH, { goal: "Find more drift.", deploy: "on" });
+      expect(saved.status).toBe(303);
+      await current().deploysSettled();
+      expect(stored()).toMatchObject({ goal: "Find more drift.", schedule });
+    },
+  );
+
+  it("saves days and time once the owner empties the Advanced cron", async () => {
+    dashboard = await startDashboard({ deploy: markDeployed });
+    deployAudits([audit({ schedule: "0 0 1 * *" })]);
+    const saved = await postAudit(current(), PATH, {
+      cron: "",
+      days: "fri",
+      time: "07:00",
+      deploy: "on",
+    });
+    expect(saved.status).toBe(303);
+    await current().deploysSettled();
+    expect(stored()?.schedule).toBe("0 7 * * 5");
+  });
+
+  it("puts a refused form's days and time back as the owner set them", async () => {
+    dashboard = await startDashboard({ deploy: markDeployed });
+    deployAudits([audit({})]);
+    const refused = await postAudit(current(), PATH, {
+      days: ["tue", "wed"],
+      time: "7 am",
+      deploy: "on",
+    });
+    expect(refused.status).toBe(400);
+    const html = await refused.text();
+    expect(ticked(html)).toEqual(["tue", "wed"]);
+    expect(html).toContain('name="time" value="7 am"');
+  });
+
+  it("words the picker's schedule at /schedule-words as the owner changes it", async () => {
+    dashboard = await startDashboard();
+    const words = async (query: string): Promise<string> => {
+      const answer = await current().get(`/schedule-words?${query}`);
+      expect(answer.status).toBe(200);
+      return answer.html;
+    };
+    expect(await words("days=mon&days=thu&time=09:30&cron=")).toBe(
+      "Mondays and Thursdays at 09:30",
+    );
+    expect(await words("time=09:30&cron=")).toBe("Every day at 09:30");
+    expect(await words("days=mon&time=09:30&cron=0+4+1+*+*")).toBe("1st of each month at 04:00");
+    expect(await words("days=mon&time=noon&cron=")).toContain(
+      "Give the time of day as HH:MM on a 24-hour clock",
+    );
+  });
+});
+
+describe("Run now", () => {
   it("queues one run from the audit's page, says so, and runs it on the next pass", async () => {
     const { audits, hermes } = await withScheduler();
     deployAudits([audit({ enabled: true })]);
