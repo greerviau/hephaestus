@@ -40,7 +40,7 @@ export const ROLES: Record<
   auditor: {
     title: "Auditor",
     job: "audits",
-    does: "Runs one audit of a project at a time: checks the project's default branch against the audit's goal, and files each finding that meets its evidence bar as an issue that waits for the owner on Triage. It only reads the code.",
+    does: "Runs one audit of a project at a time: checks the project's default branch against the audit's goal, and files each finding that meets its evidence bar as an issue that waits for the owner on Triage or, by its audit's admission, becomes a task. It only reads the code.",
     startedBy: "Hephaestus, on the schedule of each audit the owner turns on",
   },
 };
