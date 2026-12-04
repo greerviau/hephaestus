@@ -1,0 +1,28 @@
+Changelog report posts, as the tests in test/factory/reports.test.ts assert them.
+
+Project-scoped:
+Scheduled report 1: a changelog of merged PRs for the last 24h of octo/app
+2 PRs merged in octo/app in the last 24h:
+- feat(app): add search (PR #11, issue #11) https://github.com/octo/app/pull/11
+- chore: tidy (PR #12) https://github.com/octo/app/pull/12
+
+Factory-wide:
+Scheduled report 1: a changelog of merged PRs for the last 24h of every factory project
+3 PRs merged across every factory project in the last 24h:
+octo/app:
+- fix: PR 7 (PR #7, issue #7) https://github.com/octo/app/pull/7
+octo/lib:
+- fix: PR 3 (PR #3, issue #3) https://github.com/octo/lib/pull/3
+- fix: PR 4 (PR #4, issue #4) https://github.com/octo/lib/pull/4
+
+Reverted merge and tasks with no merge time:
+1 PR merged in octo/app in the last 24h:
+- fix: PR 20 (PR #20, issue #20) https://github.com/octo/app/pull/20
+2 tasks reached Done in this window with no recorded merge time, so they are left out.
+
+3 PRs merged in octo/app in the last 24h:
+- Reverted: fix: PR 30 (PR #30, issue #30) https://github.com/octo/app/pull/30
+- fix: PR 32 (PR #32, issue #30) https://github.com/octo/app/pull/32
+- fix: PR 33 (PR #33, issue #33) https://github.com/octo/app/pull/33
+
+No merges in the window: nothing is posted.
