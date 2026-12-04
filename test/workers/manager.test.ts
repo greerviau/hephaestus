@@ -1414,6 +1414,72 @@ describe("WorkerManager setup threads", () => {
     });
   });
 
+  /** A Claude-only worker deployed again, whose Claude test turn after that deploy failed with no reply. */
+  async function claudeTestFailed(): Promise<void> {
+    await deployWith("FACTORY-READY", "Not logged in");
+    await manager.deploy("env-1");
+    const deploy = t3.launches.length;
+    finishThread(`t${String(deploy)}`, deployed(1, SHA));
+    await manager.tick();
+    finishThread(`t${String(deploy + 1)}`, "", "failed");
+    finishThread(`t${String(deploy + 2)}`, "Not logged in");
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ claude: "signed-out", codex: "signed-out" });
+  }
+
+  it("runs no setup thread on an instance whose last test turn failed, a sign-in of it included", async () => {
+    await claudeTestFailed();
+    const launches = t3.launches.length;
+
+    const signIn = await manager.startClaudeSignIn("env-1");
+    const deploy = await manager.deploy("env-1");
+
+    expect(t3.launches).toHaveLength(launches);
+    for (const task of [signIn, deploy]) {
+      expect(manager.task(task.id)?.status).toBe("failed");
+    }
+  });
+
+  it("runs every setup thread on an instance whose test failed once T3 reports it working since", async () => {
+    await claudeTestFailed();
+    reports = [
+      { providerInstanceId: FACTORY_CLAUDE, constraints: [] },
+      { providerInstanceId: FACTORY_CODEX, constraints: [] },
+    ];
+    clock += 11 * 60_000;
+    await manager.tick();
+    const from = t3.launches.length;
+
+    await manager.deploy("env-1");
+    finishThread(`t${String(t3.launches.length)}`, "DEPLOY-FAILED boom");
+    await manager.tick();
+    await manager.startClaudeSignIn("env-1");
+
+    expect(setupLaunches(from).map((launch) => [launch.title, launch.providerInstanceId])).toEqual([
+      ["Hephaestus: deploy config", FACTORY_CLAUDE],
+      ["Hephaestus: sign in Claude", FACTORY_CLAUDE],
+    ]);
+  });
+
+  it("puts a provider on its usage limit after one signed in, even when Housekeeping names it", async () => {
+    await makeReady();
+    await manager.deploy("env-1");
+    const deploy = t3.launches.length;
+    finishThread(`t${String(deploy)}`, deployed(1, SHA));
+    await manager.tick();
+    finishThread(`t${String(deploy + 1)}`, "You've hit your usage limit.");
+    finishThread(`t${String(deploy + 2)}`, "FACTORY-READY");
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ claude: "limited", codex: "signed-in" });
+
+    await manager.startUsageRead("env-1");
+
+    expect(t3.launches.at(-1)).toMatchObject({
+      title: "Hephaestus: read usage",
+      providerInstanceId: FACTORY_CODEX,
+    });
+  });
+
   it("uses the Housekeeping instance only for a worker's first deploy and first sign-in", async () => {
     await manager.deployVersion(1);
     expect(t3.launches[0]).toMatchObject({

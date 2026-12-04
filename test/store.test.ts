@@ -966,6 +966,11 @@ describe("schema indexes", () => {
       "worker_tasks",
     ],
     [
+      "a worker's latest task of a kind before another task",
+      "SELECT id FROM worker_tasks WHERE environment_id = ? AND kind = ? AND id < ? ORDER BY id DESC LIMIT 1",
+      "worker_tasks",
+    ],
+    [
       "the open survey runs",
       "SELECT id FROM survey_runs WHERE ended_at IS NULL ORDER BY id DESC",
       "survey_runs",
