@@ -513,6 +513,45 @@ interface RollupEntry {
 
 const PASSING = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
+/** The most check suites ciTimings reads of one commit. */
+const CI_SUITES_PER_COMMIT = 20;
+
+/** The most check runs ciTimings reads of one check suite. */
+const CI_RUNS_PER_SUITE = 50;
+
+/** A check run on a default-branch commit; GitHub's status is upper case, such as COMPLETED. */
+interface CiCheckRun {
+  name: string;
+  commit: string;
+  status: string;
+  conclusion: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+/** A GitHub Actions workflow run; its status is lower case, such as completed. */
+interface CiWorkflowRun {
+  name: string | null;
+  commit: string;
+  event: string;
+  status: string | null;
+  conclusion: string | null;
+  startedAt: string | null;
+  updatedAt: string | null;
+}
+
+/** The CI runs of the default branch's newest commits, newest commit first. */
+export interface CiTimings {
+  branch: string;
+  commits: { sha: string; committedAt: string }[];
+  checkRuns: CiCheckRun[];
+  /** Check runs past the bound of a check suite the read lists. */
+  omittedCheckRuns: number;
+  /** Check suites past the bound of a commit; how many check runs they hold is not read. */
+  omittedCheckSuites: number;
+  workflowRuns: CiWorkflowRun[];
+}
+
 /** Folds GitHub check runs and commit statuses into one state. No checks at all is `none`. */
 export interface CheckSummary {
   state: CheckState;
@@ -2052,6 +2091,115 @@ export class GitHub {
       GH_TIMEOUT_MS,
     );
     return statuses.some((status) => status !== "completed");
+  }
+
+  /**
+   * The check runs and GitHub Actions workflow runs of the default branch's newest commits, with their times as GitHub gives them: one GraphQL read for the commits and their
+   * check runs, and one page of the branch's workflow runs.
+   */
+  async ciTimings(repo: string, commits: number): Promise<CiTimings> {
+    const [owner, name] = ownerAndName(repo);
+    const data = await this.graphql<{
+      repository: {
+        defaultBranchRef: {
+          name: string;
+          target: {
+            history?: {
+              nodes: {
+                oid: string;
+                committedDate: string;
+                checkSuites: {
+                  totalCount: number;
+                  nodes: {
+                    checkRuns: {
+                      totalCount: number;
+                      nodes: {
+                        name: string;
+                        status: string;
+                        conclusion: string | null;
+                        startedAt: string | null;
+                        completedAt: string | null;
+                      }[];
+                    } | null;
+                  }[];
+                };
+              }[];
+            };
+          } | null;
+        } | null;
+      } | null;
+    }>(
+      `query($owner: String!, $name: String!, $commits: Int!) {
+        repository(owner: $owner, name: $name) {
+          defaultBranchRef {
+            name
+            target {
+              ... on Commit {
+                history(first: $commits) {
+                  nodes {
+                    oid
+                    committedDate
+                    checkSuites(first: ${String(CI_SUITES_PER_COMMIT)}) {
+                      totalCount
+                      nodes {
+                        checkRuns(first: ${String(CI_RUNS_PER_SUITE)}) {
+                          totalCount
+                          nodes { name status conclusion startedAt completedAt }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }`,
+      { owner, name, commits },
+      GH_TIMEOUT_MS,
+    );
+    const branch = data.repository?.defaultBranchRef;
+    if (branch === null || branch === undefined) {
+      throw new Error(`GitHub gives no default branch for ${repo}.`);
+    }
+    const history = branch.target?.history?.nodes ?? [];
+    let omittedRuns = 0;
+    let omittedSuites = 0;
+    const checkRuns: CiCheckRun[] = history.flatMap((commit) => {
+      const suites = commit.checkSuites.nodes;
+      omittedSuites += commit.checkSuites.totalCount - suites.length;
+      return suites.flatMap((suite) => {
+        const runs = suite.checkRuns?.nodes ?? [];
+        omittedRuns += (suite.checkRuns?.totalCount ?? 0) - runs.length;
+        return runs.map((run) => ({ ...run, commit: commit.oid }));
+      });
+    });
+    const shas = new Set(history.map((commit) => commit.oid));
+    const workflowRuns = (
+      await this.json<CiWorkflowRun[]>(
+        [
+          "api",
+          "-X",
+          "GET",
+          `repos/${repo}/actions/runs`,
+          "-f",
+          `branch=${branch.name}`,
+          "-f",
+          `per_page=${String(LIST_PAGE)}`,
+          "--jq",
+          "[.workflow_runs[] | {name, commit: .head_sha, event, status, conclusion, startedAt: .run_started_at, updatedAt: .updated_at}]",
+        ],
+        GH_TIMEOUT_MS,
+      )
+    ).filter((run) => shas.has(run.commit));
+    return {
+      branch: branch.name,
+      commits: history.map((commit) => ({ sha: commit.oid, committedAt: commit.committedDate })),
+      checkRuns,
+      omittedCheckRuns: omittedRuns,
+      omittedCheckSuites: omittedSuites,
+      workflowRuns,
+    };
   }
 
   /**

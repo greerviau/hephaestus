@@ -39,7 +39,7 @@ No role has the `skills` toolset. Hermes shows a skill only to a session with it
 
 Every other built-in toolset, including `file`, `web`, `browser`, `memory`, `delegation`, `terminal`, and `code_execution`, is off, and Hermes answers a call to one of its tools that the tool does not exist in this session. `agent.disabled_toolsets` also turns off `terminal`, `code_execution`, and `cronjob` on every platform, including one without a list, because a cron job can run a script. The communicator researches the web only through the server's `web_search` and `fetch_url` tools, which `factory.research` in the config limits, never through Hermes's `web` toolset (see [Research](#research)).
 
-The screener reads issues that strangers opened, and the auditor reads a whole repo's text, so both profiles also have memory off: each sync sets `memory.memory_enabled` and `memory.user_profile_enabled` to false, and nothing one run reads carries into the next. Each one's only toolset is `hephaestus`, where the MCP server gives the screener read tools and `submit_suggestion` (see [The factory](factory.md#screener)), and the auditor read tools and `file_finding` (see [Audits](factory.md#audits)).
+The screener reads issues that strangers opened, and the auditor reads a whole repo's text, so both profiles also have memory off: each sync sets `memory.memory_enabled` and `memory.user_profile_enabled` to false, and nothing one run reads carries into the next. Each one's only toolset is `hephaestus`, where the MCP server gives the screener read tools and `submit_suggestion` (see [The factory](factory.md#screener)), and the auditor read tools, `file_finding`, and `submit_summary` (see [Audits](factory.md#audits)).
 
 ## Chat
 

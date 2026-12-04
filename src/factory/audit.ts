@@ -8,6 +8,7 @@ import { nextRun, parseCron } from "../web/schedule-time.js";
 import { titleKey, type Intake } from "./intake.js";
 import { hostTimeZone } from "./reports.js";
 import { HOTSPOT_COMMITS } from "./hotspots.js";
+import { CI_TIMING_COMMITS } from "./pr-tools.js";
 import { tool } from "./tool.js";
 
 /** The most tool calls the MCP server answers in one audit run. */
@@ -28,7 +29,7 @@ const EVIDENCE = /^#{1,6}[ \t]+evidence[ \t]*:?[ \t]*\r?$\n(?:[ \t]*\r?\n)*[ \t]
 /** A skipped run did not start, since the audit's earlier findings filled its cap. */
 type AuditOutcome = "finished" | "failed" | "skipped";
 
-interface AuditRun {
+export interface AuditRun {
   id: number;
   repo: string;
   /** The audit's name when the run started. */
@@ -49,6 +50,8 @@ interface AuditRun {
   outcome: AuditOutcome | null;
   /** Why the run failed or was skipped. */
   error: string | null;
+  /** The auditor's summary of the run; null while it has given none, and on a run that ended without one. */
+  summary: string | null;
 }
 
 interface RunRow {
@@ -64,10 +67,11 @@ interface RunRow {
   duration_ms: number | null;
   outcome: AuditOutcome | null;
   error: string | null;
+  summary: string | null;
 }
 
 const RUN_COLUMNS =
-  "id, repo, audit, max_issues, calls, filed, held, started_at, ended_at, duration_ms, outcome, error";
+  "id, repo, audit, max_issues, calls, filed, held, started_at, ended_at, duration_ms, outcome, error, summary";
 
 function toRun(row: RunRow): AuditRun {
   return {
@@ -83,8 +87,15 @@ function toRun(row: RunRow): AuditRun {
     durationMs: row.duration_ms,
     outcome: row.outcome,
     error: row.error,
+    summary: row.summary,
   };
 }
+
+/** How many of an audit's runs its page lists, newest first. */
+export const RECENT_AUDIT_RUNS = 5;
+
+/** The tool the auditor ends each run with, which Hephaestus answers past the call limit too. */
+const SUMMARY_TOOL = "submit_summary";
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
@@ -102,6 +113,18 @@ const FINDING = {
 };
 
 type FindingInput = z.infer<z.ZodObject<typeof FINDING>>;
+
+/** The arguments of submit_summary. */
+const SUMMARY = {
+  summary: z
+    .string()
+    .trim()
+    .min(1)
+    .max(4000)
+    .describe(
+      "what you read, why you filed what you filed or why you filed nothing, and whether the goal could be judged by reading the code",
+    ),
+};
 
 /** The audits' runs, kept in the database so the MCP server and the scheduler share them. */
 export class AuditRuns {
@@ -174,6 +197,18 @@ export class AuditRuns {
     return new Map(rows.map((row) => [row.audit, toRun(row)]));
   }
 
+  /** The audit's last ended runs, newest first, read from one index range. */
+  recent(repo: string, audit: string, limit = RECENT_AUDIT_RUNS): AuditRun[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT ${RUN_COLUMNS} FROM audit_runs
+           WHERE repo = ? AND audit = ? AND ended_at IS NOT NULL ORDER BY id DESC LIMIT ?`,
+        )
+        .all(repo, audit, limit) as RunRow[]
+    ).map(toRun);
+  }
+
   /** The audit the project has a run open for, if any. */
   running(repo: string): string | undefined {
     const row = this.db
@@ -187,12 +222,15 @@ export class AuditRuns {
     this.db.prepare("UPDATE audit_runs SET calls = calls + 1 WHERE ended_at IS NULL").run();
   }
 
-  /** The auditor reads only within its open run, so a call that names no project gets the run's. */
-  scope<T extends Record<string, unknown>>(args: T): T {
+  /**
+   * The auditor reads only within its open run, so a call that names no project gets the run's.
+   * The summary is answered past the call limit, since a run cut off there most needs one.
+   */
+  scope<T extends Record<string, unknown>>(args: T, tool: string): T {
     const run = this.current();
-    if (run.calls > AUDIT_CALL_LIMIT) {
+    if (run.calls > AUDIT_CALL_LIMIT && tool !== SUMMARY_TOOL) {
       throw new Error(
-        `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Stop now.`,
+        `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Submit your summary with ${SUMMARY_TOOL} and stop.`,
       );
     }
     const repo = args.repo;
@@ -264,6 +302,13 @@ export class AuditRuns {
     });
     this.filing = next.catch(() => undefined);
     return next;
+  }
+
+  /** A later call replaces the summary, so the auditor can correct one it sent before its last call. */
+  summarize(summary: string): Record<string, unknown> {
+    const run = this.current();
+    this.db.prepare("UPDATE audit_runs SET summary = ? WHERE id = ?").run(summary, run.id);
+    return { stored: true };
   }
 
   private current(): AuditRun {
@@ -407,6 +452,11 @@ export class Audits {
       });
     }
     return statuses;
+  }
+
+  /** The audit's last ended runs, newest first, for its page. */
+  recent(repo: string, audit: string): AuditRun[] {
+    return this.options.runs.recent(repo, audit);
   }
 
   /**
@@ -628,7 +678,10 @@ Evidence bar, which every finding's ## Evidence section must meet:
 ${audit.evidence.trim()}`;
 }
 
-/** The tools only the auditor has: the run's project's change hotspots, and filing a finding. */
+/**
+ * The tools only the auditor has: the reads of its project's CI times and change hotspots, filing
+ * a finding of its open run, and the run's summary.
+ */
 export const AUDIT_TOOLS = [
   tool({
     name: "get_change_hotspots",
@@ -642,6 +695,20 @@ export const AUDIT_TOOLS = [
     },
   }),
   tool({
+    name: "read_ci_timings",
+    description: `List how long CI took on the newest ${String(CI_TIMING_COMMITS)} commits of the project's default branch: each check run and each GitHub Actions workflow run, with its name, commit, start time, end time, duration in seconds, and conclusion. A run that has not finished has no end time or duration and says it is unfinished. A workflow run's end is GitHub's last update of it. It reads only.`,
+    shape: {
+      repo: z
+        .string()
+        .optional()
+        .describe("owner/repo of the run's project; leave it out for the run's project"),
+    },
+    roles: ["auditor"],
+    readOnly: true,
+    // The auditor's scope always fills in the run's project.
+    run: ({ repo }, { pulls }) => pulls.ciTimings(repo ?? ""),
+  }),
+  tool({
     name: "file_finding",
     description:
       "File one finding of this audit as an issue on the run's project, which waits for the owner to admit or reject it, or is admitted as a task when the audit admits its findings on filing. The body must hold an ## Evidence section that meets the audit's evidence bar, and a ## Acceptance criteria section that lists each check. It refuses a finding after the run's cap, and one whose title an open issue already has; search the open issues with list_issues before you file. It changes no code.",
@@ -649,5 +716,14 @@ export const AUDIT_TOOLS = [
     roles: ["auditor"],
     readOnly: false,
     run: (input, { audits, intake }) => audits.file(input, intake),
+  }),
+  tool({
+    name: SUMMARY_TOOL,
+    description:
+      "Store your summary of this run for the owner, as the run's last call: what you read, why you filed what you filed or why you filed nothing, and whether the goal could be judged by reading the code. A later call replaces the earlier summary. Hephaestus answers it after the call limit too. It changes nothing on GitHub.",
+    shape: SUMMARY,
+    roles: ["auditor"],
+    readOnly: false,
+    run: ({ summary }, { audits }) => audits.summarize(summary),
   }),
 ];

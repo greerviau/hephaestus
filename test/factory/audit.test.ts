@@ -8,8 +8,17 @@ import { ConfigStore } from "../../src/config/store.js";
 import { auditSettings, type AuditConfig } from "../../src/config/audit.js";
 import { isAuditFinding, waitsOnTriage, type TrackedIssue } from "../../src/factory/intake.js";
 import type { IssueApi } from "../../src/factory/issue-tools.js";
+import type { CiTimings } from "../../src/factory/github.js";
+import type { PrApi } from "../../src/factory/pr-tools.js";
 import { FactoryMcp, ROLE_TOOLS, changeTools } from "../../src/factory/mcp.js";
-import { AUDIT_CALL_LIMIT, AUDIT_TIMEOUT_MS, AuditRuns, Audits } from "../../src/factory/audit.js";
+import {
+  AUDIT_CALL_LIMIT,
+  AUDIT_TIMEOUT_MS,
+  AuditRuns,
+  Audits,
+  RECENT_AUDIT_RUNS,
+} from "../../src/factory/audit.js";
+import { shippedInstructions } from "../../src/config/shipped.js";
 import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
 import type { CommandRun } from "../../src/exec.js";
 import { GitHub } from "../../src/factory/github.js";
@@ -51,8 +60,83 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+/** What the fake GitHub client gives as the CI runs of a project's default branch. */
+const CI: CiTimings = {
+  branch: "main",
+  commits: [
+    { sha: "c2", committedAt: "2026-11-02T10:00:00Z" },
+    { sha: "c1", committedAt: "2026-11-01T10:00:00Z" },
+  ],
+  checkRuns: [
+    {
+      name: "test",
+      commit: "c2",
+      status: "IN_PROGRESS",
+      conclusion: null,
+      startedAt: "2026-11-02T10:01:00Z",
+      completedAt: null,
+    },
+    {
+      name: "test",
+      commit: "c1",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      startedAt: "2026-11-01T10:01:00Z",
+      completedAt: "2026-11-01T10:13:30Z",
+    },
+    {
+      name: "lint",
+      commit: "c1",
+      status: "COMPLETED",
+      conclusion: "SKIPPED",
+      startedAt: null,
+      completedAt: "2026-11-01T10:01:00Z",
+    },
+    {
+      name: "format",
+      commit: "c1",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      startedAt: "2026-11-01T10:02:00Z",
+      completedAt: "2026-11-01T10:02:00Z",
+    },
+    {
+      name: "docs",
+      commit: "c1",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      startedAt: "2026-11-01T10:03:00Z",
+      completedAt: "2026-11-01T10:02:00Z",
+    },
+  ],
+  omittedCheckRuns: 0,
+  omittedCheckSuites: 0,
+  workflowRuns: [
+    {
+      name: "CI",
+      commit: "c2",
+      event: "push",
+      status: "queued",
+      conclusion: null,
+      startedAt: "2026-11-02T10:00:30Z",
+      updatedAt: "2026-11-02T10:00:40Z",
+    },
+    {
+      name: "CI",
+      commit: "c1",
+      event: "push",
+      status: "completed",
+      conclusion: "failure",
+      startedAt: "2026-11-01T10:00:30Z",
+      updatedAt: "2026-11-01T10:15:30Z",
+    },
+  ],
+};
+
 interface Started {
   h: Harness;
+  /** The repos and commit counts the fake GitHub client was asked for CI times. */
+  ciReads: [string, number][];
   runs: AuditRuns;
   call: (
     name: string,
@@ -61,8 +145,12 @@ interface Started {
   tools: () => Promise<string[]>;
 }
 
-async function start(options: { gh?: CommandRun; now?: () => Date } = {}): Promise<Started> {
+async function start(
+  options: { ci?: CiTimings; gh?: CommandRun; now?: () => Date } = {},
+): Promise<Started> {
+  const ci = options.ci ?? CI;
   const h = harness();
+  const ciReads: [string, number][] = [];
   const store = new ConfigStore(h.db);
   const config = sampleConfig();
   config.projects["octo/other"] = { policy: { preset: "standard", overrides: {} } };
@@ -95,6 +183,12 @@ async function start(options: { gh?: CommandRun; now?: () => Date } = {}): Promi
           subIssues: [],
         }),
     } as unknown as IssueApi,
+    pulls: {
+      ciTimings: (repo: string, commits: number) => {
+        ciReads.push([repo, commits]);
+        return Promise.resolve(ci);
+      },
+    } as unknown as PrApi,
     projectDocs: {
       readme: (repo) => Promise.resolve(`# ${repo}\n`),
       docs: () => Promise.resolve([]),
@@ -124,6 +218,7 @@ async function start(options: { gh?: CommandRun; now?: () => Date } = {}): Promi
   };
   return {
     h,
+    ciReads,
     runs: new AuditRuns({ db: h.db }),
     call: async (name, args = {}) => {
       const client = await connect();
@@ -230,7 +325,7 @@ describe("an audit's config", () => {
 });
 
 describe("the auditor's tools", () => {
-  it("are the read tools an audit needs and file_finding, its only tool that changes anything", async () => {
+  it("are the read tools an audit needs, file_finding, and submit_summary, its only tools that change anything", async () => {
     const { tools } = await start();
     const expected = [
       "file_finding",
@@ -238,13 +333,15 @@ describe("the auditor's tools", () => {
       "get_project_context",
       "list_issues",
       "list_project_files",
+      "read_ci_timings",
       "read_issue",
       "read_project_file",
       "search_project_code",
+      "submit_summary",
     ];
     expect([...ROLE_TOOLS.auditor].sort()).toEqual(expected);
     expect(await tools()).toEqual(expected);
-    expect(changeTools("auditor")).toEqual(["file_finding"]);
+    expect(changeTools("auditor")).toEqual(["file_finding", "submit_summary"]);
   });
 
   it("answers no call while no run is open", async () => {
@@ -284,7 +381,7 @@ describe("the auditor's tools", () => {
     h.db.prepare("UPDATE audit_runs SET calls = ? WHERE id = ?").run(AUDIT_CALL_LIMIT, id);
     const result = await call("list_project_files", { repo: "octo/app" });
     expect(result.value.error).toBe(
-      `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Stop now.`,
+      `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Submit your summary with submit_summary and stop.`,
     );
   });
 });
@@ -492,6 +589,169 @@ describe("get_change_hotspots", () => {
     expect((await call("get_change_hotspots")).error).toBe(true);
     down = false;
     expect((await call("get_change_hotspots")).value).toMatchObject({ commits: 5 });
+  });
+});
+
+describe("submit_summary", () => {
+  it("stores the summary on the open run, and a later call replaces it", async () => {
+    const { call, runs } = await start();
+    const id = runs.open("octo/app", "Design drift", 3);
+    expect(await call("submit_summary", { summary: "Read src/. Filed nothing." })).toEqual({
+      error: false,
+      value: { stored: true },
+    });
+    expect(runs.run(id)?.summary).toBe("Read src/. Filed nothing.");
+    await call("submit_summary", { summary: "  Read src/ and docs/. Filed nothing.  " });
+    runs.close(id, "finished");
+    expect(runs.run(id)).toMatchObject({
+      outcome: "finished",
+      summary: "Read src/ and docs/. Filed nothing.",
+    });
+  });
+
+  it("is answered after the call limit, so a run cut off there still gets its summary", async () => {
+    const { call, runs, h } = await start();
+    const id = runs.open("octo/app", "Design drift", 3);
+    h.db.prepare("UPDATE audit_runs SET calls = ? WHERE id = ?").run(AUDIT_CALL_LIMIT + 5, id);
+    const result = await call("submit_summary", { summary: "Ran out of calls in src/web." });
+    expect(result.error).toBe(false);
+    expect(runs.run(id)?.summary).toBe("Ran out of calls in src/web.");
+  });
+
+  it("refuses a summary while no run is open, and an empty one", async () => {
+    const { call, runs } = await start();
+    expect((await call("submit_summary", { summary: "x" })).value.error).toBe(
+      "No audit run is open, so Hephaestus answers no call.",
+    );
+    const id = runs.open("octo/app", "Design drift", 3);
+    expect((await call("submit_summary", { summary: "   " })).error).toBe(true);
+    expect(runs.run(id)?.summary).toBeNull();
+  });
+
+  it("is what the auditor's instructions end every run with, saying when reading cannot judge the goal", () => {
+    const text = shippedInstructions("auditor");
+    expect(text).toContain(
+      "`file_finding` files your findings, `submit_summary` only stores your summary of the run for the owner, and your other tools only read.",
+    );
+    expect(text).toContain("End every run with `submit_summary`, even when you filed nothing.");
+    expect(text).toContain(
+      "When the goal cannot be judged by reading the code, such as a goal about how fast something runs, say so in the summary",
+    );
+  });
+});
+
+describe("read_ci_timings", () => {
+  it("gives an audit run the durations of CI on its project's newest default-branch commits", async () => {
+    const { call, runs, ciReads } = await start();
+    runs.open("octo/app", "CI time", 3);
+    const result = await call("read_ci_timings");
+    expect(result.error).toBe(false);
+    expect(ciReads).toEqual([["octo/app", 10]]);
+    expect(result.value).toMatchObject({
+      repo: "octo/app",
+      branch: "main",
+      commits: [
+        { commit: "c2", committed_at: "2026-11-02T10:00:00Z" },
+        { commit: "c1", committed_at: "2026-11-01T10:00:00Z" },
+      ],
+    });
+    expect(result.value.check_runs).toEqual([
+      {
+        name: "test",
+        commit: "c2",
+        started_at: "2026-11-02T10:01:00Z",
+        ended_at: null,
+        duration_seconds: null,
+        unfinished: "The run has not finished; GitHub says it is in_progress.",
+      },
+      {
+        name: "test",
+        commit: "c1",
+        started_at: "2026-11-01T10:01:00Z",
+        ended_at: "2026-11-01T10:13:30Z",
+        duration_seconds: 750,
+        conclusion: "success",
+      },
+      {
+        name: "lint",
+        commit: "c1",
+        started_at: null,
+        ended_at: "2026-11-01T10:01:00Z",
+        duration_seconds: null,
+        conclusion: "skipped",
+        note: "GitHub gives no usable start and end time for this run.",
+      },
+      {
+        name: "format",
+        commit: "c1",
+        started_at: "2026-11-01T10:02:00Z",
+        ended_at: "2026-11-01T10:02:00Z",
+        duration_seconds: 0,
+        conclusion: "success",
+      },
+      {
+        name: "docs",
+        commit: "c1",
+        started_at: "2026-11-01T10:03:00Z",
+        ended_at: "2026-11-01T10:02:00Z",
+        duration_seconds: null,
+        conclusion: "success",
+        note: "GitHub gives no usable start and end time for this run.",
+      },
+    ]);
+    expect(result.value.note).toBeUndefined();
+    expect(result.value.workflow_runs).toEqual([
+      {
+        name: "CI",
+        commit: "c2",
+        event: "push",
+        started_at: "2026-11-02T10:00:30Z",
+        ended_at: null,
+        duration_seconds: null,
+        unfinished: "The run has not finished; GitHub says it is queued.",
+      },
+      {
+        name: "CI",
+        commit: "c1",
+        event: "push",
+        started_at: "2026-11-01T10:00:30Z",
+        ended_at: "2026-11-01T10:15:30Z",
+        duration_seconds: 900,
+        conclusion: "failure",
+      },
+    ]);
+  });
+
+  it("says how many check runs the read's bounds left out, and gives no run count for unread suites", async () => {
+    const note = async (omittedCheckRuns: number, omittedCheckSuites: number) => {
+      const { call, runs } = await start({ ci: { ...CI, omittedCheckRuns, omittedCheckSuites } });
+      runs.open("octo/app", "CI time", 3);
+      return (await call("read_ci_timings")).value.note;
+    };
+    expect(await note(1, 0)).toBe("1 more check run in the listed check suites is left out.");
+    expect(await note(0, 2)).toBe(
+      "2 more check suites on these commits are left out, with an unknown number of check runs.",
+    );
+    expect(await note(3, 1)).toBe(
+      "3 more check runs in the listed check suites are left out. 1 more check suite on these commits is left out, with an unknown number of check runs.",
+    );
+  });
+
+  it("reads no other project, and counts each call against the run's limit", async () => {
+    const { call, runs, ciReads, h } = await start();
+    const id = runs.open("octo/app", "CI time", 3);
+    const other = await call("read_ci_timings", { repo: "octo/other" });
+    expect(other.value.error).toBe(
+      "This run is only about octo/app; no other project can be read.",
+    );
+    expect((await call("read_ci_timings", { repo: "OCTO/app" })).error).toBe(false);
+    expect(runs.run(id)?.calls).toBe(2);
+    h.db.prepare("UPDATE audit_runs SET calls = ? WHERE id = ?").run(AUDIT_CALL_LIMIT, id);
+    const late = await call("read_ci_timings");
+    expect(late.value.error).toBe(
+      `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Submit your summary with submit_summary and stop.`,
+    );
+    expect(ciReads).toEqual([["octo/app", 10]]);
   });
 });
 
@@ -1599,6 +1859,58 @@ Quote the lines.`,
         );
       }
     }
+  });
+
+  it("keeps a run that ended without a summary with none", async () => {
+    const h = harness((config) => {
+      setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
+    });
+    const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+    const clock = { now: new Date("2026-12-06T12:00:00Z") };
+    const { audits: audit, runs } = audits(h, hermes, clock);
+    await audit.tick();
+    clock.now = new Date("2026-12-07T03:00:00Z");
+    await audit.tick();
+    expect(runs.latest("octo/app", ["Design drift"]).get("Design drift")).toMatchObject({
+      outcome: "finished",
+      summary: null,
+    });
+  });
+
+  it("lists an audit's last ended runs, newest first, from its own index range", () => {
+    const h = harness((config) => {
+      setAudits(config, "octo/app", [{}, { name: "Test cleanup" }]);
+    });
+    const clock = { now: new Date("2026-12-07T03:00:00Z") };
+    const { audits: audit, runs } = audits(h, undefined, clock);
+    const insert = h.db.prepare(
+      "INSERT INTO audit_runs (repo, audit, max_issues, started_at, ended_at, outcome, summary) VALUES (?, ?, 3, 'x', 'x', 'finished', ?)",
+    );
+    for (let index = 1; index <= 8; index += 1) {
+      insert.run("octo/app", "Design drift", `run ${String(index)}`);
+    }
+    insert.run("octo/app", "Test cleanup", "other audit");
+    insert.run("octo/lib", "Design drift", "other project");
+    runs.open("octo/app", "Design drift", 3);
+
+    const statements: string[] = [];
+    const prepare = h.db.prepare.bind(h.db);
+    const spy = vi.spyOn(h.db, "prepare").mockImplementation((sql: string) => {
+      statements.push(sql);
+      return prepare(sql);
+    });
+    const recent = audit.recent("octo/app", "Design drift");
+    spy.mockRestore();
+
+    expect(recent.map((run) => run.summary)).toEqual(["run 8", "run 7", "run 6", "run 5", "run 4"]);
+    expect(recent).toHaveLength(RECENT_AUDIT_RUNS);
+    expect(audit.recent("octo/app", "Never ran")).toEqual([]);
+    expect(statements).toHaveLength(1);
+    const plan = (
+      h.db.prepare(`EXPLAIN QUERY PLAN ${statements[0] ?? ""}`).all() as { detail: string }[]
+    ).map((row) => row.detail);
+    expect(plan.join("\n")).toMatch(/USING INDEX audit_runs_ended \(repo=\? AND audit=\?\)/);
+    expect(plan.join("\n")).not.toContain("TEMP B-TREE");
   });
 
   it("ends a run a stopped Hephaestus left open as failed", () => {

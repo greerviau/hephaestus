@@ -10,6 +10,9 @@ export const MAX_DIFF_CHARS = 30_000;
 /** The most changed files `read_pull_request_diff` lists. */
 const MAX_LISTED_FILES = 300;
 
+/** How many of the default branch's newest commits read_ci_timings gives the CI runs of. */
+export const CI_TIMING_COMMITS = 10;
+
 /** The most comments of each kind `list_pull_request_comments` returns, newest kept. */
 const MAX_LISTED_COMMENTS = 100;
 
@@ -26,6 +29,7 @@ export type PrApi = Pick<
   | "pullRequestFiles"
   | "pullRequestComments"
   | "commentOnPullRequest"
+  | "ciTimings"
 >;
 
 /** What the factory's own review recorded for the task a PR belongs to. */
@@ -60,6 +64,56 @@ function latestDecisive(reviews: readonly PullRequestReview[]): PullRequestRevie
     latest.set(review.author.toLowerCase(), review);
   }
   return [...latest.values()];
+}
+
+/**
+ * One CI run's times. A run that has not finished, or lacks a time, or whose end comes before its
+ * start, has no duration, so no partial or bogus number reads as how long it took.
+ */
+function timing(
+  name: string,
+  commit: string,
+  finished: boolean,
+  startedAt: string | null,
+  endedAt: string | null,
+  conclusion: string | null,
+  status: string | null,
+): Record<string, unknown> {
+  const start = startedAt === null ? Number.NaN : Date.parse(startedAt);
+  const end = endedAt === null ? Number.NaN : Date.parse(endedAt);
+  const ms = end - start;
+  const timed = finished && Number.isFinite(ms) && ms >= 0;
+  return {
+    name,
+    commit,
+    started_at: startedAt,
+    ended_at: finished ? endedAt : null,
+    duration_seconds: timed ? Math.round(ms / 1000) : null,
+    ...(finished
+      ? { conclusion: conclusion?.toLowerCase() ?? null }
+      : {
+          unfinished: `The run has not finished; GitHub says it is ${(status ?? "unknown").toLowerCase()}.`,
+        }),
+    ...(finished && !timed
+      ? { note: "GitHub gives no usable start and end time for this run." }
+      : {}),
+  };
+}
+
+/** An unread check suite may hold any number of check runs, so it adds no count of runs. */
+function omittedNote(runs: number, suites: number): string {
+  const notes: string[] = [];
+  if (runs > 0) {
+    notes.push(
+      `${String(runs)} more check ${runs === 1 ? "run" : "runs"} in the listed check suites ${runs === 1 ? "is" : "are"} left out.`,
+    );
+  }
+  if (suites > 0) {
+    notes.push(
+      `${String(suites)} more check ${suites === 1 ? "suite" : "suites"} on these commits ${suites === 1 ? "is" : "are"} left out, with an unknown number of check runs.`,
+    );
+  }
+  return notes.join(" ");
 }
 
 const checkName = (id: string): string => id.replace(/^(check|status):/, "");
@@ -231,6 +285,46 @@ export class ProjectPulls {
         body: cut(comment.body, MAX_PR_TEXT),
       })),
       ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
+    };
+  }
+
+  /** The durations of the CI runs on the default branch's newest commits. */
+  async ciTimings(repo: string): Promise<Record<string, unknown>> {
+    const target = this.target(repo);
+    const found = await target.api.ciTimings(target.repo, CI_TIMING_COMMITS);
+    return {
+      repo: target.repo,
+      branch: found.branch,
+      commits: found.commits.map((commit) => ({
+        commit: commit.sha,
+        committed_at: commit.committedAt,
+      })),
+      check_runs: found.checkRuns.map((run) =>
+        timing(
+          run.name,
+          run.commit,
+          run.status === "COMPLETED",
+          run.startedAt,
+          run.completedAt,
+          run.conclusion,
+          run.status,
+        ),
+      ),
+      workflow_runs: found.workflowRuns.map((run) => ({
+        ...timing(
+          run.name ?? "workflow",
+          run.commit,
+          run.status === "completed",
+          run.startedAt,
+          run.updatedAt,
+          run.conclusion,
+          run.status,
+        ),
+        event: run.event,
+      })),
+      ...(found.omittedCheckRuns > 0 || found.omittedCheckSuites > 0
+        ? { note: omittedNote(found.omittedCheckRuns, found.omittedCheckSuites) }
+        : {}),
     };
   }
 

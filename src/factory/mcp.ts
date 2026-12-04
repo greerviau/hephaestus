@@ -1238,7 +1238,7 @@ export class FactoryMcp {
             role === "screener"
               ? this.screener.scope(args)
               : role === "auditor"
-                ? this.audits.scope(args)
+                ? this.audits.scope(args, each.name)
                 : args;
           const result = await each.run(scoped, context);
           this.record(role, each.name, recorded, true, result);
