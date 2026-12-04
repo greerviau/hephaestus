@@ -137,6 +137,54 @@ describe("controlling the factory from chat", () => {
     await c.close();
   });
 
+  it("pauses and resumes one project by repo, apart from the factory's own pause", async () => {
+    const { h, c } = await start();
+
+    const asked = await call(c, "pause_factory", { repo: "OCTO/app" });
+    expect(String(asked.body.action)).toMatch(/^Pause the project octo\/app:/);
+    expect(h.pipeline.pausedProjects()).toEqual([]);
+    // A confirmation for the project's pause does not pause the whole factory.
+    const wrong = await call(c, "pause_factory", {
+      confirmation_id: asked.body.confirmation_id,
+      confirmation: "ok",
+    });
+    expect(wrong.isError).toBe(true);
+    expect(h.pipeline.paused()).toBe(false);
+
+    expect((await confirmed(c, "pause_factory", { repo: "octo/app" })).body).toMatchObject({
+      done: true,
+      result: { paused: false, paused_projects: ["octo/app"] },
+    });
+    const status = (await call(c, "get_status", {})).body;
+    expect(status).toMatchObject({ paused: false, paused_projects: ["octo/app"] });
+    expect(status.projects).toEqual([expect.objectContaining({ repo: "octo/app", paused: true })]);
+
+    // Resuming the factory leaves the project's own pause in place.
+    await confirmed(c, "pause_factory", {});
+    expect((await confirmed(c, "resume_factory", {})).body).toMatchObject({
+      result: { paused: false, paused_projects: ["octo/app"] },
+    });
+    expect((await confirmed(c, "resume_factory", { repo: "octo/app" })).body).toMatchObject({
+      result: { paused: false, paused_projects: [] },
+    });
+    expect((await call(c, "get_status", {})).body.projects).toEqual([
+      expect.objectContaining({ repo: "octo/app", paused: false }),
+    ]);
+    await c.close();
+  });
+
+  it("refuses to pause or resume a repo that is not a factory project, and changes nothing", async () => {
+    const { h, c } = await start();
+    for (const name of ["pause_factory", "resume_factory"]) {
+      const refused = await call(c, name, { repo: "octo/elsewhere" });
+      expect(refused.isError).toBe(true);
+      expect(String(refused.body.error)).toMatch(/octo\/elsewhere is not a factory project/);
+    }
+    expect(h.pipeline.paused()).toBe(false);
+    expect(h.pipeline.pausedProjects()).toEqual([]);
+    await c.close();
+  });
+
   it("acts on nothing until the person confirms that very action", async () => {
     const { h, c, mcp } = await start();
     const asked = await call(c, "pause_factory", {});
