@@ -17,6 +17,7 @@ import {
   DELETION_RULES,
   DESIGN_FINDINGS,
   OWNER_SCOPE,
+  TOUCHED_FILE_CLEANUP,
 } from "../../src/config/shipped.js";
 import { starterSkills } from "../../src/config/starter-skills.js";
 import { CHECKS_POLL_MS, RATE_LIMIT_NOTE } from "../../src/factory/pipeline.js";
@@ -319,8 +320,9 @@ describe("Pipeline", () => {
     expect(message).toContain("Extend that owner instead of writing another copy beside it.");
     expect(message).toContain("Name each owner you extended in the PR body.");
     expect(message).toContain(OWNER_SCOPE);
+    expect(message).toContain(TOUCHED_FILE_CLEANUP);
     // Consolidation stays limited to what the change needs.
-    expect(message).toContain("Cleanup the change does not need goes in the PR body");
+    expect(message).toContain("Other cleanup the change does not need goes in the PR body");
     expect(message.indexOf("# Existing owners")).toBeLessThan(
       message.indexOf("1. Make the change"),
     );
@@ -349,6 +351,7 @@ describe("Pipeline", () => {
     await h.pipeline.tick();
     const review = h.t3.launches[1]?.message ?? "";
     expect(review).toContain(OWNER_SCOPE);
+    expect(review).toContain(TOUCHED_FILE_CLEANUP);
     expect(review).toContain(
       "Ask for changes for a change the issue did not ask for and the change does not need.",
     );
@@ -395,11 +398,13 @@ describe("Pipeline", () => {
     expect(skill).not.toContain("a design check from step 8 do not block on their own");
   });
 
-  it("has the shipped test-first and review-pr skills state the same owner rule as the messages", () => {
+  it("has the shipped test-first and review-pr skills state the same owner and cleanup rules as the messages", () => {
     const skills = new Map(starterSkills().map((skill) => [skill.name, skill.files["SKILL.md"]]));
     const flat = (text: string | undefined): string => (text ?? "").replace(/\s+/g, " ");
     expect(flat(skills.get("test-first"))).toContain(OWNER_SCOPE);
     expect(flat(skills.get("review-pr"))).toContain(OWNER_SCOPE);
+    expect(flat(skills.get("test-first"))).toContain(TOUCHED_FILE_CLEANUP);
+    expect(flat(skills.get("review-pr"))).toContain(TOUCHED_FILE_CLEANUP);
   });
 
   it("has the reviewer block on stale or history-style docs and let wordy comments pass", async () => {

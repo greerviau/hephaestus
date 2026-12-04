@@ -165,3 +165,66 @@ describe("the write-brief starter skill", () => {
     expect(text).toContain("name the module the first part builds");
   });
 });
+
+function shippedSkill(name: string): string {
+  const skill = starterSkills().find((s) => s.name === name);
+  return (skill?.files["SKILL.md"] ?? "").replace(/\s+/g, " ");
+}
+
+describe("the test-first starter skill", () => {
+  const text = shippedSkill("test-first");
+
+  it("has the engineer explore real use before writing tests and list the scenarios in the PR body", () => {
+    expect(text).toContain("Explore real use first.");
+    expect(text).toContain("Build the tests from those scenarios");
+    expect(text).toContain("Scenarios tried");
+  });
+
+  it("deletes uncalled and commented-out code in touched files, overriding Found, not fixed", () => {
+    expect(text).toContain('uncalled code, commented-out blocks, and "just in case" branches');
+    expect(text).toContain('This overrides "Found, not fixed"');
+  });
+
+  it("prefers deep modules over pass-through layers and one-use helpers", () => {
+    expect(text).toContain("Prefer deep modules");
+    expect(text).toContain("pass-through wrapper, a one-use helper, or an extra layer");
+  });
+
+  it("has a simplicity pass and treats new lint, format, or type warnings as failures", () => {
+    expect(text).toContain("Simplicity pass.");
+    expect(text).toContain("linter, formatter, and type checker");
+    expect(text).toContain("new warning as a failure");
+    expect(text).toContain("do not add one");
+  });
+
+  it("makes fakes reproduce real failures and removes tests that cannot fail", () => {
+    expect(text).toContain("including its failures");
+    expect(text).toContain("a test that cannot fail, is a tautology, or breaks on a refactor");
+  });
+});
+
+describe("the review-pr starter skill", () => {
+  const text = shippedSkill("review-pr");
+
+  it("checks new tests for structure sensitivity, tautologies, fakes, and real-use scenarios", () => {
+    expect(text).toContain("Restructure the code behind each new test");
+    expect(text).toContain("Look for tautologies");
+    expect(text).toContain("against the real system's failure cases");
+    expect(text).toContain("realistic scenario through the real entry point");
+  });
+
+  it("has a maintainability step that covers shallow modules", () => {
+    expect(text).toContain("Maintainability.");
+    expect(text).toContain("shallow pass-through module");
+  });
+
+  it("blocks on weak tests, hiding fakes, and concrete maintainability problems, but not style", () => {
+    const verdict = text.slice(text.indexOf("## Verdict"));
+    expect(verdict).toContain(
+      "- a test that cannot fail, is a tautology, or breaks on a behavior-preserving refactor, when it is the only test of a behavior,",
+    );
+    expect(verdict).toContain("- a fake, mock, or stub that hides a failure the real system has,");
+    expect(verdict).toContain("- a concrete maintainability problem from step");
+    expect(verdict).toContain("Style preferences and optional improvements do not block");
+  });
+});
