@@ -330,6 +330,9 @@ describe("submit_summary", () => {
 
   it("is what the auditor's instructions end every run with, saying when reading cannot judge the goal", () => {
     const text = shippedInstructions("auditor");
+    expect(text).toContain(
+      "`file_finding` files your findings, `submit_summary` only stores your summary of the run for the owner, and your other tools only read.",
+    );
     expect(text).toContain("End every run with `submit_summary`, even when you filed nothing.");
     expect(text).toContain(
       "When the goal cannot be judged by reading the code, such as a goal about how fast something runs, say so in the summary",
