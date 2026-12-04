@@ -5,6 +5,7 @@ import {
   MAX_AUDIT_ISSUES,
   MAX_AUDIT_NAME,
   MAX_AUDIT_TEXT,
+  ONLY_DOTS,
   auditSettings,
   projectAudits,
   sameAuditName,
@@ -44,7 +45,7 @@ import {
   type SavedChange,
 } from "./config-page.js";
 import { parseCron } from "./schedule-time.js";
-import { SCHEDULE_WORDS_SCRIPT_TAG, scheduleField, scheduleSummary } from "./schedule-words.js";
+import { SCHEDULE_WORDS_SCRIPT_TAG, scheduleField, cronSummary } from "./schedule-words.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
 
@@ -125,7 +126,7 @@ export function auditsSection(
     return {
       cells: [
         `<a class="title" href="${escapeHtml(auditPath(repo, audit.name))}">${escapeHtml(audit.name)}</a>`,
-        escapeHtml(scheduleSummary(audit.schedule, zone, now) ?? ""),
+        escapeHtml(cronSummary(audit.schedule, zone, now) ?? ""),
         escapeHtml(capText(audit.maxIssues)),
         escapeHtml(ADMISSION_TEXT[audit.admission]),
         nextText(audit, status, now),
@@ -292,7 +293,7 @@ ${section({ title: "Audit", body: `${failed}${auditControls(shown, zone, now)}` 
       audit === undefined
         ? []
         : [
-            escapeHtml(scheduleSummary(audit.schedule, zone, now) ?? ""),
+            escapeHtml(cronSummary(audit.schedule, zone, now) ?? ""),
             `next run: ${nextText(audit, state, now) || "not set"}`,
             `last run: ${lastText(repo, state)}`,
           ];
@@ -505,8 +506,10 @@ function typedAudit(form: URLSearchParams): AuditForm {
 /** Why the form cannot be saved, in the form's words; `others` are the project's other audits. */
 function auditErrors({ audit }: AuditForm, others: readonly string[]): string[] {
   const errors: string[] = [];
-  if (audit.name === "" || audit.name.length > MAX_AUDIT_NAME) {
-    errors.push(`Give the audit a name of 1 to ${String(MAX_AUDIT_NAME)} characters.`);
+  if (audit.name === "" || ONLY_DOTS.test(audit.name) || audit.name.length > MAX_AUDIT_NAME) {
+    errors.push(
+      `Give the audit a name of 1 to ${String(MAX_AUDIT_NAME)} characters that is not only dots.`,
+    );
   } else if (others.some((other) => sameAuditName(other, audit.name))) {
     errors.push(
       `The project already has an audit named ${audit.name}. Give this one another name.`,

@@ -47,6 +47,9 @@ export const MAX_AUDIT_TEXT = 4000;
 
 const KEYS = new Set(["name", "goal", "evidence", ...Object.keys(AUDIT_DEFAULTS)]);
 
+/** A name of only dots would make the audit's page path resolve to another page. */
+export const ONLY_DOTS = /^\.+$/;
+
 /** An audit with its defaults filled in. */
 export function auditSettings(audit: AuditConfig): AuditSettings {
   return { ...AUDIT_DEFAULTS, ...audit };
@@ -82,11 +85,12 @@ export function auditsProblems(path: string, value: unknown): string[] {
     if (
       typeof name !== "string" ||
       name.trim() === "" ||
+      ONLY_DOTS.test(name) ||
       name !== name.trim() ||
       name.length > MAX_AUDIT_NAME
     ) {
       problems.push(
-        `${at}.name must be text of 1 to ${String(MAX_AUDIT_NAME)} characters, with no space at either end`,
+        `${at}.name must be text of 1 to ${String(MAX_AUDIT_NAME)} characters, not only dots, with no space at either end`,
       );
     } else if (names.some((other) => sameAuditName(other, name))) {
       problems.push(`${at}.name ${name} is the name of another audit of the project`);

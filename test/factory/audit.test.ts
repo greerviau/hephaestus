@@ -206,6 +206,7 @@ describe("an audit's config", () => {
         { ...audit, name: "Many", maxIssues: 21 },
         { ...audit, name: "Odd", admission: "later", enabled: "yes", often: 2 },
         { goal: "No name", evidence: "None" },
+        { ...audit, name: ".." },
       ]),
     ).toEqual([
       "projects.octo/app.audits[1].name design DRIFT is the name of another audit of the project",
@@ -217,7 +218,8 @@ describe("an audit's config", () => {
       "projects.octo/app.audits[6].often is not an audit setting",
       "projects.octo/app.audits[6].enabled must be true or false",
       "projects.octo/app.audits[6].admission must be one of triage, auto",
-      "projects.octo/app.audits[7].name must be text of 1 to 60 characters, with no space at either end",
+      "projects.octo/app.audits[7].name must be text of 1 to 60 characters, not only dots, with no space at either end",
+      "projects.octo/app.audits[8].name must be text of 1 to 60 characters, not only dots, with no space at either end",
     ]);
     expect(problems({ name: "Not a list" })).toEqual(["projects.octo/app.audits must be a list"]);
   });

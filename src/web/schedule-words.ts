@@ -107,11 +107,7 @@ function wordsHtml(schedule: string, timeZone: string, now: number): string {
  * a shape the words do not cover, since only the schedule's field shows the cron. Undefined when
  * it is not cron.
  */
-export function scheduleSummary(
-  schedule: string,
-  timeZone: string,
-  now: number,
-): string | undefined {
+export function cronSummary(schedule: string, timeZone: string, now: number): string | undefined {
   const described = describeCron(schedule, timeZone, now);
   if (described === undefined) return undefined;
   return "words" in described ? described.words : "Custom schedule";

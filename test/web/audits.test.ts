@@ -184,6 +184,7 @@ describe("Saving an audit", () => {
       [{ schedule: "every day" }, "Give the schedule as five cron fields"],
       [{ maxIssues: "0" }, "Give the issues per run as a whole number from 1 to 20."],
       [{ maxIssues: "21" }, "Give the issues per run as a whole number from 1 to 20."],
+      [{ name: ".." }, "Give the audit a name of 1 to 60 characters that is not only dots."],
     ] as const) {
       const refused = await postAudit(current(), "/projects/octo/app/new-audit?preset=blank", {
         name: "Other",
