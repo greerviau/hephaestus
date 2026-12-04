@@ -289,6 +289,16 @@ describe("An audit's Recent runs", () => {
     expect(html).toContain("&lt;b&gt;not bold&lt;/b&gt;");
   });
 
+  it("links the issues a failed run filed before it failed, beside its reason", async () => {
+    const { html } = await recentRuns([
+      endedRun({ id: 2, outcome: "failed", error: "The run failed: boom", filed: [43] }),
+    ]);
+    expect(html).toContain(
+      'Failed</span>, filed <a href="https://github.com/octo/app/issues/43">#43</a>',
+    );
+    expect(html).toContain("The run failed: boom");
+  });
+
   it("gives a skipped run's reason and no missing-summary note, since it started no session", async () => {
     const { html } = await recentRuns([
       endedRun({ id: 2, outcome: "skipped", error: "3 of its tasks are unfinished", calls: 0 }),

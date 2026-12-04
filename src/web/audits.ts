@@ -115,12 +115,21 @@ function nextText(audit: AuditSettings, status: AuditStatus | undefined, now: nu
   return status?.nextRunAt === undefined ? "" : when(status.nextRunAt, now);
 }
 
-/** How an ended run came out, as safe HTML: failed, skipped and why, or the issues it filed. */
+/** How an ended run came out, as safe HTML: skipped and why, or failed or not, with the issues it filed. */
 function outcomeText(repo: string, run: AuditRun): string {
-  if (run.outcome === "failed") return statusText("bad", "Failed");
   if (run.outcome === "skipped") return `Skipped: ${escapeHtml(run.error ?? "")}`;
-  if (run.filed.length === 0) return "Filed nothing";
-  return `Filed ${run.filed.map((number) => `<a href="https://github.com/${escapeHtml(repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}`;
+  const links = run.filed
+    .map(
+      (number) =>
+        `<a href="https://github.com/${escapeHtml(repo)}/issues/${String(number)}">#${String(number)}</a>`,
+    )
+    .join(", ");
+  if (run.outcome === "failed") {
+    const failed = statusText("bad", "Failed");
+    // A run keeps the issues it filed before it failed, and they wait for the owner all the same.
+    return links === "" ? failed : `${failed}, filed ${links}`;
+  }
+  return links === "" ? "Filed nothing" : `Filed ${links}`;
 }
 
 /** How the audit's last run ended, as safe HTML. */

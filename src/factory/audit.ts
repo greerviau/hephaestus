@@ -297,7 +297,7 @@ export class AuditRuns {
     return next;
   }
 
-  /** Stores the summary on the open run; a later call replaces it. */
+  /** A later call replaces the summary, so the auditor can correct one it sent before its last call. */
   summarize(summary: string): Record<string, unknown> {
     const run = this.current();
     this.db.prepare("UPDATE audit_runs SET summary = ? WHERE id = ?").run(summary, run.id);
