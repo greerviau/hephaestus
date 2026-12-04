@@ -46,32 +46,70 @@ describe("FactoryBoard", () => {
     expect(hermes.lines()).toEqual(["kanban boards create --name=Factory -- factory"]);
   });
 
-  it("creates a task for the lead with an idempotency key and returns its id", async () => {
+  it("creates many tasks for the lead in one plugin call, some parked with a note, and returns their ids", async () => {
     const { hermes, board: b } = board();
     hermes.answer(
-      (args) => args.includes("create"),
-      JSON.stringify({ id: "t_abc123", status: "ready" }),
+      (args) => args.includes("create-tasks"),
+      JSON.stringify({
+        ok: true,
+        tasks: [
+          { id: "t_1", status: "ready" },
+          { id: "t_2", status: "scheduled" },
+        ],
+      }),
     );
 
-    const id = await b.createTask({
-      title: "--urgent fix",
-      body: "--draft",
-      idempotencyKey: "task-7",
-    });
-
-    expect(id).toBe("t_abc123");
-    expect(hermes.calls[0]?.args).toEqual([
-      "kanban",
-      "--board",
-      "factory",
-      "create",
-      "--body=--draft",
-      "--assignee=lead",
-      "--idempotency-key=task-7",
-      "--json",
-      "--",
-      "--urgent fix",
+    const created = await b.createTasks([
+      { title: "--urgent fix", body: "--draft", idempotencyKey: "task-7" },
+      {
+        title: "Later",
+        body: "Body",
+        idempotencyKey: "task-8",
+        park: "Deferred until task 7 is finished: x",
+      },
     ]);
+
+    expect(created).toEqual([
+      { id: "t_1", status: "ready" },
+      { id: "t_2", status: "scheduled" },
+    ]);
+    expect(hermes.calls).toHaveLength(1);
+    expect(hermes.calls[0]?.args).toEqual(["hephaestus", "create-tasks", "--board=factory"]);
+    expect(JSON.parse(hermes.calls[0]?.input ?? "")).toEqual({
+      tasks: [
+        { title: "--urgent fix", body: "--draft", assignee: "lead", idempotency_key: "task-7" },
+        {
+          title: "Later",
+          body: "Body",
+          assignee: "lead",
+          idempotency_key: "task-8",
+          park: "Deferred until task 7 is finished: x",
+        },
+      ],
+    });
+  });
+
+  it("runs nothing to create no tasks, and fails a batch the plugin refuses or answers without an id", async () => {
+    const { hermes, board: b } = board();
+    expect(await b.createTasks([])).toEqual([]);
+    expect(hermes.calls).toEqual([]);
+
+    hermes.answer(
+      (args) => args.includes("create-tasks"),
+      JSON.stringify({ ok: true, tasks: [{ id: "t_1", status: "ready" }] }),
+    );
+    await expect(
+      b.createTasks([
+        { title: "A", body: "B", idempotencyKey: "task-1" },
+        { title: "C", body: "D", idempotencyKey: "task-2" },
+      ]),
+    ).rejects.toThrow(/task-2 returned no id/);
+
+    const refusing = board();
+    refusing.hermes.answer(() => true, JSON.stringify({ outdated: "AttributeError: create_task" }));
+    await expect(
+      refusing.board.createTasks([{ title: "A", body: "B", idempotencyKey: "task-1" }]),
+    ).rejects.toThrow(/Creating 1 tasks failed: Hermes code the plugin calls is missing/);
   });
 
   it("parks a task for a tracked stage once, without a block Hermes counts, and records the stage", async () => {
@@ -114,56 +152,34 @@ describe("FactoryBoard", () => {
     expect(hermes.lines()).toHaveLength(1);
   });
 
-  it("parks a deferred task as scheduled, from ready or from triage, with the reason", async () => {
+  it("parks a deferred task, with the note saying why, in one plugin call", async () => {
     const { hermes, board: b } = board();
-    let status = "running";
     hermes.answer(
-      (args) => args.includes("show"),
-      () => JSON.stringify({ task: { id: "t_1", status } }),
-    );
-    hermes.answer(
-      (args) => args.includes("schedule") || args.includes("move-task"),
-      () => {
-        status = "scheduled";
-        return JSON.stringify({ ok: true, status });
-      },
+      (args) => args.includes("park"),
+      JSON.stringify({ ok: true, status: "scheduled" }),
     );
 
-    await b.park("t_1", "Deferred until a task finishes: later");
-    status = "triage";
-    await b.park("t_1", "Deferred until task 3 is finished: needs it");
+    await b.park("t_1", "-Deferred until a task finishes: later");
 
-    expect(hermes.lines().filter((line) => !line.includes(" show "))).toEqual([
-      "kanban --board factory schedule -- t_1 deferred",
-      "kanban --board factory comment --author=hephaestus -- t_1 Deferred until a task finishes: later",
-      "hephaestus move-task --board=factory --to=scheduled -- t_1",
-      "kanban --board factory comment --author=hephaestus -- t_1 Deferred until task 3 is finished: needs it",
+    expect(hermes.lines()).toEqual([
+      "hephaestus park --board=factory -- t_1 -Deferred until a task finishes: later",
     ]);
   });
 
-  it("parks a deferred task though the note cannot be added", async () => {
+  it("fails a park that left the task out of scheduled, or that the plugin refuses", async () => {
     const { hermes, board: b } = board();
-    let status = "ready";
+    hermes.answer((args) => args.includes("t_1"), JSON.stringify({ ok: true, status: "done" }));
     hermes.answer(
-      (args) => args.includes("show"),
-      () => JSON.stringify({ task: { id: "t_1", status } }),
-    );
-    hermes.answer(
-      (args) => args.includes("schedule"),
-      () => {
-        status = "scheduled";
-        return "";
-      },
-    );
-    hermes.answer(
-      (args) => args.includes("comment"),
-      () => {
-        throw new Error("database is locked");
-      },
+      (args) => args.includes("t_9"),
+      JSON.stringify({ refused: "Task t_9 is not on board factory." }),
     );
 
-    await b.park("t_1", "Deferred until a task finishes: later");
-    expect(status).toBe("scheduled");
+    await expect(b.park("t_1", "later")).rejects.toThrow(
+      "Task t_1 is still done; expected scheduled.",
+    );
+    await expect(b.park("t_9", "later")).rejects.toThrow(
+      /Parking task t_9 failed: Task t_9 is not on board/,
+    );
   });
 
   it("records Done only after the task completes, and archives for Abandoned", async () => {

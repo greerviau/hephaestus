@@ -36,6 +36,8 @@ import {
   evidenceRefFor,
   freshRounds,
   triageFrom,
+  blockedReason,
+  deferralNote,
   NOT_DEFERRED,
   NOT_ESCALATED,
   NOT_PARKED,
@@ -785,10 +787,7 @@ export class Pipeline {
         throw new Error(`Task ${String(after)} is already finished.`);
       }
     }
-    const note =
-      after === undefined
-        ? `Deferred until a task finishes: ${reason}`
-        : `Deferred until task ${String(after)} is finished: ${reason}`;
+    const note = deferralNote(reason, after ?? null);
     // Taken before the board call, so a task that finishes meanwhile still ends the deferral.
     const deferMark = this.tasks.lastEventId();
     // Parked first: a deferral the board did not take would leave the task with the lead.
@@ -3424,7 +3423,7 @@ export class Pipeline {
     const first = blockers[0];
     if (first === undefined) return;
     const reason = blockedReason(task, blockers);
-    const note = `Deferred until task ${String(first.taskId)} is finished: ${reason}`;
+    const note = deferralNote(reason, first.taskId);
     const board = this.options.board?.();
     if (board !== undefined && task.hermesTaskId !== null) {
       try {
@@ -3529,13 +3528,6 @@ interface IssueText {
 }
 
 /** Why a task is deferred for the issues that block its issue on GitHub. */
-function blockedReason(task: Task, blockers: readonly Blocker[]): string {
-  const named = blockers
-    .map((blocker) => `${blocker.repo}#${String(blocker.number)} (task ${String(blocker.taskId)})`)
-    .join(", ");
-  return `On GitHub, ${task.repo}#${String(task.issueNumber ?? 0)} is blocked by ${named}, which ${blockers.length === 1 ? "is" : "are"} not finished.`;
-}
-
 const RESULT_FENCE = "```";
 
 /**

@@ -2,7 +2,9 @@ import { type Database, transaction } from "../store.js";
 import { ThreadEvents } from "../t3/events.js";
 import { projectFor, projectKey, type FactoryConfig } from "../config/document.js";
 import { resolvePolicy } from "../config/policy.js";
+import type { CreatedTask, FactoryBoard } from "../hermes/board.js";
 import {
+  deferralNote,
   sameText,
   type IssueAncestor,
   type IssueText,
@@ -237,8 +239,16 @@ interface TreeNode {
 }
 
 /** What admission does on the Hermes board; absent when the factory Hermes root is not set up. */
-interface Board {
-  createTask(task: { title: string; body: string; idempotencyKey: string }): Promise<string>;
+type Board = Pick<FactoryBoard, "createTasks" | "park">;
+
+/** An admitted task that needs its board task, and the notes that task carries. */
+interface Boarding {
+  taskId: number;
+  issue: IssueRef & { title: string };
+  /** Added to the board task's body. */
+  note: string | undefined;
+  /** Why the task is deferred; its board task is created parked with this note. */
+  park: string | undefined;
 }
 
 interface IntakeOptions {
@@ -1010,16 +1020,18 @@ export class Intake {
 
   /**
    * Admits each issue that waits for the owner under an open admitted container issue, and gives
-   * each admitted leaf issue there that has no task yet its task, until no more are found, and
-   * returns the tasks it created. A sub-issue whose repo is not a factory project is never
-   * admitted, nor one under a closed container issue at any depth, nor one whose parent's own
-   * task may still start, which is abandoned first. One that fails is tried again on the next poll.
+   * each admitted leaf issue there that has no task yet its task, until no more are found. Then
+   * it defers each new task whose issue open issues with unfinished tasks block, and gives every
+   * new task its board task in one board call, each deferred one already parked. A sub-issue
+   * whose repo is not a factory project is never admitted, nor one under a closed container issue
+   * at any depth, nor one whose parent's own task may still start, which is abandoned first. One
+   * that fails is tried again on the next poll.
    */
-  private async admitUnderContainers(): Promise<Task[]> {
-    const created: Task[] = [];
+  private async admitUnderContainers(): Promise<void> {
+    const created: Omit<Boarding, "park">[] = [];
     // Each issue admitted in this call, so a note can name every new sub-issue of an issue.
     const admitted: TrackedIssue[] = [];
-    for (let level = 0; level <= MAX_TREE_DEPTH; level++) {
+    levels: for (let level = 0; level <= MAX_TREE_DEPTH; level++) {
       const rows = this.db
         .prepare(
           `SELECT c.* FROM issues c JOIN issues p
@@ -1049,20 +1061,24 @@ export class Intake {
             this.setState(issue.repo, issue.number, "admitted");
             continue;
           }
-          created.push(
-            await this.admit(
-              issue,
-              issue.body === null ? undefined : { title: issue.title, body: issue.body },
-              this.startedAncestorNote(issue, admitted),
-            ),
+          const task = this.taskFor(
+            issue,
+            issue.body === null ? undefined : { title: issue.title, body: issue.body },
           );
+          created.push({ taskId: task.id, issue, note: this.startedAncestorNote(issue, admitted) });
         } catch (error) {
           console.error(`Admitting ${issue.repo}#${String(issue.number)} failed`, error);
-          return created;
+          break levels;
         }
       }
     }
-    return created;
+    // Read only once every task in the tree exists, so a sub-issue blocked by a later one counts.
+    await this.boardAdmitted(
+      created.map((each) => ({
+        ...each,
+        park: this.options.tasks.deferBlocked(this.options.tasks.get(each.taskId)),
+      })),
+    );
   }
 
   /**
@@ -1649,7 +1665,14 @@ export class Intake {
    * Gives the issue a task that keeps `text` for its engineer, so a later edit on GitHub does not
    * reach the engineer unless the owner accepts it. Without text, the task keeps its next launch's.
    */
-  private async admit(issue: TrackedIssue, text?: IssueText, note?: string): Promise<Task> {
+  private async admit(issue: TrackedIssue, text?: IssueText): Promise<Task> {
+    const task = this.taskFor(issue, text);
+    await this.boardAdmitted([{ taskId: task.id, issue, note: undefined, park: undefined }]);
+    return this.options.tasks.get(task.id);
+  }
+
+  /** Creates the issue's task and marks the issue admitted with it. */
+  private taskFor(issue: TrackedIssue, text?: IssueText): Task {
     const task = this.options.tasks.create({
       repo: issue.repo,
       issueNumber: issue.number,
@@ -1663,35 +1686,58 @@ export class Intake {
         "UPDATE issues SET state = 'admitted', task_id = ?, updated_at = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
       )
       .run(task.id, this.now().toISOString(), issue.repo, issue.number);
-    if (!(await this.createBoardTask(task.id, issue, note))) {
-      this.options.tasks.event(task.id, "hermes", "the Hermes task could not be created");
-    }
-    return this.options.tasks.get(task.id);
+    return task;
+  }
+
+  /** Gives newly admitted tasks their board tasks; each one whose board task failed logs it. */
+  private async boardAdmitted(boarding: readonly Boarding[]): Promise<void> {
+    if (await this.createBoardTasks(boarding)) return;
+    transaction(this.db, () => {
+      for (const { taskId } of boarding) {
+        this.options.tasks.event(taskId, "hermes", "the Hermes task could not be created");
+      }
+    });
   }
 
   /**
-   * Gives an admitted task its task on the Hermes board, under a key that makes a repeat of a
-   * call whose reply was lost find the same board task. Says whether the task has one now.
+   * Gives admitted tasks their tasks on the Hermes board in one board call, each under a key that
+   * makes a repeat of a call whose reply was lost find the same board task. Says whether they have
+   * them now. A deferred task's board task that the key finds still with the lead is parked then.
    */
-  private async createBoardTask(
-    taskId: number,
-    issue: IssueRef & { title: string },
-    note: string | undefined,
-  ): Promise<boolean> {
+  private async createBoardTasks(boarding: readonly Boarding[]): Promise<boolean> {
     const board = this.options.board?.();
-    if (board === undefined) return true;
+    if (board === undefined || boarding.length === 0) return true;
+    let created: CreatedTask[];
     try {
-      const hermesTaskId = await board.createTask({
-        title: `[task ${String(taskId)}] ${issue.title}`,
-        body: `Hephaestus task ${String(taskId)} for https://github.com/${issue.repo}/issues/${String(issue.number)}. Queue it with queue_work and task_id ${String(taskId)}, or defer it with defer_work.${note === undefined ? "" : `\n\n${note}`}`,
-        idempotencyKey: `hephaestus-task-${String(taskId)}`,
-      });
-      this.options.tasks.update(taskId, { hermesTaskId });
-      return true;
+      created = await board.createTasks(
+        boarding.map(({ taskId, issue, note, park }) => ({
+          title: `[task ${String(taskId)}] ${issue.title}`,
+          body: `Hephaestus task ${String(taskId)} for https://github.com/${issue.repo}/issues/${String(issue.number)}. Queue it with queue_work and task_id ${String(taskId)}, or defer it with defer_work.${note === undefined ? "" : `\n\n${note}`}`,
+          idempotencyKey: `hephaestus-task-${String(taskId)}`,
+          ...(park === undefined ? {} : { park }),
+        })),
+      );
     } catch (error) {
-      console.error(`Creating the Hermes task for task ${String(taskId)} failed`, error);
+      const ids = boarding.map(({ taskId }) => String(taskId)).join(", ");
+      console.error(`Creating the Hermes tasks for tasks ${ids} failed`, error);
       return false;
     }
+    transaction(this.db, () => {
+      boarding.forEach(({ taskId }, index) => {
+        const hermesTaskId = created[index]?.id;
+        if (hermesTaskId !== undefined) this.options.tasks.update(taskId, { hermesTaskId });
+      });
+    });
+    for (const [index, { taskId, park }] of boarding.entries()) {
+      const made = created[index];
+      if (park === undefined || made === undefined || made.status === "scheduled") continue;
+      try {
+        await board.park(made.id, park);
+      } catch (error) {
+        console.error(`Parking the Hermes task of deferred task ${String(taskId)} failed`, error);
+      }
+    }
+    return true;
   }
 
   /**
@@ -1702,12 +1748,18 @@ export class Intake {
     if (this.options.board?.() === undefined) return;
     const pending = this.db
       .prepare(
-        `SELECT tasks.id AS taskId, issues.repo, issues.number, issues.title FROM tasks JOIN issues
+        `SELECT tasks.id AS taskId, tasks.defer_reason AS deferReason, tasks.defer_after AS deferAfter,
+           issues.repo, issues.number, issues.title FROM tasks JOIN issues
            ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
              AND issues.task_id = tasks.id
          WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL`,
       )
-      .all() as (IssueRef & { taskId: number; title: string })[];
+      .all() as (IssueRef & {
+      taskId: number;
+      title: string;
+      deferReason: string | null;
+      deferAfter: number | null;
+    })[];
     if (pending.length === 0) return;
     // The issues above each one, at any depth, whose own task has started and is unfinished. The
     // CROSS JOIN keeps the walk the outer loop, so SQLite reads tasks by key instead of scanning it.
@@ -1739,11 +1791,20 @@ export class Intake {
       const known = closest.get(above.taskId);
       if (known === undefined || above.depth < known.depth) closest.set(above.taskId, above);
     }
-    for (const issue of pending) {
-      const above = closest.get(issue.taskId);
-      const note = above === undefined ? undefined : startedNote(above, above.aboveTask, [issue]);
-      await this.createBoardTask(issue.taskId, issue, note);
-    }
+    await this.createBoardTasks(
+      pending.map((issue) => {
+        const above = closest.get(issue.taskId);
+        return {
+          taskId: issue.taskId,
+          issue,
+          note: above === undefined ? undefined : startedNote(above, above.aboveTask, [issue]),
+          park:
+            issue.deferReason === null
+              ? undefined
+              : deferralNote(issue.deferReason, issue.deferAfter),
+        };
+      }),
+    );
   }
 
   private record(

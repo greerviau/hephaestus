@@ -5,7 +5,7 @@ import {
   NotAFactoryProjectError,
   RejectedWithoutGitHubError,
 } from "../../src/factory/intake.js";
-import { harness, only } from "./harness.js";
+import { harness, intakeBoard, only } from "./harness.js";
 
 describe("Intake", () => {
   it("admits an issue filed through file_issue and gives it a task", async () => {
@@ -30,12 +30,10 @@ describe("Intake", () => {
       tasks: h.tasks,
       github: h.github,
       config: () => h.config,
-      board: () => ({
-        createTask: (task) => {
-          bodies.push(task.body);
-          return Promise.resolve("t_1");
-        },
-      }),
+      board: intakeBoard((task) => {
+        bodies.push(task.body);
+        return "t_1";
+      }).board,
     });
     const issue = await intake.fileIssue("communicator", "octo/app", "Add a flag", "Body");
     const id = String(issue.taskId);

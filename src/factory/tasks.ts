@@ -366,6 +366,24 @@ export interface Blocker {
   number: number;
 }
 
+/** Why open issues with unfinished tasks hold a task back. */
+export function blockedReason(
+  task: Pick<Task, "repo" | "issueNumber">,
+  blockers: readonly Blocker[],
+): string {
+  const named = blockers
+    .map((blocker) => `${blocker.repo}#${String(blocker.number)} (task ${String(blocker.taskId)})`)
+    .join(", ");
+  return `On GitHub, ${task.repo}#${String(task.issueNumber ?? 0)} is blocked by ${named}, which ${blockers.length === 1 ? "is" : "are"} not finished.`;
+}
+
+/** The note a deferred task's board task carries, which tells the lead why it waits. */
+export function deferralNote(reason: string, after: number | null): string {
+  return after === null
+    ? `Deferred until a task finishes: ${reason}`
+    : `Deferred until task ${String(after)} is finished: ${reason}`;
+}
+
 /** An issue's title and body. */
 export interface IssueText {
   title: string;
@@ -617,6 +635,29 @@ export class TaskStore {
     return this.directBlockers(task).filter(
       (blocker) => this.blockPath(blocker.taskId, task.id, new Set()) === undefined,
     );
+  }
+
+  /**
+   * Defers an admitted task while open issues with unfinished tasks block its issue, until the
+   * first of them finishes, and logs it. Returns the note that tells the lead why, or undefined
+   * when nothing blocks it.
+   */
+  deferBlocked(task: Task): string | undefined {
+    const blockers = this.blockers(task);
+    const first = blockers[0];
+    if (first === undefined) return undefined;
+    const reason = blockedReason(task, blockers);
+    const note = deferralNote(reason, first.taskId);
+    transaction(this.db, () => {
+      this.update(task.id, {
+        deferReason: reason,
+        deferAfter: first.taskId,
+        deferMark: this.lastEventId(),
+        deferBlocked: true,
+      });
+      this.event(task.id, "deferred", note);
+    });
+    return note;
   }
 
   /**

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { OPEN_ISSUES_LIMIT } from "../../src/factory/github.js";
 import { Intake, waitsOnTriage } from "../../src/factory/intake.js";
-import { harness, only, type Harness } from "./harness.js";
+import { harness, intakeBoard, only, type Harness } from "./harness.js";
+import type { NewTask } from "../../src/hermes/board.js";
 
 /** Issue 1 holds 2, which holds 3: a three-level tree. */
 function threeLevels(h: Harness): void {
@@ -128,22 +129,26 @@ function pendingLaunch(h: Harness, taskId: number): () => void {
   };
 }
 
-/** An intake whose board records the board tasks it creates. */
-function withBoard(h: Harness): { intake: Intake; created: { title: string; body: string }[] } {
-  const created: { title: string; body: string }[] = [];
+/** An intake whose board records the board tasks it creates, and each batch it creates them in. */
+function withBoard(h: Harness): {
+  intake: Intake;
+  created: NewTask[];
+  batches: NewTask[][];
+  parked: string[];
+} {
+  const created: NewTask[] = [];
+  const board = intakeBoard((task) => {
+    created.push(task);
+    return `h${String(created.length)}`;
+  });
   const intake = new Intake({
     db: h.db,
     tasks: h.tasks,
     github: h.github,
     config: () => h.config,
-    board: () => ({
-      createTask: (task) => {
-        created.push(task);
-        return Promise.resolve(`h${String(created.length)}`);
-      },
-    }),
+    board: board.board,
   });
-  return { intake, created };
+  return { intake, created, batches: board.batches, parked: board.parked };
 }
 
 /** Starts the task's implement thread, as the pipeline does. */
@@ -452,13 +457,11 @@ describe("Container issue admission", () => {
       tasks: h.tasks,
       github: h.github,
       config: () => h.config,
-      board: () => ({
-        createTask: (task) => {
-          calls.push(task.idempotencyKey);
-          if (fail) return Promise.reject(new Error("the board is down"));
-          return Promise.resolve("h1");
-        },
-      }),
+      board: intakeBoard((task) => {
+        calls.push(task.idempotencyKey);
+        if (fail) throw new Error("the board is down");
+        return "h1";
+      }).board,
     });
 
     const hermesEvents = (): number =>
@@ -521,12 +524,10 @@ describe("Container issue admission", () => {
       tasks: h.tasks,
       github: h.github,
       config: () => h.config,
-      board: () => ({
-        createTask: async () => {
-          await held;
-          return "h1";
-        },
-      }),
+      board: intakeBoard(async () => {
+        await held;
+        return "h1";
+      }).board,
     });
 
     const admitting = intake.approve("octo/app", 1);
@@ -556,14 +557,12 @@ describe("Container issue admission", () => {
       tasks: h.tasks,
       github: h.github,
       config: () => h.config,
-      board: () => ({
-        createTask: (task) => {
-          if (fail) return Promise.reject(new Error("the board is down"));
-          bodies.push(task.body);
-          seen.push(prepared.length);
-          return Promise.resolve(`h${String(bodies.length)}`);
-        },
-      }),
+      board: intakeBoard((task) => {
+        if (fail) throw new Error("the board is down");
+        bodies.push(task.body);
+        seen.push(prepared.length);
+        return `h${String(bodies.length)}`;
+      }).board,
     });
     start(h, (await only(h.intake.approve("octo/app", 1))).id);
     await intake.approve("octo/app", 7);
@@ -903,6 +902,119 @@ describe("Closing container issues", () => {
 describe("Blocked-by deferral", () => {
   const blockers = (...numbers: number[]): { repo: string; number: number; state: "OPEN" }[] =>
     numbers.map((number) => ({ repo: "octo/app", number, state: "OPEN" }));
+
+  it("creates a tree's board tasks in one call, each sub-issue blocked in the tree already parked", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Uses the parser", parent: 1, blockedBy: blockers(3) });
+    h.github.add({ number: 3, title: "Parser", parent: 1 });
+    h.github.add({ number: 4, title: "Unrelated", parent: 1 });
+    await h.intake.poll();
+    const { intake, batches, parked } = withBoard(h);
+
+    await intake.approve("octo/app", 1);
+
+    // Each board task came back as asked, so nothing is parked after the batch.
+    expect(parked).toEqual([]);
+    const taskOf = (number: number): number => intake.issue("octo/app", number)?.taskId ?? 0;
+    const [user, parser, other] = [taskOf(2), taskOf(3), taskOf(4)];
+    expect(batches).toHaveLength(1);
+    const note = `Deferred until task ${String(parser)} is finished: On GitHub, octo/app#2 is blocked by octo/app#3 (task ${String(parser)}), which is not finished.`;
+    expect(new Map(batches[0]?.map((task) => [task.idempotencyKey, task.park]))).toEqual(
+      new Map([
+        [`hephaestus-task-${String(user)}`, note],
+        [`hephaestus-task-${String(parser)}`, undefined],
+        [`hephaestus-task-${String(other)}`, undefined],
+      ]),
+    );
+    expect(h.tasks.get(user)).toMatchObject({
+      stage: "Admitted",
+      deferAfter: parser,
+      deferBlocked: true,
+    });
+    expect(h.tasks.get(user).hermesTaskId).toMatch(/^h/);
+    expect(h.tasks.events(user).filter((event) => event.kind === "deferred")).toEqual([
+      expect.objectContaining({ detail: note }),
+    ]);
+    for (const id of [parser, other]) expect(h.tasks.get(id).deferReason).toBeNull();
+
+    // The pipeline finds the task already deferred, so it parks nothing again.
+    await h.pipeline.tick();
+    expect(h.tasks.events(user).filter((event) => event.kind === "deferred")).toHaveLength(1);
+  });
+
+  it("logs a failed board call on every task of the tree, and creates the deferred one parked on retry", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Uses the parser", parent: 1, blockedBy: blockers(3) });
+    h.github.add({ number: 3, title: "Parser", parent: 1 });
+    await h.intake.poll();
+    let fail = true;
+    const board = intakeBoard((task) => {
+      if (fail) throw new Error("the board is down");
+      return task.idempotencyKey;
+    });
+    const intake = new Intake({
+      db: h.db,
+      tasks: h.tasks,
+      github: h.github,
+      config: () => h.config,
+      board: board.board,
+    });
+
+    await intake.approve("octo/app", 1);
+
+    const user = intake.issue("octo/app", 2)?.taskId ?? 0;
+    const parser = intake.issue("octo/app", 3)?.taskId ?? 0;
+    for (const id of [user, parser]) {
+      expect(h.tasks.events(id).filter((event) => event.kind === "hermes")).toEqual([
+        expect.objectContaining({ detail: "the Hermes task could not be created" }),
+      ]);
+      expect(h.tasks.get(id).hermesTaskId).toBeNull();
+    }
+
+    fail = false;
+    await intake.poll();
+    expect(board.batches).toHaveLength(2);
+    expect(
+      board.batches[1]?.find((task) => task.idempotencyKey.endsWith(`-${String(user)}`))?.park,
+    ).toBe(
+      `Deferred until task ${String(parser)} is finished: ${h.tasks.get(user).deferReason ?? ""}`,
+    );
+    expect(
+      board.batches[1]?.find((task) => task.idempotencyKey.endsWith(`-${String(parser)}`))?.park,
+    ).toBeUndefined();
+    expect(h.tasks.get(user).hermesTaskId).toBe(`hephaestus-task-${String(user)}`);
+  });
+
+  it("parks a deferred task's board task its key finds still with the lead", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Uses the parser", parent: 1, blockedBy: blockers(3) });
+    h.github.add({ number: 3, title: "Parser", parent: 1 });
+    await h.intake.poll();
+    const board = intakeBoard((task) => task.idempotencyKey);
+    const createTasks = board.board().createTasks;
+    const intake = new Intake({
+      db: h.db,
+      tasks: h.tasks,
+      github: h.github,
+      config: () => h.config,
+      board: () => ({
+        ...board.board(),
+        // A board task an earlier call made, which the lead's worker claimed since.
+        createTasks: async (tasks) =>
+          (await createTasks(tasks)).map((task) => ({ ...task, status: "running" })),
+      }),
+    });
+
+    await intake.approve("octo/app", 1);
+
+    const user = intake.issue("octo/app", 2)?.taskId ?? 0;
+    expect(board.parked).toEqual([
+      `hephaestus-task-${String(user)} ${h.tasks.events(user).find((event) => event.kind === "deferred")?.detail ?? ""}`,
+    ]);
+  });
 
   /** Admits issues as their own tasks, and returns the task ids in the same order. */
   async function admitAll(h: Harness, ...numbers: number[]): Promise<number[]> {

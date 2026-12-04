@@ -140,6 +140,25 @@ def _parents_satisfied(conn, task_id):
     return bool(conn.execute("SELECT parents_done FROM tasks WHERE id = ?", (task_id,)).fetchone()[0])
 def _append_event(conn, task_id, kind, payload=None, *, run_id=None):
     conn.execute("INSERT INTO task_events (task_id, kind, payload) VALUES (?, ?, ?)", (task_id, kind, json.dumps(payload)))
+def create_task(conn, *, title, body=None, assignee=None, created_by=None, idempotency_key=None, board=None):
+    if not title:
+        raise ValueError("title is required")
+    found = conn.execute("SELECT id FROM tasks WHERE idempotency_key = ? AND status != 'archived'", (idempotency_key,)).fetchone()
+    if found is not None:
+        return found[0]
+    task_id = "t_" + idempotency_key
+    conn.execute("INSERT INTO tasks (id, status, parents_done, idempotency_key) VALUES (?, 'ready', 1, ?)", (task_id, idempotency_key))
+    _append_event(conn, task_id, "created", {"title": title, "body": body, "assignee": assignee, "created_by": created_by, "board": board})
+    return task_id
+def schedule_task(conn, task_id, *, reason=None, expected_run_id=None):
+    conn.execute("BEGIN IMMEDIATE")
+    changed = conn.execute(
+        "UPDATE tasks SET status = 'scheduled' WHERE id = ? AND status IN ('todo', 'ready', 'running', 'blocked')", (task_id,),
+    ).rowcount
+    if changed:
+        _append_event(conn, task_id, "scheduled", {"reason": reason})
+    conn.execute("COMMIT")
+    return changed == 1
 `,
   "hermes_cli/web_server_oauth.py": `
 import threading
@@ -235,13 +254,13 @@ function run(args: string[], input = ""): Record<string, unknown>[] {
 /** A kanban DB with these tasks and their statuses; tasks named in `waiting` have an unfinished parent. */
 function kanban(tasks: Record<string, string>, waiting: string[] = []): void {
   const statements = [
-    "CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT, parents_done INTEGER)",
+    "CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT, parents_done INTEGER, idempotency_key TEXT)",
     "CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, kind TEXT, payload TEXT)",
     "CREATE TABLE task_comments (id INTEGER PRIMARY KEY, task_id TEXT, author TEXT, body TEXT)",
     "CREATE TABLE opened (board TEXT)",
     ...Object.entries(tasks).map(
       ([id, status]) =>
-        `INSERT INTO tasks VALUES ('${id}', '${status}', ${waiting.includes(id) ? "0" : "1"})`,
+        `INSERT INTO tasks (id, status, parents_done) VALUES ('${id}', '${status}', ${waiting.includes(id) ? "0" : "1"})`,
     ),
   ];
   execFileSync(PYTHON ?? "python3", [
@@ -547,6 +566,123 @@ describe.skipIf(PYTHON === undefined)("the Hephaestus Hermes plugin", () => {
     expect(kanbanRows()).toMatchObject({
       tasks: { t_1: "scheduled", t_2: "ready" },
       comments: [["t_1", "hephaestus", "stage=Reviewing thread=x"]],
+    });
+  });
+  it("creates many tasks in one transaction, parking each one with a note, and finds a task by its key again", () => {
+    seed();
+    kanban({});
+    const tasks = [
+      { title: "First", body: "Body 1", assignee: "lead", idempotency_key: "k1" },
+      {
+        title: "Second",
+        body: "Body 2",
+        assignee: "lead",
+        idempotency_key: "k2",
+        park: "Deferred: x",
+      },
+    ];
+
+    expect(run(["create-tasks", "--board=factory"], JSON.stringify({ tasks }))).toEqual([
+      {
+        ok: true,
+        tasks: [
+          { id: "t_k1", status: "ready" },
+          { id: "t_k2", status: "scheduled" },
+        ],
+      },
+    ]);
+    expect(kanbanRows()).toEqual({
+      tasks: { t_k1: "ready", t_k2: "scheduled" },
+      events: [
+        [
+          "t_k1",
+          "created",
+          {
+            title: "First",
+            body: "Body 1",
+            assignee: "lead",
+            created_by: "hephaestus",
+            board: "factory",
+          },
+        ],
+        [
+          "t_k2",
+          "created",
+          {
+            title: "Second",
+            body: "Body 2",
+            assignee: "lead",
+            created_by: "hephaestus",
+            board: "factory",
+          },
+        ],
+        ["t_k2", "scheduled", { reason: "deferred" }],
+        ["t_k2", "commented", { author: "hephaestus", len: 11 }],
+      ],
+      comments: [["t_k2", "hephaestus", "Deferred: x"]],
+      opened: ["factory"],
+    });
+
+    // Again under the same keys: the parked task gets no second note, and the ready one is parked.
+    const again = tasks.map((task) => ({ ...task, park: "Deferred: y" }));
+    expect(run(["create-tasks", "--board=factory"], JSON.stringify({ tasks: again }))).toEqual([
+      {
+        ok: true,
+        tasks: [
+          { id: "t_k1", status: "scheduled" },
+          { id: "t_k2", status: "scheduled" },
+        ],
+      },
+    ]);
+    expect(kanbanRows().comments).toEqual([
+      ["t_k2", "hephaestus", "Deferred: x"],
+      ["t_k1", "hephaestus", "Deferred: y"],
+    ]);
+  });
+
+  it("creates none of the tasks when one of them fails", () => {
+    seed();
+    kanban({});
+    const tasks = [
+      { title: "First", body: "Body", idempotency_key: "k1", park: "Deferred: x" },
+      { title: "", body: "Body", idempotency_key: "k2" },
+    ];
+
+    expect(() => run(["create-tasks", "--board=factory"], JSON.stringify({ tasks }))).toThrow(
+      /title is required/,
+    );
+    expect(kanbanRows()).toMatchObject({ tasks: {}, events: [], comments: [] });
+  });
+
+  it("parks a task as scheduled from the lead's queue or from triage, with the note, in one action", () => {
+    seed();
+    kanban({ t_1: "ready", t_2: "triage", t_3: "scheduled", t_4: "done" });
+
+    for (const id of ["t_1", "t_2", "t_3"]) {
+      expect(run(["park", "--board=factory", "--", id, `-Deferred ${id}`])).toEqual([
+        { ok: true, status: "scheduled" },
+      ]);
+    }
+    expect(run(["park", "--board=factory", "--", "t_4", "Deferred t_4"])).toEqual([
+      { ok: true, status: "done" },
+    ]);
+    expect(run(["park", "--board=factory", "--", "t_9", "Deferred t_9"])).toEqual([
+      { refused: "Task t_9 is not on board factory." },
+    ]);
+    expect(kanbanRows()).toMatchObject({
+      tasks: { t_1: "scheduled", t_2: "scheduled", t_3: "scheduled", t_4: "done" },
+      events: [
+        ["t_1", "scheduled", { reason: "deferred" }],
+        ["t_1", "commented", { author: "hephaestus", len: 13 }],
+        ["t_2", "status", { status: "scheduled", requested_status: "scheduled", by: "hephaestus" }],
+        ["t_2", "commented", { author: "hephaestus", len: 13 }],
+        ["t_3", "commented", { author: "hephaestus", len: 13 }],
+      ],
+      comments: [
+        ["t_1", "hephaestus", "-Deferred t_1"],
+        ["t_2", "hephaestus", "-Deferred t_2"],
+        ["t_3", "hephaestus", "-Deferred t_3"],
+      ],
     });
   });
 });
