@@ -367,11 +367,13 @@ describe("parseFacts addresses", () => {
           "::ffff:169.254.1.1",
           "2001:DB8:0:0:0:0:0:5",
           "2001:db8::5",
+          // 7.240.0.1 is outside 127/8, though its mapped form starts with 7f.
+          "::ffff:7.240.0.1",
         ],
       }),
       AT,
     );
-    expect(facts?.addresses).toEqual(["2001:db8::5"]);
+    expect(facts?.addresses).toEqual(["2001:db8::5", "::ffff:7f0:1"]);
   });
 
   it("reads a report without addresses, as an older probe sends, or with a failed read, as none reported", () => {
@@ -382,7 +384,7 @@ describe("parseFacts addresses", () => {
   });
 });
 
-/** facts.py's output with `platform.system` faked, the given scripts first on PATH, and `prelude` run first. */
+/** facts.py's output with platform.system faked, the given scripts first on PATH, and prelude run first. */
 function runProbe(system: string, scripts: Record<string, string>, prelude = ""): string {
   const bin = mkdtempSync(join(tmpdir(), "facts-addresses-"));
   try {

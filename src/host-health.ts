@@ -239,7 +239,7 @@ export interface HostReadings {
   memory: { totalBytes: number; freeBytes: number; usedBytes: number; usedPercent: number } | null;
   disk: { totalBytes: number; freeBytes: number; usedPercent: number } | null;
   uptimeSeconds: number | null;
-  /** The addresses `machineAddresses` keeps, or null when the read failed or kept none. */
+  /** The addresses machineAddresses keeps, or null when the read failed or kept none. */
   addresses: string[] | null;
 }
 

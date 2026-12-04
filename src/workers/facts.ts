@@ -25,7 +25,7 @@ export interface WorkerFacts {
   tools: Partial<Record<ToolName, ToolFact>>;
   /** Missing from facts reported before workers reported their resource use. */
   resources?: ResourceFacts;
-  /** The addresses `machineAddresses` keeps; missing when the worker did not report them. */
+  /** The addresses machineAddresses keeps; missing when the worker did not report them. */
   addresses?: string[];
 }
 
@@ -64,7 +64,9 @@ function canonicalIpv6(address: string): string {
 function localOnly(address: string, family: number): boolean {
   if (family === 4) return address.startsWith("127.") || address.startsWith("169.254.");
   return (
-    address === "::1" || /^fe[89ab][0-9a-f]:/.test(address) || /^::ffff:(7f|a9fe:)/.test(address)
+    address === "::1" ||
+    /^fe[89ab][0-9a-f]:/.test(address) ||
+    /^::ffff:(7f[0-9a-f]{2}|a9fe):/.test(address)
   );
 }
 
