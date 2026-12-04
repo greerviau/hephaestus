@@ -827,48 +827,42 @@ describe("scheduleSummary", () => {
     );
   });
 
-  it("says a weekly schedule in words with its expression, and its next run while it is on", () => {
+  it("says a weekly schedule in words without its expression, and its next run while it is on", () => {
     const summary = scheduleSummary(daily("0 9 * * 1"), zones("America/New_York", NOVEMBER));
     expect(summary).toMatch(
-      /^Mondays at 09:00, a custom schedule \(<code>0 9 \* \* 1<\/code>\)\. Next run <time datetime="2026-11-30T14:00:00.000Z"/,
+      /^Mondays at 09:00, a custom schedule\. Next run <time datetime="2026-11-30T14:00:00.000Z"/,
     );
     expect(
       scheduleSummary({ ...daily("0 9 * * MON,THU"), enabled: false }, zones("UTC", NOVEMBER)),
-    ).toBe("Mondays and Thursdays at 09:00, a custom schedule (<code>0 9 * * MON,THU</code>).");
+    ).toBe("Mondays and Thursdays at 09:00, a custom schedule.");
   });
 
-  it("says a monthly schedule in words, and gives a schedule it has no words for as its expression", () => {
+  it("says a monthly schedule in words, and a schedule it has no words for as a custom schedule", () => {
     const off = (schedule: string) => ({ ...daily(schedule), enabled: false });
     expect(scheduleSummary(off("15 4 1 * *"), zones("UTC", NOVEMBER))).toBe(
-      "1st of each month at 04:15, a custom schedule (<code>15 4 1 * *</code>).",
+      "1st of each month at 04:15, a custom schedule.",
     );
     expect(scheduleSummary(off("0 */6 * * *"), zones("UTC", NOVEMBER))).toBe(
-      "Every 6 hours, at minute 0, a custom schedule (<code>0 */6 * * *</code>).",
+      "Every 6 hours, at minute 0, a custom schedule.",
     );
-    expect(scheduleSummary(off("0 4 1-7 * 1"), zones("UTC", NOVEMBER))).toBe(
-      "A custom schedule (<code>0 4 1-7 * 1</code>).",
-    );
+    expect(scheduleSummary(off("0 4 1-7 * 1"), zones("UTC", NOVEMBER))).toBe("A custom schedule.");
   });
 
-  it("gives an every form as its expression, with no time of day", () => {
+  it("gives an every form as a custom schedule, with no time of day", () => {
     expect(scheduleSummary(daily("every 12h"), zones("Asia/Kolkata", NOVEMBER))).toBe(
-      "A custom schedule (<code>every 12h</code>).",
+      "A custom schedule.",
     );
   });
 
   it.each(["constructor", "__proto__", "0 9 * * FUNDAY"])(
-    "gives a schedule it cannot read, %s, as its expression with no next run",
+    "gives a schedule it cannot read, %s, as a custom schedule with no next run",
     (schedule) => {
-      expect(scheduleSummary(daily(schedule), zones("UTC", NOVEMBER))).toBe(
-        `A custom schedule (<code>${schedule}</code>).`,
-      );
+      expect(scheduleSummary(daily(schedule), zones("UTC", NOVEMBER))).toBe("A custom schedule.");
     },
   );
 
-  it("escapes the expression", () => {
-    expect(scheduleSummary(daily("every <2h>"), zones("UTC", NOVEMBER))).toBe(
-      "A custom schedule (<code>every &lt;2h&gt;</code>).",
-    );
+  it("never shows the expression, which only the custom field holds", () => {
+    expect(scheduleSummary(daily("every <2h>"), zones("UTC", NOVEMBER))).toBe("A custom schedule.");
   });
 });
 
@@ -909,7 +903,8 @@ describe("Factory tab schedules", () => {
   it("shows any other schedule in words, with the custom field and a time of day under Edit", async () => {
     const row = await onHostZone("UTC", () => nightlyRow({ schedule: "every 12h" }));
 
-    expect(row).toContain("A custom schedule (<code>every 12h</code>).");
+    expect(row).toContain("A custom schedule.");
+    expect(row.split("every 12h")).toHaveLength(2);
     expect(row).toContain('<details class="fold inline"><summary>Edit</summary>');
     expect(row).toContain('name="cron.improver.nightly.custom" value="every 12h"');
     expect(row).toContain('name="cron.improver.nightly.time" value=""');
@@ -1055,7 +1050,7 @@ describe("Models tab", () => {
 
     expect(html).not.toContain("Plan, brief, and chat");
     expect(html).toContain(
-      '<span class="title">Chat, task planning, self-improvement, issue screening, and design surveys</span>',
+      '<span class="title">Chat, task planning, self-improvement, issue screening, and audits</span>',
     );
     expect(html).toContain('<a href="/settings/agents">Agents</a>');
   });

@@ -1,0 +1,350 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AUDIT_PRESETS } from "../../src/config/audit.js";
+import { AuditRuns, Audits, type AuditStatus } from "../../src/factory/audit.js";
+import type { HermesRun } from "../../src/hermes/cli.js";
+import { startDashboard, type Dashboard } from "./dashboard.js";
+import { postAudit } from "./project-form.js";
+
+let dashboard: Dashboard | undefined;
+
+afterEach(async () => {
+  await dashboard?.close();
+  dashboard = undefined;
+});
+
+function current(): Dashboard {
+  if (dashboard === undefined) throw new Error("no dashboard started");
+  return dashboard;
+}
+
+function markDeployed(id: number): Promise<Record<string, never>> {
+  dashboard?.store.markDeployed(id);
+  return Promise.resolve({});
+}
+
+const DRIFT = AUDIT_PRESETS.find((preset) => preset.id === "design-drift");
+
+/** Gives octo/app the audits in audits as one deployed version. */
+function deployAudits(audits: unknown[]): void {
+  const { store } = current();
+  const base = store.current();
+  if (base === undefined) throw new Error("no version");
+  const document = structuredClone(base.document);
+  const project = document.projects["octo/app"];
+  if (project === undefined) throw new Error("no project");
+  project.audits = audits as never;
+  const next = store.createVersion({ document, author: "t", message: "audits", parentId: base.id });
+  store.approve(next.id);
+  store.markDeployed(next.id);
+}
+
+const audit = (fields: Record<string, unknown>): Record<string, unknown> => ({
+  name: "Design drift",
+  goal: "Find drift.",
+  evidence: "Quote the lines.",
+  ...fields,
+});
+
+/** The project page's text outside the schedule field, which may hold a cron. */
+function outsideFields(html: string): string {
+  return html.replace(/<div class="schedule-field">.*?<\/div>/gs, "");
+}
+
+describe("The project page's Audits section", () => {
+  it("lists each audit with its schedule in words, cap, admission, next run, and last run", async () => {
+    const statuses = new Map<string, AuditStatus>([
+      [
+        "Design drift",
+        {
+          nextRunAt: "2026-12-07T03:00:00.000Z",
+          running: false,
+          last: {
+            id: 1,
+            repo: "octo/app",
+            audit: "Design drift",
+            maxIssues: 3,
+            calls: 12,
+            filed: [41, 42],
+            held: [],
+            startedAt: "2026-11-30T03:00:00.000Z",
+            endedAt: "2026-11-30T03:10:00.000Z",
+            durationMs: 600_000,
+            outcome: "finished",
+            error: null,
+          },
+        },
+      ],
+      ["Test cleanup", { running: true }],
+    ]);
+    dashboard = await startDashboard({ audits: { status: () => statuses } });
+    deployAudits([
+      audit({ enabled: true }),
+      audit({ name: "Test cleanup", enabled: true, schedule: "0 4 1 * *", maxIssues: 5 }),
+      audit({ name: "Odd days", schedule: "0 4 1-7 * 1", admission: "auto" }),
+    ]);
+
+    const { html } = await current().get("/projects/octo/app");
+
+    expect(html).toContain('<a class="btn" href="/projects/octo/app/new-audit">Add audit</a>');
+    const row = (name: string): string => {
+      const start = html.indexOf(`>${name}</a>`);
+      return html.slice(start, html.indexOf("</li>", start));
+    };
+    expect(row("Design drift")).toContain("Mondays at 03:00");
+    expect(row("Design drift")).toContain("3 per run");
+    expect(row("Design drift")).toContain("Waits on Triage");
+    expect(row("Design drift")).toMatch(/<time datetime="2026-12-07T03:00:00.000Z"/);
+    expect(row("Design drift")).toContain(
+      'Filed <a href="https://github.com/octo/app/issues/41">#41</a>, <a href="https://github.com/octo/app/issues/42">#42</a>',
+    );
+    expect(row("Test cleanup")).toContain("1st of each month at 04:00");
+    expect(row("Test cleanup")).toContain("5 per run");
+    expect(row("Test cleanup")).toContain("Running now");
+    expect(row("Odd days")).toContain("Custom schedule");
+    expect(row("Odd days")).toContain("Admitted on its own");
+    expect(row("Odd days")).toContain("Off");
+    expect(row("Odd days")).toContain("Never run");
+    for (const cron of ["0 3 * * 1", "0 4 1 * *", "0 4 1-7 * 1"]) {
+      expect(outsideFields(html)).not.toContain(cron);
+    }
+  });
+
+  it("says when the project has no audit yet", async () => {
+    dashboard = await startDashboard();
+    const { html } = await current().get("/projects/octo/app");
+    expect(html).toContain("<h2>Audits</h2>");
+    expect(html).toContain('<p class="empty">No audit yet.</p>');
+  });
+
+  it("shows the store error banner on the project page and the audit's page when the audit runs cannot be read", async () => {
+    dashboard = await startDashboard({
+      audits: {
+        status: () => {
+          throw new Error("database is locked");
+        },
+      },
+    });
+    deployAudits([audit({ enabled: true })]);
+
+    for (const path of ["/projects/octo/app", "/projects/octo/app/audits/Design%20drift"]) {
+      const { status, html } = await current().get(path);
+      expect(status).toBe(200);
+      expect(html).toContain("Hephaestus could not read its store");
+      expect(html).toContain(">Design drift<");
+    }
+  });
+});
+
+describe("The new audit page", () => {
+  it("offers the Design drift and Blank presets, starting from Design drift", async () => {
+    dashboard = await startDashboard();
+    const drift = (await current().get("/projects/octo/app/new-audit")).html;
+    expect(drift).toContain(
+      '<div class="seg" role="group" aria-label="Preset"><a href="/projects/octo/app/new-audit?preset=design-drift" aria-current="true">Design drift</a><a href="/projects/octo/app/new-audit?preset=blank">Blank</a></div>',
+    );
+    expect(drift).toContain('name="name" class="w-240" value="Design drift"');
+    expect(drift).toContain("Find design drift: problems that no single pull request shows");
+    expect(drift).toContain('<input type="checkbox" name="enabled" value="on">');
+    expect(drift).toContain(
+      '<span class="hint" id="schedule-words" aria-live="polite">Mondays at 03:00</span>',
+    );
+
+    const blank = (await current().get("/projects/octo/app/new-audit?preset=blank")).html;
+    expect(blank).toContain('name="name" class="w-240" value=""');
+    expect(blank).toContain(
+      '<textarea id="goal" name="goal" rows="8" maxlength="4000" required aria-describedby="goal-hint"></textarea>',
+    );
+  });
+
+  it("answers 404 for a project that is not a factory project, or an audit it does not have", async () => {
+    dashboard = await startDashboard();
+    expect((await current().get("/projects/octo/none/new-audit")).status).toBe(404);
+    expect((await current().get("/projects/octo/app/audits/Missing")).status).toBe(404);
+    expect((await current().get("/projects/octo/app/audits/%E0%A4%A")).status).toBe(404);
+  });
+});
+
+describe("Saving an audit", () => {
+  it("adds a Design drift audit from the preset, turned on, and goes back to the project", async () => {
+    dashboard = await startDashboard({ deploy: markDeployed });
+    const saved = await postAudit(current(), "/projects/octo/app/new-audit", {
+      enabled: "on",
+      deploy: "on",
+    });
+    expect(saved.headers.get("location")).toMatch(
+      /^\/projects\/octo\/app\?change=audit&saved=\d+$/,
+    );
+    await current().deploysSettled();
+    expect(current().store.current()?.message).toBe("Add the audit Design drift to octo/app");
+    expect(current().store.current()?.document.projects["octo/app"]?.audits).toEqual([
+      {
+        name: "Design drift",
+        goal: DRIFT?.goal,
+        evidence: DRIFT?.evidence,
+        schedule: "0 3 * * 1",
+        maxIssues: 3,
+        admission: "triage",
+        enabled: true,
+      },
+    ]);
+    const back = (await current().get(saved.headers.get("location") ?? "")).html;
+    expect(back).toContain("Audit saved");
+  });
+
+  it("refuses a duplicate name, an empty goal or evidence, a bad cron, and a cap outside 1 to 20", async () => {
+    dashboard = await startDashboard({ deploy: markDeployed });
+    deployAudits([audit({})]);
+    const count = current().store.count();
+    for (const [changes, error] of [
+      [{ name: "design DRIFT" }, "The project already has an audit named design DRIFT."],
+      [{ goal: " " }, "Give the audit a goal of at most 4000 characters."],
+      [{ evidence: "" }, "Give the audit an evidence bar of at most 4000 characters."],
+      [{ schedule: "every day" }, "Give the schedule as five cron fields"],
+      [{ maxIssues: "0" }, "Give the issues per run as a whole number from 1 to 20."],
+      [{ maxIssues: "21" }, "Give the issues per run as a whole number from 1 to 20."],
+      [{ name: ".." }, "Give the audit a name of 1 to 60 characters that is not only dots."],
+      [
+        { admission: "sometimes" },
+        "Choose whether findings wait on Triage or are admitted on their own.",
+      ],
+    ] as const) {
+      const refused = await postAudit(current(), "/projects/octo/app/new-audit?preset=blank", {
+        name: "Other",
+        goal: "A goal.",
+        evidence: "Some evidence.",
+        deploy: "on",
+        ...changes,
+      });
+      expect(refused.status).toBe(400);
+      expect(await refused.text()).toContain(error);
+    }
+    expect(current().store.count()).toBe(count);
+  });
+
+  it("edits an audit on its own page, renames it, and refuses a form that changes nothing", async () => {
+    dashboard = await startDashboard({ deploy: markDeployed });
+    deployAudits([audit({ enabled: true })]);
+
+    const page = (await current().get("/projects/octo/app/audits/Design%20drift")).html;
+    expect(page).toContain(
+      '<span class="hint" id="schedule-words" aria-live="polite">Mondays at 03:00</span>',
+    );
+    expect(page).toContain('<script src="/assets/schedule-words.js" defer></script>');
+    expect(outsideFields(page)).not.toContain("0 3 * * 1");
+
+    const same = await postAudit(current(), "/projects/octo/app/audits/Design%20drift", {
+      deploy: "on",
+    });
+    expect(same.status).toBe(400);
+    expect(await same.text()).toContain("Nothing to save: the form matches version");
+
+    const renamed = await postAudit(current(), "/projects/octo/app/audits/Design%20drift", {
+      name: "Drift",
+      schedule: "0 4 1 * *",
+      deploy: "on",
+    });
+    expect(renamed.status).toBe(303);
+    await current().deploysSettled();
+    expect(current().store.current()?.message).toBe("Change the audit Design drift of octo/app");
+    expect(current().store.current()?.document.projects["octo/app"]?.audits).toMatchObject([
+      { name: "Drift", schedule: "0 4 1 * *", enabled: true },
+    ]);
+    const words = (await current().get("/projects/octo/app/audits/Drift")).html;
+    expect(words).toContain("1st of each month at 04:00");
+
+    const off = await postAudit(current(), "/projects/octo/app/audits/Drift", {
+      enabled: null,
+      deploy: "on",
+    });
+    expect(off.status).toBe(303);
+    await current().deploysSettled();
+    expect(current().store.current()?.message).toBe("Turn off the audit Drift of octo/app");
+  });
+
+  it("removes an audit", async () => {
+    dashboard = await startDashboard({ deploy: markDeployed });
+    deployAudits([audit({})]);
+    const base = current().store.current()?.id ?? 0;
+    const removed = await current().post("/projects/audits/remove", {
+      repo: "octo/app",
+      name: "Design drift",
+      parentId: String(base),
+      deploy: "on",
+    });
+    expect(removed.headers.get("location")).toMatch(
+      /^\/projects\/octo\/app\?change=audit-removed&saved=\d+$/,
+    );
+    await current().deploysSettled();
+    expect(current().store.current()?.message).toBe("Remove the audit Design drift from octo/app");
+    expect(current().store.current()?.document.projects["octo/app"]?.audits).toBeUndefined();
+  });
+
+  it("answers the store error page, and changes nothing, when the config cannot be read on save or remove", async () => {
+    dashboard = await startDashboard({ deploy: markDeployed });
+    deployAudits([audit({})]);
+    const base = current().store.current();
+    const fields = {
+      repo: "octo/app",
+      name: "Design drift",
+      original: "Design drift",
+      goal: "Find more drift.",
+      evidence: "Quote the lines.",
+      schedule: "0 3 * * 1",
+      maxIssues: "3",
+      admission: "triage",
+      parentId: String(base?.id ?? 0),
+      deploy: "on",
+    };
+    const locked = vi.spyOn(current().store, "current").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+
+    for (const path of ["/projects/audits/save", "/projects/audits/remove"]) {
+      const response = await current().post(path, fields);
+      const html = await response.text();
+      expect(response.status, path).toBe(503);
+      expect(html, path).toContain("Hephaestus could not read its store");
+      expect(html, path).not.toContain("database is locked");
+    }
+    locked.mockRestore();
+    expect(current().store.current()?.id).toBe(base?.id);
+  });
+});
+
+describe("An audit added on the dashboard", () => {
+  it("runs, and its finding waits on Triage labeled with the audit's name", async () => {
+    dashboard = await startDashboard({ deploy: markDeployed });
+    const live = current();
+    await postAudit(live, "/projects/octo/app/new-audit", { enabled: "on", deploy: "on" });
+    await live.deploysSettled();
+
+    const clock = { now: new Date("2026-12-06T12:00:00Z") };
+    const runs = new AuditRuns({ db: live.h.db, now: () => clock.now });
+    const body =
+      "## Problem\n\nTwo modules build the branch name.\n\n## Evidence\n\n`src/a.ts` and `src/b.ts` each build it.\n\n## Acceptance criteria\n\n1. One module builds it.";
+    const hermes = vi.fn<HermesRun>(async () => {
+      await runs.file({ title: "Branch name built twice", body }, live.h.intake);
+      return "";
+    });
+    const audits = new Audits({
+      db: live.h.db,
+      runs,
+      config: () => live.store.current()?.document,
+      hermes: () => hermes,
+      timeZone: () => "UTC",
+      now: () => clock.now,
+    });
+    await audits.tick();
+    clock.now = new Date("2026-12-07T03:00:00Z");
+    await audits.tick();
+    expect(hermes).toHaveBeenCalledTimes(1);
+
+    const finding = live.h.intake
+      .issues(["awaiting-owner"])
+      .find((issue) => issue.title === "Branch name built twice");
+    expect(finding).toMatchObject({ filedBy: "auditor", audit: "Design drift", taskId: null });
+    const { html } = await live.get(`/triage?issue=octo/app%23${String(finding?.number)}`);
+    expect(html).toContain("<span>Design drift audit</span>");
+    expect(html).toContain("<span>found by the Design drift audit</span>");
+  });
+});

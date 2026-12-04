@@ -197,7 +197,7 @@ describe("Factory tab schedules", () => {
     expect(html).toMatch(/Every day at 02:00, \d\d:\d\d your time\./);
   });
 
-  it("says a custom schedule in words with its cron expression, and gives no time field or next run while it is off", async () => {
+  it("says a custom schedule in words, with its cron expression only in the custom field, and gives no time field or next run while it is off", async () => {
     const config = sampleConfig();
     config.roles.improver.cron = [
       { name: "weekly", schedule: "0 3 * * 1", prompt: "Review.", enabled: false },
@@ -206,7 +206,9 @@ describe("Factory tab schedules", () => {
 
     const html = sectionOf(await factoryTab(), "Schedules");
 
-    expect(html).toContain("Mondays at 03:00, a custom schedule (<code>0 3 * * 1</code>).");
+    expect(html).toContain("Mondays at 03:00, a custom schedule.");
+    expect(html.split("0 3 * * 1")).toHaveLength(2);
+    expect(html).toContain('name="cron.improver.weekly.custom" value="0 3 * * 1"');
     expect(html).not.toContain("Next run");
     expect(html).toMatch(/<summary>Edit<\/summary>/);
     expect(html).not.toMatch(/name="cron.improver.weekly.on"[^>]*checked/);

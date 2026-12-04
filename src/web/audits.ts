@@ -1,0 +1,590 @@
+import {
+  AUDIT_ADMISSIONS,
+  AUDIT_DEFAULTS,
+  AUDIT_PRESETS,
+  MAX_AUDIT_ISSUES,
+  MAX_AUDIT_NAME,
+  MAX_AUDIT_TEXT,
+  auditFaults,
+  auditSettings,
+  projectAudits,
+  type AuditAdmission,
+  type AuditFault,
+  type AuditPreset,
+  type AuditSettings,
+} from "../config/audit.js";
+import { ConfigValidationError, type FactoryConfig } from "../config/document.js";
+import type { ConfigVersion } from "../config/store.js";
+import type { AuditStatus } from "../factory/audit.js";
+import { hostTimeZone } from "../factory/reports.js";
+import type { FactoryPages, Read } from "./factory.js";
+import {
+  callout,
+  checkbox,
+  dialog,
+  dialogButton,
+  empty,
+  escapeHtml,
+  gridRowList,
+  lookup,
+  section,
+  segmented,
+  selectControl,
+  setting,
+  statusText,
+  textarea,
+  when,
+  type Crumb,
+} from "./html.js";
+import { redirect, type Route, type RouteContext, type StoreReads } from "./http.js";
+import {
+  formText,
+  savedNotice,
+  shownVersion,
+  versionSaveBar,
+  type SavedChange,
+} from "./config-page.js";
+import { SCHEDULE_WORDS_SCRIPT_TAG, scheduleField, cronSummary } from "./schedule-words.js";
+import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
+import { publishVersion, saveHold } from "./versions.js";
+
+const REPO = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
+
+/** How the pages name each admission choice. */
+const ADMISSION_TEXT: Record<AuditAdmission, string> = {
+  triage: "Waits on Triage",
+  auto: "Admitted on its own",
+};
+
+/** The change each audit save makes, by the change its redirect to the project page carries. */
+const CHANGES: Record<string, SavedChange> = {
+  audit: { title: "Audit saved", effect: "its schedule applies within a minute" },
+  "audit-removed": { title: "Audit removed", effect: "it runs no more" },
+};
+
+/** The notice the project page shows after an audit save sent the owner back to it. */
+export function auditSavedNotice(
+  url: URL,
+  factory: Pick<FactoryPages, "store" | "deploys">,
+): string {
+  const change = lookup(CHANGES, url.searchParams.get("change"));
+  return change === undefined ? "" : savedNotice(url, factory, change);
+}
+
+/** The page of one audit. A name may hold any character, so the path carries it encoded. */
+function auditPath(repo: string, name: string): string {
+  return `/projects/${repo}/audits/${encodeURIComponent(name)}`;
+}
+
+function newAuditPath(repo: string, preset?: string): string {
+  return `/projects/${repo}/new-audit${preset === undefined ? "" : `?preset=${preset}`}`;
+}
+
+/** Where an audit stands, as the project page and the audit's page read it. */
+type Statuses = Read<Map<string, AuditStatus>> | undefined;
+
+/**
+ * Reads where each audit of repo stands through the request's store reads, so a failed read
+ * shows the page's store error banner; undefined where nothing runs audits.
+ */
+export function auditStatuses(
+  factory: Pick<FactoryPages, "audits">,
+  repo: string,
+  store: StoreReads,
+): Statuses {
+  const { audits } = factory;
+  return audits === undefined ? undefined : store.read("audits", () => audits.status(repo));
+}
+
+/** When an audit runs next, as safe HTML: running now, the time, or off. */
+function nextText(audit: AuditSettings, status: AuditStatus | undefined, now: number): string {
+  if (status?.running === true) return statusText("run", "Running now");
+  if (!audit.enabled) return statusText("off", "Off");
+  return status?.nextRunAt === undefined ? "" : when(status.nextRunAt, now);
+}
+
+/** How the audit's last run ended, as safe HTML. */
+function lastText(repo: string, status: AuditStatus | undefined): string {
+  const last = status?.last;
+  if (last === undefined || last.endedAt === null) return '<span class="muted">Never run</span>';
+  if (last.outcome === "failed") return statusText("bad", "Failed");
+  if (last.filed.length === 0) return "Filed nothing";
+  return `Filed ${last.filed.map((number) => `<a href="https://github.com/${escapeHtml(repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}`;
+}
+
+function capText(maxIssues: number): string {
+  return `${String(maxIssues)} per run`;
+}
+
+/** The project page's Audits section: each audit with its schedule in words and run state, and Add audit. */
+export function auditsSection(
+  repo: string,
+  project: FactoryConfig["projects"][string],
+  statuses: Statuses,
+): string {
+  const audits = projectAudits(project);
+  const now = Date.now();
+  const zone = hostTimeZone();
+  const byName = statuses?.ok === true ? statuses.value : undefined;
+  const add = `<a class="btn" href="${escapeHtml(newAuditPath(repo))}">Add audit</a>`;
+  const rows = audits.map((audit) => {
+    const status = byName?.get(audit.name);
+    return {
+      cells: [
+        `<a class="title" href="${escapeHtml(auditPath(repo, audit.name))}">${escapeHtml(audit.name)}</a>`,
+        escapeHtml(cronSummary(audit.schedule, zone, now) ?? ""),
+        escapeHtml(capText(audit.maxIssues)),
+        escapeHtml(ADMISSION_TEXT[audit.admission]),
+        nextText(audit, status, now),
+        lastText(repo, status),
+      ],
+    };
+  });
+  const intro = `<p class="note">Each audit reads the default branch on its schedule for the goal you give it, and files each finding that meets its evidence bar as an issue that waits on <a href="/triage">Triage</a>. Audits change no code and run none.</p>`;
+  return section({
+    title: "Audits",
+    right: add,
+    body: `${intro}${
+      rows.length === 0
+        ? empty("No audit yet.")
+        : `<div class="audits">${gridRowList(
+            [
+              { label: "Audit", className: "c-audit" },
+              { label: "Schedule", className: "c-sched" },
+              { label: "Cap", className: "c-cap" },
+              { label: "Admission", className: "c-adm" },
+              { label: "Next run", className: "c-next" },
+              { label: "Last run", className: "c-last" },
+            ],
+            rows,
+            "minmax(0, 1fr) minmax(0, 1fr) 80px 136px 128px minmax(0, 1fr)",
+          )}</div>`
+    }`,
+  });
+}
+
+/** What the audit form holds: the audit, and the name it had before, empty for a new one. */
+interface AuditForm {
+  audit: AuditSettings;
+  original: string;
+  /** The cap as typed, so a refused one comes back as typed. */
+  maxText: string;
+}
+
+interface Problem {
+  form: AuditForm;
+  errors: string[];
+  sent: URLSearchParams;
+}
+
+/** The audit pages: a new audit from a preset, each audit's settings, and their save and remove. */
+export function auditRoutes(factory: FactoryPages): Route[] {
+  return [
+    {
+      method: "GET",
+      path: new RegExp(`^/projects/(${REPO})/new-audit$`),
+      handle: (context) => {
+        renderAudit(context, context.params[0] ?? "", undefined);
+      },
+    },
+    {
+      method: "GET",
+      path: new RegExp(`^/projects/(${REPO})/audits/([^/]+)$`),
+      handle: (context) => {
+        // A name that does not decode names no audit, so the page answers 404.
+        renderAudit(context, context.params[0] ?? "", decoded(context.params[1] ?? "") ?? "");
+      },
+    },
+    { method: "POST", path: /^\/projects\/audits\/save$/, handle: (context) => save(context) },
+    { method: "POST", path: /^\/projects\/audits\/remove$/, handle: (context) => remove(context) },
+  ];
+
+  function current(): ConfigVersion | undefined {
+    return shownVersion(factory);
+  }
+
+  /** The audit page: an existing audit by name, or a new one when name is undefined. */
+  function renderAudit(
+    context: RouteContext,
+    repo: string,
+    name: string | undefined,
+    problem?: Problem,
+  ): void {
+    const { store, url } = context;
+    const version = store.read("config", () => current());
+    if (!version.ok) {
+      context.render("Audit", store.banner, { section: "/projects" });
+      return;
+    }
+    const base = version.value;
+    const project = base?.document.projects[repo];
+    const audit =
+      name === undefined ? undefined : projectAudits(project).find((each) => each.name === name);
+    if (
+      base === undefined ||
+      project === undefined ||
+      (name !== undefined && audit === undefined)
+    ) {
+      context.notFound(
+        "No such audit",
+        project === undefined
+          ? `${escapeHtml(repo)} is not a factory project.`
+          : `${escapeHtml(repo)} has no audit named ${escapeHtml(name ?? "")}.`,
+        { section: "/projects", crumbs: [["Projects", "/projects"], ["Not found"]] },
+      );
+      return;
+    }
+    const isNew = audit === undefined;
+    const preset =
+      AUDIT_PRESETS.find((each) => each.id === url.searchParams.get("preset")) ?? AUDIT_PRESETS[0];
+    const shown: AuditForm =
+      problem?.form ??
+      (audit === undefined
+        ? fromPreset(preset)
+        : { audit, original: audit.name, maxText: String(audit.maxIssues) });
+    const status = audit === undefined ? undefined : auditStatuses(factory, repo, store);
+    const state = status?.ok === true ? status.value.get(audit?.name ?? "") : undefined;
+    const now = Date.now();
+    const zone = hostTimeZone();
+    const picker =
+      isNew && problem === undefined && preset !== undefined
+        ? `<div class="facts"><span class="muted">Start from</span>${segmented(
+            "Preset",
+            AUDIT_PRESETS.map((each) => ({
+              href: newAuditPath(repo, each.id),
+              label: each.label,
+              current: each.id === preset.id,
+            })),
+          )}</div>`
+        : "";
+    const failed =
+      state?.last?.outcome === "failed" && state.last.endedAt !== null
+        ? `<p class="note">Last run ${when(state.last.endedAt, now)} failed: ${escapeHtml(state.last.error ?? "")}</p>`
+        : "";
+    const removeId = "remove-audit";
+    const form = `${picker}<form class="form wide" method="post" action="/projects/audits/save">
+<input type="hidden" name="parentId" value="${escapeHtml(String(base.id))}">
+<input type="hidden" name="repo" value="${escapeHtml(repo)}">
+<input type="hidden" name="original" value="${escapeHtml(shown.original)}">
+${section({ title: "Audit", body: `${failed}${auditControls(shown, zone, now)}` })}${
+      isNew
+        ? ""
+        : section({
+            title: "Remove audit",
+            body: `<div class="row"><div class="main"><span class="subline">Stops its runs. Findings it filed stay where they are.</span></div><div class="aside">${dialogButton(removeId, "Remove audit", { variant: "danger" })}</div></div>`,
+          })
+    }${versionSaveBar(factory, base, problem?.sent)}</form>`;
+    const removal =
+      audit === undefined
+        ? ""
+        : dialog({
+            id: removeId,
+            title: "Remove audit",
+            body: `<p>Remove the audit <strong>${escapeHtml(audit.name)}</strong> from ${escapeHtml(repo)}?</p>`,
+            action: "/projects/audits/remove",
+            fields: { repo, name: audit.name, parentId: String(base.id), deploy: "on" },
+            submit: "Remove and deploy",
+            danger: true,
+            hold: saveHold(factory.deploys),
+          });
+    const errors =
+      problem === undefined || problem.errors.length === 0
+        ? ""
+        : callout(
+            "err",
+            "Not saved",
+            problem.errors.map((error) => escapeHtml(error)).join("<br>"),
+          );
+    const facts =
+      audit === undefined
+        ? []
+        : [
+            escapeHtml(cronSummary(audit.schedule, zone, now) ?? ""),
+            `next run: ${nextText(audit, state, now) || "not set"}`,
+            `last run: ${lastText(repo, state)}`,
+          ];
+    const crumbs: Crumb[] = [
+      ["Projects", "/projects"],
+      [repo, `/projects/${repo}`],
+      [audit === undefined ? "New audit" : audit.name],
+    ];
+    context.render(
+      audit === undefined ? "New audit" : audit.name,
+      `${store.banner}${errors}${form}${removal}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_WORDS_SCRIPT_TAG}`,
+      {
+        status: problem === undefined ? 200 : 400,
+        ...(facts.length === 0
+          ? {}
+          : {
+              lede: `<span class="facts">${facts.map((fact) => `<span>${fact}</span>`).join("")}</span>`,
+            }),
+        section: "/projects",
+        crumbs,
+      },
+    );
+  }
+
+  async function save(context: RouteContext): Promise<void> {
+    const form = await context.form();
+    if (form === undefined) return;
+    const repo = form.get("repo") ?? "";
+    const typed = typedAudit(form);
+    const original = typed.original === "" ? undefined : typed.original;
+    const back = (errors: string[]): void => {
+      renderAudit(context, repo, original, { form: typed, errors, sent: form });
+    };
+    const version = context.store.read("config", () => current());
+    if (!version.ok) {
+      context.storeDown("Audit", { section: "/projects" });
+      return;
+    }
+    const base = version.value;
+    const project = base?.document.projects[repo];
+    if (base === undefined || project === undefined) {
+      redirect(context.response, "/projects");
+      return;
+    }
+    const audits = project.audits ?? [];
+    const index = original === undefined ? -1 : audits.findIndex((each) => each.name === original);
+    if (original !== undefined && index === -1) {
+      redirect(context.response, `/projects/${repo}`);
+      return;
+    }
+    if (String(base.id) !== (form.get("parentId") ?? "")) {
+      back([
+        "The config changed since the page was loaded. Check the audit against the version in force and save again.",
+      ]);
+      return;
+    }
+    const errors = auditErrors(
+      typed,
+      audits.filter((_, at) => at !== index).map((each) => each.name),
+    );
+    if (errors.length > 0) {
+      back(errors);
+      return;
+    }
+    const was = index === -1 ? undefined : audits[index];
+    const next = typed.audit;
+    if (was !== undefined && sameAudit(auditSettings(was), next)) {
+      back([`Nothing to save: the form matches version ${String(base.id)}.`]);
+      return;
+    }
+    const document = structuredClone(base.document);
+    const list = [...audits];
+    if (index === -1) list.push(next);
+    else list[index] = next;
+    const target = document.projects[repo];
+    if (target === undefined) return;
+    target.audits = list;
+    const message =
+      was === undefined
+        ? `Add the audit ${next.name} to ${repo}`
+        : auditSettings(was).enabled !== next.enabled
+          ? `${next.enabled ? "Turn on" : "Turn off"} the audit ${next.name} of ${repo}`
+          : `Change the audit ${was.name} of ${repo}`;
+    publish(context, form, document, base.id, message, "audit", repo, back);
+  }
+
+  async function remove(context: RouteContext): Promise<void> {
+    const form = await context.form();
+    if (form === undefined) return;
+    const repo = form.get("repo") ?? "";
+    const name = form.get("name") ?? "";
+    const version = context.store.read("config", () => current());
+    if (!version.ok) {
+      context.storeDown("Audit", { section: "/projects" });
+      return;
+    }
+    const base = version.value;
+    const project = base?.document.projects[repo];
+    const audits = project?.audits ?? [];
+    const audit = audits.find((each) => each.name === name);
+    if (base === undefined || project === undefined || audit === undefined) {
+      redirect(context.response, project === undefined ? "/projects" : `/projects/${repo}`);
+      return;
+    }
+    const back = (errors: string[]): void => {
+      renderAudit(context, repo, name, {
+        form: {
+          audit: auditSettings(audit),
+          original: name,
+          maxText: String(auditSettings(audit).maxIssues),
+        },
+        errors,
+        sent: form,
+      });
+    };
+    if (String(base.id) !== (form.get("parentId") ?? "")) {
+      back(["The config changed since the page was loaded. Check the audit and try again."]);
+      return;
+    }
+    const document = structuredClone(base.document);
+    const target = document.projects[repo];
+    if (target === undefined) return;
+    const kept = audits.filter((each) => each.name !== name);
+    if (kept.length === 0) delete target.audits;
+    else target.audits = kept;
+    publish(
+      context,
+      form,
+      document,
+      base.id,
+      `Remove the audit ${name} from ${repo}`,
+      "audit-removed",
+      repo,
+      back,
+    );
+  }
+
+  /** Creates a version from document, then approves and deploys it unless the owner kept it as a draft. */
+  function publish(
+    { response }: RouteContext,
+    form: URLSearchParams,
+    document: FactoryConfig,
+    parentId: number,
+    message: string,
+    change: keyof typeof CHANGES,
+    repo: string,
+    back: (errors: string[]) => void,
+  ): void {
+    let published;
+    try {
+      published = publishVersion({
+        store: factory.store,
+        deploys: factory.deploys,
+        document,
+        message,
+        parentId,
+        deployNow: form.get("deploy") === "on",
+      });
+    } catch (error) {
+      if (error instanceof Error) {
+        back(error instanceof ConfigValidationError ? error.problems : [error.message]);
+        return;
+      }
+      throw error;
+    }
+    redirect(
+      response,
+      published.state === "draft"
+        ? `/settings/versions/${String(published.id)}`
+        : `/projects/${repo}?change=${change}&saved=${String(published.id)}`,
+    );
+  }
+}
+
+function sameAudit(a: AuditSettings, b: AuditSettings): boolean {
+  return (Object.keys(a) as (keyof AuditSettings)[]).every((key) => a[key] === b[key]);
+}
+
+function decoded(segment: string): string | undefined {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
+
+function fromPreset(preset: AuditPreset | undefined): AuditForm {
+  return {
+    audit: {
+      ...AUDIT_DEFAULTS,
+      name: preset?.name ?? "",
+      goal: preset?.goal ?? "",
+      evidence: preset?.evidence ?? "",
+    },
+    original: "",
+    maxText: String(AUDIT_DEFAULTS.maxIssues),
+  };
+}
+
+function typedAudit(form: URLSearchParams): AuditForm {
+  const maxText = (form.get("maxIssues") ?? "").trim();
+  const admission = form.get("admission") ?? "";
+  return {
+    audit: {
+      name: (form.get("name") ?? "").trim(),
+      goal: formText(form, "goal").trim(),
+      evidence: formText(form, "evidence").trim(),
+      schedule: (form.get("schedule") ?? "").trim(),
+      maxIssues: /^\d+$/.test(maxText) ? Number(maxText) : NaN,
+      // Kept as sent, so auditFaults refuses a value the select does not offer.
+      admission: admission as AuditAdmission,
+      enabled: form.get("enabled") === "on",
+    },
+    original: form.get("original") ?? "",
+    maxText,
+  };
+}
+
+/** How the form words each fault the audit checks find. */
+const FAULT_ERRORS: Record<AuditFault, (audit: AuditSettings) => string> = {
+  name: () =>
+    `Give the audit a name of 1 to ${String(MAX_AUDIT_NAME)} characters that is not only dots.`,
+  duplicate: (audit) =>
+    `The project already has an audit named ${audit.name}. Give this one another name.`,
+  goal: () => `Give the audit a goal of at most ${String(MAX_AUDIT_TEXT)} characters.`,
+  evidence: () => `Give the audit an evidence bar of at most ${String(MAX_AUDIT_TEXT)} characters.`,
+  enabled: () => "Turn the audit on or off.",
+  schedule: () =>
+    "Give the schedule as five cron fields (minute, hour, day of month, month, weekday), such as 0 3 * * 1.",
+  maxIssues: () =>
+    `Give the issues per run as a whole number from 1 to ${String(MAX_AUDIT_ISSUES)}.`,
+  admission: () => "Choose whether findings wait on Triage or are admitted on their own.",
+};
+
+/** Why the form cannot be saved, in the form's words; others are the project's other audits. */
+function auditErrors({ audit }: AuditForm, others: readonly string[]): string[] {
+  return auditFaults({ ...audit }, others).map((fault) => FAULT_ERRORS[fault](audit));
+}
+
+/** The audit's settings, as the form edits them. */
+function auditControls({ audit, maxText }: AuditForm, zone: string, now: number): string {
+  const text = (name: "goal" | "evidence", label: string, value: string, hint: string): string =>
+    textarea(name, label, { value, hint, rows: 8, maxlength: MAX_AUDIT_TEXT });
+  return `${setting(
+    "name",
+    "Name",
+    "Unique in the project. Triage labels each finding with it. A new name starts the schedule again.",
+    `<input type="text" id="name" name="name" class="w-240" value="${escapeHtml(audit.name)}" maxlength="${String(MAX_AUDIT_NAME)}" autocomplete="off" required>`,
+  )}${setting("enabled", "Run this audit", "", checkbox("enabled", "On", { value: "on", checked: audit.enabled }))}${text(
+    "goal",
+    "Goal",
+    audit.goal,
+    "What the auditor looks for in the default branch.",
+  )}${text(
+    "evidence",
+    "Evidence bar",
+    audit.evidence,
+    "What each finding must show. A finding without it is not filed.",
+  )}${setting(
+    "schedule",
+    "Schedule",
+    `Five cron fields, in the host's time zone (${escapeHtml(zone)}).`,
+    scheduleField(
+      {
+        id: "schedule",
+        name: "schedule",
+        value: audit.schedule,
+        placeholder: AUDIT_DEFAULTS.schedule,
+      },
+      zone,
+      now,
+    ),
+  )}${setting(
+    "maxIssues",
+    "Most issues per run",
+    `From 1 to ${String(MAX_AUDIT_ISSUES)}.`,
+    `<input type="number" id="maxIssues" name="maxIssues" class="w-72" min="1" max="${String(MAX_AUDIT_ISSUES)}" inputmode="numeric" value="${escapeHtml(maxText)}" required>`,
+  )}${setting(
+    "admission",
+    "Admission",
+    "Every finding waits on Triage for now, whichever you choose.",
+    selectControl(
+      "admission",
+      AUDIT_ADMISSIONS.map((each) => [each, ADMISSION_TEXT[each]] as const),
+      audit.admission,
+    ),
+  )}`;
+}

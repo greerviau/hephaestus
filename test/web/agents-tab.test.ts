@@ -52,12 +52,12 @@ describe("Agents tab instructions", () => {
     const rows = [...html.matchAll(/<a class="grid-row" href="\/settings\/agents\/(\w+)"/g)].map(
       (match) => match[1],
     );
-    expect(rows).toEqual(["communicator", "lead", "improver", "screener", "surveyor", "threads"]);
+    expect(rows).toEqual(["communicator", "lead", "improver", "screener", "auditor", "threads"]);
     expect(html).toContain(
       '<span class="title">Communicator</span></span><span class="desc">Answers you in chat and turns requests into issues.</span><span class="c-model">planning</span><span class="r">1</span>',
     );
     expect(html).toContain(
-      "Surveys a project&#39;s code on its schedule and files design findings to Triage. Reads only.",
+      "Runs each project&#39;s audits on their schedules and files findings to Triage. Reads only.",
     );
     expect(html).toContain(
       '<span class="c-model">coding</span><span class="r">1 <span class="muted">+ project</span></span>',

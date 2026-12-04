@@ -96,7 +96,7 @@ describe("Project page", () => {
       "<h2>Merge policy",
       "<h2>Skills",
       "<h2>T3<",
-      "<h2>Design survey",
+      "<h2>Audits",
       "<h2>Remove project",
     ].map((marker) => html.indexOf(marker));
     expect(order.every((at) => at > -1)).toBe(true);
@@ -140,80 +140,9 @@ describe("Project page", () => {
       '<label for="s-allowNoChecks">Allow merging with no checks</label> <span class="chip">custom</span><span class="hint">Otherwise a PR with no checks waits for you. Preset: off.</span>',
     );
   });
-
-  it("says the survey's run state in its head and names the host's zone in the schedule hint", async () => {
-    dashboard = await startDashboard({
-      github,
-      deploy: markDeployed,
-      surveys: {
-        status: () => ({
-          nextRunAt: "2026-12-07T03:00:00.000Z",
-          running: false,
-          last: {
-            id: 1,
-            repo: "octo/app",
-            maxIssues: 3,
-            calls: 12,
-            filed: [],
-            held: [],
-            startedAt: "2026-11-30T03:00:00.000Z",
-            endedAt: "2026-11-30T03:10:00.000Z",
-            durationMs: 600_000,
-            outcome: "finished",
-            error: null,
-          },
-        }),
-      },
-    });
-    await submit({ enabled: "on", deploy: "on" });
-    await current().deploysSettled();
-
-    const { html } = await current().get("/projects/octo/app");
-
-    expect(html).toMatch(
-      /<h2>Design survey<\/h2><span class="r">Mondays at 03:00 &middot; next run <time[^>]*>[^<]*<\/time> &middot; last run filed nothing<\/span>/,
-    );
-    expect(html).toContain("Five cron fields, in the host's time zone (");
-    expect(html).toContain(
-      'files each finding as an issue that waits on <a href="/triage">Triage</a>. It changes no code.</p>',
-    );
-  });
 });
 
-describe("The design survey's schedule in words", () => {
-  it("shows the saved schedule in words in the section head and under the field, without scripts", async () => {
-    dashboard = await startDashboard({ github, deploy: markDeployed });
-    const off = (await current().get("/projects/octo/app")).html;
-    expect(off).toContain('<h2>Design survey</h2><span class="r">Mondays at 03:00, off</span>');
-    expect(off).toContain('data-schedule-words="schedule-words"');
-    expect(off).toContain(
-      '<span class="hint" id="schedule-words" aria-live="polite">Mondays at 03:00</span>',
-    );
-    expect(off).toContain('<script src="/assets/schedule-words.js" defer></script>');
-
-    await submit({ enabled: "on", schedule: "30 9 * * 1-5", deploy: "on" });
-    await current().deploysSettled();
-    const on = (await current().get("/projects/octo/app")).html;
-    expect(on).toContain('<h2>Design survey</h2><span class="r">Weekdays at 09:30</span>');
-    expect(on).toContain('id="schedule-words" aria-live="polite">Weekdays at 09:30</span>');
-  });
-
-  it("shows a custom schedule with its cron, and a refused schedule as an error under the field", async () => {
-    dashboard = await startDashboard({ github, deploy: markDeployed });
-    await submit({ enabled: "on", schedule: "0 4 1-7 * 1", deploy: "on" });
-    await current().deploysSettled();
-    const custom = (await current().get("/projects/octo/app")).html;
-    expect(custom).toContain('<span class="r">Custom schedule <code>0 4 1-7 * 1</code></span>');
-    expect(custom).toMatch(
-      /id="schedule-words" aria-live="polite">Custom schedule <code>0 4 1-7 \* 1<\/code>, next run <time datetime="[^"]+"/,
-    );
-
-    const refused = await (await submit({ schedule: "0 9 * * FUN", deploy: "on" })).text();
-    expect(refused).toContain(
-      'id="schedule-words" aria-live="polite"><span class="err">Not a cron schedule: give five fields, minute, hour, day of month, month, and weekday.</span></span>',
-    );
-  });
-
+describe("The schedule words route", () => {
   it("answers the words for a schedule the owner types", async () => {
     dashboard = await startDashboard({ github });
     const words = async (cron: string): Promise<string> =>

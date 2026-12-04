@@ -1,9 +1,9 @@
 import { expect } from "vitest";
 import type { Dashboard } from "./dashboard.js";
 
-/** The fields a browser sends from the project page's form, as the page renders them. */
-function formFields(html: string): [string, string][] {
-  const start = html.indexOf('<form class="form wide" method="post" action="/projects/save">');
+/** The fields a browser sends from the page's form that posts to action, as the page renders them. */
+function formFields(html: string, action: string): [string, string][] {
+  const start = html.indexOf(`<form class="form wide" method="post" action="${action}">`);
   expect(start).toBeGreaterThan(-1);
   const form = html.slice(start, html.indexOf("</form>", start));
   const fields: [string, string][] = [];
@@ -53,12 +53,34 @@ export async function postProject(
   repo = "octo/app",
 ): Promise<Response> {
   const page = html ?? (await dashboard.get(`/projects/${repo}`)).html;
-  const fields = formFields(page).filter(([name]) => !(name in changes));
+  return postForm(dashboard, page, "/projects/save", changes);
+}
+
+/**
+ * Posts an audit page's form with changes applied, as postProject does. path is the page
+ * the form is loaded from, such as a project's new-audit page.
+ */
+export async function postAudit(
+  dashboard: Dashboard,
+  path: string,
+  changes: Record<string, string | string[] | null>,
+): Promise<Response> {
+  const page = (await dashboard.get(path)).html;
+  return postForm(dashboard, page, "/projects/audits/save", changes);
+}
+
+function postForm(
+  dashboard: Dashboard,
+  page: string,
+  action: string,
+  changes: Record<string, string | string[] | null>,
+): Promise<Response> {
+  const fields = formFields(page, action).filter(([name]) => !(name in changes));
   for (const [name, value] of Object.entries(changes)) {
     if (value === null) continue;
     for (const one of Array.isArray(value) ? value : [value]) fields.push([name, one]);
   }
-  return fetch(`${dashboard.base}/projects/save`, {
+  return fetch(`${dashboard.base}${action}`, {
     method: "POST",
     headers: { cookie: dashboard.cookie, "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(fields).toString(),

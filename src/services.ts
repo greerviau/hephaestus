@@ -11,7 +11,7 @@ import { FactoryMcp } from "./factory/mcp.js";
 import { Pipeline } from "./factory/pipeline.js";
 import { ScheduledReports } from "./factory/reports.js";
 import { Screener } from "./factory/screener.js";
-import { DesignSurveys, SurveyRuns } from "./factory/survey.js";
+import { AuditRuns, Audits } from "./factory/audit.js";
 import { ScriptProposals } from "./factory/script-proposals.js";
 import { Suggestions } from "./factory/suggestions.js";
 import { TaskStore } from "./factory/tasks.js";
@@ -80,7 +80,7 @@ export function factoryEngine(
   reports: ScheduledReports;
   usage: UsageMonitor;
   suggestions: Suggestions;
-  surveys: DesignSurveys;
+  audits: Audits;
   scripts: ScriptProposals;
 } {
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
@@ -161,21 +161,21 @@ export function factoryEngine(
         ? hermesRunner(hermesPath, paths.hermes)
         : undefined,
   });
-  const surveys = new DesignSurveys({
+  const audits = new Audits({
     db,
-    runs: new SurveyRuns({ db }),
+    runs: new AuditRuns({ db }),
     config: () => deployed()?.document,
-    // A deploy, or the sync after an update that added the role, creates the surveyor's profile.
+    // A deploy, or the sync after an update that added the role, creates the auditor's profile.
     hermes: () =>
-      hermesPath !== undefined && existsSync(join(paths.hermes, "profiles", "surveyor"))
+      hermesPath !== undefined && existsSync(join(paths.hermes, "profiles", "auditor"))
         ? hermesRunner(hermesPath, paths.hermes)
         : undefined,
   });
   // Runs still open belong to a Hephaestus that stopped during them.
   suggestions.recover();
-  surveys.recover();
+  audits.recover();
   const scripts = new ScriptProposals({ db, tasks, events, intake });
-  return { intake, pipeline, tasks, mcp, github, reports, usage, suggestions, surveys, scripts };
+  return { intake, pipeline, tasks, mcp, github, reports, usage, suggestions, audits, scripts };
 }
 
 /** The worker manager the service and uninstall share. */

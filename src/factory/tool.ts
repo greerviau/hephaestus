@@ -17,7 +17,7 @@ import type { ScheduledReports } from "./reports.js";
 import type { WebResearch } from "./research.js";
 import type { ScriptProposals } from "./script-proposals.js";
 import type { Screener } from "./screener.js";
-import type { SurveyRuns } from "./survey.js";
+import type { AuditRuns } from "./audit.js";
 import type { Task, TaskStore } from "./tasks.js";
 
 /** What a tool's handler acts through, built for each request of one role. */
@@ -52,7 +52,7 @@ export interface ToolContext {
   reports: ScheduledReports;
   research: WebResearch;
   screener: Screener;
-  survey: SurveyRuns;
+  audits: AuditRuns;
   scripts: ScriptProposals;
 }
 
@@ -65,7 +65,7 @@ interface ToolDefinition<Name extends string, Shape extends z.ZodRawShape> {
   shape: Shape;
   /**
    * The roles that may call it. The screener reads strangers' text, so it gets only tools that
-   * read, and submit_suggestion; the surveyor gets only tools that read, and file_finding.
+   * read, and submit_suggestion; the auditor gets only tools that read, and file_finding.
    */
   roles: readonly RoleName[];
   /** Whether it only reads, so the config pages can list the tools a role changes things with. */

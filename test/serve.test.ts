@@ -34,7 +34,7 @@ function parts(): LoopParts {
     pipeline: { tick: vi.fn(done) },
     intake: { poll: vi.fn(done) },
     suggestions: { sweep: vi.fn(done) },
-    surveys: { tick: vi.fn(done) },
+    audits: { tick: vi.fn(done) },
     resourceAlerts: { check: vi.fn() },
     workers: { tick: vi.fn(done) },
     reports: { tick: vi.fn(done) },
@@ -108,10 +108,10 @@ describe("serviceLoops", () => {
     error.mockRestore();
   });
 
-  it("starts no survey pass while a survey runs, and checks for due surveys every minute", async () => {
+  it("starts no audit pass while an audit runs, and checks for due audits every minute", async () => {
     const slow = hold();
     const tick = vi.fn(slow.pass);
-    start({ ...parts(), surveys: { tick } });
+    start({ ...parts(), audits: { tick } });
 
     await vi.advanceTimersByTimeAsync(60_000);
     expect(tick).toHaveBeenCalledTimes(1);

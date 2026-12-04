@@ -244,12 +244,15 @@ describe.runIf(enabled)("Hermes integration", () => {
           "HEPHAESTUS_MCP_TOKEN=test-token",
         );
       }
-      const screenerSettings = readFileSync(
-        join(factoryRoot, "profiles", "screener", "config.yaml"),
-        "utf8",
-      );
-      expect(screenerSettings).toMatch(/memory_enabled:\s*false/);
-      expect(screenerSettings).toMatch(/user_profile_enabled:\s*false/);
+      // Sync creates the auditor's profile too, and both readers of strangers' text forget each run.
+      for (const reader of ["screener", "auditor"]) {
+        const readerSettings = readFileSync(
+          join(factoryRoot, "profiles", reader, "config.yaml"),
+          "utf8",
+        );
+        expect(readerSettings).toMatch(/memory_enabled:\s*false/);
+        expect(readerSettings).toMatch(/user_profile_enabled:\s*false/);
+      }
       expect(existsSync(join(factoryRoot, "profiles", "communicator", "skills", "triage"))).toBe(
         false,
       );
@@ -375,7 +378,7 @@ describe.runIf(enabled)("Hermes integration", () => {
         lead: "l-token",
         improver: "i-token",
         screener: "s-token",
-        surveyor: "v-token",
+        auditor: "v-token",
       };
       const mcp = new FactoryMcp({
         db: h.db,
