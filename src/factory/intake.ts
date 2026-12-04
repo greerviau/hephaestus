@@ -996,10 +996,11 @@ export class Intake {
   }
 
   /**
-   * Admits each issue that waits for the owner under an open admitted container issue, until no
-   * more are found, and returns the tasks it created. A sub-issue whose repo is not a factory
-   * project is never admitted, nor one under a closed container issue at any depth, nor one
-   * whose parent's own task may still start, which is abandoned first.
+   * Admits each issue that waits for the owner under an open admitted container issue, and gives
+   * each admitted leaf issue there that has no task yet its task, until no more are found, and
+   * returns the tasks it created. A sub-issue whose repo is not a factory project is never
+   * admitted, nor one under a closed container issue at any depth, nor one whose parent's own
+   * task may still start, which is abandoned first. One that fails is tried again on the next poll.
    */
   private async admitUnderContainers(): Promise<Task[]> {
     const created: Task[] = [];
@@ -1011,7 +1012,8 @@ export class Intake {
           `SELECT c.* FROM issues c JOIN issues p
              ON c.parent_repo = p.repo COLLATE NOCASE AND c.parent_number = p.number
            LEFT JOIN tasks t ON t.id = p.task_id
-           WHERE c.state = 'awaiting-owner' AND c.closed = 0
+           WHERE c.closed = 0
+             AND (c.state = 'awaiting-owner' OR (c.state = 'admitted' AND c.task_id IS NULL AND c.container = 0))
              AND p.state = 'admitted' AND p.container = 1 AND p.closed = 0
              AND NOT (t.id IS NOT NULL AND t.started_at IS NULL AND t.stage NOT IN ('Done', 'Abandoned'))
            ORDER BY c.created_at, c.number`,
@@ -1043,7 +1045,6 @@ export class Intake {
           );
         } catch (error) {
           console.error(`Admitting ${issue.repo}#${String(issue.number)} failed`, error);
-          // Left waiting, so the next poll tries again.
           return created;
         }
       }
@@ -1516,11 +1517,47 @@ export class Intake {
       this.recordLinks(issue.repo, [current]);
       issue.container = current.container;
       if (issue.container) {
-        this.setState(issue.repo, issue.number, "admitted");
+        this.admitTree(issue);
         await this.admitUnderContainers();
         return this.treeTasks(issue);
       }
       return [await this.admit(issue, { title: current.title, body: current.body })];
+    });
+  }
+
+  /**
+   * Marks a container issue and every open issue that waits under it in a factory project,
+   * through open container issues, as admitted in one write, so none of them waits on Triage or
+   * heads a tree the screener reads while the leaf issues' tasks are made one at a time.
+   */
+  private admitTree(top: TrackedIssue): void {
+    const projects = this.options.config()?.projects;
+    const under = new Map<string, TrackedIssue[]>();
+    for (const issue of this.descendants(top.repo, top.number)) {
+      if (issue.parent === null) continue;
+      const key = issueKey(issue.parent);
+      under.set(key, [...(under.get(key) ?? []), issue]);
+    }
+    const marked: TrackedIssue[] = [top];
+    for (const parent of marked) {
+      if (!parent.container) continue;
+      for (const child of under.get(issueKey(parent)) ?? []) {
+        if (
+          child.state === "awaiting-owner" &&
+          !child.closed &&
+          projectFor(projects, child.repo) !== undefined
+        ) {
+          marked.push(child);
+        }
+      }
+    }
+    const write = this.db.prepare(
+      `UPDATE issues SET state = 'admitted', updated_at = ?
+       WHERE repo = ? COLLATE NOCASE AND number = ? AND state = 'awaiting-owner'`,
+    );
+    const at = this.now().toISOString();
+    transaction(this.db, () => {
+      for (const issue of marked) write.run(at, issue.repo, issue.number);
     });
   }
 

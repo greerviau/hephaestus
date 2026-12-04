@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { OPEN_ISSUES_LIMIT } from "../../src/factory/github.js";
-import { Intake } from "../../src/factory/intake.js";
+import { Intake, waitsOnTriage } from "../../src/factory/intake.js";
 import { harness, only, type Harness } from "./harness.js";
 
 /** Issue 1 holds 2, which holds 3: a three-level tree. */
@@ -414,6 +414,66 @@ describe("Container issue admission", () => {
     await h.intake.poll();
     expect(h.intake.issue("octo/app", 3)).toMatchObject({ state: "admitted", parent: null });
     expect(h.tasks.get(taskId).stage).toBe("Admitted");
+  });
+
+  it("keeps a sub-issue whose admission failed admitted and off Triage, and gives it its task on the next poll", async () => {
+    const h = harness();
+    threeLevels(h);
+    h.github.add({ number: 4, title: "Other part", parent: 1 });
+    await h.intake.poll();
+    const create = h.tasks.create.bind(h.tasks);
+    let fail = true;
+    h.tasks.create = (task) => {
+      if (fail && task.issueNumber === 3) throw new Error("the database is busy");
+      return create(task);
+    };
+
+    await h.intake.approve("octo/app", 1);
+    expect(h.intake.issue("octo/app", 3)).toMatchObject({ state: "admitted", taskId: null });
+    for (const number of [1, 2, 3, 4]) {
+      const issue = h.intake.issue("octo/app", number);
+      expect(issue === undefined ? undefined : waitsOnTriage(issue)).toBe(false);
+    }
+
+    fail = false;
+    await h.intake.poll();
+    expect(tasked(h).sort()).toEqual([3, 4]);
+    expect(h.intake.issue("octo/app", 3)?.taskId).not.toBeNull();
+  });
+
+  it("marks no issue admitted that the tree's admission does not reach", async () => {
+    const h = harness();
+    // 1 holds 2, which is closed and holds 3; 4, which the owner rejected; and 5, which GitHub
+    // does not yet count as a container issue, over 6.
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Closed part", parent: 1 });
+    h.github.add({ number: 3, title: "Under closed", parent: 2 });
+    h.github.add({ number: 4, title: "Rejected part", parent: 1 });
+    h.github.add({ number: 5, title: "New container", parent: 1 });
+    h.github.add({ number: 6, title: "Not counted yet", parent: 5 });
+    await h.intake.poll();
+    await h.intake.reject("octo/app", 4);
+    h.db.prepare("UPDATE issues SET closed = 1 WHERE number = 2").run();
+    h.db.prepare("UPDATE issues SET container = 0 WHERE number = 5").run();
+
+    await h.intake.approve("octo/app", 1);
+    expect(h.intake.issue("octo/app", 2)?.state).toBe("awaiting-owner");
+    expect(h.intake.issue("octo/app", 3)?.state).toBe("awaiting-owner");
+    expect(h.intake.issue("octo/app", 4)?.state).toBe("rejected");
+    expect(h.intake.issue("octo/app", 6)?.state).toBe("awaiting-owner");
+    expect(tasked(h)).toEqual([5]);
+  });
+
+  it("admits a leaf issue on its own as before, leaving the tree around it waiting", async () => {
+    const h = harness();
+    threeLevels(h);
+    await h.intake.poll();
+
+    const [task] = await h.intake.approve("octo/app", 3);
+    expect(task?.issueNumber).toBe(3);
+    expect(h.intake.issue("octo/app", 3)).toMatchObject({ state: "admitted", taskId: task?.id });
+    expect(h.intake.issue("octo/app", 1)?.state).toBe("awaiting-owner");
+    expect(h.intake.issue("octo/app", 2)?.state).toBe("awaiting-owner");
   });
 });
 
