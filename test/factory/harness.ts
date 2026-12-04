@@ -390,6 +390,12 @@ export class FakeGitHub {
     this.ghReads.push(`checks:${sha}`);
     return Promise.resolve(this.commits.get(sha) ?? checks("pending"));
   }
+  /** Commits with a GitHub Actions run that has not finished. */
+  runningWorkflows = new Set<string>();
+  workflowsRunning(_repo: string, sha: string): Promise<boolean> {
+    this.ghReads.push(`runs:${sha}`);
+    return Promise.resolve(this.runningWorkflows.has(sha));
+  }
   revertPullRequest(_repo: string, number: number): Promise<number> {
     this.reverted.push(number);
     this.prs.set(9, pr(9, SHA2, { headBranch: "revert-5" }));

@@ -64,6 +64,7 @@ import {
   MergeConflictError,
   MergeRefusedError,
   MergeOutcomeUnknownError,
+  type CheckSummary,
   type GitHub,
   type MergeState,
   type PullRequest,
@@ -112,6 +113,7 @@ interface PipelineOptions {
     | "merge"
     | "mergedWith"
     | "commitChecks"
+    | "workflowsRunning"
     | "revertPullRequest"
     | "reopenIssue"
     | "rateLimitedAt"
@@ -2603,6 +2605,29 @@ export class Pipeline {
     await this.advance(next);
   }
 
+  /**
+   * The checks the merge commit must finish. A head check still absent after the grace, while
+   * others have registered and no workflow run on the commit is unfinished, runs only on pull
+   * requests, so waiting for it on the default branch would never end. A required check is
+   * never dropped. The task keeps the narrowed list, so its page names what it waits for.
+   */
+  private async mergeCommitChecks(
+    task: Task,
+    mergeSha: string,
+    checks: CheckSummary,
+    mergedAt: string | null,
+  ): Promise<string[]> {
+    const all = task.expectedChecks ?? [];
+    if (checks.names.length === 0 || !this.olderThan(mergedAt, CHECKS_GRACE_MS)) return all;
+    const required = this.requiredChecks(task);
+    const absent = all.filter((name) => !checks.names.includes(name) && !required.includes(name));
+    if (absent.length === 0) return all;
+    if (await this.options.github.workflowsRunning(task.repo, mergeSha)) return all;
+    const expected = all.filter((name) => !absent.includes(name));
+    this.tasks.update(task.id, { expectedChecks: expected });
+    return expected;
+  }
+
   /** The policy's required checks, named as check summaries name them. */
   private requiredChecks(task: Task): string[] {
     return this.policy(task).requiredChecks.map((name) =>
@@ -2638,17 +2663,9 @@ export class Pipeline {
       .prepare("SELECT at FROM merges WHERE repo = ? AND pr_number = ?")
       .get(task.repo, task.prNumber) as { at: string } | undefined;
     const mergedAt = merged?.at ?? null;
-    const required = this.requiredChecks(task);
-    // A head check still absent after the grace, while others have registered, runs only on
-    // pull requests, so waiting for it on the default branch would never end. A required
-    // check is never dropped.
-    const prOnly =
-      checks.names.length > 0 && this.olderThan(mergedAt, CHECKS_GRACE_MS)
-        ? (name: string) => !checks.names.includes(name) && !required.includes(name)
-        : () => false;
-    const expected = (task.expectedChecks ?? []).filter((name) => !prOnly(name));
     if (checks.state !== "failure") {
-      // Every other check that ran on the head must also run and finish on the merge commit.
+      // Every check that ran on the head, but for PR-only ones, must also finish on the merge commit.
+      const expected = await this.mergeCommitChecks(task, task.mergeSha, checks, mergedAt);
       const missing = expected.filter((name) => !checks.finished.includes(name));
       const named = missing.map(checkLabel);
       if (checks.state === "pending" || missing.length > 0) {
@@ -2680,7 +2697,6 @@ export class Pipeline {
     if (checks.state === "success" || checks.state === "none") {
       await this.changeStage(task.id, "Done", `checks passed on ${task.mergeSha}`, {
         waiting: null,
-        expectedChecks: expected,
       });
       return;
     }
