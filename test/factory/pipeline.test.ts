@@ -1727,6 +1727,11 @@ describe("Pipeline", () => {
     expect(h.db.prepare("SELECT at FROM merges WHERE pr_number = 9").get()).toEqual({
       at: "2026-11-25T13:00:00.000Z",
     });
+    // The changelog report lists a merge by its PR's title.
+    expect(h.db.prepare("SELECT pr_number, title FROM merges ORDER BY pr_number").all()).toEqual([
+      { pr_number: 5, title: "feat(app): do the thing" },
+      { pr_number: 9, title: null },
+    ]);
   });
 
   it("counts its own revert merge as its own when the record of it was lost", async () => {

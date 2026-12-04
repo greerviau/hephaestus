@@ -899,11 +899,13 @@ export class TaskStore {
     revert: boolean,
     /** Merged by someone else; recorded so a revert still counts, never as Hephaestus's merge. */
     foreign = false,
+    /** The PR's title, which the changelog report lists. */
+    title: string | null = null,
   ): void {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO merges (repo, pr_number, merge_sha, task_id, revert, foreign_merge, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO merges (repo, pr_number, merge_sha, task_id, revert, foreign_merge, title, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         repo,
@@ -912,6 +914,7 @@ export class TaskStore {
         taskId,
         revert ? 1 : 0,
         foreign ? 1 : 0,
+        title,
         this.now().toISOString(),
       );
   }

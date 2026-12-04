@@ -473,6 +473,7 @@ export interface PullRequest {
   /** Whether the PR comes from another repository. */
   fromFork: boolean;
   mergeSha: string | null;
+  title: string;
   /** GitHub's view of whether the PR merges cleanly; it reads UNKNOWN for a while after the base moves. */
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   /** Every changed file, with the old name of a renamed one. */
@@ -1805,6 +1806,7 @@ export class GitHub {
       mergeCommit: { oid: string } | null;
       mergeable?: PullRequest["mergeable"];
       body?: string;
+      title: string;
     }>([
       "pr",
       "view",
@@ -1812,7 +1814,7 @@ export class GitHub {
       "-R",
       repo,
       "--json",
-      "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergeable,body",
+      "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergeable,body,title",
     ]);
     const listed = await this.pages<string>(`repos/${repo}/pulls/${String(number)}/files`, {
       items: ".[] | .filename, (.previous_filename // empty)",
@@ -1829,6 +1831,7 @@ export class GitHub {
       baseBranch: pr.baseRefName,
       fromFork: pr.isCrossRepository,
       mergeSha: pr.mergeCommit?.oid ?? null,
+      title: pr.title,
       mergeable: pr.mergeable ?? "UNKNOWN",
       files,
       // GitHub lists at most 3000 files for a PR.

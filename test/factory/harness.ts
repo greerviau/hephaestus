@@ -422,6 +422,7 @@ export function pr(
     baseBranch: "main",
     fromFork: false,
     mergeSha: null,
+    title: "feat(app): do the thing",
     mergeable: "MERGEABLE",
     files: ["src/app.ts"],
     filesComplete: true,
