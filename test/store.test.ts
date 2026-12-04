@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ConfigStore } from "../src/config/store.js";
 import { TaskStore, totalRounds } from "../src/factory/tasks.js";
 import { type Database, openStore, transaction, userVersion } from "../src/store.js";
+import { pragma, writeMegabytes } from "./store-writes.js";
 
 /**
  * Puts a current database back into the shape it had before "card" became "task", so a test can
@@ -875,6 +876,28 @@ describe("transaction", () => {
 });
 
 describe("openStore", () => {
+  it("commits without an fsync and leaves checkpoints off the main connection", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const db = openStore(join(dir, "state.db"));
+    expect(pragma(db, "synchronous")).toBe(1);
+    expect(pragma(db, "wal_autocheckpoint")).toBe(0);
+    db.close();
+    const memory = openStore(":memory:");
+    expect(pragma(memory, "synchronous")).toBe(1);
+    memory.close();
+  });
+
+  it("runs no checkpoint on the main connection however much it writes", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    const db = openStore(path);
+    const before = statSync(path).size;
+    writeMegabytes(db, 8);
+    expect(statSync(path).size).toBe(before);
+    expect(statSync(`${path}-wal`).size).toBeGreaterThan(8_000_000);
+    db.close();
+  });
+
   it("prints no warning that SQLite is experimental", () => {
     const store = fileURLToPath(new URL("../src/store.ts", import.meta.url));
     const run = spawnSync(

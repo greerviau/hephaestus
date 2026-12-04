@@ -1,5 +1,7 @@
+import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import type { SQLInputValue } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 
 type BindValues =
   SQLInputValue[] | [named: Record<string, SQLInputValue>, ...anonymous: SQLInputValue[]];
@@ -687,12 +689,167 @@ export function userVersion(db: Database): number {
   return row.user_version;
 }
 
+/** One WAL checkpoint the worker ran, with its start and end in ms since the epoch. */
+export interface Checkpoint {
+  started: number;
+  finished: number;
+  /** Whether another connection kept SQLite from finishing it. */
+  busy: boolean;
+  /** Frames in the WAL, and how many of them are now in the database file. */
+  log: number;
+  checkpointed: number;
+}
+
+/** How often the worker checkpoints the WAL while the store is open. */
+const CHECKPOINT_INTERVAL_MS = 5_000;
+
+/** The longest `close` waits for the worker to close its connection. */
+const STOP_WAIT_MS = 10_000;
+
+type CheckpointMessage = { checkpoint: Checkpoint } | { failure: string };
+
+/**
+ * The worker's code. Node runs it from its source text, so the same code works from `dist/` and
+ * from the TypeScript sources, and it may use only `require` and its own locals.
+ */
+function checkpointWorker(require: NodeJS.Require): void {
+  const threads = require("node:worker_threads") as typeof import("node:worker_threads");
+  const parentPort = threads.parentPort;
+  const { path, intervalMs, closed } = threads.workerData as {
+    path: string;
+    intervalMs: number;
+    closed: Int32Array;
+  };
+  const signalClosed = (): void => {
+    Atomics.store(closed, 0, 1);
+    Atomics.notify(closed, 0);
+  };
+  const emitWarning = process.emitWarning.bind(process);
+  process.emitWarning = () => undefined;
+  const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
+  process.emitWarning = emitWarning;
+  let db: InstanceType<typeof DatabaseSync>;
+  try {
+    db = new DatabaseSync(path);
+  } catch (error) {
+    signalClosed();
+    throw error;
+  }
+  const now = (): number => performance.timeOrigin + performance.now();
+  let timer: NodeJS.Timeout | undefined;
+  const tick = (): void => {
+    const started = now();
+    try {
+      // PASSIVE never waits on the main connection's readers or writers, so it cannot stall them.
+      const row = db.prepare("PRAGMA wal_checkpoint(PASSIVE)").get() as {
+        busy: number;
+        log: number;
+        checkpointed: number;
+      };
+      parentPort?.postMessage({
+        checkpoint: {
+          started,
+          finished: now(),
+          busy: row.busy !== 0,
+          log: row.log,
+          checkpointed: row.checkpointed,
+        },
+      });
+    } catch (error) {
+      parentPort?.postMessage({ failure: error instanceof Error ? error.message : String(error) });
+    }
+    timer = setTimeout(tick, intervalMs);
+  };
+  parentPort?.on("message", () => {
+    clearTimeout(timer);
+    try {
+      db.close();
+    } finally {
+      signalClosed();
+      parentPort.close();
+    }
+  });
+  timer = setTimeout(tick, intervalMs);
+}
+
+/**
+ * Checkpoints a WAL database from a worker thread with its own connection, so the fsyncs a
+ * checkpoint makes never block the main thread. Emits `checkpoint` after each checkpoint, and
+ * `failure` with a message and whether the worker stopped when a checkpoint or the worker fails.
+ */
+export class Checkpoints extends EventEmitter<{
+  checkpoint: [Checkpoint];
+  failure: [message: string, stopped: boolean];
+}> {
+  private readonly worker: Worker;
+  private readonly closed = new Int32Array(new SharedArrayBuffer(4));
+
+  constructor(path: string, intervalMs = CHECKPOINT_INTERVAL_MS) {
+    super();
+    this.worker = new Worker(`(${checkpointWorker.toString()})(require)`, {
+      eval: true,
+      workerData: { path, intervalMs, closed: this.closed },
+    });
+    // A short-lived CLI command that opens the store must still exit when its work is done.
+    this.worker.unref();
+    this.worker.on("message", (message: CheckpointMessage) => {
+      if ("checkpoint" in message) this.emit("checkpoint", message.checkpoint);
+      else this.emit("failure", message.failure, false);
+    });
+    this.worker.on("error", (error) => {
+      Atomics.store(this.closed, 0, 1);
+      this.emit("failure", error.message, true);
+    });
+  }
+
+  /**
+   * Stops the worker and waits until its connection is closed, so the caller's connection is the
+   * last one and closing it removes the WAL, as SQLite does for a sole connection.
+   */
+  stop(): void {
+    this.removeAllListeners();
+    this.worker.postMessage("stop");
+    Atomics.wait(this.closed, 0, 0, STOP_WAIT_MS);
+  }
+}
+
+/**
+ * Lets `checkpoints` checkpoint a file database's WAL until the connection closes, so no commit on
+ * the main thread waits on a checkpoint's fsyncs. If the worker stops, the connection goes back to
+ * SQLite's own checkpoints.
+ */
+export function checkpointInWorker(db: Database, checkpoints: Checkpoints): void {
+  let last = "";
+  checkpoints.on("failure", (message, stopped) => {
+    if (stopped) db.exec("PRAGMA wal_autocheckpoint = 1000");
+    // A failure that repeats on every pass is logged once.
+    if (stopped || message !== last)
+      console.error("Checkpointing the state database failed:", message);
+    last = message;
+  });
+  checkpoints.on("checkpoint", () => {
+    last = "";
+  });
+  const close = db.close.bind(db);
+  db.close = () => {
+    checkpoints.stop();
+    close();
+  };
+}
+
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
 export function openStore(path: string): Database {
   const db = new sqlite.DatabaseSync(path) as unknown as Database;
   // Writers from other processes, such as a CLI command beside the service, wait for the lock.
   db.exec("PRAGMA busy_timeout = 5000");
   db.exec("PRAGMA journal_mode = WAL");
+  // In WAL mode a commit then makes no fsync. An OS crash can lose the last commits, but nothing
+  // can corrupt the database, and the event loop no longer stalls on a slow disk.
+  db.exec("PRAGMA synchronous = NORMAL");
+  if (path !== ":memory:" && path !== "") {
+    db.exec("PRAGMA wal_autocheckpoint = 0");
+    checkpointInWorker(db, new Checkpoints(path));
+  }
   const applied = userVersion(db);
   for (const [index, sql] of MIGRATIONS.entries()) {
     if (index < applied) continue;
