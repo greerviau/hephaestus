@@ -998,7 +998,7 @@ function machineRow(row: MachineRow): string {
   // An unreachable worker's callout gives its last report, so its readings are left out here.
   const live: [string, string][] = reachable
     ? [
-        ["CPU", readingFact(readings.cpu, (cpu) => loadText(cpu.load), now)],
+        ["Load", readingFact(readings.cpu, (cpu) => loadText(cpu.load), now)],
         [
           "Free",
           readings.memory.available || readings.disk.available

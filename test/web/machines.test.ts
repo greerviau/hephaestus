@@ -196,7 +196,7 @@ describe("Machines rows", () => {
     expect(mac).toContain("Waits until mac answers.");
     // The callout gives the last report, so no fact repeats that the worker is offline.
     expect(mac).not.toContain("offline");
-    expect(mac).not.toContain("<dt>CPU</dt>");
+    expect(mac).not.toContain("<dt>Load</dt>");
     expect(mac).not.toContain("<dt>Readings</dt>");
     expect(mac).not.toContain("Check sign-in");
     expect(mac).not.toContain("Sign in Codex");
