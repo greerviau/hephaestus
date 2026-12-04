@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ScriptProposals } from "../../src/factory/script-proposals.js";
 import { harness, type Harness } from "./harness.js";
@@ -100,6 +102,42 @@ describe("script proposals", () => {
     expect(h.github.writes).toEqual(["issue"]);
   });
 
+  it("settles a suggestion whose filing lost its reply once intake records the issue", async () => {
+    const { h, scripts, tasks } = setup();
+    const { id } = scripts.propose(input(tasks));
+    const other = scripts.propose({ ...input(tasks), title: "Add a script that lists stale docs" });
+    h.github.createIssueLostReplies = 1;
+    await expect(scripts.approve(id)).rejects.toThrow(/timed out/);
+    await h.intake.poll();
+    const recorded = h.intake.issues().find((issue) => issue.title === input(tasks).title);
+    expect(recorded).toMatchObject({ filedBy: "improver", state: "admitted" });
+    expect(scripts.waiting().map((each) => each.id)).toEqual([other.id]);
+    expect(scripts.get(id)).toMatchObject({ state: "filed", issueNumber: recorded?.number });
+    await expect(scripts.approve(id)).rejects.toThrow(/is filed/);
+    expect(h.github.writes).toEqual(["issue"]);
+    expect(h.tasks.list().filter((task) => task.issueNumber === recorded?.number)).toHaveLength(1);
+  });
+
+  it("files no second issue when the owner approves again before the waiting list is read", async () => {
+    const { h, scripts, tasks } = setup();
+    const { id } = scripts.propose(input(tasks));
+    h.github.createIssueLostReplies = 1;
+    await expect(scripts.approve(id)).rejects.toThrow(/timed out/);
+    await h.intake.poll();
+    const issue = await scripts.approve(id).catch((error: unknown) => error);
+    expect(issue).toBeInstanceOf(Error);
+    expect(h.github.writes).toEqual(["issue"]);
+    expect(scripts.get(id).state).toBe("filed");
+  });
+
+  it("does not take an issue filed for an earlier suggestion of the same title", async () => {
+    const { scripts, tasks } = setup();
+    const first = scripts.propose(input(tasks));
+    await scripts.approve(first.id);
+    const again = scripts.propose(input(tasks));
+    expect(scripts.waiting().map((each) => each.id)).toEqual([again.id]);
+  });
+
   it("keeps the suggestion a draft when filing fails, so it can be approved again", async () => {
     const { h, scripts, tasks } = setup();
     const { id } = scripts.propose(input(tasks));
@@ -134,5 +172,27 @@ describe("script proposals", () => {
     const missing = { ...input(tasks), evidence: [{ environment_id: "w1", thread_id: "nope" }] };
     expect(() => scripts.propose(missing)).toThrow(/not a factory thread/);
     expect(scripts.waiting()).toEqual([]);
+  });
+});
+
+describe("script proposal tables", () => {
+  it("are queried only by ScriptProposals, besides the schema", () => {
+    const readers: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (
+          path.endsWith(".ts") &&
+          /\bscript_(proposals|evidence)\b/.test(readFileSync(path, "utf8"))
+        )
+          readers.push(path);
+      }
+    };
+    walk("src");
+    expect(readers.sort()).toEqual([
+      join("src", "factory", "script-proposals.ts"),
+      join("src", "store.ts"),
+    ]);
   });
 });

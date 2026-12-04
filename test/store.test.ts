@@ -36,7 +36,8 @@ function backToCardSchema(db: Database): void {
 
 /** Puts a current database back into the shape it had before script proposals. */
 function backToBeforeScriptProposals(db: Database): void {
-  db.exec(`DROP TABLE script_evidence;
+  db.exec(`DROP INDEX issues_by_filed_title;
+    DROP TABLE script_evidence;
     DROP TABLE script_proposals;`);
 }
 
@@ -1070,6 +1071,17 @@ describe("schema indexes", () => {
       "the script proposals that wait for the owner",
       "SELECT id FROM script_proposals WHERE state = 'draft' ORDER BY id DESC",
       "script_proposals",
+    ],
+    [
+      "the script proposals that hold a filed issue",
+      "SELECT repo, issue_number AS number FROM script_proposals WHERE state = 'filed'",
+      "script_proposals",
+    ],
+    [
+      "the factory issues a filer filed under some titles",
+      `SELECT repo, number FROM issues WHERE filed_by = ? AND provenance = 'factory'
+         AND title IN (?, ?)`,
+      "issues",
     ],
     [
       "a script proposal's evidence",

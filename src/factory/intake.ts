@@ -759,6 +759,25 @@ export class Intake {
   }
 
   /**
+   * The factory issues `filedBy` filed under one of these titles, oldest first, so a caller
+   * whose filing lost its reply can find the issue a poll recorded for it.
+   */
+  filedTitled(filedBy: string, titles: readonly string[]): TrackedIssue[] {
+    if (titles.length === 0) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT repo, number, title, author, provenance, filed_by, hold_merge, state, task_id, closed,
+           body, parent_repo, parent_number, container, blocked_by, created_at
+         FROM issues WHERE filed_by = ? AND provenance = 'factory'
+           AND title IN (${titles.map(() => "?").join(", ")})`,
+      )
+      .all(filedBy, ...titles) as Row[];
+    return rows
+      .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.number - b.number)
+      .map(toIssue);
+  }
+
+  /**
    * Whether a filing of this title waits to be found on GitHub, as one does whose reply was
    * lost, so GitHub may hold an issue for it.
    */

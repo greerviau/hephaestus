@@ -2,6 +2,7 @@ import type { ScriptProposal } from "../factory/script-proposals.js";
 import { configPage, refusal } from "./config-page.js";
 import { threadHref, type FactoryPages } from "./factory.js";
 import {
+  buttonLink,
   calloutHtml,
   dialog,
   dialogButton,
@@ -43,7 +44,8 @@ export function scriptRow(proposal: ScriptProposal, now: number): Row {
       when(proposal.createdAt, now),
       `${String(proposal.tasks.length)} tasks`,
     ].join(" &middot; "),
-    aside: `<a class="btn" href="${href(proposal.id)}">Review</a>`,
+    clamp: true,
+    aside: buttonLink(href(proposal.id), "Review"),
   };
 }
 

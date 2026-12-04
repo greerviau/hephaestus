@@ -233,24 +233,26 @@ export interface ExtraAlert {
   path?: string;
 }
 
-/** A chat alert for each proposal that waits for the owner, linked to the page that approves it. */
-export function proposalAlerts(proposals: readonly { id: number }[]): ExtraAlert[] {
-  return proposals.map((version) => ({
-    key: `proposal-${String(version.id)}`,
-    text: `Config version ${String(version.id)} is proposed and waits for your approval in Settings, on the Versions tab.`,
-    path: `settings/versions/${String(version.id)}`,
-  }));
-}
-
-/** An alert for each project script proposal that waits for the owner. */
-export function scriptAlerts(
-  proposals: readonly { id: number; repo: string; title: string }[],
+/**
+ * A chat alert for each proposal that waits for the owner, config versions then project scripts,
+ * each linked to the page that approves it.
+ */
+export function proposalAlerts(
+  versions: readonly { id: number }[],
+  scripts: readonly { id: number; repo: string; title: string }[] = [],
 ): ExtraAlert[] {
-  return proposals.map((proposal) => ({
-    key: `script-${String(proposal.id)}`,
-    text: `A script for ${proposal.repo} is proposed and waits for your approval in Settings, on the Versions tab: ${proposal.title}`,
-    path: `settings/scripts/${String(proposal.id)}`,
-  }));
+  return [
+    ...versions.map((version) => ({
+      key: `proposal-${String(version.id)}`,
+      text: `Config version ${String(version.id)} is proposed and waits for your approval in Settings, on the Versions tab.`,
+      path: `settings/versions/${String(version.id)}`,
+    })),
+    ...scripts.map((proposal) => ({
+      key: `script-${String(proposal.id)}`,
+      text: `A script for ${proposal.repo} is proposed and waits for your approval in Settings, on the Versions tab: ${proposal.title}`,
+      path: `settings/scripts/${String(proposal.id)}`,
+    })),
+  ];
 }
 
 interface MessagingOptions {

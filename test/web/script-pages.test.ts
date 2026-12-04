@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ScriptProposals } from "../../src/factory/script-proposals.js";
+import { PROJECT_COOKIE } from "../../src/web/shell.js";
+import { sampleConfig } from "../config/fixtures.js";
 import { NOW, ROLE_NAME, setUp, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
@@ -8,6 +10,15 @@ afterEach(async () => {
   await dashboard?.close();
   dashboard = undefined;
 });
+
+/** The badge on the sidebar link to `href`, or undefined when it has none. */
+function badge(html: string, href: string): number | undefined {
+  const link = new RegExp(`<a href="${href}"[^>]*><span class="lbl">[^<]*</span>(.*?)</a>`).exec(
+    html,
+  );
+  const count = /<span class="count">(\d+)</.exec(link?.[1] ?? "");
+  return count === null ? undefined : Number(count[1]);
+}
 
 /** A dashboard with a script proposal for octo/app that cites two tasks' threads. */
 async function withScript(): Promise<{ d: Dashboard; id: number }> {
@@ -46,16 +57,48 @@ async function withScript(): Promise<{ d: Dashboard; id: number }> {
 }
 
 describe("script proposal pages", () => {
-  it("lists a waiting script on Versions and Home, and counts it in the Settings badge", async () => {
+  it("lists a waiting script on Versions and Home, and counts it on the Versions tab and in the badges", async () => {
     const { d, id } = await withScript();
     const versions = await d.get("/settings/versions");
     expect(versions.html).toContain("Waiting for you");
     expect(versions.html).toContain("Add a script that checks &lt;doc&gt; links");
     expect(versions.html).toContain(`href="/settings/scripts/${String(id)}"`);
     expect(versions.html).toContain("script for octo/app");
+    expect(versions.html).toMatch(
+      /<a href="\/settings\/versions" aria-current="page">Versions<span class="n you">1<\/span><\/a>/,
+    );
+    expect(badge(versions.html, "/settings")).toBe(1);
+    expect(badge(versions.html, "/")).toBe(1);
     const home = await d.get("/");
     expect(home.html).toContain(`href="/settings/scripts/${String(id)}"`);
     expect(home.html).not.toContain("Nothing needs you");
+  });
+
+  it("leaves a script out of Home and the badges while another project is chosen", async () => {
+    const { d, id } = await withScript();
+    const document = sampleConfig();
+    document.projects["octo/other"] = { policy: { preset: "standard", overrides: {} } };
+    const version = d.store.createVersion({
+      document,
+      author: "t",
+      message: "second",
+      parentId: d.store.list()[0]?.id ?? 1,
+    });
+    d.store.approve(version.id);
+    d.store.markDeployed(version.id);
+    const page = async (path: string, repo: string): Promise<string> =>
+      (
+        await fetch(`${d.base}${path}`, {
+          headers: { cookie: `${d.cookie}; ${PROJECT_COOKIE}=${encodeURIComponent(repo)}` },
+        })
+      ).text();
+    const other = await page("/", "octo/other");
+    expect(other).not.toContain(`href="/settings/scripts/${String(id)}"`);
+    expect(badge(other, "/settings")).toBeUndefined();
+    expect(badge(other, "/")).toBeUndefined();
+    const own = await page("/", "octo/app");
+    expect(own).toContain(`href="/settings/scripts/${String(id)}"`);
+    expect(badge(own, "/settings")).toBe(1);
   });
 
   it("shows the issue approving files, and files nothing until the owner approves", async () => {

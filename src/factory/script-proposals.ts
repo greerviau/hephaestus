@@ -2,11 +2,14 @@ import { z } from "zod";
 import { MAX_TITLE_LENGTH } from "../config/store.js";
 import { type Database, transaction } from "../store.js";
 import type { ThreadEvents } from "../t3/events.js";
-import type { Intake, TrackedIssue } from "./intake.js";
+import { issueKey, type Intake, type TrackedIssue } from "./intake.js";
 import type { TaskStore } from "./tasks.js";
 import { tool } from "./tool.js";
 
 type ScriptState = "draft" | "filed" | "rejected";
+
+/** Who the issues approved proposals file are recorded as filed by. */
+const FILER = "improver";
 
 /** A project script the improver suggests, which waits for the owner to approve or reject it. */
 export interface ScriptProposal {
@@ -190,7 +193,7 @@ export class ScriptProposals {
       db: Database;
       tasks: TaskStore;
       events: ThreadEvents;
-      intake: Pick<Intake, "fileIssue">;
+      intake: Pick<Intake, "fileIssue" | "filedTitled">;
       now?: () => Date;
     },
   ) {
@@ -270,11 +273,56 @@ export class ScriptProposals {
 
   /** The proposals that wait for the owner, newest first. */
   waiting(): ScriptProposal[] {
-    return (
-      this.db
-        .prepare(`SELECT ${COLUMNS} FROM script_proposals WHERE state = 'draft' ORDER BY id DESC`)
-        .all() as Row[]
-    ).map(toProposal);
+    return this.settle(
+      (
+        this.db
+          .prepare(`SELECT ${COLUMNS} FROM script_proposals WHERE state = 'draft' ORDER BY id DESC`)
+          .all() as Row[]
+      ).map(toProposal),
+    );
+  }
+
+  /**
+   * Marks filed each draft whose issue intake has recorded, as it does on a poll after a filing
+   * lost its reply, and returns the drafts left. A draft takes the first issue of its project and
+   * title that no other proposal holds, the oldest draft first.
+   */
+  private settle(drafts: readonly ScriptProposal[]): ScriptProposal[] {
+    if (drafts.length === 0) return [];
+    const issues = this.options.intake.filedTitled(FILER, [
+      ...new Set(drafts.map((draft) => draft.title)),
+    ]);
+    if (issues.length === 0) return [...drafts];
+    const held = new Set(
+      (
+        this.db
+          .prepare(
+            "SELECT repo, issue_number AS number FROM script_proposals WHERE state = 'filed'",
+          )
+          .all() as { repo: string; number: number }[]
+      ).map(issueKey),
+    );
+    const settled = new Map<number, number>();
+    for (const draft of [...drafts].sort((a, b) => a.id - b.id)) {
+      const issue = issues.find(
+        (each) =>
+          each.title === draft.title &&
+          each.repo.toLowerCase() === draft.repo.toLowerCase() &&
+          !held.has(issueKey(each)),
+      );
+      if (issue === undefined) continue;
+      held.add(issueKey(issue));
+      settled.set(draft.id, issue.number);
+    }
+    if (settled.size === 0) return [...drafts];
+    const at = this.now().toISOString();
+    const update = this.db.prepare(
+      "UPDATE script_proposals SET state = 'filed', issue_number = ?, decided_at = ? WHERE id = ? AND state = 'draft'",
+    );
+    transaction(this.db, () => {
+      for (const [id, number] of settled) update.run(number, at, id);
+    });
+    return drafts.filter((draft) => !settled.has(draft.id));
   }
 
   /** The threads a proposal cites, in the order it cited them. */
@@ -300,7 +348,9 @@ export class ScriptProposals {
    * proposal filed. A failed filing leaves it a draft, so the owner can approve it again.
    */
   async approve(id: number): Promise<TrackedIssue> {
-    const proposal = this.get(id);
+    const found = this.get(id);
+    // An earlier approval whose reply was lost may have filed the issue already.
+    const proposal = this.settle([found]).length === 0 ? this.get(id) : found;
     this.assertDraft(proposal);
     if (this.filing.has(id)) {
       throw new Error(`Script proposal ${String(id)} is being filed now.`);
@@ -308,7 +358,7 @@ export class ScriptProposals {
     this.filing.add(id);
     try {
       const { title, body } = this.issue(id);
-      const issue = await this.options.intake.fileIssue("improver", proposal.repo, title, body);
+      const issue = await this.options.intake.fileIssue(FILER, proposal.repo, title, body);
       this.db
         .prepare(
           "UPDATE script_proposals SET state = 'filed', issue_number = ?, decided_at = ? WHERE id = ?",

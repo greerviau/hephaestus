@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ROLE_NAMES } from "../src/config/document.js";
 import { TaskStore } from "../src/factory/tasks.js";
 import { Messaging, MessagingError, RestartError, proposalAlerts } from "../src/messaging.js";
 import { type Database, openStore } from "../src/store.js";
@@ -752,7 +753,7 @@ describe("alert links", () => {
       tasks,
       dashboardUrl: () => "http://192.168.1.5:7700/",
       extraAlerts: () => [
-        ...proposalAlerts([{ id: 29 }]),
+        ...proposalAlerts([{ id: 29 }], [{ id: 3, repo: "octo/app", title: "Add a link check" }]),
         ...workerAlerts([
           {
             environmentId: "env-1",
@@ -773,6 +774,7 @@ describe("alert links", () => {
 
     expect(calls.map((call) => call.input)).toEqual([
       "Hephaestus: Config version 29 is proposed and waits for your approval in Settings, on the Versions tab.\nhttp://192.168.1.5:7700/settings/versions/29",
+      "Hephaestus: A script for octo/app is proposed and waits for your approval in Settings, on the Versions tab: Add a link check\nhttp://192.168.1.5:7700/settings/scripts/3",
       "Hephaestus: worker-1: Sign in Codex.\nhttp://192.168.1.5:7700/machines?open=env-1",
       "Hephaestus: Something general\nhttp://192.168.1.5:7700/",
     ]);
@@ -796,6 +798,21 @@ describe("proposalAlerts", () => {
       },
     ]);
     expect(alerts[0]?.text).not.toMatch(/communicator|lead|improver|screener/i);
+  });
+
+  it("asks for approval of each waiting script proposal on its page, after the config versions, without naming a role", () => {
+    const alerts = proposalAlerts(
+      [{ id: 4 }],
+      [{ id: 2, repo: "octo/app", title: "Add a script that checks doc links" }],
+    );
+
+    expect(alerts.map((alert) => alert.key)).toEqual(["proposal-4", "script-2"]);
+    expect(alerts[1]).toEqual({
+      key: "script-2",
+      text: "A script for octo/app is proposed and waits for your approval in Settings, on the Versions tab: Add a script that checks doc links",
+      path: "settings/scripts/2",
+    });
+    expect(alerts[1]?.text).not.toMatch(new RegExp(`\\b(${ROLE_NAMES.join("|")})\\b`, "i"));
   });
 });
 

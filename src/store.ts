@@ -659,7 +659,8 @@ const MIGRATIONS: string[] = [
    CREATE INDEX merges_by_at ON merges (at);
    CREATE INDEX merges_by_task ON merges (task_id, at);`,
   // A project script the improver suggests, which waits for the owner. Approving it files an
-  // issue on the project, whose number the row keeps.
+  // issue on the project, whose number the row keeps; the issues index finds that issue by title
+  // when the filing lost its reply.
   `CREATE TABLE script_proposals (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      repo TEXT NOT NULL COLLATE NOCASE,
@@ -684,7 +685,8 @@ const MIGRATIONS: string[] = [
      thread_id TEXT NOT NULL,
      note TEXT NOT NULL DEFAULT ''
    );
-   CREATE INDEX script_evidence_by_proposal ON script_evidence (proposal_id);`,
+   CREATE INDEX script_evidence_by_proposal ON script_evidence (proposal_id);
+   CREATE INDEX issues_by_filed_title ON issues (filed_by, title);`,
 ];
 
 const depths = new WeakMap<Database, number>();

@@ -33,6 +33,7 @@ import {
 import type { Route } from "./http.js";
 import { diffBlocks } from "./version-diff.js";
 import { groupWorkerNotices } from "./notice-groups.js";
+import { scriptRow } from "./script-pages.js";
 import { ownerItems, ownerSources, type MachineProblem, type OwnerItems } from "./needs-owner.js";
 import { ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import { SENDING_RELOAD_SECONDS, handoffsFor } from "./handoffs.js";
@@ -261,20 +262,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
             aside: buttonLink(href, "Review"),
           };
         });
-        for (const proposal of owner.scripts) {
-          const href = `/settings/scripts/${String(proposal.id)}`;
-          configRows.push({
-            title: proposal.title,
-            href,
-            sub: [
-              `script for ${proposal.repo}`,
-              when(proposal.createdAt, now()),
-              `${String(proposal.tasks.length)} tasks`,
-            ].join(DOT),
-            clamp: true,
-            aside: buttonLink(href, "Review"),
-          });
-        }
+        configRows.push(...owner.scripts.map((proposal) => scriptRow(proposal, now())));
         const machines = machineRows(owner.machines);
         const needsCount = taskRows.length + issueRows.length + configRows.length + machines.length;
 
