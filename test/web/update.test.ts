@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { setUp, startDashboard, type Dashboard } from "./dashboard.js";
-import { CheckRunningError } from "../../src/version-check.js";
+import { CheckRunningError, VersionCheck, type GitExec } from "../../src/version-check.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -536,5 +536,52 @@ describe("Check for updates", () => {
     dashboard = await startDashboard({ updater: fakeUpdater({ running: false }).updater, version });
     expect((await dashboard.get("/update")).html).not.toContain("Check for updates");
     expect((await dashboard.post("/update/check")).status).toBe(404);
+  });
+
+  it("checks origin through the service's version check, from the button to the page", async () => {
+    let behind = "0";
+    let online = true;
+    const exec: GitExec = (args) => {
+      const line = args.join(" ");
+      if (line === "rev-parse HEAD") return Promise.resolve("abcdef1234567890\n");
+      if (args[0] === "symbolic-ref") return Promise.resolve("main\n");
+      if (args[0] === "ls-remote") {
+        return online
+          ? Promise.resolve("x\trefs/heads/main\n")
+          : Promise.reject(new Error("Could not resolve host"));
+      }
+      if (args[0] === "fetch") return Promise.resolve("");
+      if (args[0] === "rev-list") return Promise.resolve(`${behind}\n`);
+      if (args[0] === "rev-parse") {
+        return Promise.resolve(behind === "0" ? "abcdef1234567890\n" : "9876543210fedcba\n");
+      }
+      if (args[0] === "log") return Promise.resolve("");
+      return Promise.reject(new Error(`unexpected git ${line}`));
+    };
+    const check = new VersionCheck({ exec, branch: () => "main" });
+    dashboard = await startDashboard({
+      updater: fakeUpdater({ running: false }).updater,
+      version: () => {
+        const state = check.state();
+        return state === undefined ? undefined : { ...state, command: "update" };
+      },
+      checkForUpdates: () => check.check(),
+    });
+
+    expect((await dashboard.post("/update/check")).status).toBe(303);
+    expect(facts((await dashboard.get("/update")).html)).toContain(
+      "Nothing newer at the last check",
+    );
+
+    behind = "1";
+    expect((await dashboard.post("/update/check")).status).toBe(303);
+    expect(facts((await dashboard.get("/update")).html)).toContain("1 new commit, newest 9876543");
+
+    online = false;
+    const failed = await dashboard.post("/update/check");
+    expect(failed.status).toBe(502);
+    const html = await failed.text();
+    expect(html).toContain("Could not resolve host");
+    expect(facts(html)).toContain("1 new commit, newest 9876543");
   });
 });

@@ -16,6 +16,7 @@ function check(answers: {
   const fetches: string[] = [];
   const logs: string[] = [];
   const commands = new Set<string>();
+  const fetching = { now: 0, most: 0 };
   const exec: GitExec = (args) => {
     const line = args.join(" ");
     commands.add(args[0] ?? "");
@@ -27,9 +28,16 @@ function check(answers: {
     if (args[0] === "fetch") {
       fetches.push(line);
       const name = /^\+refs\/heads\/(.+):/.exec(args[3] ?? "")?.[1] ?? "";
-      return answers.fetch && name in tips
-        ? Promise.resolve("")
-        : Promise.reject(new Error("offline"));
+      fetching.now += 1;
+      fetching.most = Math.max(fetching.most, fetching.now);
+      // A fetch takes a while, so a check started during one overlaps it.
+      return new Promise<string>((resolve, reject) => {
+        setTimeout(() => {
+          fetching.now -= 1;
+          if (answers.fetch && name in tips) resolve("");
+          else reject(new Error("offline"));
+        }, 5);
+      });
     }
     if (args[0] === "rev-list") return Promise.resolve(answers.behind ?? "0\n");
     if (args[0] === "log") {
@@ -54,7 +62,7 @@ function check(answers: {
     branch: () => answers.branch ?? "main",
     now: () => Date.parse(NOW),
   });
-  return { version, fetches, logs, commands, answers };
+  return { version, fetches, logs, commands, fetching, answers };
 }
 
 describe("VersionCheck", () => {
@@ -240,6 +248,32 @@ describe("VersionCheck", () => {
       await expect(t.version.check()).rejects.toBeInstanceOf(CheckRunningError);
       await scheduled;
       await expect(t.version.check()).resolves.toBeUndefined();
+    });
+
+    it("makes a scheduled check wait for one asked for, so one fetch runs at a time", async () => {
+      const t = check({ fetch: true, behind: "1\n", log: "" });
+      const asked = t.version.check();
+      const scheduled = t.version.refresh();
+      await Promise.all([asked, scheduled]);
+      expect(t.fetches).toHaveLength(2);
+      expect(t.fetching.most).toBe(1);
+      expect(t.version.state()).toMatchObject({ behind: 1, checkedAt: NOW });
+    });
+
+    it("checks the branch saved while it waited, not the one before", async () => {
+      const t = check({
+        fetch: true,
+        behind: "0\n",
+        tips: { main: RUNNING, "try-fix": "c".repeat(16) },
+      });
+      const asked = t.version.check();
+      const saved = t.version.refresh();
+      t.answers.branch = "try-fix";
+      await Promise.all([asked, saved]);
+      expect(t.fetches.at(-1)).toBe(
+        "fetch --quiet origin +refs/heads/try-fix:refs/remotes/origin/try-fix",
+      );
+      expect(t.version.state()).toMatchObject({ branch: "try-fix", behind: 0 });
     });
 
     it("rejects when git gives no count, keeping what the last check found", async () => {
