@@ -31,6 +31,7 @@ import {
 } from "./html.js";
 import type { Route } from "./http.js";
 import { diffBlocks } from "./version-diff.js";
+import { groupWorkerNotices } from "./notice-groups.js";
 import { ownerItems, ownerSources, type MachineProblem, type OwnerItems } from "./needs-owner.js";
 import { ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import { SENDING_RELOAD_SECONDS, handoffsFor } from "./handoffs.js";
@@ -50,20 +51,34 @@ function group(label: string, rows: readonly Row[]): string {
 }
 
 /**
- * What Home says about a worker whose sign-in check stopped on the provider's
- * usage limit, which is neither a missing sign-in nor the owner's to fix.
+ * What Home says about workers whose sign-in check stopped on the provider's
+ * usage limit, which is neither a missing sign-in nor the owner's to fix. Workers
+ * with the same message share one box.
  */
-function limitNotice(view: WorkerView): string {
-  if (!view.enabled) return "";
-  const names = [
-    ...(view.claude === "limited" ? ["Claude"] : []),
-    ...(view.codex === "limited" ? ["Codex"] : []),
-  ];
-  if (names.length === 0) return "";
-  const text = names.some((name) => view.blocker?.startsWith(`${name} reached`) === true)
-    ? (view.blocker ?? "")
-    : `${names.join(" and ")} reached the provider's usage limit, so the sign-in check could not run. Hephaestus checks again on its own.`;
-  return callout("info", `${view.label}: usage limit reached`, escapeHtml(text));
+function limitNotices(views: readonly WorkerView[]): string {
+  const notices = views.flatMap((view) => {
+    if (!view.enabled) return [];
+    const names = [
+      ...(view.claude === "limited" ? ["Claude"] : []),
+      ...(view.codex === "limited" ? ["Codex"] : []),
+    ];
+    if (names.length === 0) return [];
+    const text = names.some((name) => view.blocker?.startsWith(`${name} reached`) === true)
+      ? (view.blocker ?? "")
+      : `${names.join(" and ")} reached the provider's usage limit, so the sign-in check could not run. Hephaestus checks again on its own.`;
+    return [{ key: `limit:${text}`, worker: view.label, details: { text } }];
+  });
+  return groupWorkerNotices(notices)
+    .map(({ workers, shared }) =>
+      callout(
+        "info",
+        workers.length === 1
+          ? `${workers[0] ?? ""}: usage limit reached`
+          : `Usage limit reached: ${workers.join(", ")}`,
+        escapeHtml(shared.text ?? ""),
+      ),
+    )
+    .join("");
 }
 
 /** One row per machine that needs the owner. Signing in cannot reach an offline worker, so the row offers only Open. */
@@ -164,11 +179,10 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
 
         // Until setup is done, the steps are the whole page: nothing else can run yet.
         if (setup !== undefined) {
-          render(
-            "Home",
-            [notice(url), store.banner, ...setupWorkers.map(limitNotice), setup].join(""),
-            { section: "/", refreshSeconds: RELOAD_SECONDS },
-          );
+          render("Home", [notice(url), store.banner, limitNotices(setupWorkers), setup].join(""), {
+            section: "/",
+            refreshSeconds: RELOAD_SECONDS,
+          });
           return;
         }
 
@@ -251,7 +265,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           isPaused && url.searchParams.get("notice") === "paused" ? "" : notice(url),
           store.banner,
           t3.state === "error" ? t3Error(t3.reason) : "",
-          ...views.map(limitNotice),
+          limitNotices(views),
           isPaused
             ? callout(
                 "warn",
