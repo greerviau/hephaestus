@@ -930,6 +930,16 @@ describe("RequestThreads on Slack", () => {
       .map((url) => new URL(url).pathname.replace("/api/", ""));
   }
 
+  /** Moves the task from Admitted through its merge, to Validating. */
+  function throughMerge(id: number): void {
+    tasks.transition(id, "Queued", "the lead queued the work");
+    tasks.transition(id, "Implementing", "work started");
+    tasks.update(id, { prNumber: 5 });
+    tasks.transition(id, "Reviewing", "PR #5 at abc");
+    tasks.transition(id, "Merging", "approved at abc");
+    tasks.transition(id, "Validating", "merged PR #5 as def");
+  }
+
   it("shows the task's state as one status reaction on the request's first message", async () => {
     const id = task();
     await threads.progress();
@@ -937,40 +947,23 @@ describe("RequestThreads on Slack", () => {
     await followSeven();
     expect(reactions[message]).toEqual(["hourglass_flowing_sand"]);
 
-    tasks.transition(id, "Queued", "the lead queued the work");
-    tasks.transition(id, "Implementing", "work started");
-    tasks.update(id, { prNumber: 5 });
-    tasks.transition(id, "Reviewing", "PR #5 at abc");
-    tasks.transition(id, "Merging", "approved at abc");
+    throughMerge(id);
     await threads.progress();
-    // Each in-progress stage keeps the reaction already there, with no call to Slack.
+    // Every stage up to and after the merge keeps the reaction already there, with no call to Slack.
+    expect(reactions[message]).toEqual(["hourglass_flowing_sand"]);
     expect(reactionCalls()).toEqual(["reactions.add"]);
 
-    tasks.transition(id, "Validating", "merged PR #5 as def");
-    await threads.progress();
-    expect(reactions[message]).toEqual(["github-merged"]);
     tasks.transition(id, "Done", "checks passed");
     await threads.progress();
     expect(reactions[message]).toEqual(["white_check_mark"]);
-    expect(reactionCalls()).toEqual([
-      "reactions.add",
-      "reactions.remove",
-      "reactions.add",
-      "reactions.remove",
-      "reactions.add",
-    ]);
+    expect(reactionCalls()).toEqual(["reactions.add", "reactions.remove", "reactions.add"]);
   });
 
   it("swaps the reaction once for a backlog of stage changes", async () => {
     const id = task();
     await threads.progress();
     await followSeven();
-    tasks.transition(id, "Queued", "the lead queued the work");
-    tasks.transition(id, "Implementing", "work started");
-    tasks.update(id, { prNumber: 5 });
-    tasks.transition(id, "Reviewing", "PR #5 at abc");
-    tasks.transition(id, "Merging", "approved at abc");
-    tasks.transition(id, "Validating", "merged PR #5 as def");
+    throughMerge(id);
     tasks.transition(id, "Done", "checks passed");
     await threads.progress();
     expect(reactions[`${SLACK_CHANNEL}:${ROOT}`]).toEqual(["white_check_mark"]);
@@ -979,15 +972,11 @@ describe("RequestThreads on Slack", () => {
 
   it("gives a thread linked mid-task the reaction for the task's current stage", async () => {
     const id = task();
-    tasks.transition(id, "Queued", "the lead queued the work");
-    tasks.transition(id, "Implementing", "work started");
-    tasks.update(id, { prNumber: 5 });
-    tasks.transition(id, "Reviewing", "PR #5 at abc");
-    tasks.transition(id, "Merging", "approved at abc");
-    tasks.transition(id, "Validating", "merged PR #5 as def");
+    throughMerge(id);
+    tasks.transition(id, "Done", "checks passed");
     await threads.progress();
     await followSeven();
-    expect(reactions[`${SLACK_CHANNEL}:${ROOT}`]).toEqual(["github-merged"]);
+    expect(reactions[`${SLACK_CHANNEL}:${ROOT}`]).toEqual(["white_check_mark"]);
     expect(reactionCalls()).toEqual(["reactions.add"]);
   });
 
@@ -1010,14 +999,11 @@ describe("RequestThreads on Slack", () => {
     await followSeven();
     // Someone took it off by hand.
     reactions[message] = [];
-    tasks.transition(id, "Queued", "the lead queued the work");
-    tasks.transition(id, "Implementing", "work started");
-    tasks.update(id, { prNumber: 5 });
-    tasks.transition(id, "Reviewing", "PR #5 at abc");
-    tasks.transition(id, "Merging", "approved at abc");
-    tasks.transition(id, "Validating", "merged PR #5 as def");
+    throughMerge(id);
+    tasks.transition(id, "Done", "checks passed");
     await threads.progress();
-    expect(reactions[message]).toEqual(["github-merged"]);
+    expect(reactions[message]).toEqual(["white_check_mark"]);
+    expect(reactionCalls()).toEqual(["reactions.add", "reactions.remove", "reactions.add"]);
     expect(errors).not.toHaveBeenCalled();
     errors.mockRestore();
   });
@@ -1026,27 +1012,17 @@ describe("RequestThreads on Slack", () => {
     const id = task();
     await threads.progress();
     const message = `${SLACK_CHANNEL}:${ROOT}`;
-    refuse["github-merged"] = "invalid_name";
+    refuse["white_check_mark"] = "missing_scope";
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     await followSeven();
-    tasks.transition(id, "Queued", "the lead queued the work");
-    tasks.transition(id, "Implementing", "work started");
-    tasks.update(id, { prNumber: 5 });
-    tasks.transition(id, "Reviewing", "PR #5 at abc");
-    tasks.transition(id, "Merging", "approved at abc");
-    tasks.transition(id, "Validating", "merged PR #5 as def");
+    throughMerge(id);
+    tasks.transition(id, "Done", "checks passed");
     await threads.progress();
     // The old reaction is gone, so the message never shows a stale state.
     expect(reactions[message]).toEqual([]);
-    expect(String(errors.mock.calls[0]?.[0])).toMatch(/invalid_name/);
-    expect(posts.at(-1)?.text).toBe("Merged. Checks are running on the default branch.");
-    expect(tasks.get(id).stage).toBe("Validating");
-
-    refuse["white_check_mark"] = "missing_scope";
-    tasks.transition(id, "Done", "checks passed");
-    await threads.progress();
-    expect(String(errors.mock.calls[1]?.[0])).toMatch(/missing_scope/);
+    expect(String(errors.mock.calls[0]?.[0])).toMatch(/missing_scope/);
     expect(posts.at(-1)?.text).toBe("Done: checks passed on the default branch.");
+    expect(tasks.get(id).stage).toBe("Done");
     const newest = db.prepare("SELECT MAX(id) AS id FROM task_events").get() as { id: number };
     expect(getMeta(db, "request_threads_event")).toBe(String(newest.id));
     errors.mockRestore();
