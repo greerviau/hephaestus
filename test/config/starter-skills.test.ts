@@ -208,7 +208,7 @@ describe("the review-pr starter skill", () => {
 
   it("checks new tests for structure sensitivity, tautologies, fakes, and real-use scenarios", () => {
     expect(text).toContain("Restructure the code behind each new test");
-    expect(text).toContain("tautology");
+    expect(text).toContain("Look for tautologies");
     expect(text).toContain("against the real system's failure cases");
     expect(text).toContain("realistic scenario through the real entry point");
   });

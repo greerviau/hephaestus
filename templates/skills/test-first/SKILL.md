@@ -15,7 +15,7 @@ Write the failing test before the code, for every behavior the task changes. Wri
 4. When the repository has no harness for that seam, build it first, in its own commit.
 5. Red. Write one test and run it. Confirm it fails because the behavior is missing, not because of an import error, a typo, or a missing fixture. Copy the test name and the failure message into your notes for the PR.
 6. Green. Write the least code that makes it pass, in the module that owns the concept rather than in a new copy beside it.
-7. Refactor while every test stays green. Delete code, tests, config, and docs the change makes dead, and add no compatibility shim, alias, or fallback for the old behavior that the issue does not ask for. In each file you touch, also delete uncalled code, commented-out blocks, and "just in case" branches: git history is the backup. This overrides "Found, not fixed" for those files.
+7. Refactor while every test stays green. Delete code, tests, config, and docs the change makes dead, and add no compatibility shim, alias, or fallback for the old behavior that the issue does not ask for. Deleting uncalled code, commented-out blocks, and "just in case" branches in each file the change touches is part of the work too: git history is the backup. This overrides "Found, not fixed" for those files.
 8. Repeat for the next behavior.
 
 A bug fix starts from a test that reproduces the bug: it fails before the fix and passes after. Use the `find-root-cause` skill when the cause is not known.
