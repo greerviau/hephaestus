@@ -67,18 +67,23 @@ const FINDING =
   "## Problem\n\nTwo modules build the branch name.\n\n## Acceptance criteria\n\n1. One module builds it.";
 
 describe("Triage", () => {
-  it("lists a design survey finding that waits for the owner, from the design survey", async () => {
+  it("lists an audit finding that waits for the owner, labeled with its audit", async () => {
     dashboard = await startDashboard();
     const { h } = dashboard;
     await outside(h, 42, 5, { author: "stranger" });
-    const finding = await h.intake.fileFinding("octo/app", "Branch name built twice", FINDING);
+    const finding = await h.intake.fileFinding(
+      "octo/app",
+      "Design drift",
+      "Branch name built twice",
+      FINDING,
+    );
 
     const { html } = await dashboard.get(`/triage?issue=${key(finding.number)}`);
 
     expect(listed(html)).toEqual([42, finding.number]);
     const row = html.slice(html.indexOf(`#${String(finding.number)}<`));
-    expect(row.slice(0, row.indexOf("</a>"))).toContain("<span>Design survey</span>");
-    expect(detail(html)).toContain("<span>found by the design survey</span>");
+    expect(row.slice(0, row.indexOf("</a>"))).toContain("<span>Design drift audit</span>");
+    expect(detail(html)).toContain("<span>found by the Design drift audit</span>");
   });
 
   it("lists only outside issues that wait for the owner, oldest first, with the first one open", async () => {
@@ -169,7 +174,7 @@ describe("Triage", () => {
     const { html } = await dashboard.get("/triage");
 
     expect(html).toContain(
-      "Issues opened on GitHub outside Hephaestus, and the findings of a project's design survey, land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
+      "Issues opened on GitHub outside Hephaestus, and the findings of a project's audits, land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
     );
     expect(html).not.toContain('class="tri');
   });
@@ -840,13 +845,18 @@ describe("Triage panes", () => {
     expect(pane).not.toContain("Opened by");
   });
 
-  it("says a design survey finding was found by the design survey", async () => {
+  it("says an audit finding was found by its audit", async () => {
     dashboard = await startDashboard();
-    const finding = await dashboard.h.intake.fileFinding("octo/app", "Branch built twice", FINDING);
+    const finding = await dashboard.h.intake.fileFinding(
+      "octo/app",
+      "Test cleanup",
+      "Branch built twice",
+      FINDING,
+    );
 
     const pane = detail((await dashboard.get(`/triage?issue=${key(finding.number)}`)).html);
 
-    expect(pane).toContain("<span>found by the design survey</span>");
+    expect(pane).toContain("<span>found by the Test cleanup audit</span>");
   });
 
   it("shows the key hints once, on their own line under the action bar", async () => {

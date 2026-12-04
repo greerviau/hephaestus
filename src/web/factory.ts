@@ -12,7 +12,7 @@ import type { FactoryMcp } from "../factory/mcp.js";
 import type { PullRequestEvidence } from "../factory/pr-evidence.js";
 import type { Intake, TrackedIssue } from "../factory/intake.js";
 import type { Suggestions } from "../factory/suggestions.js";
-import type { DesignSurveys } from "../factory/survey.js";
+import type { Audits } from "../factory/audit.js";
 import type { ScheduledReports } from "../factory/reports.js";
 import { PAST_CHECKS } from "../factory/gate.js";
 import {
@@ -91,8 +91,8 @@ export interface FactoryPages {
   >;
   /** The suggestion of each issue that waits on Triage, for Triage and Home; absent where the factory has none. */
   suggestions?: Pick<Suggestions, "enabled" | "state" | "suggestAgain" | "recordQuestion">;
-  /** Where each project's design survey stands; absent where nothing runs surveys. */
-  surveys?: Pick<DesignSurveys, "status">;
+  /** Where each project's audits stand; absent where nothing runs audits. */
+  audits?: Pick<Audits, "status">;
   pipeline: Pick<
     Pipeline,
     | "paused"

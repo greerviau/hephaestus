@@ -474,7 +474,7 @@ export const SCREENER_TOOLS = [
   tool({
     name: "list_project_work",
     description:
-      "Read-only list of the run's project's work: its open tasks, the tasks that finished in the last 30 days, and the outside issues and design survey findings that wait for the owner, each with its issue number. Use it to find work that already covers the issue, or is related to it.",
+      "Read-only list of the run's project's work: its open tasks, the tasks that finished in the last 30 days, and the outside issues and audit findings that wait for the owner, each with its issue number. Use it to find work that already covers the issue, or is related to it.",
     shape: {},
     roles: ["screener"],
     readOnly: true,
