@@ -68,8 +68,8 @@ function cronWords(cron: Cron): string | undefined {
 }
 
 /**
- * A cron schedule in words, such as "Mondays at 03:00", read on the clock of `timeZone`. A
- * schedule of a shape the words do not cover gives its text and its next run after `now`.
+ * A cron schedule in words, such as "Mondays at 03:00", read on the clock of timeZone. A
+ * schedule of a shape the words do not cover gives its text and its next run after now.
  * Undefined for a schedule that is not cron.
  */
 export function describeCron(
@@ -119,7 +119,7 @@ const WORDS_PATH = "/schedule-words";
 
 /**
  * A text field for a cron schedule with the schedule in words under it, read on the clock of
- * `timeZone`. The page's script tag rewrites the words as the owner types; without it they show
+ * timeZone. The page's script tag rewrites the words as the owner types; without it they show
  * the value.
  */
 export function scheduleField(
@@ -146,7 +146,7 @@ export function scheduleWordsRoutes(): Route[] {
 }
 
 /**
- * Rewrites the words under each field marked `data-schedule-words` as the owner types, from
+ * Rewrites the words under each field marked data-schedule-words as the owner types, from
  * the server, which owns the cron reader. It waits for a pause in typing, and drops an answer
  * that arrives after a later keystroke. A failed request leaves the words as they were.
  */
