@@ -721,6 +721,32 @@ describe("changelog reports", () => {
     ]);
   });
 
+  it("keeps links and project names that contain a role's word, and still hides role names in titles", async () => {
+    const { call, clock, reports, sent, db } = await start();
+    await call("schedule_report", { ...DAILY_CHANGELOG, repo: undefined, all_projects: true });
+    await call("schedule_report", { ...DAILY_CHANGELOG, repo: "octo/lead-gen" });
+    const { done } = factory(db, clock);
+    done({
+      repo: "octo/lead-gen",
+      pr: 11,
+      at: "2026-11-29T10:00:00Z",
+      prTitle: "fix: tell the lead",
+    });
+    await runAt(reports, clock);
+    expect(sent.slice(0, 1).map((each) => each.text.split("\n").slice(1))).toEqual([
+      [
+        "1 PR merged across every factory project in the last 24h:",
+        "octo/lead-gen:",
+        "- fix: tell the factory (PR #11, issue #11) https://github.com/octo/lead-gen/pull/11",
+      ],
+    ]);
+    expect(sent[1]?.text.split("\n")).toEqual([
+      "Scheduled report 2: a changelog of merged PRs for the last 24h of octo/lead-gen",
+      "1 PR merged in octo/lead-gen in the last 24h:",
+      "- fix: tell the factory (PR #11, issue #11) https://github.com/octo/lead-gen/pull/11",
+    ]);
+  });
+
   it("lists a merge recorded with no PR title by its task's title", async () => {
     const { call, clock, reports, sent, db } = await start();
     await call("schedule_report", DAILY_CHANGELOG);

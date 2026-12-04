@@ -596,6 +596,38 @@ function openNode(number: number, fields: Record<string, unknown> = {}): Record<
   };
 }
 
+describe("GitHub.pullRequest", () => {
+  it("reads the PR's title from gh pr view and keeps it as GitHub gives it", async () => {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push([...args]);
+      if (args[0] === "pr") {
+        return Promise.resolve(
+          JSON.stringify({
+            number: 5,
+            url: "u",
+            state: "OPEN",
+            headRefOid: "h",
+            headRefName: "b",
+            baseRefName: "main",
+            isCrossRepository: false,
+            mergeCommit: null,
+            mergeable: "MERGEABLE",
+            body: "",
+            title: "feat(app):  add 'search' - with \"quotes\"",
+          }),
+        );
+      }
+      return Promise.resolve("");
+    };
+    const pr = await new GitHub("gh", exec).pullRequest("octo/app", 5);
+    expect(pr.title).toBe("feat(app):  add 'search' - with \"quotes\"");
+    const view = calls.find((args) => args[0] === "pr" && args[1] === "view");
+    const fields = view?.[view.indexOf("--json") + 1]?.split(",");
+    expect(fields).toContain("title");
+  });
+});
+
 describe("GitHub.openIssues", () => {
   it("reads open issues with their links through GraphQL, 100 a page", async () => {
     const calls: string[][] = [];

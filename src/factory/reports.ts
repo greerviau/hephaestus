@@ -21,7 +21,10 @@ type ReportKind = (typeof REPORT_KINDS)[number];
 export const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 type Weekday = (typeof WEEKDAYS)[number];
 
-/** Which report to make: the same request a stats or chart tool call takes. */
+/**
+ * Which report to make: the request a stats or chart tool call takes, or a changelog of one
+ * project's merged PRs or, with `allProjects`, of every factory project's.
+ */
 interface ReportRequest {
   kind: ReportKind;
   metric?: ChartMetric | undefined;
@@ -567,7 +570,8 @@ const ROLE_WORDS = /^(lead|communicator|improver)$/i;
 
 /**
  * Text with each role name, which escalation reasons and errors can carry, said as "the factory".
- * A `MEDIA:` line is kept as is, since it is the attached file's path.
+ * A `MEDIA:` line is kept as is, since it is the attached file's path, and so are links and
+ * owner/repo names, such as a changelog's, which only happen to contain a role's word.
  */
 function withoutRoleNames(text: string): string {
   return text
@@ -576,9 +580,13 @@ function withoutRoleNames(text: string): string {
       line.startsWith("MEDIA:")
         ? line
         : line.replace(
-            /\b(?:(the)\s+)?(lead|communicator|improver)\b/gi,
-            (_match, the: string | undefined) =>
-              the?.startsWith("T") === true ? "The factory" : "the factory",
+            /(https?:\/\/\S+|[\w.-]+\/[\w.-]+)|\b(?:(the)\s+)?(lead|communicator|improver)\b/gi,
+            (match, kept: string | undefined, the: string | undefined) =>
+              kept !== undefined
+                ? match
+                : the?.startsWith("T") === true
+                  ? "The factory"
+                  : "the factory",
           ),
     )
     .join("\n");
