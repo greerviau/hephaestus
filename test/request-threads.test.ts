@@ -1053,6 +1053,24 @@ describe("RequestThreads on Slack", () => {
     errors.mockRestore();
   });
 
+  it("adds no new reaction when the old one cannot come off", async () => {
+    const id = task();
+    await threads.progress();
+    const message = `${SLACK_CHANNEL}:${ROOT}`;
+    await followSeven();
+    expect(reactions[message]).toEqual(["hourglass_flowing_sand"]);
+    refuse["hourglass_flowing_sand"] = "ratelimited";
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    throughMerge(id);
+    tasks.transition(id, "Done", "checks passed");
+    await threads.progress();
+    // Adding the check mark now would leave two status reactions on the message.
+    expect(reactions[message]).toEqual(["hourglass_flowing_sand"]);
+    expect(reactionCalls()).toEqual(["reactions.add", "reactions.remove"]);
+    expect(String(errors.mock.calls[0]?.[0])).toMatch(/ratelimited/);
+    errors.mockRestore();
+  });
+
   it("fails the pass with Slack's error, and never says the token", async () => {
     slackFails = true;
     const failure = threads.link();
