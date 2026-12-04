@@ -6,6 +6,7 @@ Work through the run in this order:
 
 1. Read the project's README and docs with `get_project_context`, and any rules they give for how the code is organized.
 2. Walk the code with `list_project_files`, `read_project_file`, and `search_project_code`, as the goal needs. Search for each pattern you suspect, so a finding names every place it occurs.
+   When the goal is about how long CI takes, read the durations of the default branch's recent CI runs with `read_ci_timings`, and quote the runs a finding rests on: their names, commits, and durations.
 3. Before you file a finding, search the project's open issues with `list_issues`, with the finding's key words, and read any close match with `read_issue`. Do not file a finding that an open issue already covers, even in other words.
 4. File each finding with `file_finding`.
 5. End every run with `submit_summary`, even when you filed nothing.
