@@ -16,7 +16,7 @@ import { redirect, type PageOptions, type Route, type RouteContext } from "./htt
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
 
-type ConfigTab = "factory" | "models" | "agents" | "chat" | "versions" | "json";
+type ConfigTab = "factory" | "models" | "agents" | "chat" | "reports" | "versions" | "json";
 
 /** The forms first, then the versions they save, then the whole config. */
 const TABS: readonly (readonly [ConfigTab, string, string])[] = [
@@ -24,6 +24,7 @@ const TABS: readonly (readonly [ConfigTab, string, string])[] = [
   ["models", "/settings/models", "Models"],
   ["agents", "/settings/agents", "Agents"],
   ["chat", "/settings/chat", "Chat"],
+  ["reports", "/settings/reports", "Reports"],
   ["versions", "/settings/versions", "Versions"],
   ["json", "/settings/json", "JSON"],
 ];

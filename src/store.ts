@@ -391,9 +391,9 @@ const MIGRATIONS: string[] = [
   // model ran at its own default.
   `ALTER TABLE factory_threads ADD COLUMN effort TEXT;
    ALTER TABLE factory_launches ADD COLUMN effort TEXT;`,
-  // Stats and chart reports the chat agent posts on a schedule. `request` and `schedule` are
-  // JSON; `next_run_at` is saved before a run posts, so a restart never repeats a run, though a
-  // run cut off while posting is lost.
+  // Reports the chat agent or the dashboard schedules. `request` and `schedule` are JSON;
+  // `next_run_at` is saved before a run posts, so a restart never repeats a run, though a run cut
+  // off while posting is lost.
   `CREATE TABLE scheduled_reports (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      platform TEXT NOT NULL,

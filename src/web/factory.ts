@@ -13,6 +13,7 @@ import type { PullRequestEvidence } from "../factory/pr-evidence.js";
 import type { Intake, TrackedIssue } from "../factory/intake.js";
 import type { Suggestions } from "../factory/suggestions.js";
 import type { Audits } from "../factory/audit.js";
+import type { ScheduledReports } from "../factory/reports.js";
 import type { ScriptProposals } from "../factory/script-proposals.js";
 import { PAST_CHECKS } from "../factory/gate.js";
 import {
@@ -133,6 +134,8 @@ export interface FactoryPages {
     | "restart"
     | "setChannels"
   >;
+  /** The scheduled reports, which the Reports tab lists and changes; absent, the tab has none. */
+  reports?: Pick<ScheduledReports, "all" | "get" | "create" | "update" | "delete"> | undefined;
   /** Sets the factory Hermes's provider and model; absent without the factory's Hermes. */
   model?: Pick<
     FactoryModel,

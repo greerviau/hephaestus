@@ -71,15 +71,15 @@ function main(html: string): string {
 }
 
 describe("Settings tabs", () => {
-  it("run Factory, Models, Agents, Chat, Versions with what waits, and JSON, on every tab", async () => {
+  it("run Factory, Models, Agents, Chat, Reports, Versions with what waits, and JSON, on every tab", async () => {
     await withProposal();
 
-    for (const path of ["/settings", "/settings/chat", "/settings/versions"]) {
+    for (const path of ["/settings", "/settings/chat", "/settings/reports", "/settings/versions"]) {
       const { html } = await current().get(path);
       expect(html).toContain('<h1 id="page-title">Settings</h1>');
       const nav = /<nav class="tabs" aria-label="Settings sections">(.*?)<\/nav>/.exec(html)?.[1];
       expect(nav?.replace(' aria-current="page"', "")).toBe(
-        '<a href="/settings">Factory</a><a href="/settings/models">Models</a><a href="/settings/agents">Agents</a><a href="/settings/chat">Chat</a><a href="/settings/versions">Versions<span class="n you">1</span></a><a href="/settings/json">JSON</a>',
+        '<a href="/settings">Factory</a><a href="/settings/models">Models</a><a href="/settings/agents">Agents</a><a href="/settings/chat">Chat</a><a href="/settings/reports">Reports</a><a href="/settings/versions">Versions<span class="n you">1</span></a><a href="/settings/json">JSON</a>',
       );
       expect(nav).toContain(`<a href="${path}" aria-current="page">`);
     }

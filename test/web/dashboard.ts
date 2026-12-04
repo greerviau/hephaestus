@@ -7,6 +7,7 @@ import { ROLE_NAMES } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { analytics } from "../../src/factory/analytics.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
+import { ScheduledReports } from "../../src/factory/reports.js";
 import { Screener } from "../../src/factory/screener.js";
 import { ScriptProposals } from "../../src/factory/script-proposals.js";
 import { Suggestions } from "../../src/factory/suggestions.js";
@@ -77,6 +78,8 @@ export interface Dashboard {
   screener: Screener;
   suggestions: Suggestions;
   sessions: Database;
+  /** The scheduled reports the Reports tab lists and changes. */
+  reports: ScheduledReports;
   get(path: string): Promise<{ status: number; html: string }>;
   post(path: string, fields?: Record<string, string>): Promise<Response>;
   /** Resolves once every background deploy has ended. */
@@ -147,6 +150,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     hermes: () => screenerHermes,
     now: () => new Date(NOW),
   });
+  const reports = new ScheduledReports({ db: h.db, now: () => new Date(NOW) });
   const sessions = openStore(":memory:");
   const cookie = `${SESSION_COOKIE}=${new Sessions(sessions).create()}`;
   const deploys = deploy === undefined ? undefined : new BackgroundDeploys(deploy);
@@ -159,6 +163,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     mcp,
     store,
     suggestions,
+    reports,
     scripts: new ScriptProposals({ ...h, now: () => new Date(NOW) }),
     analytics: (query) => analytics(h.db, { ...query, now: new Date(NOW) }),
     metrics: {
@@ -216,6 +221,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     screener,
     suggestions,
     sessions,
+    reports,
     get: async (path) => {
       const response = await fetch(`${base}${path}`, { headers: { cookie } });
       return { status: response.status, html: await response.text() };
