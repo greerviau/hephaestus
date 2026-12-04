@@ -172,6 +172,15 @@ function waitsOnTriageSql(table?: string): string {
   return `(${column("provenance")} = 'external' OR (${column("provenance")} = 'factory' AND ${column("filed_by")} = '${SURVEY_FILER}')) AND ${column("state")} = 'awaiting-owner' AND ${column("closed")} = 0`;
 }
 
+/**
+ * The note for a sub-issue's board task when an issue above it has a started task: that task
+ * keeps running, so the lead decides how the sub-issues fit with it.
+ */
+function startedNote(above: IssueRef, taskId: number, under: readonly IssueRef[]): string {
+  const label = (ref: IssueRef): string => `${ref.repo}#${String(ref.number)}`;
+  return `Issue ${label(above)} gained new sub-issues after task ${String(taskId)} started work on it: ${under.map(label).join(", ")}. Task ${String(taskId)} keeps running, and each new sub-issue without sub-issues of its own gets its own task. Decide how this one fits with it.`;
+}
+
 /** A title as filing compares it with open issues: in lower case, with its spacing collapsed. */
 export function titleKey(title: string): string {
   return title.trim().replace(/\s+/g, " ").toLowerCase();
@@ -537,7 +546,10 @@ export class Intake {
     return this.options.github.commentOnIssue(repo, number, body);
   }
 
-  /** Records open issues nobody has seen, then settles the trees they form. */
+  /**
+   * Records open issues nobody has seen, settles the trees they form, and tries again the board
+   * tasks that could not be created.
+   */
   poll(): Promise<void> {
     return this.serial(async () => {
       const repos = Object.keys(this.options.config()?.projects ?? {});
@@ -555,6 +567,7 @@ export class Intake {
       );
       await this.linkParents();
       await this.settleTrees();
+      await this.retryBoardTasks();
       await this.closeFinishedContainers(await this.readSubIssueLists());
     });
   }
@@ -996,10 +1009,11 @@ export class Intake {
   }
 
   /**
-   * Admits each issue that waits for the owner under an open admitted container issue, until no
-   * more are found, and returns the tasks it created. A sub-issue whose repo is not a factory
-   * project is never admitted, nor one under a closed container issue at any depth, nor one
-   * whose parent's own task may still start, which is abandoned first.
+   * Admits each issue that waits for the owner under an open admitted container issue, and gives
+   * each admitted leaf issue there that has no task yet its task, until no more are found, and
+   * returns the tasks it created. A sub-issue whose repo is not a factory project is never
+   * admitted, nor one under a closed container issue at any depth, nor one whose parent's own
+   * task may still start, which is abandoned first. One that fails is tried again on the next poll.
    */
   private async admitUnderContainers(): Promise<Task[]> {
     const created: Task[] = [];
@@ -1011,7 +1025,8 @@ export class Intake {
           `SELECT c.* FROM issues c JOIN issues p
              ON c.parent_repo = p.repo COLLATE NOCASE AND c.parent_number = p.number
            LEFT JOIN tasks t ON t.id = p.task_id
-           WHERE c.state = 'awaiting-owner' AND c.closed = 0
+           WHERE c.closed = 0
+             AND (c.state = 'awaiting-owner' OR (c.state = 'admitted' AND c.task_id IS NULL AND c.container = 0))
              AND p.state = 'admitted' AND p.container = 1 AND p.closed = 0
              AND NOT (t.id IS NOT NULL AND t.started_at IS NULL AND t.stage NOT IN ('Done', 'Abandoned'))
            ORDER BY c.created_at, c.number`,
@@ -1043,7 +1058,6 @@ export class Intake {
           );
         } catch (error) {
           console.error(`Admitting ${issue.repo}#${String(issue.number)} failed`, error);
-          // Left waiting, so the next poll tries again.
           return created;
         }
       }
@@ -1454,14 +1468,12 @@ export class Intake {
       const task = this.options.tasks.find(above.taskId);
       if (task === undefined || task.startedAt === null) continue;
       if (task.stage === "Done" || task.stage === "Abandoned") continue;
-      const label = (ref: { repo: string; number: number }): string =>
-        `${ref.repo}#${String(ref.number)}`;
       const under = admitted.filter((each) =>
         this.ancestors(each.repo, each.number).some(
           (other) => same(other.repo, above.repo) && other.number === above.number,
         ),
       );
-      return `Issue ${label(above)} gained new sub-issues after task ${String(task.id)} started work on it: ${under.map(label).join(", ")}. Task ${String(task.id)} keeps running, and each new sub-issue without sub-issues of its own gets its own task. Decide how this one fits with it.`;
+      return startedNote(above, task.id, under);
     }
     return undefined;
   }
@@ -1516,11 +1528,46 @@ export class Intake {
       this.recordLinks(issue.repo, [current]);
       issue.container = current.container;
       if (issue.container) {
-        this.setState(issue.repo, issue.number, "admitted");
+        this.admitTree(issue);
         await this.admitUnderContainers();
         return this.treeTasks(issue);
       }
       return [await this.admit(issue, { title: current.title, body: current.body })];
+    });
+  }
+
+  /**
+   * Marks a container issue and every open issue that waits under it in a factory project,
+   * through open container issues that wait or are admitted, as admitted in one write, so none of
+   * them waits on Triage or heads a tree the screener reads while the leaf issues' tasks are made
+   * one at a time.
+   */
+  private admitTree(top: TrackedIssue): void {
+    const projects = this.options.config()?.projects;
+    const under = new Map<string, TrackedIssue[]>();
+    for (const issue of this.descendants(top.repo, top.number)) {
+      if (issue.parent === null) continue;
+      const key = issueKey(issue.parent);
+      under.set(key, [...(under.get(key) ?? []), issue]);
+    }
+    const marked: TrackedIssue[] = [top];
+    for (const parent of marked) {
+      if (!parent.container) continue;
+      for (const child of under.get(issueKey(parent)) ?? []) {
+        const reached =
+          child.state === "awaiting-owner" || (child.state === "admitted" && child.container);
+        if (reached && !child.closed && projectFor(projects, child.repo) !== undefined) {
+          marked.push(child);
+        }
+      }
+    }
+    const write = this.db.prepare(
+      `UPDATE issues SET state = 'admitted', updated_at = ?
+       WHERE repo = ? COLLATE NOCASE AND number = ? AND state = 'awaiting-owner'`,
+    );
+    const at = this.now().toISOString();
+    transaction(this.db, () => {
+      for (const issue of marked) write.run(at, issue.repo, issue.number);
     });
   }
 
@@ -1616,21 +1663,87 @@ export class Intake {
         "UPDATE issues SET state = 'admitted', task_id = ?, updated_at = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
       )
       .run(task.id, this.now().toISOString(), issue.repo, issue.number);
-    const board = this.options.board?.();
-    if (board !== undefined) {
-      try {
-        const hermesTaskId = await board.createTask({
-          title: `[task ${String(task.id)}] ${issue.title}`,
-          body: `Hephaestus task ${String(task.id)} for https://github.com/${issue.repo}/issues/${String(issue.number)}. Queue it with queue_work and task_id ${String(task.id)}, or defer it with defer_work.${note === undefined ? "" : `\n\n${note}`}`,
-          idempotencyKey: `hephaestus-task-${String(task.id)}`,
-        });
-        this.options.tasks.update(task.id, { hermesTaskId });
-      } catch (error) {
-        console.error(`Creating the Hermes task for task ${String(task.id)} failed`, error);
-        this.options.tasks.event(task.id, "hermes", "the Hermes task could not be created");
-      }
+    if (!(await this.createBoardTask(task.id, issue, note))) {
+      this.options.tasks.event(task.id, "hermes", "the Hermes task could not be created");
     }
     return this.options.tasks.get(task.id);
+  }
+
+  /**
+   * Gives an admitted task its task on the Hermes board, under a key that makes a repeat of a
+   * call whose reply was lost find the same board task. Says whether the task has one now.
+   */
+  private async createBoardTask(
+    taskId: number,
+    issue: IssueRef & { title: string },
+    note: string | undefined,
+  ): Promise<boolean> {
+    const board = this.options.board?.();
+    if (board === undefined) return true;
+    try {
+      const hermesTaskId = await board.createTask({
+        title: `[task ${String(taskId)}] ${issue.title}`,
+        body: `Hephaestus task ${String(taskId)} for https://github.com/${issue.repo}/issues/${String(issue.number)}. Queue it with queue_work and task_id ${String(taskId)}, or defer it with defer_work.${note === undefined ? "" : `\n\n${note}`}`,
+        idempotencyKey: `hephaestus-task-${String(taskId)}`,
+      });
+      this.options.tasks.update(taskId, { hermesTaskId });
+      return true;
+    } catch (error) {
+      console.error(`Creating the Hermes task for task ${String(taskId)} failed`, error);
+      return false;
+    }
+  }
+
+  /**
+   * Tries again the board task of each admitted issue's task that is still Admitted without one,
+   * as after a board call that failed. Only the lead queues an Admitted task, from its board task.
+   */
+  private async retryBoardTasks(): Promise<void> {
+    if (this.options.board?.() === undefined) return;
+    const pending = this.db
+      .prepare(
+        `SELECT tasks.id AS taskId, issues.repo, issues.number, issues.title FROM tasks JOIN issues
+           ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+             AND issues.task_id = tasks.id
+         WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL`,
+      )
+      .all() as (IssueRef & { taskId: number; title: string })[];
+    if (pending.length === 0) return;
+    // The issues above each one, at any depth, whose own task has started and is unfinished. The
+    // CROSS JOIN keeps the walk the outer loop, so SQLite reads tasks by key instead of scanning it.
+    const started = this.db
+      .prepare(
+        `WITH RECURSIVE up (task_id, repo, number, above_task, parent_repo, parent_number, depth) AS (
+           SELECT tasks.id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, 1
+           FROM tasks JOIN issues
+             ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+               AND issues.task_id = tasks.id
+           JOIN issues parent
+             ON parent.repo = issues.parent_repo COLLATE NOCASE AND parent.number = issues.parent_number
+           WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL
+           UNION ALL
+           SELECT up.task_id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, up.depth + 1
+           FROM up JOIN issues parent
+             ON parent.repo = up.parent_repo COLLATE NOCASE AND parent.number = up.parent_number
+           WHERE up.depth < ?
+         )
+         SELECT up.task_id AS taskId, up.depth, up.repo, up.number, t.id AS aboveTask
+         FROM up CROSS JOIN tasks t ON t.id = up.above_task
+         WHERE t.started_at IS NOT NULL AND t.stage NOT IN ('Done', 'Abandoned')`,
+      )
+      .all(MAX_TREE_DEPTH) as (IssueRef & { taskId: number; depth: number; aboveTask: number })[];
+    const closest = new Map<number, (typeof started)[number]>();
+    for (const above of started) {
+      const known = closest.get(above.taskId);
+      if (known === undefined || above.depth < known.depth) closest.set(above.taskId, above);
+    }
+    for (const issue of pending) {
+      const above = closest.get(issue.taskId);
+      const note = above === undefined ? undefined : startedNote(above, above.aboveTask, [issue]);
+      await this.createBoardTask(issue.taskId, issue, note);
+    }
   }
 
   private record(

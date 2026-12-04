@@ -87,6 +87,8 @@ export interface FactoryPages {
     Pipeline,
     | "paused"
     | "setPaused"
+    | "pausedProjects"
+    | "setProjectPaused"
     | "approveMerge"
     | "setHoldMerge"
     | "sendToLead"
@@ -497,7 +499,22 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   resumed: {
     kind: "info",
     title: "The factory is running",
-    text: "Tasks start and resume as caps allow.",
+    text: "Tasks start and resume as caps allow. A project paused on its own stays paused.",
+  },
+  "project-paused": {
+    kind: "info",
+    title: "The project is paused",
+    text: "No factory thread starts or resumes for its tasks until you resume it. Running threads finish, and other projects keep running.",
+  },
+  "project-resumed": {
+    kind: "info",
+    title: "The project is running",
+    text: "Its tasks start and resume as caps allow.",
+  },
+  "project-pause-failed": {
+    kind: "err",
+    title: "Nothing was paused or resumed",
+    text: "That repo is not a factory project, or Hephaestus could not record the change.",
   },
   "merge-approved": {
     kind: "info",
@@ -822,6 +839,23 @@ export function factoryActionRoutes(factory: FactoryPages): Route[] {
           },
           pause ? "paused" : "resumed",
           "action-failed",
+        );
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/factory\/project\/(pause|resume)$/,
+      handle: (context) => {
+        const pause = context.params[0] === "pause";
+        return act(
+          context,
+          "/projects",
+          (fields) => {
+            pipeline.setProjectPaused(text(fields, "repo"), pause);
+            return Promise.resolve();
+          },
+          pause ? "project-paused" : "project-resumed",
+          "project-pause-failed",
         );
       },
     },

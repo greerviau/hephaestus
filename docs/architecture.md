@@ -144,7 +144,7 @@ sequenceDiagram
 
 1. A factory-filed issue is admitted when it is filed, except a finding of a project's design survey. An outside issue or a survey finding waits on the Triage page, where the screener's suggestion helps the owner admit or reject it. Admitting a container issue admits every leaf issue under it.
 2. Admission creates the task and a board task for the lead. The lead reads the issue and the code through MCP tools, then queues the task with a brief, defers it, splits it into sub-issues, or escalates it.
-3. The pipeline starts queued tasks in the lead's order while the factory is not paused and a ready worker has a free task slot and thread slot within `factory.limits` and the usage reserves. A task stays on the worker it starts on.
+3. The pipeline starts queued tasks in the lead's order while the factory and the task's project are not paused and a ready worker has a free task slot and thread slot within `factory.limits` and the usage reserves. A task stays on the worker it starts on.
 4. The implement thread works on the branch `factory/<install>-task-<id>` in a new worktree of the project's clone and ends with a result block that names its PR and head commit.
 5. A review thread reviews that exact head. Requested changes go back to the implement thread until `maxReviewRounds` runs out.
 6. The merge gate (`src/factory/gate.ts`) merges when the project's policy allows: checks passed, the review approved the head, no escalation path matched, the deploy requirements allow it, and no merge hold is set. Otherwise it escalates with the reason.

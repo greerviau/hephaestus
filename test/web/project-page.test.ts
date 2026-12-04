@@ -103,7 +103,7 @@ describe("Project page", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(html.indexOf('class="savebar sticky"')).toBeGreaterThan(order[4] ?? 0);
     expect(html).toContain(
-      '<div class="acts"><a class="btn" href="https://github.com/octo/app" target="_blank" rel="noopener noreferrer">GitHub',
+      '<div class="acts"><button type="button" popovertarget="pause-project">Pause project</button><a class="btn" href="https://github.com/octo/app" target="_blank" rel="noopener noreferrer">GitHub',
     );
   });
 
@@ -271,5 +271,54 @@ describe("Saving the project page", () => {
     expect(html).toContain("The form now shows the project as it is in force");
     expect(html).toContain('name="t3Title" class="w-240" value="App"');
     expect(html).toContain('<input type="radio" name="preset" value="standard" checked>');
+  });
+});
+
+describe("Pausing a project from its page", () => {
+  it("pauses and resumes the project alone, and the pages show it paused", async () => {
+    dashboard = await startDashboard({ github });
+    const page = await current().get("/projects/octo/app");
+    expect(page.html).toContain('popovertarget="pause-project"');
+    expect(page.html).toContain('action="/factory/project/pause"');
+    expect(page.html).toContain('<span class="facts"><span>0 active tasks</span>');
+
+    const paused = await current().post("/factory/project/pause", {
+      repo: "octo/app",
+      back: "/projects/octo/app",
+    });
+    expect(paused.status).toBe(303);
+    expect(paused.headers.get("location")).toBe("/projects/octo/app?notice=project-paused");
+    expect(current().h.pipeline.pausedProjects()).toEqual(["octo/app"]);
+    expect(current().h.pipeline.paused()).toBe(false);
+
+    const shown = await current().get("/projects/octo/app?notice=project-paused");
+    expect(shown.html).toContain("The project is paused");
+    expect(shown.html).toMatch(
+      /<span class="facts"><span><span class="st t-you">.*?Paused<\/span><\/span>/,
+    );
+    expect(shown.html).toContain('action="/factory/project/resume"');
+    expect(shown.html).toContain("Resume project");
+    const list = (await current().get("/projects")).html;
+    expect(list.slice(list.indexOf('<div class="projects">'))).toContain('<span class="st t-you">');
+
+    const resumed = await current().post("/factory/project/resume", {
+      repo: "octo/app",
+      back: "/projects/octo/app",
+    });
+    expect(resumed.headers.get("location")).toBe("/projects/octo/app?notice=project-resumed");
+    expect(current().h.pipeline.pausedProjects()).toEqual([]);
+  });
+
+  it("changes nothing for a repo that is not a factory project", async () => {
+    dashboard = await startDashboard({ github });
+    const refused = await current().post("/factory/project/pause", {
+      repo: "octo/elsewhere",
+      back: "/projects",
+    });
+    expect(refused.headers.get("location")).toBe("/projects?notice=project-pause-failed");
+    expect(current().h.pipeline.pausedProjects()).toEqual([]);
+    expect(current().h.pipeline.paused()).toBe(false);
+    const { html } = await current().get("/projects?notice=project-pause-failed");
+    expect(html).toContain("That repo is not a factory project");
   });
 });

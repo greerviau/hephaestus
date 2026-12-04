@@ -1201,6 +1201,68 @@ describe("schema indexes", () => {
       // SQLite names the table by its alias in the plan.
       "m",
     ],
+    [
+      "the Admitted tasks of admitted issues without a board task",
+      `SELECT tasks.id AS taskId, issues.repo, issues.number, issues.title FROM tasks JOIN issues
+         ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+           AND issues.task_id = tasks.id
+       WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL`,
+      "tasks",
+    ],
+    [
+      "the issue of each Admitted task without a board task",
+      `SELECT tasks.id AS taskId, issues.repo, issues.number, issues.title FROM tasks JOIN issues
+         ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+           AND issues.task_id = tasks.id
+       WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL`,
+      "issues",
+    ],
+    [
+      "the Admitted tasks without a board task whose issues have parents",
+      `WITH RECURSIVE up (task_id, repo, number, above_task, parent_repo, parent_number, depth) AS (
+           SELECT tasks.id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, 1
+           FROM tasks JOIN issues
+             ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+               AND issues.task_id = tasks.id
+           JOIN issues parent
+             ON parent.repo = issues.parent_repo COLLATE NOCASE AND parent.number = issues.parent_number
+           WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL
+           UNION ALL
+           SELECT up.task_id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, up.depth + 1
+           FROM up JOIN issues parent
+             ON parent.repo = up.parent_repo COLLATE NOCASE AND parent.number = up.parent_number
+           WHERE up.depth < 10
+         )
+         SELECT up.task_id AS taskId, up.depth, up.repo, up.number, t.id AS aboveTask
+         FROM up CROSS JOIN tasks t ON t.id = up.above_task
+         WHERE t.started_at IS NOT NULL AND t.stage NOT IN ('Done', 'Abandoned')`,
+      "tasks",
+    ],
+    [
+      "the issues above each Admitted task without a board task",
+      `WITH RECURSIVE up (task_id, repo, number, above_task, parent_repo, parent_number, depth) AS (
+           SELECT tasks.id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, 1
+           FROM tasks JOIN issues
+             ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+               AND issues.task_id = tasks.id
+           JOIN issues parent
+             ON parent.repo = issues.parent_repo COLLATE NOCASE AND parent.number = issues.parent_number
+           WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL
+           UNION ALL
+           SELECT up.task_id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, up.depth + 1
+           FROM up JOIN issues parent
+             ON parent.repo = up.parent_repo COLLATE NOCASE AND parent.number = up.parent_number
+           WHERE up.depth < 10
+         )
+         SELECT up.task_id AS taskId, up.depth, up.repo, up.number, t.id AS aboveTask
+         FROM up CROSS JOIN tasks t ON t.id = up.above_task
+         WHERE t.started_at IS NOT NULL AND t.stage NOT IN ('Done', 'Abandoned')`,
+      "issues",
+    ],
   ])("looks up %s through an index", (_name, sql, table) => {
     const details = plan(sql);
     expect(details.some((detail) => detail.startsWith(`SEARCH ${table} USING `))).toBe(true);

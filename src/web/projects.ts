@@ -26,7 +26,7 @@ import { hostTimeZone } from "../factory/reports.js";
 import { parseCron } from "./schedule-time.js";
 import { SCHEDULE_WORDS_SCRIPT_TAG, scheduleField, scheduleHead } from "./schedule-words.js";
 import type { Task } from "../factory/tasks.js";
-import { ACTIVE_STAGES, read, type FactoryPages, type Read } from "./factory.js";
+import { ACTIVE_STAGES, notice, read, type FactoryPages, type Read } from "./factory.js";
 import {
   callout,
   checkbox,
@@ -41,10 +41,12 @@ import {
   lookup,
   menu,
   noticeLine,
+  postButton,
   section,
   selectControl,
   sentenceList,
   setting,
+  statusText,
   when,
   type Crumb,
 } from "./html.js";
@@ -186,6 +188,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     );
     const change = lookup(CHANGES, url.searchParams.get("change"));
     const parentId = version.value?.id;
+    const paused = store.read("paused projects", () => factory.pipeline.pausedProjects());
     const dialogs: string[] = [];
     const rows = projects.map(([repo, project], index) => {
       const mine = active.ok
@@ -195,7 +198,9 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       dialogs.push(removeDialog(removeId, repo, parentId, mine, saveHold(factory.deploys)));
       return {
         cells: [
-          `<a class="title" href="${escapeHtml(projectPath(repo))}">${escapeHtml(repo)}</a>`,
+          `<a class="title" href="${escapeHtml(projectPath(repo))}">${escapeHtml(repo)}</a>${
+            paused.ok && paused.value.includes(repo) ? ` ${statusText("you", "Paused")}` : ""
+          }`,
           `<span class="chip">${escapeHtml(project.policy.preset)}</span>`,
           escapeHtml(summary(resolvePolicy(project.policy))),
           mine === undefined ? "" : String(mine.length),
@@ -228,7 +233,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       hold: saveHold(factory.deploys),
     });
     const waiting = pending();
-    const body = `${savedNotice(url, factory, change)}${notSaved(problem?.errors ?? [])}${
+    const body = `${notice(url)}${savedNotice(url, factory, change)}${notSaved(problem?.errors ?? [])}${
       waiting === undefined
         ? ""
         : waiting.kind === "undeployed"
@@ -271,7 +276,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
   }
 
   function renderEdit(context: RouteContext, problem?: Problem): void {
-    const { params, store } = context;
+    const { params, store, url } = context;
     const repo = problem?.repo ?? params[0] ?? "";
     const version = store.read("config", () => current());
     if (!version.ok) {
@@ -300,7 +305,12 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     const removeId = "remove-project";
     const hold = saveHold(factory.deploys);
     const waiting = pending();
+    const paused = store.read("paused projects", () =>
+      factory.pipeline.pausedProjects().includes(repo),
+    );
+    const pause = pauseProject(repo, paused.ok ? paused.value : undefined);
     const facts = [
+      ...(paused.ok && paused.value ? [statusText("you", "Paused")] : []),
       ...(active.ok ? [escapeHtml(plural(active.value.length, "active task"))] : []),
       ...(waiting?.kind === "newer"
         ? [
@@ -342,12 +352,12 @@ ${section({
       title: "Remove project",
       body: `<div class="row"><div class="main"><span class="subline">Stops new work on the repo. The repo itself is not changed.</span></div><div class="aside">${dialogButton(removeId, "Remove project", { variant: "danger" })}</div></div>`,
     })}${versionSaveBar(factory, base, problem?.form)}</form>`;
-    const body = `${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, hold)}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_WORDS_SCRIPT_TAG}`;
+    const body = `${notice(url)}${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${pause.dialog}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, hold)}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_WORDS_SCRIPT_TAG}`;
     const crumbs: Crumb[] = [["Projects", "/projects"], [repo]];
     context.render(repo, body, {
       status: problem === undefined ? 200 : 400,
       ...(lede === undefined ? {} : { lede }),
-      actions: githubButton(repo, "GitHub"),
+      actions: `${pause.button}${githubButton(repo, "GitHub")}`,
       section: "/projects",
       crumbs,
     });
@@ -692,6 +702,39 @@ function surveyErrors(survey: SurveySettings): string[] {
     );
   }
   return errors;
+}
+
+const PAUSE_PROJECT_DIALOG = "pause-project";
+
+/**
+ * The project's own Pause or Resume, apart from the factory's. Pause asks first in a dialog,
+ * which sits outside the page's save form. Undefined `paused` turns the control off.
+ */
+function pauseProject(
+  repo: string,
+  paused: boolean | undefined,
+): { button: string; dialog: string } {
+  const back = projectPath(repo);
+  if (paused === undefined) {
+    return { button: '<button type="button" disabled>Pause project</button>', dialog: "" };
+  }
+  if (paused) {
+    return {
+      button: postButton("/factory/project/resume", "Resume project", { fields: { repo, back } }),
+      dialog: "",
+    };
+  }
+  return {
+    button: dialogButton(PAUSE_PROJECT_DIALOG, "Pause project"),
+    dialog: dialog({
+      id: PAUSE_PROJECT_DIALOG,
+      title: "Pause project",
+      body: `<p>No thread starts or resumes for <strong>${escapeHtml(repo)}</strong> until you resume it. Running threads finish, and other projects keep running.</p>`,
+      action: "/factory/project/pause",
+      fields: { repo, back },
+      submit: "Pause project",
+    }),
+  };
 }
 
 /** A link to the repo on GitHub as a button: an icon alone on the list, with `label` on the project page. */
