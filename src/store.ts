@@ -720,6 +720,14 @@ const MIGRATIONS: string[] = [
    );
    CREATE INDEX script_evidence_by_proposal ON script_evidence (proposal_id);
    CREATE INDEX issues_by_filed_title ON issues (filed_by, title);`,
+  // An audit the owner asked to run now, waiting for its turn. A run asked for this way leaves the
+  // audit's schedule alone, so it is kept apart from audit_schedules, whose rows only on audits have.
+  `CREATE TABLE audit_requests (
+     repo TEXT NOT NULL COLLATE NOCASE,
+     audit TEXT NOT NULL,
+     requested_at TEXT NOT NULL,
+     PRIMARY KEY (repo, audit)
+   );`,
 ];
 
 const depths = new WeakMap<Database, number>();

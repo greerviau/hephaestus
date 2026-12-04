@@ -602,7 +602,9 @@ describe("Audits", () => {
     }
     expect(hermes).not.toHaveBeenCalled();
     expect(audit.status("octo/app")).toEqual(new Map());
-    expect(audit.status("octo/lib")).toEqual(new Map([["Design drift", { running: false }]]));
+    expect(audit.status("octo/lib")).toEqual(
+      new Map([["Design drift", { running: false, queued: false }]]),
+    );
   });
 
   it("runs the auditor on the audit's schedule, told the audit's goal, evidence bar, and cap", async () => {
@@ -676,8 +678,8 @@ Quote the lines.`,
     await audit.tick();
     expect(audit.status("octo/app")).toEqual(
       new Map([
-        ["Design drift", { running: false, nextRunAt: "2026-12-07T03:00:00.000Z" }],
-        ["Test cleanup", { running: false, nextRunAt: "2026-12-01T04:00:00.000Z" }],
+        ["Design drift", { running: false, queued: false, nextRunAt: "2026-12-07T03:00:00.000Z" }],
+        ["Test cleanup", { running: false, queued: false, nextRunAt: "2026-12-01T04:00:00.000Z" }],
       ]),
     );
 
@@ -719,7 +721,9 @@ Quote the lines.`,
     await audit.tick();
     expect(hermes).not.toHaveBeenCalled();
     expect(audit.status("octo/app")).toEqual(
-      new Map([["Drift", { running: false, nextRunAt: "2026-12-08T03:00:00.000Z" }]]),
+      new Map([
+        ["Drift", { running: false, queued: false, nextRunAt: "2026-12-08T03:00:00.000Z" }],
+      ]),
     );
     expect(h.db.prepare("SELECT audit FROM audit_schedules").all()).toEqual([{ audit: "Drift" }]);
   });
@@ -853,6 +857,191 @@ Quote the lines.`,
     await audit.tick();
     expect(hermes).toHaveBeenCalledTimes(4);
     expect(launches).toBeLessThan(6);
+  });
+
+  describe("Run now", () => {
+    it("starts the audit on the next pass and leaves its next scheduled run where it was", async () => {
+      const h = harness((config) => {
+        setAudits(config, "octo/app", [{ enabled: true }]);
+      });
+      const hermes = vi.fn<HermesRun>(() => {
+        // A long run ends after the scheduled time, which must still stand.
+        clock.now = new Date("2026-12-07T04:00:00Z");
+        return Promise.resolve("");
+      });
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const { audits: audit } = audits(h, hermes, clock);
+      await audit.tick();
+      expect(audit.request("octo/app", "Design drift")).toBe("queued");
+      expect(audit.status("octo/app").get("Design drift")).toEqual({
+        running: false,
+        queued: true,
+        nextRunAt: "2026-12-07T03:00:00.000Z",
+      });
+      expect(hermes).not.toHaveBeenCalled();
+
+      clock.now = new Date("2026-12-06T12:01:00Z");
+      await audit.tick();
+      expect(hermes.mock.calls.map((call) => headline(call[0]))).toEqual([
+        named("Design drift", "octo/app"),
+      ]);
+      expect(audit.status("octo/app").get("Design drift")).toMatchObject({
+        running: false,
+        queued: false,
+        nextRunAt: "2026-12-07T03:00:00.000Z",
+        last: { outcome: "finished" },
+      });
+
+      // The scheduled run still comes at its own time, and sets the next one as usual.
+      clock.now = new Date("2026-12-07T03:00:30Z");
+      await audit.tick();
+      expect(hermes).toHaveBeenCalledTimes(2);
+      expect(audit.status("octo/app").get("Design drift")?.nextRunAt).toBe(
+        "2026-12-14T03:00:00.000Z",
+      );
+    });
+
+    it("queues a run behind the audit that is running, and adds nothing on a second press", async () => {
+      const h = harness((config) => {
+        config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+        setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
+        setAudits(config, "octo/lib", [{ enabled: true, schedule: "0 3 1 * *" }]);
+      });
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const prompts: string[] = [];
+      let release = (): void => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const hermes = vi.fn<HermesRun>(async (args) => {
+        prompts.push(headline(args));
+        if (prompts.length === 1) await gate;
+        return "";
+      });
+      const { audits: audit } = audits(h, hermes, clock);
+      await audit.tick();
+      clock.now = new Date("2026-12-07T03:00:00Z");
+      const ticking = audit.tick();
+      await vi.waitFor(() => {
+        expect(prompts).toHaveLength(1);
+      });
+
+      expect(audit.request("octo/app", "Design drift")).toBe("running");
+      expect(audit.request("octo/lib", "Design drift")).toBe("queued");
+      expect(audit.request("octo/lib", "Design drift")).toBe("already-queued");
+      expect(audit.request("OCTO/LIB", "Design drift")).toBe("already-queued");
+      expect(audit.status("octo/lib").get("Design drift")?.queued).toBe(true);
+      release();
+      await ticking;
+
+      expect(prompts).toEqual([
+        named("Design drift", "octo/app"),
+        named("Design drift", "octo/lib"),
+      ]);
+      expect(audit.status("octo/lib").get("Design drift")).toMatchObject({
+        queued: false,
+        nextRunAt: "2027-01-01T03:00:00.000Z",
+      });
+      await audit.tick();
+      expect(prompts).toHaveLength(2);
+    });
+
+    it("runs a request made during a run before an audit whose time passes later in that run", async () => {
+      const h = harness((config) => {
+        config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+        config.projects["octo/web"] = { policy: { preset: "standard", overrides: {} } };
+        setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
+        setAudits(config, "octo/lib", [{ enabled: false }]);
+        setAudits(config, "octo/web", [{ enabled: true, schedule: "5 3 * * *" }]);
+      });
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const prompts: string[] = [];
+      let release = (): void => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const hermes = vi.fn<HermesRun>(async (args) => {
+        prompts.push(headline(args));
+        if (prompts.length === 1) await gate;
+        return "";
+      });
+      const { audits: audit } = audits(h, hermes, clock);
+      await audit.tick();
+      clock.now = new Date("2026-12-07T03:00:00Z");
+      const ticking = audit.tick();
+      await vi.waitFor(() => {
+        expect(prompts).toHaveLength(1);
+      });
+      clock.now = new Date("2026-12-07T03:01:00Z");
+      expect(audit.request("octo/lib", "Design drift")).toBe("queued");
+      // octo/web falls due at 03:05, after the request was made.
+      clock.now = new Date("2026-12-07T03:10:00Z");
+      release();
+      await ticking;
+
+      expect(prompts).toEqual([
+        named("Design drift", "octo/app"),
+        named("Design drift", "octo/lib"),
+        named("Design drift", "octo/web"),
+      ]);
+    });
+
+    it("runs a scheduled run that starts while a request waits in the request's place", async () => {
+      const h = harness((config) => {
+        setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
+      });
+      const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const { audits: audit } = audits(h, hermes, clock);
+      await audit.tick();
+      clock.now = new Date("2026-12-07T02:59:00Z");
+      expect(audit.request("octo/app", "Design drift")).toBe("queued");
+
+      clock.now = new Date("2026-12-07T03:00:30Z");
+      await audit.tick();
+      await audit.tick();
+      expect(hermes).toHaveBeenCalledTimes(1);
+      expect(audit.status("octo/app").get("Design drift")).toMatchObject({
+        queued: false,
+        nextRunAt: "2026-12-08T03:00:00.000Z",
+      });
+    });
+
+    it("runs an audit that is off once, and schedules nothing for it", async () => {
+      const h = harness((config) => {
+        setAudits(config, "octo/app", [{ enabled: false }]);
+      });
+      const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const { audits: audit } = audits(h, hermes, clock);
+      expect(audit.request("octo/app", "Design drift")).toBe("queued");
+      await audit.tick();
+      await audit.tick();
+      expect(hermes).toHaveBeenCalledTimes(1);
+      expect(audit.status("octo/app").get("Design drift")).toMatchObject({
+        running: false,
+        queued: false,
+        last: { outcome: "finished" },
+      });
+      expect(audit.status("octo/app").get("Design drift")?.nextRunAt).toBeUndefined();
+    });
+
+    it("queues nothing for an audit the config does not have, and drops a request for one renamed since", async () => {
+      const h = harness((config) => {
+        setAudits(config, "octo/app", [{ enabled: true }]);
+      });
+      const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const { audits: audit } = audits(h, hermes, clock);
+      expect(audit.request("octo/app", "Missing")).toBe("unknown");
+      expect(audit.request("octo/none", "Design drift")).toBe("unknown");
+
+      expect(audit.request("octo/app", "Design drift")).toBe("queued");
+      setAudits(h.config, "octo/app", [{ name: "Drift", enabled: true }]);
+      await audit.tick();
+      expect(hermes).not.toHaveBeenCalled();
+      expect(h.db.prepare("SELECT audit FROM audit_requests").all()).toEqual([]);
+    });
   });
 
   describe("with a second project queued behind a running audit", () => {
