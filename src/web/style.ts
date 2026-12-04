@@ -81,9 +81,6 @@ aside.side::backdrop { display: none; }
 .nav-group a[aria-current="page"]::before { content: ">"; color: var(--accent); margin-right: -2px; }
 .nav-group a span.lbl { flex: 1; white-space: nowrap; }
 .count { font-size: 12px; color: var(--warn); border: 1px solid currentColor; border-radius: 999px; min-width: 22px; padding: 0 6px; text-align: center; line-height: 18px; flex: none; }
-.scope-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; font-size: 12px; color: var(--ink-2); border: 1px solid var(--line); background: var(--sunk); border-radius: var(--r); padding: 4px 8px; }
-.scope-chip span { min-width: 0; overflow-wrap: anywhere; }
-.scope-chip .link { font-size: 12px; min-height: 20px; }
 .side-foot { margin-top: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; border-top: 1px solid var(--line); padding: 16px 8px 0; font-size: 13px; }
 .side-foot .ln { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; min-width: 0; }
 .side-foot .ln.end { justify-content: flex-end; }
