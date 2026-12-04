@@ -66,7 +66,7 @@ describe("the times script in the browser", () => {
           ["data-local", mode],
         ]);
         return {
-          textContent: "",
+          textContent: mode === "title" ? "resets in 3h" : "",
           title: "",
           getAttribute: (name: string) => attributes.get(name) ?? null,
           setAttribute: (name: string, value: string) => attributes.set(name, value),
@@ -80,12 +80,22 @@ describe("the times script in the browser", () => {
         },
         window: {},
       });
-      return elements.map((element) => element.textContent);
+      return elements.map((element) =>
+        element.getAttribute("data-local") === "title"
+          ? `${element.textContent} | ${element.title}`
+          : element.textContent,
+      );
     } finally {
       if (saved === undefined) delete process.env.TZ;
       else process.env.TZ = saved;
     }
   }
+
+  it("puts the exact time in the viewer's zone in the title of a title-only time, and keeps its text", () => {
+    expect(shown("America/New_York", [["2026-11-25T15:00:00.000Z", "title"]])).toEqual([
+      "resets in 3h | Nov 25, 2026, 10:00:00 Eastern Standard Time",
+    ]);
+  });
 
   it("names the zone on a time in the hour repeated when daylight saving ends, and only there", () => {
     expect(

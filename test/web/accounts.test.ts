@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FactoryConfig } from "../../src/config/document.js";
 import { UsageMonitor } from "../../src/factory/usage.js";
+import { accountsSection } from "../../src/web/usage.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { NOW, startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -10,6 +11,12 @@ let dashboard: Dashboard | undefined;
 function local(iso: string, label: string): string {
   const exact = new Date(iso).toISOString();
   return `<time datetime="${exact}" data-local title="${exact.slice(0, 10)} ${exact.slice(11, 19)} UTC">${label} UTC</time>`;
+}
+
+/** A window's reset as the Accounts table writes it: the time left, with the exact time as its title. */
+function left(iso: string, label: string): string {
+  const exact = new Date(iso).toISOString();
+  return `<time datetime="${exact}" data-local="title" title="${exact.slice(0, 10)} ${exact.slice(11, 19)} UTC">${label}</time>`;
 }
 
 const AT_15 = local("2026-11-25T15:00:00Z", "15:00");
@@ -86,7 +93,7 @@ describe("Accounts on Machines", () => {
     );
     // 61% used leaves 39% remaining, short of the tick at the 40% reserve.
     expect(html).toContain(
-      `<div class="ubar warn"><span>39%</span><span class="tr"><span class="fl" style="width:39%"></span><span class="rs" style="left:40%"></span></span></div><span class="subline t-you">new threads wait; resets ${AT_15}</span>`,
+      `<div class="ubar warn"><span>39%</span><span class="tr"><span class="fl" style="width:39%"></span><span class="rs" style="left:40%"></span></span></div><span class="subline t-you">new threads wait; ${left("2026-11-25T15:00:00Z", "resets in 3h")}</span>`,
     );
     expect(html).toContain(
       '<div class="ubar"><span>88%</span><span class="tr"><span class="fl" style="width:88%"></span><span class="rs" style="left:25%"></span></span></div>',
@@ -98,7 +105,7 @@ describe("Accounts on Machines", () => {
     // Worker two has no shared account, so its own sign-ins report its usage and hold its threads.
     expect(html).toContain("Claude on worker two");
     expect(html).toContain(
-      `<div class="ubar warn"><span>20%</span><span class="tr"><span class="fl" style="width:20%"></span><span class="rs" style="left:25%"></span></span></div><span class="subline t-you">new threads wait; resets ${local("2026-11-28T00:00:00Z", "Nov 28 00:00")}</span>`,
+      `<div class="ubar warn"><span>20%</span><span class="tr"><span class="fl" style="width:20%"></span><span class="rs" style="left:25%"></span></span></div><span class="subline t-you">new threads wait; ${left("2026-11-28T00:00:00Z", "resets in 2d 12h")}</span>`,
     );
     expect(html).toContain("New threads wait on Claude on worker two");
     expect(html).toContain(
@@ -143,6 +150,51 @@ describe("Accounts on Machines", () => {
     );
     expect(html).toContain(
       '<div class="ubar warn"><span>0%</span><span class="tr"><span class="fl" style="width:0%"></span><span class="rs" style="left:25%"></span></span></div>',
+    );
+  });
+
+  it("shows the time left until each window resets, counted from when the panel renders", async () => {
+    const config = sampleConfig();
+    config.factory.accounts = {
+      work: { provider: "claude", home: "/accounts/work", workers: ["worker one"] },
+    };
+    const usage = new UsageMonitor({
+      config: () => config,
+      readers: {
+        claude: () =>
+          Promise.resolve([
+            {
+              kind: "five-hour",
+              name: "5-hour",
+              usedPercent: 10,
+              resetsAt: "2026-11-25T12:42:00Z",
+            },
+            { kind: "weekly", name: "weekly", usedPercent: 10, resetsAt: "2026-11-26T19:14:00Z" },
+          ]),
+        codex: () => Promise.resolve([]),
+      },
+      workers: () => [],
+      now: () => new Date(NOW),
+    });
+    await usage.poll();
+
+    const first = accountsSection(usage, NOW);
+    expect(first).toContain(
+      `<span class="subline">${left("2026-11-25T12:42:00Z", "resets in 42m")}</span>`,
+    );
+    expect(first).toContain(
+      `<span class="subline">${left("2026-11-26T19:14:00Z", "resets in 1d 7h")}</span>`,
+    );
+
+    const later = accountsSection(usage, NOW + 42 * 60_000 + 30_000);
+    expect(later).toContain(
+      `<span class="subline">${left("2026-11-25T12:42:00Z", "resetting")}</span>`,
+    );
+    expect(later).toContain(
+      `<span class="subline">${left("2026-11-26T19:14:00Z", "resets in 1d 6h")}</span>`,
+    );
+    expect(accountsSection(usage, NOW + 41 * 60_000 + 30_000)).toContain(
+      left("2026-11-25T12:42:00Z", "resets in <1m"),
     );
   });
 
