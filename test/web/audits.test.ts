@@ -203,6 +203,10 @@ describe("Saving an audit", () => {
       [{ maxIssues: "0" }, "Give the issues per run as a whole number from 1 to 20."],
       [{ maxIssues: "21" }, "Give the issues per run as a whole number from 1 to 20."],
       [{ name: ".." }, "Give the audit a name of 1 to 60 characters that is not only dots."],
+      [
+        { admission: "sometimes" },
+        "Choose whether findings wait on Triage or are admitted on their own.",
+      ],
     ] as const) {
       const refused = await postAudit(current(), "/projects/octo/app/new-audit?preset=blank", {
         name: "Other",
@@ -273,6 +277,37 @@ describe("Saving an audit", () => {
     await current().deploysSettled();
     expect(current().store.current()?.message).toBe("Remove the audit Design drift from octo/app");
     expect(current().store.current()?.document.projects["octo/app"]?.audits).toBeUndefined();
+  });
+
+  it("answers the store error page, and changes nothing, when the config cannot be read on save or remove", async () => {
+    dashboard = await startDashboard({ deploy: markDeployed });
+    deployAudits([audit({})]);
+    const base = current().store.current();
+    const fields = {
+      repo: "octo/app",
+      name: "Design drift",
+      original: "Design drift",
+      goal: "Find more drift.",
+      evidence: "Quote the lines.",
+      schedule: "0 3 * * 1",
+      maxIssues: "3",
+      admission: "triage",
+      parentId: String(base?.id ?? 0),
+      deploy: "on",
+    };
+    const locked = vi.spyOn(current().store, "current").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+
+    for (const path of ["/projects/audits/save", "/projects/audits/remove"]) {
+      const response = await current().post(path, fields);
+      const html = await response.text();
+      expect(response.status, path).toBe(503);
+      expect(html, path).toContain("Hephaestus could not read its store");
+      expect(html, path).not.toContain("database is locked");
+    }
+    locked.mockRestore();
+    expect(current().store.current()?.id).toBe(base?.id);
   });
 });
 

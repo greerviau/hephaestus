@@ -333,7 +333,12 @@ ${section({ title: "Audit", body: `${failed}${auditControls(shown, zone, now)}` 
     const back = (errors: string[]): void => {
       renderAudit(context, repo, original, { form: typed, errors, sent: form });
     };
-    const base = current();
+    const version = context.store.read("config", () => current());
+    if (!version.ok) {
+      context.storeDown("Audit", { section: "/projects" });
+      return;
+    }
+    const base = version.value;
     const project = base?.document.projects[repo];
     if (base === undefined || project === undefined) {
       redirect(context.response, "/projects");
@@ -386,7 +391,12 @@ ${section({ title: "Audit", body: `${failed}${auditControls(shown, zone, now)}` 
     if (form === undefined) return;
     const repo = form.get("repo") ?? "";
     const name = form.get("name") ?? "";
-    const base = current();
+    const version = context.store.read("config", () => current());
+    if (!version.ok) {
+      context.storeDown("Audit", { section: "/projects" });
+      return;
+    }
+    const base = version.value;
     const project = base?.document.projects[repo];
     const audits = project?.audits ?? [];
     const audit = audits.find((each) => each.name === name);
@@ -499,9 +509,8 @@ function typedAudit(form: URLSearchParams): AuditForm {
       evidence: formText(form, "evidence").trim(),
       schedule: (form.get("schedule") ?? "").trim(),
       maxIssues: /^\d+$/.test(maxText) ? Number(maxText) : NaN,
-      admission: AUDIT_ADMISSIONS.includes(admission as AuditAdmission)
-        ? (admission as AuditAdmission)
-        : AUDIT_DEFAULTS.admission,
+      // Kept as sent, so auditFaults refuses a value the select does not offer.
+      admission: admission as AuditAdmission,
       enabled: form.get("enabled") === "on",
     },
     original: form.get("original") ?? "",
