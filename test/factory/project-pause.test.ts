@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { SHA, harness, implementResult, pr, type Harness } from "./harness.js";
 
+const PAUSED = "The project octo/app is paused.";
+
 let nextIssue = 10;
 
 /** An admitted task for a new issue of `repo`, with a task on the Hermes board. */
@@ -35,7 +37,7 @@ describe("pausing one project", () => {
     await h.pipeline.queue(lib, "brief lib");
     expect(h.tasks.get(app)).toMatchObject({
       stage: "Queued",
-      waiting: "The project octo/app is paused.",
+      waiting: PAUSED,
     });
     expect(h.tasks.get(lib)).toMatchObject({ stage: "Implementing", waiting: null });
     expect(h.t3.launches).toHaveLength(1);
@@ -54,13 +56,89 @@ describe("pausing one project", () => {
     h.finish("t1", implementResult(5, SHA));
 
     await h.pipeline.tick();
-    expect(h.tasks.get(app)).toMatchObject({ waiting: "The project octo/app is paused." });
+    expect(h.tasks.get(app)).toMatchObject({ waiting: PAUSED });
     expect(h.t3.launches).toHaveLength(1);
 
     h.pipeline.setProjectPaused("octo/app", false);
     await h.pipeline.tick();
     expect(h.tasks.get(app).stage).toBe("Reviewing");
     expect(h.t3.launches).toHaveLength(2);
+  });
+
+  it("holds a message to a paused project's implement thread until the project resumes", async () => {
+    const h = twoProjects();
+    const id = admitted(h, "octo/app", "App");
+    await h.pipeline.queue(id, "brief");
+    h.tasks.update(id, { prNumber: 5, headSha: SHA });
+    h.github.prs.set(5, pr(5, SHA));
+    await h.pipeline.escalateToOwner(id, "check the PR");
+    await h.pipeline.sendToLead(id, "go on");
+    h.pipeline.setProjectPaused("octo/app", true);
+    const read = h.github.mergeState.bind(h.github);
+    let reads = 0;
+    h.github.mergeState = (repo, number) => {
+      reads += 1;
+      return read(repo, number);
+    };
+    await h.pipeline.startWork(id, "new brief");
+    reads = 0;
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", waiting: PAUSED });
+    expect(h.tasks.get(id).pendingMessage).not.toBeNull();
+    expect(h.t3.sends).toHaveLength(0);
+    // The pause holds the message before the PR's merge state is read on GitHub.
+    expect(reads).toBe(0);
+
+    h.pipeline.setProjectPaused("octo/app", false);
+    await h.pipeline.tick();
+    expect(h.t3.sends.map((send) => send.threadId)).toEqual(["t1"]);
+    expect(h.t3.sends[0]?.message).toContain("new brief");
+    expect(h.tasks.get(id)).toMatchObject({ pendingMessage: null, waiting: null });
+  });
+
+  it("holds a message when the project is paused while its PR's merge state is read", async () => {
+    const h = twoProjects();
+    const id = admitted(h, "octo/app", "App");
+    await h.pipeline.queue(id, "brief");
+    h.tasks.update(id, { prNumber: 5, headSha: SHA });
+    h.github.prs.set(5, pr(5, SHA));
+    await h.pipeline.escalateToOwner(id, "check the PR");
+    await h.pipeline.sendToLead(id, "go on");
+    h.pipeline.setPaused(true);
+    await h.pipeline.startWork(id, "new brief");
+    const read = h.github.mergeState.bind(h.github);
+    h.github.mergeState = (repo, number) => {
+      h.pipeline.setProjectPaused("octo/app", true);
+      return read(repo, number);
+    };
+    h.pipeline.setPaused(false);
+    await h.pipeline.tick();
+    expect(h.t3.sends).toHaveLength(0);
+    expect(h.tasks.get(id)).toMatchObject({ waiting: PAUSED });
+    expect(h.tasks.get(id).pendingMessage).not.toBeNull();
+  });
+
+  it("holds the continue of a paused project's thread after its usage limit", async () => {
+    const h = twoProjects();
+    const id = admitted(h, "octo/app", "App");
+    await h.pipeline.queue(id, "brief");
+    // T3 reports no snooze, so the thread waits 30 minutes and Hephaestus continues it.
+    h.limit("t1");
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).waiting).toMatch(/usage limit/);
+    h.pipeline.setProjectPaused("octo/app", true);
+
+    h.setClock(Date.parse("2026-11-25T12:31:00Z"));
+    await h.pipeline.tick();
+    expect(h.t3.sends).toHaveLength(0);
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", waiting: PAUSED });
+
+    h.pipeline.setProjectPaused("octo/app", false);
+    h.setClock(Date.parse("2026-11-25T12:33:00Z"));
+    await h.pipeline.tick();
+    expect(h.t3.sends.map((send) => send.threadId)).toEqual(["t1"]);
+    expect(h.t3.sends[0]?.message).toMatch(/usage limit/);
+    expect(h.tasks.get(id).waiting).toBeNull();
   });
 
   it("keeps the factory's pause over every project, and a factory resume leaves a project paused", async () => {
@@ -80,7 +158,7 @@ describe("pausing one project", () => {
     expect(h.pipeline.pausedProjects()).toEqual(["octo/app"]);
     expect(h.tasks.get(app)).toMatchObject({
       stage: "Queued",
-      waiting: "The project octo/app is paused.",
+      waiting: PAUSED,
     });
     expect(h.tasks.get(lib).stage).toBe("Implementing");
   });
