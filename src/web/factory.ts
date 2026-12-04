@@ -93,7 +93,7 @@ export interface FactoryPages {
   /** The suggestion of each issue that waits on Triage, for Triage and Home; absent where the factory has none. */
   suggestions?: Pick<Suggestions, "enabled" | "state" | "suggestAgain" | "recordQuestion">;
   /** Where each project's audits stand, and Run now; absent where nothing runs audits. */
-  audits?: Pick<Audits, "status" | "request">;
+  audits?: Pick<Audits, "status" | "recent" | "request">;
   /** The project scripts proposed for the owner's approval; absent where nothing proposes them. */
   scripts?: Pick<ScriptProposals, "find" | "waiting" | "evidence" | "issue" | "approve" | "reject">;
   pipeline: Pick<

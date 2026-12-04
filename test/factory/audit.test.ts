@@ -11,7 +11,14 @@ import type { IssueApi } from "../../src/factory/issue-tools.js";
 import type { CiTimings } from "../../src/factory/github.js";
 import type { PrApi } from "../../src/factory/pr-tools.js";
 import { FactoryMcp, ROLE_TOOLS, changeTools } from "../../src/factory/mcp.js";
-import { AUDIT_CALL_LIMIT, AUDIT_TIMEOUT_MS, AuditRuns, Audits } from "../../src/factory/audit.js";
+import {
+  AUDIT_CALL_LIMIT,
+  AUDIT_TIMEOUT_MS,
+  AuditRuns,
+  Audits,
+  RECENT_AUDIT_RUNS,
+} from "../../src/factory/audit.js";
+import { shippedInstructions } from "../../src/config/shipped.js";
 import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { harness, type Harness } from "./harness.js";
@@ -311,7 +318,7 @@ describe("an audit's config", () => {
 });
 
 describe("the auditor's tools", () => {
-  it("are the read tools an audit needs and file_finding, its only tool that changes anything", async () => {
+  it("are the read tools an audit needs, file_finding, and submit_summary, its only tools that change anything", async () => {
     const { tools } = await start();
     const expected = [
       "file_finding",
@@ -322,10 +329,11 @@ describe("the auditor's tools", () => {
       "read_issue",
       "read_project_file",
       "search_project_code",
+      "submit_summary",
     ];
     expect([...ROLE_TOOLS.auditor].sort()).toEqual(expected);
     expect(await tools()).toEqual(expected);
-    expect(changeTools("auditor")).toEqual(["file_finding"]);
+    expect(changeTools("auditor")).toEqual(["file_finding", "submit_summary"]);
   });
 
   it("answers no call while no run is open", async () => {
@@ -365,7 +373,55 @@ describe("the auditor's tools", () => {
     h.db.prepare("UPDATE audit_runs SET calls = ? WHERE id = ?").run(AUDIT_CALL_LIMIT, id);
     const result = await call("list_project_files", { repo: "octo/app" });
     expect(result.value.error).toBe(
-      `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Stop now.`,
+      `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Submit your summary with submit_summary and stop.`,
+    );
+  });
+});
+
+describe("submit_summary", () => {
+  it("stores the summary on the open run, and a later call replaces it", async () => {
+    const { call, runs } = await start();
+    const id = runs.open("octo/app", "Design drift", 3);
+    expect(await call("submit_summary", { summary: "Read src/. Filed nothing." })).toEqual({
+      error: false,
+      value: { stored: true },
+    });
+    expect(runs.run(id)?.summary).toBe("Read src/. Filed nothing.");
+    await call("submit_summary", { summary: "  Read src/ and docs/. Filed nothing.  " });
+    runs.close(id, "finished");
+    expect(runs.run(id)).toMatchObject({
+      outcome: "finished",
+      summary: "Read src/ and docs/. Filed nothing.",
+    });
+  });
+
+  it("is answered after the call limit, so a run cut off there still gets its summary", async () => {
+    const { call, runs, h } = await start();
+    const id = runs.open("octo/app", "Design drift", 3);
+    h.db.prepare("UPDATE audit_runs SET calls = ? WHERE id = ?").run(AUDIT_CALL_LIMIT + 5, id);
+    const result = await call("submit_summary", { summary: "Ran out of calls in src/web." });
+    expect(result.error).toBe(false);
+    expect(runs.run(id)?.summary).toBe("Ran out of calls in src/web.");
+  });
+
+  it("refuses a summary while no run is open, and an empty one", async () => {
+    const { call, runs } = await start();
+    expect((await call("submit_summary", { summary: "x" })).value.error).toBe(
+      "No audit run is open, so Hephaestus answers no call.",
+    );
+    const id = runs.open("octo/app", "Design drift", 3);
+    expect((await call("submit_summary", { summary: "   " })).error).toBe(true);
+    expect(runs.run(id)?.summary).toBeNull();
+  });
+
+  it("is what the auditor's instructions end every run with, saying when reading cannot judge the goal", () => {
+    const text = shippedInstructions("auditor");
+    expect(text).toContain(
+      "`file_finding` files your findings, `submit_summary` only stores your summary of the run for the owner, and your other tools only read.",
+    );
+    expect(text).toContain("End every run with `submit_summary`, even when you filed nothing.");
+    expect(text).toContain(
+      "When the goal cannot be judged by reading the code, such as a goal about how fast something runs, say so in the summary",
     );
   });
 });
@@ -479,7 +535,7 @@ describe("read_ci_timings", () => {
     h.db.prepare("UPDATE audit_runs SET calls = ? WHERE id = ?").run(AUDIT_CALL_LIMIT, id);
     const late = await call("read_ci_timings");
     expect(late.value.error).toBe(
-      `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Stop now.`,
+      `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Submit your summary with submit_summary and stop.`,
     );
     expect(ciReads).toEqual([["octo/app", 10]]);
   });
@@ -1589,6 +1645,58 @@ Quote the lines.`,
         );
       }
     }
+  });
+
+  it("keeps a run that ended without a summary with none", async () => {
+    const h = harness((config) => {
+      setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
+    });
+    const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+    const clock = { now: new Date("2026-12-06T12:00:00Z") };
+    const { audits: audit, runs } = audits(h, hermes, clock);
+    await audit.tick();
+    clock.now = new Date("2026-12-07T03:00:00Z");
+    await audit.tick();
+    expect(runs.latest("octo/app", ["Design drift"]).get("Design drift")).toMatchObject({
+      outcome: "finished",
+      summary: null,
+    });
+  });
+
+  it("lists an audit's last ended runs, newest first, from its own index range", () => {
+    const h = harness((config) => {
+      setAudits(config, "octo/app", [{}, { name: "Test cleanup" }]);
+    });
+    const clock = { now: new Date("2026-12-07T03:00:00Z") };
+    const { audits: audit, runs } = audits(h, undefined, clock);
+    const insert = h.db.prepare(
+      "INSERT INTO audit_runs (repo, audit, max_issues, started_at, ended_at, outcome, summary) VALUES (?, ?, 3, 'x', 'x', 'finished', ?)",
+    );
+    for (let index = 1; index <= 8; index += 1) {
+      insert.run("octo/app", "Design drift", `run ${String(index)}`);
+    }
+    insert.run("octo/app", "Test cleanup", "other audit");
+    insert.run("octo/lib", "Design drift", "other project");
+    runs.open("octo/app", "Design drift", 3);
+
+    const statements: string[] = [];
+    const prepare = h.db.prepare.bind(h.db);
+    const spy = vi.spyOn(h.db, "prepare").mockImplementation((sql: string) => {
+      statements.push(sql);
+      return prepare(sql);
+    });
+    const recent = audit.recent("octo/app", "Design drift");
+    spy.mockRestore();
+
+    expect(recent.map((run) => run.summary)).toEqual(["run 8", "run 7", "run 6", "run 5", "run 4"]);
+    expect(recent).toHaveLength(RECENT_AUDIT_RUNS);
+    expect(audit.recent("octo/app", "Never ran")).toEqual([]);
+    expect(statements).toHaveLength(1);
+    const plan = (
+      h.db.prepare(`EXPLAIN QUERY PLAN ${statements[0] ?? ""}`).all() as { detail: string }[]
+    ).map((row) => row.detail);
+    expect(plan.join("\n")).toMatch(/USING INDEX audit_runs_ended \(repo=\? AND audit=\?\)/);
+    expect(plan.join("\n")).not.toContain("TEMP B-TREE");
   });
 
   it("ends a run a stopped Hephaestus left open as failed", () => {
