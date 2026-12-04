@@ -131,6 +131,13 @@ describe("Chat page", () => {
     expect(steps).toMatch(/bot scopes [^<]*\bfiles:write\b/);
   });
 
+  it("asks for the reactions:write scope on Slack, so the bot can show a task's state on its request", async () => {
+    dashboard = await withMessaging();
+    const { html } = await dashboard.get("/settings/chat/connect/slack");
+    const steps = html.match(/<ol class="steps">.*?<\/ol>/s)?.[0] ?? "";
+    expect(steps).toMatch(/bot scopes [^<]*\breactions:write\b/);
+  });
+
   it("asks for the channels:read and groups:read scopes on Slack, so the bot can read a channel's topic and purpose", async () => {
     dashboard = await withMessaging();
     const { html } = await dashboard.get("/settings/chat/connect/slack");

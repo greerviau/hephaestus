@@ -1,6 +1,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join, posix, sep } from "node:path";
 import { describe, expect, it } from "vitest";
+import { STAGES } from "../src/hermes/board.js";
+import { statusReaction } from "../src/status-reactions.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const THIS_FILE = "test/architecture.test.ts";
@@ -81,6 +83,21 @@ let importedCache: { sources: Sources; names: Map<string, Set<string>> } | undef
 function importedFrom(file: string, sources: Sources): Set<string> {
   if (importedCache?.sources !== sources) importedCache = { sources, names: imported(sources) };
   return importedCache.names.get(file) ?? new Set();
+}
+
+/** Every emoji `statusReaction` names, as a quoted literal anywhere else. */
+const STATUS_EMOJI = new RegExp(
+  `["'\`](?:${[...new Set(STAGES.map(statusReaction))]
+    .filter((name): name is string => name !== undefined)
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&"))
+    .join("|")})["'\`]`,
+  "g",
+);
+
+/** The status reaction code in RequestThreads, which alone puts a reaction on a message. */
+function showStatus(source: string): string {
+  const from = source.indexOf("  private async showStatus(");
+  return from < 0 ? "" : source.slice(from, source.indexOf("\n  }\n", from));
 }
 
 const RULES: Rule[] = [
@@ -195,6 +212,24 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "status reaction emoji named outside statusReaction",
+    fix: "Take the emoji from statusReaction in src/status-reactions.ts.",
+    applies: (file) => inSrc(file) && file !== "src/status-reactions.ts",
+    find: (source) => matches(source, STATUS_EMOJI),
+    baseline: {},
+  },
+  {
+    name: "Slack reaction set outside RequestThreads.showStatus",
+    fix: "Show a task's state through showStatus in src/request-threads.ts, which takes it from statusReaction.",
+    applies: (file) => inSrc(file) && file !== "src/slack.ts",
+    find: (source, file) =>
+      matches(
+        file === "src/request-threads.ts" ? source.replace(showStatus(source), "") : source,
+        /\.(?:un)?react\(/g,
+      ),
+    baseline: {},
+  },
+  {
     name: "export with no importer",
     fix: "Remove the export keyword, or delete the code if nothing uses it.",
     applies: inSrc,
@@ -247,6 +282,19 @@ describe("architecture ratchet", () => {
 
   it.each(RULES.map((rule) => [rule.name, rule] as const))("%s", (_name, rule) => {
     expect(compare(rule, measure(rule, sources))).toEqual([]);
+  });
+
+  it("takes the Slack status reaction from statusReaction alone", () => {
+    const body = showStatus(sources.get("src/request-threads.ts") ?? "");
+    // The emoji it adds is the one statusReaction gives, unchanged.
+    const chosen = /\bconst (\w+) = statusReaction\(\w+\);/.exec(body)?.[1];
+    expect(chosen).toBeDefined();
+    const emoji = [...body.matchAll(/\.react\([^)]*,\s*([^,)]+?)\s*\)/g)].map((call) => call[1]);
+    expect(emoji).toEqual([chosen]);
+    // Nothing reassigns the chosen emoji before it is added.
+    expect(body.match(new RegExp(`\\b${chosen ?? "-"}\\b\\s*(?:=[^=]|\\?\\?=)`, "g"))).toEqual([
+      `${chosen ?? ""} = `,
+    ]);
   });
 
   it("lists baselines only for files that exist and that the rule covers", () => {

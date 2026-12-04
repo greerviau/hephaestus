@@ -14,7 +14,9 @@ import {
   evidenceRefFor,
 } from "./factory/tasks.js";
 import type { GitHub } from "./factory/github.js";
+import type { Stage } from "./hermes/board.js";
 import { getMeta, setMeta } from "./meta.js";
+import { statusReaction } from "./status-reactions.js";
 import { utcMinute } from "./time.js";
 import type { Messaging } from "./messaging.js";
 
@@ -313,6 +315,7 @@ export class RequestThreads {
       .find(
         (item) => item.repo.toLowerCase() === repo.toLowerCase() && item.issueNumber === number,
       );
+    if (task !== undefined) await this.showStatus(thread, task.stage);
     const sent = await this.post(
       thread,
       `Following ${repo}#${String(number)}${task === undefined ? "." : `: ${stageText(task, this.options.dashboardUrl())}`} Progress shows up here.`,
@@ -343,6 +346,8 @@ export class RequestThreads {
               "SELECT id, task_id AS taskId, at, kind, detail FROM task_events WHERE id > ? ORDER BY id LIMIT 200",
             )
             .all(Number(last)) as TaskEvent[]);
+    // Each thread's newest stage in this batch, so a backlog swaps its reaction once.
+    const statuses = new Map<string, { thread: Thread; stage: Stage }>();
     for (const event of events) {
       const task = this.options.tasks.get(event.taskId);
       const followed =
@@ -353,6 +358,8 @@ export class RequestThreads {
           ? undefined
           : milestone(event, task, this.options.dashboardUrl(), this.prHistory(event));
       if (thread !== undefined && text !== undefined) await this.post(thread, text);
+      const stage = stageOf(event);
+      if (thread !== undefined && stage !== undefined) statuses.set(thread.chat, { thread, stage });
       // Saved before the evidence, so a failure there cannot hold the feed on this event.
       setMeta(this.db, CURSOR_KEY, String(event.id));
       const opened =
@@ -361,6 +368,38 @@ export class RequestThreads {
       if (thread !== undefined && text !== undefined && (opened || event.kind === "stage:Done")) {
         await this.postEvidence(thread, task);
       }
+    }
+    for (const { thread, stage } of statuses.values()) await this.showStatus(thread, stage);
+  }
+
+  /**
+   * Shows a task's stage as the one status reaction on a Slack thread's first message: the old
+   * one comes off before the new one goes on. A failure is logged and never holds up the task.
+   */
+  private async showStatus(thread: Thread, stage: Stage): Promise<void> {
+    if (thread.platform !== "slack") return;
+    const key = `slack_reaction_${thread.chat}`;
+    const shown = getMeta(this.db, key) || undefined;
+    const wanted = statusReaction(stage);
+    if (wanted === shown) return;
+    const credentials = this.options.messaging.credentials("slack");
+    const split = thread.chat.indexOf(":");
+    if (credentials === undefined || split < 0) return;
+    const channel = thread.chat.slice(0, split);
+    const ts = thread.chat.slice(split + 1);
+    const api = new SlackApi(credentials.token, this.options.fetcher);
+    try {
+      if (shown !== undefined) {
+        await api.unreact(channel, ts, shown);
+        setMeta(this.db, key, "");
+      }
+      if (wanted !== undefined) {
+        await api.react(channel, ts, wanted);
+        setMeta(this.db, key, wanted);
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      console.error(`Setting the status reaction on Slack thread ${ts} failed: ${reason}`);
     }
   }
 
@@ -442,6 +481,12 @@ export class RequestThreads {
       if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
     }
   }
+}
+
+/** The stage an event moves its task to; a new task's `admitted` event puts it in Admitted. */
+function stageOf(event: TaskEvent): Stage | undefined {
+  if (event.kind === "admitted") return "Admitted";
+  return event.kind.startsWith("stage:") ? (event.kind.slice("stage:".length) as Stage) : undefined;
 }
 
 /** A reason as a clause: trimmed, kept short, and without its final stop, which the caller adds. */
