@@ -1,4 +1,5 @@
-import { nextRun, parseCron, wallClock, type Cron, type CronField } from "./schedule-time.js";
+import { nextRun, parseCron, wallClock } from "./schedule-time.js";
+import { describeCron, hhmm } from "./schedule-words.js";
 import {
   ROLE_NAMES,
   type BackupModelChoice,
@@ -28,7 +29,6 @@ import {
   modelSelect,
   placeholderOption,
   section,
-  sentenceList,
   setting,
   when,
 } from "./html.js";
@@ -462,10 +462,6 @@ function dailyClock(schedule: string): { hour: number; minute: number } | undefi
   return { hour, minute };
 }
 
-function hhmm(hour: number, minute: number): string {
-  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-}
-
 /** The time of day, as HH:MM, of a schedule that runs once a day at a fixed minute; else undefined. */
 function dailyTime(schedule: string): string | undefined {
   const clock = dailyClock(schedule);
@@ -475,16 +471,6 @@ function dailyTime(schedule: string): string | undefined {
 const CUSTOM_HINT =
   "Replaces the time of day when filled in. Five cron fields (minute, hour, day of month, month, weekday), such as 30 2 * * *, or a form such as every 2h.";
 
-const DAY_NAMES = [
-  "Sundays",
-  "Mondays",
-  "Tuesdays",
-  "Wednesdays",
-  "Thursdays",
-  "Fridays",
-  "Saturdays",
-];
-
 /** Whether the viewer's clock reads the same as the host's, so schedules need no second time. */
 function sameClock(zones: Zones): boolean {
   return wallClock(zones.now, zones.host) === wallClock(zones.now, zones.viewer);
@@ -493,33 +479,6 @@ function sameClock(zones: Zones): boolean {
 /** "HH:MM" on the wall clock of `timeZone` at instant `ms`. */
 function clockIn(ms: number, timeZone: string): string {
   return new Date(wallClock(ms, timeZone)).toISOString().slice(11, 16);
-}
-
-/** One value of a cron field, or undefined when it holds more or every value. */
-function single(field: CronField): number | undefined {
-  return !field.all && !field.last && field.values.length === 1 ? field.values[0] : undefined;
-}
-
-/**
- * A cron schedule in words, read in the host's zone, such as "Mondays at 03:00". Undefined for
- * a schedule these words do not cover, such as one that runs more than once a day.
- */
-function cronWords(cron: Cron): string | undefined {
-  const [minuteField, hourField, dom, month, weekday] = cron.fields;
-  const minute = single(minuteField);
-  const hour = single(hourField);
-  if (minute === undefined || hour === undefined || !month.all || cron.nth.size > 0) {
-    return undefined;
-  }
-  const at = `at ${hhmm(hour, minute)}`;
-  if (dom.all && weekday.all) return `Every day ${at}`;
-  if (dom.all && !weekday.last) {
-    const days = [...new Set(weekday.values.map((day) => day % 7))].sort((x, y) => x - y);
-    return `${sentenceList(days.map((day) => DAY_NAMES[day] ?? ""))} ${at}`;
-  }
-  const day = single(dom);
-  if (day !== undefined && weekday.all) return `Day ${String(day)} of each month ${at}`;
-  return undefined;
 }
 
 /**
@@ -532,21 +491,18 @@ export function scheduleSummary(job: CronJob, zones: Zones): string {
   const cron = parseCron(job.schedule);
   const at = cron === undefined ? undefined : nextRun(cron, zones.host, zones.now);
   const yours = (ms: number): string => `${clockIn(ms, zones.viewer)} your time`;
-  const clock = dailyClock(job.schedule);
-  if (clock !== undefined) {
-    const time = hhmm(clock.hour, clock.minute);
+  // An every form counts from when Hermes starts it, so it has no time of day or next run.
+  const described = describeCron(job.schedule, zones.host, zones.now);
+  if (dailyClock(job.schedule) !== undefined && described !== undefined && "words" in described) {
     return at === undefined || sameClock(zones)
-      ? `Every day at ${time}.`
-      : `Every day at ${time}, ${yours(at)}.`;
+      ? `${described.words}.`
+      : `${described.words}, ${yours(at)}.`;
   }
   const expression = `<code>${escapeHtml(job.schedule)}</code>`;
-  // An every form counts from when Hermes starts it, so it has no time of day.
-  if (cron === undefined) return `A custom schedule (${expression}).`;
-  const words = cronWords(cron);
   const said =
-    words === undefined
+    described === undefined || !("words" in described)
       ? `A custom schedule (${expression}).`
-      : `${words}, a custom schedule (${expression}).`;
+      : `${described.words}, a custom schedule (${expression}).`;
   return on && at !== undefined
     ? `${said} Next run ${when(new Date(at).toISOString(), zones.now)}.`
     : said;

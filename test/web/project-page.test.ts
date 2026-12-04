@@ -171,12 +171,63 @@ describe("Project page", () => {
     const { html } = await current().get("/projects/octo/app");
 
     expect(html).toMatch(
-      /<h2>Design survey<\/h2><span class="r">next run <time[^>]*>[^<]*<\/time> &middot; last run filed nothing<\/span>/,
+      /<h2>Design survey<\/h2><span class="r">Mondays at 03:00 &middot; next run <time[^>]*>[^<]*<\/time> &middot; last run filed nothing<\/span>/,
     );
     expect(html).toContain("Five cron fields, in the host's time zone (");
     expect(html).toContain(
       'files each finding as an issue that waits on <a href="/triage">Triage</a>. It changes no code.</p>',
     );
+  });
+});
+
+describe("The design survey's schedule in words", () => {
+  it("shows the saved schedule in words in the section head and under the field, without scripts", async () => {
+    dashboard = await startDashboard({ github, deploy: markDeployed });
+    const off = (await current().get("/projects/octo/app")).html;
+    expect(off).toContain('<h2>Design survey</h2><span class="r">Mondays at 03:00, off</span>');
+    expect(off).toContain('data-schedule-words="schedule-words"');
+    expect(off).toContain(
+      '<span class="hint" id="schedule-words" aria-live="polite">Mondays at 03:00</span>',
+    );
+    expect(off).toContain('<script src="/assets/schedule-words.js" defer></script>');
+
+    await submit({ enabled: "on", schedule: "30 9 * * 1-5", deploy: "on" });
+    await current().deploysSettled();
+    const on = (await current().get("/projects/octo/app")).html;
+    expect(on).toContain('<h2>Design survey</h2><span class="r">Weekdays at 09:30</span>');
+    expect(on).toContain('id="schedule-words" aria-live="polite">Weekdays at 09:30</span>');
+  });
+
+  it("shows a custom schedule with its cron, and a refused schedule as an error under the field", async () => {
+    dashboard = await startDashboard({ github, deploy: markDeployed });
+    await submit({ enabled: "on", schedule: "0 4 1-7 * 1", deploy: "on" });
+    await current().deploysSettled();
+    const custom = (await current().get("/projects/octo/app")).html;
+    expect(custom).toContain('<span class="r">Custom schedule <code>0 4 1-7 * 1</code></span>');
+    expect(custom).toMatch(
+      /id="schedule-words" aria-live="polite">Custom schedule <code>0 4 1-7 \* 1<\/code>, next run <time datetime="[^"]+"/,
+    );
+
+    const refused = await (await submit({ schedule: "0 9 * * FUN", deploy: "on" })).text();
+    expect(refused).toContain(
+      'id="schedule-words" aria-live="polite"><span class="err">Not a cron schedule: give five fields, minute, hour, day of month, month, and weekday.</span></span>',
+    );
+  });
+
+  it("answers the words for a schedule the owner types", async () => {
+    dashboard = await startDashboard({ github });
+    const words = async (cron: string): Promise<string> =>
+      (await current().get(`/schedule-words?cron=${encodeURIComponent(cron)}`)).html;
+
+    expect(await words("0 4 1 * *")).toBe("1st of each month at 04:00");
+    expect(await words("0 */6 * * *")).toBe("Every 6 hours, at minute 0");
+    expect(await words("0 4 1-7 * 1")).toMatch(
+      /^Custom schedule <code>0 4 1-7 \* 1<\/code>, next run <time datetime=/,
+    );
+    expect(await words("<b>")).toBe(
+      '<span class="err">Not a cron schedule: give five fields, minute, hour, day of month, month, and weekday.</span>',
+    );
+    expect(await words("")).toContain('<span class="err">');
   });
 });
 
