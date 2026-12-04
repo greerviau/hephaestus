@@ -354,6 +354,26 @@ describe("parseFacts addresses", () => {
     expect(facts?.addresses).toEqual(["192.0.2.20", "198.51.100.7", "2001:db8::5"]);
   });
 
+  it("compares IPv6 addresses by value, however they are written", () => {
+    const facts = parseFacts(
+      report({
+        system: "Linux",
+        tools: {},
+        addresses: [
+          "0:0:0:0:0:0:0:1",
+          "0000::1",
+          "FE80:0:0:0:0:0:0:1",
+          "::ffff:127.0.0.1",
+          "::ffff:169.254.1.1",
+          "2001:DB8:0:0:0:0:0:5",
+          "2001:db8::5",
+        ],
+      }),
+      AT,
+    );
+    expect(facts?.addresses).toEqual(["2001:db8::5"]);
+  });
+
   it("reads a report without addresses, as an older probe sends, or with a failed read, as none reported", () => {
     expect(parseFacts(report({ system: "Linux", tools: {} }), AT)?.addresses).toBeUndefined();
     expect(
@@ -362,36 +382,79 @@ describe("parseFacts addresses", () => {
   });
 });
 
+/** facts.py's output with `platform.system` faked, the given scripts first on PATH, and `prelude` run first. */
+function runProbe(system: string, scripts: Record<string, string>, prelude = ""): string {
+  const bin = mkdtempSync(join(tmpdir(), "facts-addresses-"));
+  try {
+    for (const [name, body] of Object.entries(scripts)) {
+      writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    }
+    const probe = fileURLToPath(new URL("../../templates/worker/facts.py", import.meta.url));
+    return execFileSync(
+      "python3",
+      [
+        "-c",
+        `import platform, sys; platform.system = lambda: '${system}'; ${prelude}exec(compile(open(sys.argv[1]).read(), sys.argv[1], 'exec'))`,
+        probe,
+      ],
+      { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` } },
+    );
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+function printing(lines: readonly string[]): string {
+  return `cat <<'OUT'\n${lines.join("\n")}\nOUT`;
+}
+
 describe("facts.py addresses", () => {
   it("reads a Linux worker's addresses from ip", () => {
-    const bin = mkdtempSync(join(tmpdir(), "facts-ip-"));
-    try {
-      const listing = [
+    const output = runProbe("Linux", {
+      ip: printing([
         "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever",
         "1: lo    inet6 ::1/128 scope host noprefixroute \\       valid_lft forever preferred_lft forever",
         "2: eth0    inet 192.0.2.20/24 brd 192.0.2.255 scope global dynamic eth0\\       valid_lft 80000sec",
         "2: eth0    inet6 fe80::1c2b:3aff:fe4d:5e6f/64 scope link \\       valid_lft forever",
         "3: wg0    inet 198.51.100.7/32 scope global wg0\\       valid_lft forever",
         "3: wg0    inet6 2001:db8::5/128 scope global \\       valid_lft forever",
-      ].join("\n");
-      writeFileSync(join(bin, "ip"), `#!/bin/sh\ncat <<'OUT'\n${listing}\nOUT\n`, { mode: 0o755 });
-      const probe = fileURLToPath(new URL("../../templates/worker/facts.py", import.meta.url));
-      const output = execFileSync(
-        "python3",
-        [
-          "-c",
-          "import platform, sys; platform.system = lambda: 'Linux'; exec(compile(open(sys.argv[1]).read(), sys.argv[1], 'exec'))",
-          probe,
-        ],
-        { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` } },
-      );
-      expect(parseFacts(output, AT)?.addresses).toEqual([
-        "192.0.2.20",
-        "198.51.100.7",
+      ]),
+    });
+    expect(parseFacts(output, AT)?.addresses).toEqual([
+      "192.0.2.20",
+      "198.51.100.7",
+      "2001:db8::5",
+    ]);
+  });
+
+  it("reads a Windows worker's addresses whatever language ipconfig writes in", () => {
+    const output = runProbe("Windows", {
+      ipconfig: printing([
+        "Ethernet-Adapter Ethernet:",
+        "   Verbindungsspezifisches DNS-Suffix:",
+        "   IPv6-Adresse. . . . . . . . . . . : 2001:db8::5",
+        "   Verbindungslokale IPv6-Adresse  . : fe80::1c2b:3aff:fe4d:5e6f%12",
+        "   IPv4-Adresse  . . . . . . . . . . : 192.0.2.20",
+        "   Subnetzmaske  . . . . . . . . . . : 255.255.255.0",
+        "   Standardgateway . . . . . . . . . : 192.0.2.1",
+      ]),
+      powershell: printing([
         "2001:db8::5",
-      ]);
-    } finally {
-      rmSync(bin, { recursive: true, force: true });
-    }
+        "fe80::1c2b:3aff:fe4d:5e6f%12",
+        "::1",
+        "192.0.2.20",
+        "127.0.0.1",
+      ]),
+    });
+    expect(parseFacts(output, AT)?.addresses).toEqual(["192.0.2.20", "2001:db8::5"]);
+  });
+
+  it("asks the resolver for a Windows worker's addresses when PowerShell cannot list them", () => {
+    const output = runProbe(
+      "Windows",
+      { powershell: "exit 1" },
+      "import socket; socket.getaddrinfo = lambda host, port: [(2, 1, 6, '', ('192.0.2.30', 0)), (23, 1, 6, '', ('2001:db8::7', 0, 0, 0))]; ",
+    );
+    expect(parseFacts(output, AT)?.addresses).toEqual(["192.0.2.30", "2001:db8::7"]);
   });
 });

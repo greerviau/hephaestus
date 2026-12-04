@@ -774,7 +774,7 @@ function systemFact(facts: WorkerFacts | null): string {
   return escapeHtml([line, ...size].join(", "));
 }
 
-/** The addresses from the worker's last report; a report that kept none says so. */
+/** A report whose addresses were all loopback or link-local differs from one that sent none. */
 function addressFact(facts: WorkerFacts | null): string {
   const addresses = facts?.addresses;
   if (addresses === undefined) return NOT_REPORTED;

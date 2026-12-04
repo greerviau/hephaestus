@@ -52,24 +52,35 @@ function versionIn(output: string): string | null {
   return /\d+(?:\.\d+)+/.exec(output)?.[0] ?? /\d+/.exec(output)?.[0] ?? null;
 }
 
-/** 127.0.0.0/8, ::1, 169.254.0.0/16, and fe80::/10, which no other machine can reach. */
+/** An IPv6 address in its shortest lowercase form, so one address written two ways compares equal. */
+function canonicalIpv6(address: string): string {
+  return new URL(`http://[${address}]/`).hostname.slice(1, -1);
+}
+
+/**
+ * 127.0.0.0/8, ::1, 169.254.0.0/16, and fe80::/10, which no other machine can reach, also as
+ * IPv4-mapped IPv6 addresses. An IPv6 address must be canonical.
+ */
 function localOnly(address: string, family: number): boolean {
-  const lower = address.toLowerCase();
-  if (family === 4) return lower.startsWith("127.") || lower.startsWith("169.254.");
-  return lower === "::1" || /^fe[89ab][0-9a-f]:/.test(lower);
+  if (family === 4) return address.startsWith("127.") || address.startsWith("169.254.");
+  return (
+    address === "::1" || /^fe[89ab][0-9a-f]:/.test(address) || /^::ffff:(7f|a9fe:)/.test(address)
+  );
 }
 
 /**
  * The IP addresses a machine lists that another machine could reach it on, IPv4 first, each
- * once, without an IPv6 zone such as %eth0.
+ * once, with IPv6 addresses in canonical form and without a zone such as %eth0.
  */
 export function machineAddresses(listed: readonly unknown[]): string[] {
   const kept: { address: string; family: number }[] = [];
   for (const value of listed) {
     if (typeof value !== "string") continue;
-    const address = value.trim().replace(/%.*$/, "");
-    const family = isIP(address);
-    if (family === 0 || localOnly(address, family)) continue;
+    const written = value.trim().replace(/%.*$/, "");
+    const family = isIP(written);
+    if (family === 0) continue;
+    const address = family === 6 ? canonicalIpv6(written) : written;
+    if (localOnly(address, family)) continue;
     if (kept.some((each) => each.address === address)) continue;
     kept.push({ address, family });
   }

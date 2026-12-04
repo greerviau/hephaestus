@@ -1,7 +1,7 @@
 # Prints one FACTS line about this machine: its OS, CPU architecture, toolchains, IP addresses, and
 # its CPU load, memory, and disk use.
 # Each fact is read on its own, so one that fails is left unreported and the rest still print.
-import json, os, platform, re, shutil, subprocess
+import json, os, platform, re, shutil, socket, subprocess
 
 FAILED = object()
 
@@ -95,19 +95,20 @@ def addresses():
     # The standard library cannot list interfaces, so each OS's own tool is read. Loopback and
     # link-local addresses are left in, since Hephaestus drops them.
     system = platform.system()
-    if system == "Linux":
-        text = output("ip", "-o", "addr", "show", limit=None) or output("ifconfig", limit=None)
-    elif system == "Darwin":
-        text = output("ifconfig", limit=None)
-    else:
-        text = output("ipconfig", limit=None)
+    if system == "Windows" or system.upper().startswith(("MSYS", "MINGW", "CYGWIN")):
+        # ipconfig's labels follow the display language, so PowerShell lists the bare addresses,
+        # and without it the resolver gives those of the machine's own name.
+        listed = output("powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "Get-NetIPAddress | ForEach-Object IPAddress", limit=None)
+        if listed is not None:
+            return listed.split()
+        return [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None)]
+    text = (output("ip", "-o", "addr", "show", limit=None) if system == "Linux" else None) \
+        or output("ifconfig", limit=None)
     if text is None:
         raise OSError("no interface listing")
-    # ip and ifconfig write "inet 10.0.0.5/24" or "inet6 fd00::5 prefixlen"; ipconfig writes
-    # "IPv4 Address. . . : 10.0.0.5".
-    found = re.findall(r"\binet6?\s+(?:addr:\s*)?([0-9A-Fa-f:.]+)", text)
-    found += re.findall(r"IPv[46] Address[ .]*:\s*([0-9A-Fa-f:.]+)", text)
-    return found
+    # ip and ifconfig write "inet 10.0.0.5/24" or "inet6 fd00::5 prefixlen".
+    return re.findall(r"\binet6?\s+(?:addr:\s*)?([0-9A-Fa-f:.]+)", text)
 
 system = guard(platform.system)
 facts = {
