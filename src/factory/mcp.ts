@@ -62,6 +62,7 @@ import {
 import { researchSettings } from "../config/research.js";
 import { SCREENER_TOOLS, Screener } from "./screener.js";
 import { AUDIT_TOOLS, AuditRuns } from "./audit.js";
+import { SCRIPT_TOOLS, ScriptProposals } from "./script-proposals.js";
 import { tool, type AnyTool, type ToolContext } from "./tool.js";
 
 /** How long the health report waits for T3 to say which workers are online. */
@@ -850,6 +851,7 @@ export const TOOLS = [
   ...RESEARCH_TOOLS,
   ...SCREENER_TOOLS,
   ...AUDIT_TOOLS,
+  ...SCRIPT_TOOLS,
 ];
 
 type Tool = (typeof TOOLS)[number]["name"];
@@ -918,6 +920,7 @@ export class FactoryMcp {
   private readonly research: WebResearch;
   private readonly screener: Screener;
   private readonly audits: AuditRuns;
+  private readonly scripts: ScriptProposals;
 
   /** Whether T3 reaches each linked machine, or undefined when T3 is not given or does not answer in time. */
   private async workerLinks(): Promise<Map<string, boolean> | undefined> {
@@ -951,6 +954,7 @@ export class FactoryMcp {
       now: this.now,
     });
     this.audits = new AuditRuns({ db: options.db, now: this.now });
+    this.scripts = new ScriptProposals({ ...options, now: this.now });
     this.changes = new ChatChanges({ ...options, now: this.now });
     this.issues = new ProjectIssues(
       options.issues,
@@ -1290,6 +1294,7 @@ export class FactoryMcp {
       research: this.research,
       screener: this.screener,
       audits: this.audits,
+      scripts: this.scripts,
     };
   }
 }

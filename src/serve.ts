@@ -221,7 +221,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
           tasks: engine.tasks,
           dashboardUrl: () => dashboardUrl(config.host, config.port),
           extraAlerts: () => [
-            ...proposalAlerts(store.draftProposals()),
+            ...proposalAlerts(store.draftProposals(), engine.scripts.waiting()),
             ...workerAlerts(workers.views()),
           ],
         });
@@ -316,6 +316,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     intake: engine.intake,
     suggestions: engine.suggestions,
     audits: engine.audits,
+    scripts: engine.scripts,
     pipeline: engine.pipeline,
     usage: engine.usage,
     reports: engine.reports,

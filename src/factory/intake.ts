@@ -765,6 +765,41 @@ export class Intake {
   }
 
   /**
+   * For each filing, the factory issues `filedBy` filed on its repo with its title and the body
+   * their task keeps, oldest first, so a caller whose filing lost its reply can find the issue a
+   * poll recorded and admitted for it.
+   */
+  filedMatching(
+    filedBy: string,
+    filings: readonly { repo: string; title: string; body: string }[],
+  ): TrackedIssue[][] {
+    if (filings.length === 0) return [];
+    const titles = [...new Set(filings.map((filing) => filing.title))];
+    const rows = this.db
+      .prepare(
+        `SELECT i.repo, i.number, i.title, i.author, i.provenance, i.filed_by, i.hold_merge, i.state,
+           i.task_id, i.closed, i.body, i.parent_repo, i.parent_number, i.container, i.blocked_by,
+           i.created_at, t.issue_body AS kept_body
+         FROM issues i LEFT JOIN tasks t ON t.id = i.task_id
+         WHERE i.filed_by = ? AND i.provenance = 'factory'
+           AND i.title IN (${titles.map(() => "?").join(", ")})`,
+      )
+      .all(filedBy, ...titles) as (Row & { kept_body: string | null })[];
+    rows.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.number - b.number);
+    return filings.map((filing) =>
+      rows
+        .filter(
+          (row) =>
+            same(row.repo, filing.repo) &&
+            row.title === filing.title &&
+            row.kept_body !== null &&
+            sameText(row.kept_body, filing.body),
+        )
+        .map(toIssue),
+    );
+  }
+
+  /**
    * Whether a filing of this title waits to be found on GitHub, as one does whose reply was
    * lost, so GitHub may hold an issue for it.
    */

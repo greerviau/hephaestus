@@ -9,6 +9,7 @@ import { analytics } from "../../src/factory/analytics.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
 import { ScheduledReports } from "../../src/factory/reports.js";
 import { Screener } from "../../src/factory/screener.js";
+import { ScriptProposals } from "../../src/factory/script-proposals.js";
 import { Suggestions } from "../../src/factory/suggestions.js";
 import type { HermesRun } from "../../src/hermes/cli.js";
 import { DEFAULT_METRICS } from "../../src/config/metrics.js";
@@ -163,6 +164,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     store,
     suggestions,
     reports,
+    scripts: new ScriptProposals({ ...h, now: () => new Date(NOW) }),
     analytics: (query) => analytics(h.db, { ...query, now: new Date(NOW) }),
     metrics: {
       settings: () => DEFAULT_METRICS,

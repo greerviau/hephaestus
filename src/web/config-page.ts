@@ -87,7 +87,11 @@ export function configTab(
 ): void {
   const here = TABS.find(([name]) => name === tab)?.[1] ?? "/settings";
   // The same count as the sidebar's Settings badge: the proposals that wait for the owner.
-  const waiting = context.store.value("proposals", () => factory.store.draftProposals().length, 0);
+  const waiting = context.store.value(
+    "proposals",
+    () => factory.store.draftProposals().length + (factory.scripts?.waiting().length ?? 0),
+    0,
+  );
   context.render(
     "Settings",
     `${tabs(
