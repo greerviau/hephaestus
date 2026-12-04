@@ -132,7 +132,7 @@ export interface FactoryPages {
     | "setChannels"
   >;
   /** The scheduled reports, which the Reports tab lists and changes; absent, the tab has none. */
-  reports?: Pick<ScheduledReports, "all" | "create" | "update" | "delete">;
+  reports?: Pick<ScheduledReports, "all" | "get" | "create" | "update" | "delete"> | undefined;
   /** Sets the factory Hermes's provider and model; absent without the factory's Hermes. */
   model?: Pick<
     FactoryModel,

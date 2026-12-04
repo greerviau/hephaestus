@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { makeSchedule, parseConversation } from "../../src/factory/reports.js";
 import { ZONE_COOKIE } from "../../src/web/times.js";
-import { ROLE_NAME, startDashboard, type Dashboard } from "./dashboard.js";
+import { NOW, ROLE_NAME, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -211,6 +211,47 @@ describe("Reports tab", () => {
     expect(response.headers.get("location")).toBe("/settings/reports?notice=deleted");
     expect(dashboard.reports.all()).toEqual([]);
     expect((await dashboard.post(`/settings/reports/${String(made.id)}/delete`)).status).toBe(404);
+  });
+
+  it("shows a report whose last run failed with the error, and an edit clears it", async () => {
+    dashboard = await startDashboard();
+    const made = dashboard.reports.create(
+      parseConversation(CHANNEL),
+      { kind: "factory_stats" },
+      makeSchedule({ time: "13:00", timeZone: "UTC" }),
+    );
+    // The fixture's clock stands still, so the run is made due by moving it back.
+    dashboard.h.db
+      .prepare("UPDATE scheduled_reports SET next_run_at = ? WHERE id = ?")
+      .run(new Date(NOW - 60_000).toISOString(), made.id);
+    dashboard.reports.setSender(() =>
+      Promise.reject(new Error("Slack did not take the message: channel_not_found")),
+    );
+    await dashboard.reports.tick();
+    const failed = (await dashboard.get("/settings/reports")).html;
+    expect(failed).toContain('<span class="st t-bad">');
+    expect(failed).toContain("Last run failed</span>");
+    expect(failed).toContain(
+      "last run: Posting failed: Slack did not take the message: channel_not_found",
+    );
+    await post(`/settings/reports/${String(made.id)}`, {
+      ...CHANGELOG,
+      type: "factory_stats",
+      chat: "C0999ZZZZ",
+    });
+    const edited = (await dashboard.get("/settings/reports")).html;
+    expect(edited).not.toContain("Last run failed");
+    expect(edited).not.toContain("channel_not_found");
+  });
+
+  it("sends a form posted without scheduled reports back to the tab", async () => {
+    dashboard = await startDashboard({ reports: undefined });
+    const response = await post("/settings/reports/new", CHANGELOG);
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/settings/reports");
+    expect((await dashboard.get("/settings/reports")).html).toContain(
+      "This install has no scheduled reports.",
+    );
   });
 
   it("answers a report that does not exist with not found", async () => {

@@ -200,12 +200,12 @@ export function reportRoutes(factory: FactoryPages): Route[] {
   /** The report the path names, or undefined after sending the page that says it is missing. */
   function find(context: RouteContext): ScheduledReport | undefined {
     const id = Number(context.params[0]);
-    const all = context.store.read("the scheduled reports", () => reports?.all() ?? []);
-    if (!all.ok) {
+    const read = context.store.read("the scheduled report", () => reports?.get(id));
+    if (!read.ok) {
       context.storeDown("Reports");
       return undefined;
     }
-    const report = all.value.find((each) => each.id === id);
+    const report = read.value;
     if (report === undefined) {
       context.notFound(
         "Report not found",
@@ -262,7 +262,11 @@ export function reportRoutes(factory: FactoryPages): Route[] {
 
   async function save(context: RouteContext, report: ScheduledReport | undefined): Promise<void> {
     const form = await context.form();
-    if (form === undefined || reports === undefined) return;
+    if (form === undefined) return;
+    if (reports === undefined) {
+      redirect(context.response, LIST);
+      return;
+    }
     const fields = fieldsFrom(form);
     try {
       const parts = reportOf(fields);

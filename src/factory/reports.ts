@@ -354,7 +354,8 @@ interface ScheduledReportsOptions {
 /**
  * Stats, chart, and changelog reports the chat agent or the dashboard schedules, each posted on its
  * schedule to the conversation it names. They are rows in the state database, so they outlast a
- * restart, and a pass posts only what a row says now, so an edit or delete takes effect at once.
+ * restart. A pass posts a run only after claiming it by the next run time it read, so an edit or
+ * delete stops every run not yet claimed, though a run claimed before it still posts as it was.
  * A run's next run time is saved before it posts, so a run is never posted twice, but a run cut
  * off by a crash or restart while posting is lost.
  */
@@ -441,7 +442,8 @@ export class ScheduledReports {
 
   /**
    * Replaces a report's destination, request, and schedule, checked as `create` checks them. Its
-   * next run is worked out again from now, so it no longer runs at the time the old schedule gave.
+   * next run is worked out again from now, so it no longer runs at the time the old schedule gave,
+   * and its last error is cleared, since it was about the report as it was.
    */
   update(
     id: number,
@@ -453,7 +455,8 @@ export class ScheduledReports {
     this.check(conversation, request, id);
     this.options.db
       .prepare(
-        `UPDATE scheduled_reports SET platform = ?, chat = ?, request = ?, schedule = ?, next_run_at = ?
+        `UPDATE scheduled_reports
+         SET platform = ?, chat = ?, request = ?, schedule = ?, next_run_at = ?, last_error = NULL
          WHERE id = ?`,
       )
       .run(
@@ -510,7 +513,8 @@ export class ScheduledReports {
     }
   }
 
-  private get(id: number): ScheduledReport | undefined {
+  /** One report by its id, of any channel. */
+  get(id: number): ScheduledReport | undefined {
     const row = this.options.db.prepare("SELECT * FROM scheduled_reports WHERE id = ?").get(id) as
       Row | undefined;
     return row === undefined ? undefined : fromRow(row);
