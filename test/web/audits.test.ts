@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { AUDIT_PRESETS } from "../../src/config/audit.js";
 import { AuditRuns, Audits, type AuditStatus } from "../../src/factory/audit.js";
 import type { HermesRun } from "../../src/hermes/cli.js";
@@ -58,6 +58,7 @@ describe("The project page's Audits section", () => {
         {
           nextRunAt: "2026-12-07T03:00:00.000Z",
           running: false,
+          queued: false,
           last: {
             id: 1,
             repo: "octo/app",
@@ -74,9 +75,11 @@ describe("The project page's Audits section", () => {
           },
         },
       ],
-      ["Test cleanup", { running: true }],
+      ["Test cleanup", { running: true, queued: false }],
     ]);
-    dashboard = await startDashboard({ audits: { status: () => statuses } });
+    dashboard = await startDashboard({
+      audits: { status: () => statuses, request: () => "unknown" },
+    });
     deployAudits([
       audit({ enabled: true }),
       audit({ name: "Test cleanup", enabled: true, schedule: "0 4 1 * *", maxIssues: 5 }),
@@ -112,6 +115,7 @@ describe("The project page's Audits section", () => {
   it("shows a skipped last run with its reason on the project page and the audit's page", async () => {
     const skipped: AuditStatus = {
       running: false,
+      queued: false,
       last: {
         id: 2,
         repo: "octo/app",
@@ -128,7 +132,7 @@ describe("The project page's Audits section", () => {
       },
     };
     dashboard = await startDashboard({
-      audits: { status: () => new Map([["Design drift", skipped]]) },
+      audits: { status: () => new Map([["Design drift", skipped]]), request: () => "unknown" },
     });
     deployAudits([audit({ enabled: true, admission: "auto" })]);
 
@@ -152,6 +156,7 @@ describe("The project page's Audits section", () => {
         status: () => {
           throw new Error("database is locked");
         },
+        request: () => "unknown",
       },
     });
     deployAudits([audit({ enabled: true })]);
@@ -338,6 +343,135 @@ describe("Saving an audit", () => {
     }
     locked.mockRestore();
     expect(current().store.current()?.id).toBe(base?.id);
+  });
+});
+
+describe("Run now", () => {
+  /** A dashboard whose audits are the real scheduler on its own store, with a stopped clock. */
+  async function withScheduler(): Promise<{ audits: Audits; hermes: Mock<HermesRun> }> {
+    const holder: { audits?: Audits } = {};
+    const real = (): Audits => {
+      if (holder.audits === undefined) throw new Error("no scheduler");
+      return holder.audits;
+    };
+    dashboard = await startDashboard({
+      deploy: markDeployed,
+      audits: {
+        status: (repo) => real().status(repo),
+        request: (repo, name) => real().request(repo, name),
+      },
+    });
+    const live = current();
+    const clock = { now: new Date("2026-12-06T12:00:00Z") };
+    const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+    const audits = new Audits({
+      db: live.h.db,
+      runs: new AuditRuns({ db: live.h.db, now: () => clock.now }),
+      intake: live.h.intake,
+      config: () => live.store.current()?.document,
+      hermes: () => hermes,
+      timeZone: () => "UTC",
+      now: () => clock.now,
+    });
+    holder.audits = audits;
+    return { audits, hermes };
+  }
+
+  it("queues one run from the audit's page, says so, and runs it on the next pass", async () => {
+    const { audits, hermes } = await withScheduler();
+    deployAudits([audit({ enabled: true })]);
+    await audits.tick();
+    const path = "/projects/octo/app/audits/Design%20drift";
+
+    const idle = (await current().get(path)).html;
+    expect(idle).toContain(
+      '<form class="inline" method="post" action="/projects/audits/run"><input type="hidden" name="repo" value="octo/app"><input type="hidden" name="name" value="Design drift"><input type="hidden" name="back" value="/projects/octo/app/audits/Design%20drift"><button type="submit">Run now</button></form>',
+    );
+
+    const first = await current().post("/projects/audits/run", {
+      repo: "octo/app",
+      name: "Design drift",
+      back: path,
+    });
+    expect(first.status).toBe(303);
+    expect(first.headers.get("location")).toBe(`${path}?notice=audit-queued`);
+    const queued = (await current().get(first.headers.get("location") ?? "")).html;
+    expect(queued).toContain("Run queued");
+    expect(queued).toContain(
+      '<button type="submit" disabled title="A run of this audit waits for its turn.">Queued</button>',
+    );
+
+    const second = await current().post("/projects/audits/run", {
+      repo: "octo/app",
+      name: "Design drift",
+      back: path,
+    });
+    expect(second.headers.get("location")).toBe(`${path}?notice=audit-already-queued`);
+    expect((await current().get(second.headers.get("location") ?? "")).html).toContain(
+      "Already queued",
+    );
+
+    await audits.tick();
+    expect(hermes).toHaveBeenCalledTimes(1);
+    expect(audits.status("octo/app").get("Design drift")?.nextRunAt).toBe(
+      "2026-12-07T03:00:00.000Z",
+    );
+    expect((await current().get(path)).html).toContain('<button type="submit">Run now</button>');
+  });
+
+  it("offers Run now in each audit's row on the project page, and queues nothing for an audit not deployed", async () => {
+    const { audits } = await withScheduler();
+    deployAudits([audit({ enabled: true }), audit({ name: "Test cleanup" })]);
+    expect(audits.request("octo/app", "Test cleanup")).toBe("queued");
+
+    const { html } = await current().get("/projects/octo/app");
+    const row = (name: string): string => {
+      const start = html.indexOf(`>${name}</a>`);
+      return html.slice(start, html.indexOf("</li>", start));
+    };
+    expect(row("Design drift")).toContain(
+      '<button type="submit" form="run-audit-0">Run now</button>',
+    );
+    expect(row("Test cleanup")).toContain(
+      '<button type="submit" form="run-audit-1" disabled title="A run of this audit waits for its turn.">Queued</button>',
+    );
+    // The project page is one form, so each Run now button names a form of its own outside it.
+    expect(html).toContain(
+      '<form id="run-audit-0" method="post" action="/projects/audits/run" hidden><input type="hidden" name="repo" value="octo/app"><input type="hidden" name="name" value="Design drift"><input type="hidden" name="back" value="/projects/octo/app"></form>',
+    );
+    expect(html.indexOf('<form id="run-audit-0"')).toBeGreaterThan(
+      html.indexOf('action="/projects/save"'),
+    );
+    expect(html.slice(html.indexOf('action="/projects/save"')).indexOf("</form>")).toBeLessThan(
+      html.slice(html.indexOf('action="/projects/save"')).indexOf('<form id="run-audit-0"'),
+    );
+
+    const missing = await current().post("/projects/audits/run", {
+      repo: "octo/app",
+      name: "Draft only",
+      back: "/projects/octo/app",
+    });
+    expect(missing.headers.get("location")).toBe("/projects/octo/app?notice=audit-unknown");
+  });
+
+  it("says a run is in progress, and adds nothing, while the audit runs", async () => {
+    const statuses = new Map<string, AuditStatus>([
+      ["Design drift", { running: true, queued: false }],
+    ]);
+    const request = vi.fn(() => "running" as const);
+    dashboard = await startDashboard({ audits: { status: () => statuses, request } });
+    deployAudits([audit({ enabled: true })]);
+    const path = "/projects/octo/app/audits/Design%20drift";
+    expect((await current().get(path)).html).toContain(
+      '<button type="submit" disabled title="A run of this audit is in progress.">Running</button>',
+    );
+    const pressed = await current().post("/projects/audits/run", {
+      repo: "octo/app",
+      name: "Design drift",
+      back: path,
+    });
+    expect(pressed.headers.get("location")).toBe(`${path}?notice=audit-running`);
+    expect(request).toHaveBeenCalledWith("octo/app", "Design drift");
   });
 });
 

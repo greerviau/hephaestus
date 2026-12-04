@@ -309,6 +309,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
         ? undefined
         : `<span class="facts">${facts.map((fact) => `<span>${fact}</span>`).join("")}</span>`;
     const shown = problem?.edit ?? editState(project);
+    const audits = auditsSection(repo, project, auditStatuses(factory, repo, store));
     const custom = Object.keys(shown.policy.overrides).length;
     const form = `<form class="form wide" method="post" action="/projects/save">
 <input type="hidden" name="mode" value="edit">
@@ -325,11 +326,11 @@ ${section({
     })}${section({
       title: "T3",
       body: titleControls(repo, shown.t3Title),
-    })}${auditsSection(repo, project, auditStatuses(factory, repo, store))}${section({
+    })}${audits.section}${section({
       title: "Remove project",
       body: `<div class="row"><div class="main"><span class="subline">Stops new work on the repo. The repo itself is not changed.</span></div><div class="aside">${dialogButton(removeId, "Remove project", { variant: "danger" })}</div></div>`,
     })}${versionSaveBar(factory, base, problem?.form)}</form>`;
-    const body = `${store.banner}${notice(url)}${auditSavedNotice(url, factory)}${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${pause.dialog}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, hold)}${UNCHANGED_SCRIPT_TAG}`;
+    const body = `${store.banner}${notice(url)}${auditSavedNotice(url, factory)}${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${audits.forms}${pause.dialog}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, hold)}${UNCHANGED_SCRIPT_TAG}`;
     const crumbs: Crumb[] = [["Projects", "/projects"], [repo]];
     context.render(repo, body, {
       status: problem === undefined ? 200 : 400,

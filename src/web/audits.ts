@@ -15,18 +15,28 @@ import {
 } from "../config/audit.js";
 import { ConfigValidationError, type FactoryConfig } from "../config/document.js";
 import type { ConfigVersion } from "../config/store.js";
-import type { AuditStatus } from "../factory/audit.js";
+import type { AuditStatus, RunNow } from "../factory/audit.js";
 import { hostTimeZone } from "../factory/reports.js";
-import type { FactoryPages, Read } from "./factory.js";
+import {
+  failureNotice,
+  notice,
+  withNotice,
+  type FactoryPages,
+  type NoticeKey,
+  type Read,
+} from "./factory.js";
 import {
   callout,
   checkbox,
   dialog,
   dialogButton,
   empty,
+  backTo,
   escapeHtml,
   gridRowList,
+  hiddenFields,
   lookup,
+  postButton,
   section,
   segmented,
   selectControl,
@@ -113,23 +123,55 @@ function lastText(repo: string, status: AuditStatus | undefined): string {
   return `Filed ${last.filed.map((number) => `<a href="https://github.com/${escapeHtml(repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}`;
 }
 
+/** The notice a Run now press leads to, by what asking for the run did. */
+const RUN_NOW_NOTICES: Record<RunNow, NoticeKey> = {
+  queued: "audit-queued",
+  "already-queued": "audit-already-queued",
+  running: "audit-running",
+  unknown: "audit-unknown",
+};
+
+const RUN_NOW = "/projects/audits/run";
+
+/** What the Run now button shows: off, with why, while a run of the audit waits or runs. */
+function runNowButton(status: AuditStatus | undefined): {
+  label: string;
+  disabled?: true;
+  title?: string;
+} {
+  if (status?.running === true) {
+    return { label: "Running", disabled: true, title: "A run of this audit is in progress." };
+  }
+  if (status?.queued === true) {
+    return { label: "Queued", disabled: true, title: "A run of this audit waits for its turn." };
+  }
+  return { label: "Run now" };
+}
+
 function capText(maxIssues: number): string {
   return `${String(maxIssues)} per run`;
 }
 
-/** The project page's Audits section: each audit with its schedule in words and run state, and Add audit. */
+/**
+ * The project page's Audits section: each audit with its schedule in words, run state, and Run
+ * now, and Add audit. The page is one form, so each Run now button submits a form of its own
+ * from forms, which go after the page's form.
+ */
 export function auditsSection(
   repo: string,
   project: FactoryConfig["projects"][string],
   statuses: Statuses,
-): string {
+): { section: string; forms: string } {
   const audits = projectAudits(project);
   const now = Date.now();
   const zone = hostTimeZone();
   const byName = statuses?.ok === true ? statuses.value : undefined;
   const add = `<a class="btn" href="${escapeHtml(newAuditPath(repo))}">Add audit</a>`;
-  const rows = audits.map((audit) => {
+  const runs = statuses !== undefined;
+  const formId = (index: number): string => `run-audit-${String(index)}`;
+  const rows = audits.map((audit, index) => {
     const status = byName?.get(audit.name);
+    const button = runNowButton(status);
     return {
       cells: [
         `<a class="title" href="${escapeHtml(auditPath(repo, audit.name))}">${escapeHtml(audit.name)}</a>`,
@@ -138,30 +180,47 @@ export function auditsSection(
         escapeHtml(ADMISSION_TEXT[audit.admission]),
         nextText(audit, status, now),
         lastText(repo, status),
+        ...(runs
+          ? [
+              `<button type="submit" form="${formId(index)}"${button.disabled === true ? " disabled" : ""}${button.title === undefined ? "" : ` title="${escapeHtml(button.title)}"`}>${escapeHtml(button.label)}</button>`,
+            ]
+          : []),
       ],
     };
   });
+  const forms = runs
+    ? audits
+        .map(
+          (audit, index) =>
+            `<form id="${formId(index)}" method="post" action="${RUN_NOW}" hidden>${hiddenFields({ repo, name: audit.name, back: `/projects/${repo}` })}</form>`,
+        )
+        .join("")
+    : "";
   const intro = `<p class="note">Each audit reads the default branch on its schedule for the goal you give it, and files each finding that meets its evidence bar as an issue that waits on <a href="/triage">Triage</a> or, as its admission says, becomes a task. Audits change no code and run none.</p>`;
-  return section({
-    title: "Audits",
-    right: add,
-    body: `${intro}${
-      rows.length === 0
-        ? empty("No audit yet.")
-        : `<div class="audits">${gridRowList(
-            [
-              { label: "Audit", className: "c-audit" },
-              { label: "Schedule", className: "c-sched" },
-              { label: "Cap", className: "c-cap" },
-              { label: "Admission", className: "c-adm" },
-              { label: "Next run", className: "c-next" },
-              { label: "Last run", className: "c-last" },
-            ],
-            rows,
-            "minmax(0, 1fr) minmax(0, 1fr) 80px 136px 128px minmax(0, 1fr)",
-          )}</div>`
-    }`,
-  });
+  return {
+    forms,
+    section: section({
+      title: "Audits",
+      right: add,
+      body: `${intro}${
+        rows.length === 0
+          ? empty("No audit yet.")
+          : `<div class="audits">${gridRowList(
+              [
+                { label: "Audit", className: "c-audit" },
+                { label: "Schedule", className: "c-sched" },
+                { label: "Cap", className: "c-cap" },
+                { label: "Admission", className: "c-adm" },
+                { label: "Next run", className: "c-next" },
+                { label: "Last run", className: "c-last" },
+                ...(runs ? [{ label: "", className: "c-run" }] : []),
+              ],
+              rows,
+              `minmax(0, 1fr) minmax(0, 1fr) 80px 136px 128px minmax(0, 1fr)${runs ? " auto" : ""}`,
+            )}</div>`
+      }`,
+    }),
+  };
 }
 
 /** What the audit form holds: the audit, and the name it had before, empty for a new one. */
@@ -198,7 +257,26 @@ export function auditRoutes(factory: FactoryPages): Route[] {
     },
     { method: "POST", path: /^\/projects\/audits\/save$/, handle: (context) => save(context) },
     { method: "POST", path: /^\/projects\/audits\/remove$/, handle: (context) => remove(context) },
+    { method: "POST", path: /^\/projects\/audits\/run$/, handle: (context) => runNow(context) },
   ];
+
+  /** Queues one run of the audit; the scheduler refuses a second while one waits or runs. */
+  async function runNow(context: RouteContext): Promise<void> {
+    const form = await context.form();
+    if (form === undefined) return;
+    const back = backTo(form.get("back"), "/projects");
+    const { audits } = factory;
+    let key: NoticeKey;
+    try {
+      key =
+        RUN_NOW_NOTICES[
+          audits?.request(form.get("repo") ?? "", form.get("name") ?? "") ?? "unknown"
+        ];
+    } catch (error) {
+      key = failureNotice(error, "action-failed");
+    }
+    redirect(context.response, withNotice(back, key));
+  }
 
   function current(): ConfigVersion | undefined {
     return shownVersion(factory);
@@ -296,6 +374,15 @@ ${section({ title: "Audit", body: `${failed}${auditControls(shown, zone, now)}` 
             "Not saved",
             problem.errors.map((error) => escapeHtml(error)).join("<br>"),
           );
+    const button = runNowButton(state);
+    const run =
+      audit === undefined || factory.audits === undefined
+        ? undefined
+        : postButton(RUN_NOW, button.label, {
+            fields: { repo, name: audit.name, back: auditPath(repo, audit.name) },
+            ...(button.disabled === true ? { disabled: true } : {}),
+            ...(button.title === undefined ? {} : { title: button.title }),
+          });
     const facts =
       audit === undefined
         ? []
@@ -311,7 +398,7 @@ ${section({ title: "Audit", body: `${failed}${auditControls(shown, zone, now)}` 
     ];
     context.render(
       audit === undefined ? "New audit" : audit.name,
-      `${store.banner}${errors}${form}${removal}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_WORDS_SCRIPT_TAG}`,
+      `${store.banner}${notice(url)}${errors}${form}${removal}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_WORDS_SCRIPT_TAG}`,
       {
         status: problem === undefined ? 200 : 400,
         ...(facts.length === 0
@@ -319,6 +406,7 @@ ${section({ title: "Audit", body: `${failed}${auditControls(shown, zone, now)}` 
           : {
               lede: `<span class="facts">${facts.map((fact) => `<span>${fact}</span>`).join("")}</span>`,
             }),
+        ...(run === undefined ? {} : { actions: run }),
         section: "/projects",
         crumbs,
       },
