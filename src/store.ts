@@ -645,6 +645,10 @@ const MIGRATIONS: string[] = [
    );`,
   // Whether GitHub's rate limit stopped one of a screener run's reads, which says why it failed.
   "ALTER TABLE screener_runs ADD COLUMN rate_limited INTEGER NOT NULL DEFAULT 0;",
+  // A thread's working time summed over its runs, and when its status last changed, which starts
+  // the span the next status change adds. work_ms is NULL for a thread recorded before either.
+  `ALTER TABLE factory_threads ADD COLUMN work_ms INTEGER;
+   ALTER TABLE factory_threads ADD COLUMN status_at TEXT;`,
 ];
 
 const depths = new WeakMap<Database, number>();
