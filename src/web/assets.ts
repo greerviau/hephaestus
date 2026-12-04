@@ -10,7 +10,7 @@ import { OVERRIDES_SCRIPT, OVERRIDES_SCRIPT_PATH } from "./overrides.js";
 import { PENDING_SCRIPT, PENDING_SCRIPT_PATH } from "./pending.js";
 import { PROJECT_FILTER_SCRIPT, PROJECT_FILTER_SCRIPT_PATH } from "./project-filter.js";
 import { PROVIDER_CHOICE_SCRIPT, PROVIDER_CHOICE_SCRIPT_PATH } from "./provider-choice.js";
-import { SCHEDULE_WORDS_SCRIPT, SCHEDULE_WORDS_SCRIPT_PATH } from "./schedule-words.js";
+import { SCHEDULE_PICKER_SCRIPT, SCHEDULE_PICKER_SCRIPT_PATH } from "./schedule-picker.js";
 import { STYLESHEET } from "./style.js";
 import { SUGGEST_SCRIPT, SUGGEST_SCRIPT_PATH } from "./suggest.js";
 import { TIMES_SCRIPT, TIMES_SCRIPT_PATH } from "./times.js";
@@ -50,7 +50,7 @@ export const ASSETS: ReadonlyMap<string, Asset> = new Map([
   [TIMES_SCRIPT_PATH, code(SCRIPT, TIMES_SCRIPT)],
   [OVERRIDES_SCRIPT_PATH, code(SCRIPT, OVERRIDES_SCRIPT)],
   [SUGGEST_SCRIPT_PATH, code(SCRIPT, SUGGEST_SCRIPT)],
-  [SCHEDULE_WORDS_SCRIPT_PATH, code(SCRIPT, SCHEDULE_WORDS_SCRIPT)],
+  [SCHEDULE_PICKER_SCRIPT_PATH, code(SCRIPT, SCHEDULE_PICKER_SCRIPT)],
   ...Object.entries(BRAND_FILES).map(([name, contentType]): [string, Asset] => [
     brandPath(name),
     { contentType, body: () => readBrandFile(name), image: true },

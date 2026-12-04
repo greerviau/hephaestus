@@ -1,6 +1,4 @@
-import { hostTimeZone } from "../factory/reports.js";
 import { escapeHtml, sentenceList, when } from "./html.js";
-import { HTML, send, type Route } from "./http.js";
 import { nextRun, parseCron, type Cron, type CronField } from "./schedule-time.js";
 
 /** A cron schedule in words, or, for a shape with no words, the schedule and its next run. */
@@ -92,7 +90,7 @@ const NOT_CRON =
  * A schedule in words as safe HTML, for under its field: the words, a custom schedule with its
  * cron and next run, or an error when it is not cron.
  */
-function wordsHtml(schedule: string, timeZone: string, now: number): string {
+export function wordsHtml(schedule: string, timeZone: string, now: number): string {
   const described = describeCron(schedule, timeZone, now);
   if (described === undefined) return `<span class="err">${NOT_CRON}</span>`;
   if ("words" in described) return escapeHtml(described.words);
@@ -112,87 +110,3 @@ export function cronSummary(schedule: string, timeZone: string, now: number): st
   if (described === undefined) return undefined;
   return "words" in described ? described.words : "Custom schedule";
 }
-
-export const SCHEDULE_WORDS_SCRIPT_PATH = "/assets/schedule-words.js";
-
-/** The tag of a page with a schedule field, once per page. */
-export const SCHEDULE_WORDS_SCRIPT_TAG = `<script src="${SCHEDULE_WORDS_SCRIPT_PATH}" defer></script>`;
-const WORDS_PATH = "/schedule-words";
-
-/**
- * A text field for a cron schedule with the schedule in words under it, read on the clock of
- * timeZone. The page's script tag rewrites the words as the owner types; without it they show
- * the value.
- */
-export function scheduleField(
-  field: { id: string; name: string; value: string; placeholder: string },
-  timeZone: string,
-  now: number,
-): string {
-  const words = `${field.id}-words`;
-  return `<div class="schedule-field"><input type="text" id="${escapeHtml(field.id)}" name="${escapeHtml(field.name)}" class="w-240" value="${escapeHtml(field.value)}" placeholder="${escapeHtml(field.placeholder)}" maxlength="100" autocomplete="off" required aria-describedby="${escapeHtml(words)}" data-schedule-words="${escapeHtml(words)}"><span class="hint" id="${escapeHtml(words)}" aria-live="polite">${wordsHtml(field.value, timeZone, now)}</span></div>`;
-}
-
-/** The route the script asks for a typed schedule's words, read in the host's zone. */
-export function scheduleWordsRoutes(): Route[] {
-  return [
-    {
-      method: "GET",
-      path: /^\/schedule-words$/,
-      handle: (context) => {
-        const cron = context.url.searchParams.get("cron") ?? "";
-        send(context.response, 200, HTML, wordsHtml(cron, hostTimeZone(), Date.now()));
-      },
-    },
-  ];
-}
-
-/**
- * Rewrites the words under each field marked data-schedule-words as the owner types, from
- * the server, which owns the cron reader. It waits for a pause in typing, and drops an answer
- * that arrives after a later keystroke. Discard, which resets the form, asks again for the
- * restored value and drops any answer still on its way. A failed request leaves the words.
- */
-export const SCHEDULE_WORDS_SCRIPT = `(function () {
-  var MARK = "data-schedule-words";
-  var WAIT_MS = 250;
-  var state = {};
-
-  function refresh(input, wait) {
-    var id = input.getAttribute(MARK);
-    if (!id) return;
-    var field = state[id] || (state[id] = { timer: null, asked: 0 });
-    if (field.timer !== null) clearTimeout(field.timer);
-    // Each change makes every answer still on its way stale, even before its own request goes.
-    field.asked += 1;
-    var asked = field.asked;
-    field.timer = setTimeout(function () {
-      field.timer = null;
-      fetch("${WORDS_PATH}?cron=" + encodeURIComponent(input.value), { credentials: "same-origin" })
-        .then(function (response) {
-          return response.ok ? response.text() : null;
-        })
-        .then(function (html) {
-          var words = document.getElementById(id);
-          if (html === null || asked !== field.asked || !words) return;
-          words.innerHTML = html;
-        })
-        .catch(function () {});
-    }, wait);
-  }
-
-  document.addEventListener("input", function (event) {
-    var input = event.target;
-    if (input && input.getAttribute) refresh(input, WAIT_MS);
-  });
-
-  // A reset event comes before the fields go back, so the request, which reads the value when
-  // its timer fires, waits a turn.
-  document.addEventListener("reset", function (event) {
-    var form = event.target;
-    if (!form || !form.querySelectorAll) return;
-    var inputs = form.querySelectorAll("[" + MARK + "]");
-    for (var i = 0; i < inputs.length; i += 1) refresh(inputs[i], 0);
-  });
-})();
-`;

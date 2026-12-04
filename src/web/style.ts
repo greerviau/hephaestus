@@ -316,8 +316,7 @@ input.w-72 { width: 72px; }
 textarea.w-240 { width: 240px; }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 40px; }
 .schedule { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; white-space: nowrap; }
-.schedule-field { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 360px; }
-.schedule-field .hint { text-align: right; }
+.schedule-field { display: grid; gap: 12px; width: 360px; max-width: 100%; }
 details.fold.inline { display: inline; margin: 0; }
 details.fold.inline > summary { color: var(--accent); min-height: 0; }
 details.fold.inline > summary::before { content: none; }

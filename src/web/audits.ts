@@ -55,7 +55,15 @@ import {
   versionSaveBar,
   type SavedChange,
 } from "./config-page.js";
-import { SCHEDULE_WORDS_SCRIPT_TAG, scheduleField, cronSummary } from "./schedule-words.js";
+import {
+  SCHEDULE_PICKER_SCRIPT_TAG,
+  cronFields,
+  cronFieldsFrom,
+  cronPicker,
+  fieldsCron,
+  type CronFields,
+} from "./schedule-picker.js";
+import { cronSummary } from "./schedule-words.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
 
@@ -290,6 +298,8 @@ interface AuditForm {
   original: string;
   /** The cap as typed, so a refused one comes back as typed. */
   maxText: string;
+  /** The schedule's controls as set, so a refused one comes back as set. */
+  scheduleFields: CronFields;
 }
 
 interface Problem {
@@ -381,7 +391,12 @@ export function auditRoutes(factory: FactoryPages): Route[] {
       problem?.form ??
       (audit === undefined
         ? fromPreset(preset)
-        : { audit, original: audit.name, maxText: String(audit.maxIssues) });
+        : {
+            audit,
+            original: audit.name,
+            maxText: String(audit.maxIssues),
+            scheduleFields: cronFields(audit.schedule),
+          });
     const status = audit === undefined ? undefined : auditStatuses(factory, repo, store);
     const state = status?.ok === true ? status.value.get(audit?.name ?? "") : undefined;
     const now = Date.now();
@@ -460,7 +475,7 @@ ${section({ title: "Audit", body: auditControls(shown, zone, now) })}${
     ];
     context.render(
       audit === undefined ? "New audit" : audit.name,
-      `${store.banner}${notice(url)}${errors}${recent}${form}${removal}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_WORDS_SCRIPT_TAG}`,
+      `${store.banner}${notice(url)}${errors}${recent}${form}${removal}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_PICKER_SCRIPT_TAG}`,
       {
         status: problem === undefined ? 200 : 400,
         ...(facts.length === 0
@@ -556,11 +571,13 @@ ${section({ title: "Audit", body: auditControls(shown, zone, now) })}${
       return;
     }
     const back = (errors: string[]): void => {
+      const settings = auditSettings(audit);
       renderAudit(context, repo, name, {
         form: {
-          audit: auditSettings(audit),
+          audit: settings,
           original: name,
-          maxText: String(auditSettings(audit).maxIssues),
+          maxText: String(settings.maxIssues),
+          scheduleFields: cronFields(settings.schedule),
         },
         errors,
         sent: form,
@@ -639,6 +656,7 @@ function decoded(segment: string): string | undefined {
 
 function fromPreset(preset: AuditPreset | undefined): AuditForm {
   return {
+    scheduleFields: cronFields(AUDIT_DEFAULTS.schedule),
     audit: {
       ...AUDIT_DEFAULTS,
       name: preset?.name ?? "",
@@ -653,12 +671,15 @@ function fromPreset(preset: AuditPreset | undefined): AuditForm {
 function typedAudit(form: URLSearchParams): AuditForm {
   const maxText = (form.get("maxIssues") ?? "").trim();
   const admission = form.get("admission") ?? "";
+  const scheduleFields = cronFieldsFrom(form);
   return {
+    scheduleFields,
     audit: {
       name: (form.get("name") ?? "").trim(),
       goal: formText(form, "goal").trim(),
       evidence: formText(form, "evidence").trim(),
-      schedule: (form.get("schedule") ?? "").trim(),
+      // An unreadable time leaves no schedule, which auditFaults refuses.
+      schedule: fieldsCron(scheduleFields) ?? "",
       maxIssues: /^\d+$/.test(maxText) ? Number(maxText) : NaN,
       // Kept as sent, so auditFaults refuses a value the select does not offer.
       admission: admission as AuditAdmission,
@@ -670,28 +691,34 @@ function typedAudit(form: URLSearchParams): AuditForm {
 }
 
 /** How the form words each fault the audit checks find. */
-const FAULT_ERRORS: Record<AuditFault, (audit: AuditSettings) => string> = {
+const FAULT_ERRORS: Record<AuditFault, (form: AuditForm) => string> = {
   name: () =>
     `Give the audit a name of 1 to ${String(MAX_AUDIT_NAME)} characters that is not only dots.`,
-  duplicate: (audit) =>
+  duplicate: ({ audit }) =>
     `The project already has an audit named ${audit.name}. Give this one another name.`,
   goal: () => `Give the audit a goal of at most ${String(MAX_AUDIT_TEXT)} characters.`,
   evidence: () => `Give the audit an evidence bar of at most ${String(MAX_AUDIT_TEXT)} characters.`,
   enabled: () => "Turn the audit on or off.",
-  schedule: () =>
-    "Give the schedule as five cron fields (minute, hour, day of month, month, weekday), such as 0 3 * * 1.",
+  schedule: ({ scheduleFields }) =>
+    scheduleFields.cron.trim() === ""
+      ? "Give the time of day as HH:MM on a 24-hour clock, such as 03:00."
+      : "Give the Advanced cron as five fields (minute, hour, day of month, month, weekday), such as 0 3 * * 1.",
   maxIssues: () =>
     `Give the issues per run as a whole number from 1 to ${String(MAX_AUDIT_ISSUES)}.`,
   admission: () => "Choose whether findings wait on Triage or are admitted on their own.",
 };
 
 /** Why the form cannot be saved, in the form's words; others are the project's other audits. */
-function auditErrors({ audit }: AuditForm, others: readonly string[]): string[] {
-  return auditFaults({ ...audit }, others).map((fault) => FAULT_ERRORS[fault](audit));
+function auditErrors(form: AuditForm, others: readonly string[]): string[] {
+  return auditFaults({ ...form.audit }, others).map((fault) => FAULT_ERRORS[fault](form));
 }
 
 /** The audit's settings, as the form edits them. */
-function auditControls({ audit, maxText }: AuditForm, zone: string, now: number): string {
+function auditControls(
+  { audit, maxText, scheduleFields }: AuditForm,
+  zone: string,
+  now: number,
+): string {
   const text = (name: "goal" | "evidence", label: string, value: string, hint: string): string =>
     textarea(name, label, { value, hint, rows: 8, maxlength: MAX_AUDIT_TEXT });
   return `${setting(
@@ -710,19 +737,10 @@ function auditControls({ audit, maxText }: AuditForm, zone: string, now: number)
     audit.evidence,
     "What each finding must show. A finding without it is not filed.",
   )}${setting(
-    "schedule",
+    "time",
     "Schedule",
-    `Five cron fields, in the host's time zone (${escapeHtml(zone)}).`,
-    scheduleField(
-      {
-        id: "schedule",
-        name: "schedule",
-        value: audit.schedule,
-        placeholder: AUDIT_DEFAULTS.schedule,
-      },
-      zone,
-      now,
-    ),
+    `The days and time it runs, in the host's time zone (${escapeHtml(zone)}).`,
+    cronPicker(scheduleFields, { placeholder: AUDIT_DEFAULTS.schedule, timeZone: zone, now }),
   )}${setting(
     "maxIssues",
     "Most issues per run",
