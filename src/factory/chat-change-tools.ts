@@ -44,7 +44,7 @@ export const CHANGE_TOOLS = [
   tool({
     name: "list_targets",
     description:
-      "Use this when a person wants to change the factory's own skills, instructions, instructions for a role, or settings. Lists what can be changed from chat and the form of each target; nothing else can, and never a secret or credential, so refuse a request for anything else and say why. Do not file an issue for such a change.",
+      "Use this when a person wants to change the factory's own skills, instructions, instructions for a role, or settings, or add, edit, or remove an audit of a project. Lists what can be changed from chat and the form of each target, and the presets a new audit can start from: copy a preset's name, goal, and evidence into the new audit's JSON. Nothing else can be changed, not a project's merge policy or its other settings, and never a secret or credential, so refuse a request for anything else and say why. Do not file an issue for such a change.",
     shape: {},
     roles: COMMUNICATOR,
     readOnly: true,
@@ -53,7 +53,7 @@ export const CHANGE_TOOLS = [
   tool({
     name: "read_target",
     description:
-      "The current text of one editable target, so the person can see it and you can edit it: a skill file, an instruction, a role's own instructions, or a setting (as JSON).",
+      "The current text of one editable target, so the person can see it and you can edit it: a skill file, an instruction, a role's own instructions, a setting (as JSON), or an audit (as JSON).",
     shape: { target: z.string().describe("for example skill:triage/SKILL.md") },
     roles: COMMUNICATOR,
     readOnly: true,
@@ -65,7 +65,11 @@ export const CHANGE_TOOLS = [
       "Propose a new text for one editable target. It writes nothing. It returns the exact diff. You must post that diff in the chat as given, in a code block, and ask the person whether to apply it. Never apply in the same turn that you propose.",
     shape: {
       target: z.string().describe("what to change, as list_targets shows"),
-      content: z.string().describe("the whole new text; for a setting, its new JSON value"),
+      content: z
+        .string()
+        .describe(
+          "the whole new text; for a setting, its new JSON value; for an audit, its whole JSON object, or empty text to remove it",
+        ),
       summary: z.string().min(1).describe("one line: what changes and why"),
       conversation: z.string().min(1).describe("an id or link for this chat conversation"),
     },

@@ -525,6 +525,190 @@ describe("ChatChanges", () => {
     });
   });
 
+  describe("audits", () => {
+    const AUDIT = "audit:octo/app/Test cleanup";
+    const preset = (): { name: string; goal: string; evidence: string } => {
+      const found = s.changes.targets().auditPresets.find((each) => each.name === "Test cleanup");
+      if (found === undefined) throw new Error("no Test cleanup preset");
+      return found;
+    };
+    async function change(target: string, content: string): Promise<number> {
+      const { change } = s.changes.propose({ target, content, summary: "s", conversation: CHAT });
+      s.wait();
+      await s.changes.apply({ id: change.id, conversation: CHAT, approval: "yes, apply it" });
+      return change.id;
+    }
+    const audits = (): unknown => deployedConfig(s).projects["octo/app"]?.audits;
+    const policy = (): unknown => deployedConfig(s).projects["octo/app"]?.policy;
+
+    it("adds an audit from a preset, edits each setting, and removes it, each after approval", async () => {
+      const start = preset();
+      const added = s.changes.propose({
+        target: AUDIT,
+        content: JSON.stringify({ name: start.name, goal: start.goal, evidence: start.evidence }),
+        summary: "Add a test cleanup audit",
+        conversation: CHAT,
+      });
+      expect(added.diff).toContain('+  "name": "Test cleanup",');
+      expect(audits()).toBeUndefined();
+      s.wait();
+      await s.changes.apply({ id: added.change.id, conversation: CHAT, approval: "yes" });
+      expect(audits()).toEqual([{ name: start.name, goal: start.goal, evidence: start.evidence }]);
+      expect(s.changes.targets().existing).toContain(AUDIT);
+
+      const edited = {
+        name: "Test cleanup",
+        goal: "Find skipped tests.",
+        evidence: "Quote the test.",
+        schedule: "30 9 * * 1-5",
+        maxIssues: 5,
+        admission: "auto",
+        enabled: true,
+      };
+      await change(AUDIT, JSON.stringify(edited));
+      expect(audits()).toEqual([edited]);
+      expect(JSON.parse(s.changes.read(AUDIT).content ?? "")).toEqual(edited);
+
+      await change(AUDIT, "");
+      expect(audits()).toBeUndefined();
+      expect(s.changes.read(AUDIT)).toMatchObject({ exists: false, content: null });
+      expect(policy()).toEqual({ preset: "standard", overrides: {} });
+    });
+
+    it("changes one audit and leaves the project's other audits and settings alone", async () => {
+      await change(
+        "audit:octo/app/Design drift",
+        JSON.stringify({ name: "Design drift", goal: "g", evidence: "e" }),
+      );
+      await change(AUDIT, JSON.stringify({ name: "Test cleanup", goal: "g", evidence: "e" }));
+      await change(
+        "audit:octo/app/Design drift",
+        JSON.stringify({ name: "Design drift", goal: "g2", evidence: "e" }),
+      );
+      expect(audits()).toEqual([
+        { name: "Design drift", goal: "g2", evidence: "e" },
+        { name: "Test cleanup", goal: "g", evidence: "e" },
+      ]);
+      expect(policy()).toEqual({ preset: "standard", overrides: {} });
+    });
+
+    it("refuses to apply an audit change without the person's approval", async () => {
+      const { change } = s.changes.propose({
+        target: AUDIT,
+        content: JSON.stringify({ name: "Test cleanup", goal: "g", evidence: "e" }),
+        summary: "s",
+        conversation: CHAT,
+      });
+      await expect(
+        s.changes.apply({ id: change.id, conversation: CHAT, approval: "yes" }),
+      ).rejects.toThrow(/moments ago/);
+      s.wait();
+      await expect(
+        s.changes.apply({ id: change.id, conversation: CHAT, approval: " " }),
+      ).rejects.toThrow(/approval/);
+      await expect(
+        s.changes.apply({ id: change.id, conversation: "discord:other", approval: "yes" }),
+      ).rejects.toThrow(/another conversation/);
+      expect(audits()).toBeUndefined();
+    });
+
+    it.each([
+      [
+        "the merge policy",
+        { name: "Test cleanup", goal: "g", evidence: "e", policy: { preset: "yolo" } },
+      ],
+      [
+        "another project setting",
+        { name: "Test cleanup", goal: "g", evidence: "e", skills: ["x"] },
+      ],
+      ["a bad schedule", { name: "Test cleanup", goal: "g", evidence: "e", schedule: "soon" }],
+      ["a cap over the limit", { name: "Test cleanup", goal: "g", evidence: "e", maxIssues: 99 }],
+      [
+        "an unknown admission",
+        { name: "Test cleanup", goal: "g", evidence: "e", admission: "always" },
+      ],
+      ["no goal", { name: "Test cleanup", evidence: "e" }],
+    ])("refuses an audit with %s", (_label, audit) => {
+      expect(() =>
+        s.changes.propose({
+          target: AUDIT,
+          content: JSON.stringify(audit),
+          summary: "s",
+          conversation: CHAT,
+        }),
+      ).toThrow(/config would be invalid/);
+      expect(s.changes.list()).toEqual([]);
+    });
+
+    it.each([
+      ["text that is not JSON", AUDIT, "goal: x", /not valid JSON/],
+      ["a list", AUDIT, "[]", /JSON object/],
+      ["null", AUDIT, "null", /JSON object/],
+      [
+        "a name other than the target's",
+        AUDIT,
+        JSON.stringify({ name: "Other", goal: "g", evidence: "e" }),
+        /name/,
+      ],
+      [
+        "a project the factory does not have",
+        "audit:octo/other/Test cleanup",
+        JSON.stringify({ name: "Test cleanup", goal: "g", evidence: "e" }),
+        /no project octo\/other/,
+      ],
+      [
+        "a name another audit has in another case",
+        "audit:octo/app/test cleanup",
+        JSON.stringify({ name: "test cleanup", goal: "g", evidence: "e" }),
+        /another audit/,
+      ],
+    ])("refuses %s", async (_label, target, content, error) => {
+      await change(AUDIT, JSON.stringify({ name: "Test cleanup", goal: "g", evidence: "e" }));
+      expect(() =>
+        s.changes.propose({ target, content, summary: "s", conversation: CHAT }),
+      ).toThrow(error);
+    });
+
+    it.each([
+      "audit:octo/app",
+      "audit:octo/app/",
+      "audit:octo/app/..",
+      "audit:octo//x",
+      "audit:app/x",
+      "audit:octo/app/ x",
+    ])("refuses the target %j", (target) => {
+      expect(() =>
+        s.changes.propose({ target, content: "{}", summary: "s", conversation: CHAT }),
+      ).toThrow(RefusedTargetError);
+    });
+
+    it("reverts an edit, an addition, and a removal to the audit as it was", async () => {
+      const first = { name: "Test cleanup", goal: "g", evidence: "e", maxIssues: 2 };
+      const added = await change(AUDIT, JSON.stringify(first));
+      const edited = await change(AUDIT, JSON.stringify({ ...first, admission: "auto" }));
+      await s.changes.revert({ id: edited, conversation: CHAT, request: "undo" });
+      expect(audits()).toEqual([first]);
+
+      const removed = await change(AUDIT, "");
+      expect(audits()).toBeUndefined();
+      await s.changes.revert({ id: removed, conversation: CHAT, request: "put it back" });
+      expect(audits()).toEqual([first]);
+
+      await expect(
+        s.changes.revert({ id: added, conversation: CHAT, request: "undo" }),
+      ).resolves.toBeDefined();
+      expect(audits()).toBeUndefined();
+      expect(policy()).toEqual({ preset: "standard", overrides: {} });
+    });
+
+    it("lets the agent read the presets, with no blank one", () => {
+      const names = s.changes.targets().auditPresets.map((each) => each.name);
+      expect(names).toContain("Design drift");
+      expect(names).toContain("Test cleanup");
+      expect(names).not.toContain("");
+    });
+  });
+
   describe("targets outside the allowlist", () => {
     const propose = (target: string, content = "x"): unknown =>
       s.changes.propose({ target, content, summary: "s", conversation: CHAT });
