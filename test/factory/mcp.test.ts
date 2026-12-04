@@ -307,6 +307,7 @@ describe("FactoryMcp", () => {
       ]);
       expect(listed.threads[0]).toMatchObject({
         environment_id: "env-1",
+        title: "first",
         kind: "implement",
         task_id: task.id,
         repo: "octo/app",
@@ -332,7 +333,7 @@ describe("FactoryMcp", () => {
         },
       ]);
 
-      for (const since of ["yesterday", "Nov 24 2026", "2026-13-45"]) {
+      for (const since of ["yesterday", "Nov 24 2026", "2026-13-45", "2026-11-24T00:00"]) {
         const bad = await c.callTool({ name: "list_threads", arguments: { since } });
         expect(bad.isError).toBe(true);
         expect(JSON.stringify(bad.content)).toContain("not an ISO 8601 time");

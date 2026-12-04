@@ -94,6 +94,7 @@ export interface Busy {
 export interface ThreadUse {
   environmentId: string;
   threadId: string;
+  threadTitle: string;
   createdAt: string;
   status: string;
   /**
@@ -631,7 +632,8 @@ export class ThreadEvents {
   threadUse(window: { since: string; until: string }, repo: string | null): ThreadUse[] {
     return this.db
       .prepare(
-        `SELECT t.environment_id AS environmentId, t.thread_id AS threadId, t.created_at AS createdAt,
+        `SELECT t.environment_id AS environmentId, t.thread_id AS threadId, t.title AS threadTitle,
+           t.created_at AS createdAt,
            t.status, ${WORK_AT} AS workMs, t.config_version AS configVersion,
            t.kind, t.model, c.id AS taskId, c.repo, c.title,
            t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost
