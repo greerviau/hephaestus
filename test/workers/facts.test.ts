@@ -328,3 +328,70 @@ describe("facts.py on macOS", () => {
     }
   });
 });
+
+describe("parseFacts addresses", () => {
+  it("keeps a worker's non-loopback, non-link-local addresses, IPv4 first", () => {
+    const facts = parseFacts(
+      report({
+        system: "Linux",
+        tools: {},
+        addresses: [
+          "127.0.0.1",
+          "2001:db8::5",
+          "192.0.2.20",
+          "::1",
+          "169.254.10.4",
+          "fe80::1c2b:3aff:fe4d:5e6f%eth0",
+          "FE80::1",
+          "198.51.100.7",
+          "192.0.2.20",
+          "not an address",
+          7,
+        ],
+      }),
+      AT,
+    );
+    expect(facts?.addresses).toEqual(["192.0.2.20", "198.51.100.7", "2001:db8::5"]);
+  });
+
+  it("reads a report without addresses, as an older probe sends, or with a failed read, as none reported", () => {
+    expect(parseFacts(report({ system: "Linux", tools: {} }), AT)?.addresses).toBeUndefined();
+    expect(
+      parseFacts(report({ system: "Linux", tools: {}, addresses: null }), AT)?.addresses,
+    ).toBeUndefined();
+  });
+});
+
+describe("facts.py addresses", () => {
+  it("reads a Linux worker's addresses from ip", () => {
+    const bin = mkdtempSync(join(tmpdir(), "facts-ip-"));
+    try {
+      const listing = [
+        "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever",
+        "1: lo    inet6 ::1/128 scope host noprefixroute \\       valid_lft forever preferred_lft forever",
+        "2: eth0    inet 192.0.2.20/24 brd 192.0.2.255 scope global dynamic eth0\\       valid_lft 80000sec",
+        "2: eth0    inet6 fe80::1c2b:3aff:fe4d:5e6f/64 scope link \\       valid_lft forever",
+        "3: wg0    inet 198.51.100.7/32 scope global wg0\\       valid_lft forever",
+        "3: wg0    inet6 2001:db8::5/128 scope global \\       valid_lft forever",
+      ].join("\n");
+      writeFileSync(join(bin, "ip"), `#!/bin/sh\ncat <<'OUT'\n${listing}\nOUT\n`, { mode: 0o755 });
+      const probe = fileURLToPath(new URL("../../templates/worker/facts.py", import.meta.url));
+      const output = execFileSync(
+        "python3",
+        [
+          "-c",
+          "import platform, sys; platform.system = lambda: 'Linux'; exec(compile(open(sys.argv[1]).read(), sys.argv[1], 'exec'))",
+          probe,
+        ],
+        { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` } },
+      );
+      expect(parseFacts(output, AT)?.addresses).toEqual([
+        "192.0.2.20",
+        "198.51.100.7",
+        "2001:db8::5",
+      ]);
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+});

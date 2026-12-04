@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 /** The toolchains every worker reports, with the names the Machines page shows. */
 export const TOOLS = {
   xcode: "Xcode",
@@ -23,6 +25,8 @@ export interface WorkerFacts {
   tools: Partial<Record<ToolName, ToolFact>>;
   /** Missing from facts reported before workers reported their resource use. */
   resources?: ResourceFacts;
+  /** The addresses `machineAddresses` keeps; missing when the worker did not report them. */
+  addresses?: string[];
 }
 
 const MAX_LABEL = 40;
@@ -46,6 +50,33 @@ function text(value: unknown): string | null {
 /** The first dotted version number in a tool's output, such as 27.3.1 in "Docker version 27.3.1, build ce12230". */
 function versionIn(output: string): string | null {
   return /\d+(?:\.\d+)+/.exec(output)?.[0] ?? /\d+/.exec(output)?.[0] ?? null;
+}
+
+/** 127.0.0.0/8, ::1, 169.254.0.0/16, and fe80::/10, which no other machine can reach. */
+function localOnly(address: string, family: number): boolean {
+  const lower = address.toLowerCase();
+  if (family === 4) return lower.startsWith("127.") || lower.startsWith("169.254.");
+  return lower === "::1" || /^fe[89ab][0-9a-f]:/.test(lower);
+}
+
+/**
+ * The IP addresses a machine lists that another machine could reach it on, IPv4 first, each
+ * once, without an IPv6 zone such as %eth0.
+ */
+export function machineAddresses(listed: readonly unknown[]): string[] {
+  const kept: { address: string; family: number }[] = [];
+  for (const value of listed) {
+    if (typeof value !== "string") continue;
+    const address = value.trim().replace(/%.*$/, "");
+    const family = isIP(address);
+    if (family === 0 || localOnly(address, family)) continue;
+    if (kept.some((each) => each.address === address)) continue;
+    kept.push({ address, family });
+  }
+  return [
+    ...kept.filter((each) => each.family === 4),
+    ...kept.filter((each) => each.family === 6),
+  ].map((each) => each.address);
 }
 
 function osRelease(contents: string): Record<string, string> {
@@ -122,6 +153,7 @@ export function parseFacts(output: string, at: string): WorkerFacts | undefined 
     arch: archOf(fields.machine),
     tools,
     resources: resourcesOf(fields.resources),
+    ...(Array.isArray(fields.addresses) ? { addresses: machineAddresses(fields.addresses) } : {}),
   };
 }
 

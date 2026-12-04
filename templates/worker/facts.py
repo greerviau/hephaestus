@@ -1,5 +1,5 @@
-# Prints one FACTS line about this machine: its OS, CPU architecture, toolchains, and its CPU load,
-# memory, and disk use.
+# Prints one FACTS line about this machine: its OS, CPU architecture, toolchains, IP addresses, and
+# its CPU load, memory, and disk use.
 # Each fact is read on its own, so one that fails is left unreported and the rest still print.
 import json, os, platform, re, shutil, subprocess
 
@@ -91,6 +91,24 @@ def disk():
     usage = shutil.disk_usage(os.path.expanduser("~"))
     return {"total": usage.total, "free": usage.free}
 
+def addresses():
+    # The standard library cannot list interfaces, so each OS's own tool is read. Loopback and
+    # link-local addresses are left in, since Hephaestus drops them.
+    system = platform.system()
+    if system == "Linux":
+        text = output("ip", "-o", "addr", "show", limit=None) or output("ifconfig", limit=None)
+    elif system == "Darwin":
+        text = output("ifconfig", limit=None)
+    else:
+        text = output("ipconfig", limit=None)
+    if text is None:
+        raise OSError("no interface listing")
+    # ip and ifconfig write "inet 10.0.0.5/24" or "inet6 fd00::5 prefixlen"; ipconfig writes
+    # "IPv4 Address. . . : 10.0.0.5".
+    found = re.findall(r"\binet6?\s+(?:addr:\s*)?([0-9A-Fa-f:.]+)", text)
+    found += re.findall(r"IPv[46] Address[ .]*:\s*([0-9A-Fa-f:.]+)", text)
+    return found
+
 system = guard(platform.system)
 facts = {
     "system": system,
@@ -107,6 +125,7 @@ facts = {
         "python": guard(python),
         "git": guard(lambda: output("git", "--version")),
     }),
+    "addresses": guard(addresses),
     # Windows has no load average, so its CPU load is left unreported.
     "resources": known({
         "load": guard(lambda: list(os.getloadavg())),
