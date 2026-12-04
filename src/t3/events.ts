@@ -13,7 +13,7 @@ export const ENDED_STATUSES = new Set([
 ]);
 /** Thread statuses in which T3 runs nothing until someone answers the thread's question. */
 const IDLE_STATUSES = new Set(["waiting"]);
-/** The working time recorded plus, while the thread works, the span from its last status change to `@at`. */
+/** The working time recorded plus, while the thread works, the span from its last status change to the at parameter. */
 const WORK_AT = `CASE WHEN work_ms IS NOT NULL AND status NOT IN (${[
   ...ENDED_STATUSES,
   ...IDLE_STATUSES,
@@ -22,7 +22,7 @@ const WORK_AT = `CASE WHEN work_ms IS NOT NULL AND status NOT IN (${[
   .join(", ")})
     THEN work_ms + CAST(ROUND((julianday(@at) - julianday(status_at)) * 86400000) AS INTEGER)
     ELSE work_ms END`;
-/** The SET terms of a status change at `@at`, which close the span the old status started. */
+/** The SET terms of a status change at the at parameter, which close the span the old status started. */
 const ADD_WORK = `work_ms = ${WORK_AT}, status_at = @at`;
 /** Item statuses that will not change again. */
 const FINAL_ITEM_STATUSES = new Set([

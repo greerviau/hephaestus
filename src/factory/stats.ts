@@ -353,7 +353,7 @@ function median(values: (number | null)[]): number | null {
 }
 
 /**
- * The implement and review threads started from `since` to `until`, oldest first, each with its
+ * The implement and review threads started in the window, oldest first, each with its
  * minutes, tokens, and cost, the medians of each kind, and each task's sums, so a thread or task
  * far above the median stands out.
  */

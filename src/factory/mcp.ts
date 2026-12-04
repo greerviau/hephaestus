@@ -439,7 +439,7 @@ const FACTORY_TOOLS = [
   tool({
     name: "list_threads",
     description:
-      "Factory threads (implement and review) started in a window, oldest first, with their title, task, status, config version, minutes spent working (summed over the thread's runs, without the time it sat ended or waiting between them), tokens, and cost; the medians of each kind; and each task's threads, minutes, tokens, and cost summed over the window. A value is null when it was not recorded.",
+      "Factory threads (implement and review) started in a window, oldest first, with their title, task, status, config version, minutes spent working (summed over the thread's runs, without the time it sat ended or waiting between them), tokens, and cost; the medians of each kind; and each task's threads, minutes, tokens, and cost summed over the window. A value is null when it was not recorded; T3 reports no token counts or cost, so those are null unless something else recorded them.",
     shape: {
       since: z
         .string()
