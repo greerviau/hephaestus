@@ -686,7 +686,7 @@ const FACTORY_TOOLS = [
   tool({
     name: "get_host_health",
     description:
-      "Read-only host health: CPU, memory, disk, uptime, the state of Hephaestus's services and workers, each worker's last reported CPU load, memory, and disk use, and recent errors.",
+      "Read-only host health: CPU, memory, disk, uptime, the state of Hephaestus's services and workers, each worker's last reported load average, memory, and disk use, and recent errors.",
     shape: {
       window: z
         .string()

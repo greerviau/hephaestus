@@ -55,32 +55,42 @@ interface Metric {
 const percent = (value: number): string => `${value.toFixed(1)}%`;
 
 /**
- * The three charts' metrics. With the machine's core count, CPU is its load as a percent of the
- * cores, the unit the resource alert and the rows use; without one it stays the raw load.
+ * The four charts' metrics. With the machine's core count, the load average is shown as a percent
+ * of the cores, the unit the resource alert and the rows use; without one it stays the raw load.
+ * The load counts processes waiting on disk as well as on the CPU, so IO pressure sits beside it.
  */
 function metrics(cores: number | null): Metric[] {
-  const cpu: Metric =
+  const load: Metric =
     cores === null
       ? {
-          title: "CPU load (1 min)",
-          name: "Load",
-          noun: "CPU load",
+          title: "Load average (1 min)",
+          name: "Load average",
+          noun: "load average",
           color: "var(--series-1)",
           floor: 0,
           value: (point) => point.cpuLoad,
           format: (value) => value.toFixed(2),
         }
       : {
-          title: "CPU load, % of cores",
-          name: "CPU load",
-          noun: "CPU load",
+          title: "Load average, % of cores",
+          name: "Load average",
+          noun: "load average",
           color: "var(--series-1)",
           floor: 100,
           value: (point) => (point.cpuLoad === null ? null : (point.cpuLoad / cores) * 100),
           format: (value) => `${String(Math.round(value))}%`,
         };
   return [
-    cpu,
+    load,
+    {
+      title: "IO pressure, % stalled",
+      name: "IO pressure",
+      noun: "IO pressure",
+      color: "var(--series-4)",
+      floor: 100,
+      value: (point) => point.ioPressure,
+      format: percent,
+    },
     {
       title: "Memory used, %",
       name: "Memory used",
@@ -145,11 +155,15 @@ export function chartSeries(options: {
 
 function hasReadings(series: ChartSeries): boolean {
   return series.points.some(
-    (point) => point.cpuLoad !== null || point.memoryPercent !== null || point.diskPercent !== null,
+    (point) =>
+      point.cpuLoad !== null ||
+      point.ioPressure !== null ||
+      point.memoryPercent !== null ||
+      point.diskPercent !== null,
   );
 }
 
-/** The CPU, memory, and disk charts of one machine, or a line for a period with no samples. */
+/** The load average, IO pressure, memory, and disk charts of one machine, or a line for a period with no samples. */
 export function resourceCharts(series: ChartSeries, cores: number | null, subject: string): string {
   const period = PERIODS[series.period].label;
   if (!hasReadings(series)) return empty(`No samples in the last ${period}.`);
@@ -168,7 +182,7 @@ export function resourceCharts(series: ChartSeries, cores: number | null, subjec
         });
     return `<div><h3>${escapeHtml(metric.title)}</h3>${chart}</div>`;
   });
-  return `<div class="minis">${charts.join("")}</div>${CHART_TIP_SCRIPT_TAG}`;
+  return `<div class="minis four">${charts.join("")}</div>${CHART_TIP_SCRIPT_TAG}`;
 }
 
 /** Every point with a reading, newest first, as a folded table. */
@@ -177,7 +191,7 @@ function resourceTable(series: ChartSeries, cores: number | null): string {
   return tableFold(
     "Show as a table",
     "Resource use over time",
-    ["Time", "CPU load", "Memory", "Disk"],
+    ["Time", ...shown.map((metric) => metric.name)],
     series.points
       .flatMap((point, index) => {
         const values = shown.map((metric) => metric.value(point));

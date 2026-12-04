@@ -9,7 +9,7 @@ const DARK = `    color-scheme: dark;
     --line: rgba(232,231,226,0.12); --ctl: #7d7c76;
     --accent: #6da7ec; --accent-ink: #0b0b0b; --wash: rgba(109,167,236,0.10);
     --good: #4fc16a; --warn: #e5b045; --crit: #f07a7a; --crit-ink: #0b0b0b;
-    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-muted: #8a8984;
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #a07ee8; --series-muted: #8a8984;
     --grid: #232423; --axis: #3a3b39;
     --add: #12301a; --del: #3a1717;
     --shadow: 0 16px 48px rgba(0,0,0,0.6);`;
@@ -25,7 +25,7 @@ export const STYLESHEET = `:root {
   --line: rgba(27,27,26,0.13); --ctl: #8a8984;
   --accent: #1c5cab; --accent-ink: #ffffff; --wash: rgba(28,92,171,0.08);
   --good: #006300; --warn: #8a5a00; --crit: #b42e2e; --crit-ink: #ffffff;
-  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #12996a; --series-muted: #8a8984;
+  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #12996a; --series-4: #7c52c7; --series-muted: #8a8984;
   --grid: #e6e5df; --axis: #c3c2b7;
   --add: #e3f1e3; --del: #f8e3e1;
   --shadow: 0 16px 48px rgba(0,0,0,0.18);
@@ -502,6 +502,8 @@ textarea.config.short { min-height: 144px; }
 .minis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; padding-top: 16px; }
 .minis h3 { color: var(--ink-2); font-weight: 500; margin-bottom: 8px; }
 .minis svg { max-width: 420px; }
+.minis.four { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; }
+@media (max-width: 1280px) { .minis.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: left; padding: 6px 16px 6px 0; border-bottom: 1px solid var(--line); }
 th { color: var(--muted); font-weight: 400; }
@@ -719,7 +721,7 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .page { padding: 16px 16px 96px; }
   .head .scope select { max-width: 170px; }
   .login { margin-top: 48px; }
-  .cols, .minis { grid-template-columns: minmax(0, 1fr); }
+  .cols, .minis, .minis.four { grid-template-columns: minmax(0, 1fr); }
   .choices, .choices.two { grid-template-columns: minmax(0, 1fr); }
   button, .btn, .nav-group a, select, input[type=text], input[type=number], input[type=password], input[type=url], input[type=search], input[type=email], input[type=file], details.menu > summary, details.menu .pop a, details.menu .pop button, .suggest-list li { min-height: 44px; }
   .icon-btn, details.menu > summary { min-width: 44px; }

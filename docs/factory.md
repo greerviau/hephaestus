@@ -274,7 +274,7 @@ The chat agent answers questions about the factory with three read-only tools. E
 
 - `get_factory_stats` (also `repo` to limit it to one project) gives tasks by stage as they stand now, tasks that reached Done in the window and per day, cycle time from the first thread to Done (median and 90th percentile), review rounds of those tasks, escalations with their targets and reasons, and per project the issues that wait for the owner.
 - `get_usage_stats` (also `repo`) gives the engineer and reviewer threads started in the window, with token counts and cost by role, model, and task. Hephaestus does not capture usage from T3 yet, so a thread has token counts and a cost only when something recorded them, and the report never estimates either. When none is recorded, the report says tokens and cost are not recorded and still gives thread counts. A total that covers only some threads says how many.
-- `get_host_health` gives CPU cores and load average, memory, disk, host uptime, the state of the Hephaestus and Hermes gateway services as systemd reports it, each worker's config version, problem, and last reported CPU load, memory, and disk use (see [Workers](workers.md)), and the failed tool calls, worker tasks, and thread launches recorded in the window.
+- `get_host_health` gives CPU cores and load average, memory, disk, host uptime, the state of the Hephaestus and Hermes gateway services as systemd reports it, each worker's config version, problem, and last reported load average, memory, and disk use (see [Workers](workers.md)), and the failed tool calls, worker tasks, and thread launches recorded in the window.
 
 When data is missing the report says so, and the chat agent is told never to fill a gap with a number it did not get from a tool.
 

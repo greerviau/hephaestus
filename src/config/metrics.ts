@@ -1,5 +1,5 @@
 /**
- * How often Hephaestus samples the host's and workers' CPU, memory, and disk, and how long it
+ * How often Hephaestus samples the host's and workers' load average, IO pressure, memory, and disk, and how long it
  * keeps the samples, as `factory.metrics` holds it. Either field may be left out.
  */
 export interface MetricsConfig {

@@ -645,6 +645,8 @@ const MIGRATIONS: string[] = [
    );`,
   // Whether GitHub's rate limit stopped one of a screener run's reads, which says why it failed.
   "ALTER TABLE screener_runs ADD COLUMN rate_limited INTEGER NOT NULL DEFAULT 0;",
+  // The share of time every process was stalled on IO, which the load average counts but CPU use does not.
+  "ALTER TABLE metric_samples ADD COLUMN io_pressure REAL;",
 ];
 
 const depths = new WeakMap<Database, number>();

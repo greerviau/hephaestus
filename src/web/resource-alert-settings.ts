@@ -16,14 +16,14 @@ const MACHINE_LABELS: Record<ResourceMachine, string> = { host: "Host", workers:
 const METRIC_LABELS: Record<ResourceMetric, string> = {
   diskPercent: "Disk",
   memoryPercent: "Memory",
-  cpuPercent: "CPU load",
+  cpuPercent: "Load",
 };
 
 /** A threshold's name in a refusal, such as "Host disk used (%)". */
 const ERROR_LABELS: Record<ResourceMetric, string> = {
   diskPercent: "disk used (%)",
   memoryPercent: "memory used (%)",
-  cpuPercent: "CPU load (%)",
+  cpuPercent: "load average (%)",
 };
 
 const label = (machine: ResourceMachine, metric: ResourceMetric): string =>
@@ -32,7 +32,7 @@ const label = (machine: ResourceMachine, metric: ResourceMetric): string =>
 const fieldName = (machine: ResourceMachine, metric: ResourceMetric): string =>
   `resourceAlerts.${machine}.${metric}`;
 
-/** The Resource alerts section: the host and workers by disk, memory, and CPU load. */
+/** The Resource alerts section: the host and workers by disk, memory, and load average. */
 export function resourceAlertFields(config: FactoryConfig, submitted?: URLSearchParams): string {
   const saved = resourceAlertSettings(config.factory.resourceAlerts);
   const rows = RESOURCE_MACHINES.map((machine) => {
@@ -46,7 +46,7 @@ export function resourceAlertFields(config: FactoryConfig, submitted?: URLSearch
   return section({
     title: "Resource alerts",
     right: '<span class="r">0 turns an alert off</span>',
-    body: `<table class="form-t"><colgroup><col><col class="n"><col class="n"><col class="n"></colgroup><thead><tr><th></th>${RESOURCE_METRICS.map((metric) => `<th class="r">${METRIC_LABELS[metric]}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table><p class="note">Values are % used. Disk is the disk that holds the home folder. CPU load is the 5-minute average as a percent of cores, so it can pass 100.</p>`,
+    body: `<table class="form-t"><colgroup><col><col class="n"><col class="n"><col class="n"></colgroup><thead><tr><th></th>${RESOURCE_METRICS.map((metric) => `<th class="r">${METRIC_LABELS[metric]}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table><p class="note">Values are % used. Disk is the disk that holds the home folder. Load is the 5-minute load average as a percent of cores, so it can pass 100. On Linux it counts processes waiting on disk as well as those using the CPU.</p>`,
   });
 }
 

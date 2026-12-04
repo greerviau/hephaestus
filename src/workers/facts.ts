@@ -216,6 +216,11 @@ interface ResourceFacts {
   memory: { totalBytes: number; availableBytes: number } | null;
   /** The disk that holds the worker's home folder, where its project clones live. */
   disk: { totalBytes: number; freeBytes: number } | null;
+  /**
+   * The percent of the last minute every process was stalled on IO, null where the machine has no
+   * Linux pressure stall information; missing from facts reported before workers reported it.
+   */
+  ioPressure?: number | null;
 }
 
 function count(value: unknown): number | undefined {
@@ -231,6 +236,11 @@ function cpuOf(load: unknown, cores: unknown): ResourceFacts["cpu"] {
     load: { oneMinute: one, fiveMinutes: five, fifteenMinutes: fifteen },
     cores: cpus !== undefined && Number.isInteger(cpus) && cpus > 0 ? cpus : null,
   };
+}
+
+function percentOf(value: unknown): number | null {
+  const share = count(value);
+  return share === undefined || share > 100 ? null : share;
 }
 
 /** A total and the part of it still free, or null when they do not fit together. */
@@ -255,6 +265,7 @@ function resourcesOf(value: unknown): ResourceFacts {
     cpu: cpuOf(fields.load, fields.cpus),
     memory: memory === null ? null : { totalBytes: memory.total, availableBytes: memory.free },
     disk: disk === null ? null : { totalBytes: disk.total, freeBytes: disk.free },
+    ioPressure: percentOf(fields.io_pressure),
   };
 }
 
@@ -289,6 +300,8 @@ export interface ResourceReadings {
   cpu: Reading<CpuReading>;
   memory: Reading<MemoryReading>;
   disk: Reading<DiskReading>;
+  /** The percent of the last minute every process was stalled on IO. */
+  ioPressure: Reading<number>;
 }
 
 /** The share of `total` not `free`, in percent to one decimal; 0 for a total of nothing. */
@@ -333,6 +346,7 @@ export function resourceReadings(
     disk: reading(
       disk === null ? null : { ...disk, usedPercent: usedPercent(disk.freeBytes, disk.totalBytes) },
     ),
+    ioPressure: reading(resources?.ioPressure ?? null),
   };
 }
 
@@ -345,7 +359,7 @@ function cpuText(cpu: CpuReading): string {
   const { load } = cpu;
   const cores =
     cpu.cores === null ? "" : ` on ${String(cpu.cores)} ${cpu.cores === 1 ? "core" : "cores"}`;
-  return `load ${load.oneMinute.toFixed(2)} (1 min), ${load.fiveMinutes.toFixed(2)} (5 min), ${load.fifteenMinutes.toFixed(2)} (15 min)${cores}`;
+  return `${load.oneMinute.toFixed(2)} (1 min), ${load.fiveMinutes.toFixed(2)} (5 min), ${load.fifteenMinutes.toFixed(2)} (15 min)${cores}`;
 }
 
 function memoryText(memory: MemoryReading): string {
@@ -368,14 +382,14 @@ export function unavailableText(
   return `the worker could not read it in its report at ${time(lastReportAt)}`;
 }
 
-/** The worker's CPU, memory, and disk use for a chat, each with when it was reported. */
+/** The worker's load average, memory, and disk use for a chat, each with when it was reported. */
 export function resourcesText(readings: ResourceReadings): string {
   const part = <T>(name: string, reading: Reading<T>, text: (value: T) => string): string =>
     reading.available
       ? `${name} ${text(reading.value)} (reported ${reading.at})`
       : `${name} unavailable (${unavailableText(reading.reason, reading.lastReportAt)})`;
   return [
-    part("CPU", readings.cpu, cpuText),
+    part("load average", readings.cpu, cpuText),
     part("memory", readings.memory, memoryText),
     part("disk", readings.disk, diskText),
   ].join("; ");

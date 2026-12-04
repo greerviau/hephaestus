@@ -294,9 +294,9 @@ describe("FactoryMcp", () => {
       lines[lines.findIndex((line) => line.includes(`- ${label}:`)) + 1] ?? "";
     expect(resources("on-box")).toContain("memory 75% used");
     expect(resources("off-box")).toBe(
-      "    - Resources: CPU unavailable (the worker is offline); memory unavailable (the worker is offline); disk unavailable (the worker is offline).",
+      "    - Resources: load average unavailable (the worker is offline); memory unavailable (the worker is offline); disk unavailable (the worker is offline).",
     );
-    expect(resources("gone-box")).toContain("CPU unavailable (the worker is offline)");
+    expect(resources("gone-box")).toContain("load average unavailable (the worker is offline)");
     await c.close();
   });
 

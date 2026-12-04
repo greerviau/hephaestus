@@ -25,6 +25,8 @@ const probe: HostProbe = {
   hostname: () => "anvil",
   osRelease: () => 'NAME="Ubuntu"\nVERSION_ID="26.04"\n',
   addresses: () => ["192.0.2.5"],
+  ioPressure: () =>
+    "some avg10=70.00 avg60=65.10 avg300=50.00 total=1\nfull avg10=40.00 avg60=35.25 avg300=30.00 total=1\n",
 };
 
 const SERVICES = { service: "active", hermesGateway: null };
@@ -115,10 +117,10 @@ describe("hostHealth", () => {
     expect(text).toContain("Hermes gateway service: unknown (systemd could not be asked)");
     expect(text).toContain("Worker one: enabled, config version 3, problem: not signed in");
     expect(text).toContain(
-      "Resources: CPU unavailable (not reported yet); memory unavailable (not reported yet); disk unavailable (not reported yet).",
+      "Resources: load average unavailable (not reported yet); memory unavailable (not reported yet); disk unavailable (not reported yet).",
     );
     expect(text).toContain(
-      "Resources: CPU load 2.00 (1 min), 1.50 (5 min), 1.00 (15 min) on 4 cores (reported 2026-11-25T11:45:00.000Z); memory 75% used, 2.0 GiB available of 8.0 GiB (reported 2026-11-25T11:45:00.000Z); disk unavailable (the worker could not read it in its report at 2026-11-25T11:45:00.000Z).",
+      "Resources: load average 2.00 (1 min), 1.50 (5 min), 1.00 (15 min) on 4 cores (reported 2026-11-25T11:45:00.000Z); memory 75% used, 2.0 GiB available of 8.0 GiB (reported 2026-11-25T11:45:00.000Z); disk unavailable (the worker could not read it in its report at 2026-11-25T11:45:00.000Z).",
     );
     expect(text).not.toMatch(/\|/);
   });
@@ -224,6 +226,27 @@ describe("host probes", () => {
     expect(host.disk?.totalBytes).toBeGreaterThan(0);
     expect(host.uptimeSeconds).toBeGreaterThan(0);
     expect(existsSync(join(bin, "called"))).toBe(false);
+  });
+
+  it("reads IO pressure from the full line's avg60, or gives null where the kernel has none", () => {
+    expect(readHost({ path: "/", probe }).ioPressure).toBe(35.25);
+    for (const value of [0, 100]) {
+      const text = `full avg10=0.00 avg60=${String(value)}.00 avg300=0.00 total=1\n`;
+      expect(readHost({ path: "/", probe: { ...probe, ioPressure: () => text } }).ioPressure).toBe(
+        value,
+      );
+    }
+    for (const ioPressure of [
+      () => undefined,
+      () => "some avg10=1.00 avg60=2.00 avg300=3.00 total=1\n",
+      () => "full avg10=1.00 avg60=nope avg300=3.00 total=1\n",
+      () => "full avg10=1.00 avg60=100.01 avg300=3.00 total=1\n",
+      () => {
+        throw new Error("no such file");
+      },
+    ]) {
+      expect(readHost({ path: "/", probe: { ...probe, ioPressure } }).ioPressure).toBeNull();
+    }
   });
 
   it("names the host and its OS from os-release, or gives null for either it cannot read", () => {
