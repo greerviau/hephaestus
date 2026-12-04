@@ -9,7 +9,7 @@ import type { LaunchOptions, T3Adapter, ThreadState } from "../t3/adapter.js";
 import { T3ToolError } from "../t3/connection.js";
 import { ENDED_STATUSES, type Busy, type ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
-import { FACTORY_CLAUDE, FACTORY_CODEX, type WorkerManager } from "../workers/manager.js";
+import { FACTORY_INSTANCES, type WorkerManager } from "../workers/manager.js";
 import type { UsageMonitor } from "./usage.js";
 import { LIMIT_CONTINUED, LimitRecovery, NO_LIMIT, limitKey, type Selection } from "./limits.js";
 import {
@@ -289,8 +289,6 @@ const AFTER_CHECKS: readonly string[] = [
 export function checksPassedAtGate(why: string | null): boolean {
   return why !== null && AFTER_CHECKS.some((start) => why.startsWith(start));
 }
-
-const INSTANCE: Record<Provider, string> = { claude: FACTORY_CLAUDE, codex: FACTORY_CODEX };
 
 type Worker = { environmentId: string; home: string };
 
@@ -1658,13 +1656,13 @@ export class Pipeline {
     const factory = this.options.config()?.document.factory;
     if (factory === undefined) return [];
     const own: Selection = {
-      providerInstanceId: INSTANCE[provider],
+      providerInstanceId: FACTORY_INSTANCES[provider],
       ...launchModel(modelFor(factory, job, provider), provider),
     };
     const choice = jobBackup(factory, job);
     if (choice === undefined) return [own];
     const backup: Selection = {
-      providerInstanceId: INSTANCE[choice.provider],
+      providerInstanceId: FACTORY_INSTANCES[choice.provider],
       ...launchModel(choice, choice.provider),
     };
     return limitKey(backup) === limitKey(own) ? [own] : [own, backup];
@@ -1737,7 +1735,7 @@ export class Pipeline {
     const backup = factory === undefined ? undefined : jobBackup(factory, job);
     const onBackup =
       backup !== undefined &&
-      launch.providerInstanceId === INSTANCE[backup.provider] &&
+      launch.providerInstanceId === FACTORY_INSTANCES[backup.provider] &&
       launch.model === backup.model;
     return onBackup ? undefined : providerOfInstance(launch.providerInstanceId);
   }
@@ -1850,7 +1848,7 @@ export class Pipeline {
             environmentId: worker.environmentId,
             projectId,
             title: `Task ${String(task.id)}: ${task.title}`.slice(0, 120),
-            providerInstanceId: INSTANCE[provider],
+            providerInstanceId: FACTORY_INSTANCES[provider],
             ...this.modelOptions("implement", provider),
             runtimeMode: "full-access",
             workspace: { type: "worktree", baseRef: `origin/${base}`, branch },
@@ -2279,7 +2277,7 @@ export class Pipeline {
             environmentId: worker.environmentId,
             projectId: task.projectId ?? "",
             title: `Review task ${String(task.id)}: ${task.title}`.slice(0, 120),
-            providerInstanceId: INSTANCE[reviewer],
+            providerInstanceId: FACTORY_INSTANCES[reviewer],
             ...this.modelOptions("review", reviewer),
             runtimeMode: "full-access",
             workspace: {

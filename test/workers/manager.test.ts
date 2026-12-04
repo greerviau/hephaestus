@@ -481,7 +481,9 @@ describe("WorkerManager", () => {
   });
 
   it("rolls a newer version out after the worker's running deploy ends", async () => {
-    await manager.deployVersion(1);
+    await makeReady();
+    await manager.deploy("env-1");
+    const running = t3.launches.length;
     const second = store.createVersion({
       document: sampleConfig(),
       author: "t",
@@ -490,10 +492,10 @@ describe("WorkerManager", () => {
     });
     store.approve(second.id);
     await manager.deployVersion(second.id);
-    expect(t3.launches).toHaveLength(1);
+    expect(t3.launches).toHaveLength(running);
     expect(manager.desired()?.version).toBe(2);
 
-    finishThread("t1", deployed(1, SHA));
+    finishThread(`t${String(running)}`, deployed(1, SHA));
     await manager.tick();
 
     const deploys = t3.launches.filter((launch) => launch.title === "Hephaestus: deploy config");
@@ -1114,15 +1116,19 @@ describe("WorkerManager", () => {
 
     reports = [];
     clock += 11 * 60_000;
+    const launches = t3.launches.length;
     await manager.tick();
     expect(viewOf("env-1")).toMatchObject({ claude: "missing", codex: "missing" });
+    // With both instances gone, the repair deploy has nothing to run on and fails instead.
+    await manager.tick();
+    expect(t3.launches).toHaveLength(launches);
+    expect(viewOf("env-1").tasks.deploy?.status).toBe("failed");
 
     // A T3 that stops offering the list keeps the last finding.
     reports = undefined;
     clock += 11 * 60_000;
     await manager.tick();
     expect(viewOf("env-1").codex).toBe("missing");
-    await finishRepair();
 
     reports = [
       { providerInstanceId: FACTORY_CLAUDE, constraints: ["Provider is not authenticated."] },
@@ -1204,6 +1210,7 @@ describe("WorkerManager", () => {
   });
 
   it("accepts a cleanup only when the thread completed and reported removal", async () => {
+    await makeReady();
     const task = await manager.startCleanup("env-1");
     await manager.finish(task, "failed", "CLEANED instances=none hephaestus=removed");
     expect(manager.task(task.id)?.status).toBe("failed");
@@ -1256,6 +1263,334 @@ describe("WorkerManager", () => {
   });
 });
 
+describe("WorkerManager setup threads", () => {
+  const FACTORY = [FACTORY_CLAUDE, FACTORY_CODEX];
+  const setupLaunches = (from: number): LaunchOptions[] =>
+    t3.launches.slice(from).filter((launch) => !launch.title.startsWith("Hephaestus: check "));
+
+  /** Deploys version 1 to env-1 and finishes the test turns with the given replies. */
+  async function deployWith(claude: string, codex: string): Promise<void> {
+    await manager.deployVersion(1);
+    finishThread("t1", deployed(1, SHA));
+    await manager.tick();
+    finishThread("t2", claude);
+    finishThread("t3", codex);
+    await manager.tick();
+  }
+
+  it("starts every setup thread on a factory instance once the worker has one signed in", async () => {
+    await makeReady();
+    const from = t3.launches.length;
+
+    await manager.deploy("env-1");
+    finishThread(`t${String(t3.launches.length)}`, deployed(1, SHA));
+    await manager.tick();
+    await manager.startClaudeSignIn("env-1");
+    finishThread(`t${String(t3.launches.length)}`, "TOKEN-SET");
+    await manager.startCodexSignIn("env-1");
+    finishThread(`t${String(t3.launches.length)}`, "CODEX-SIGNED-IN");
+    await manager.tick();
+    await manager.startUsageRead("env-1");
+    await manager.startCleanup("env-1");
+
+    const setup = setupLaunches(from);
+    expect(new Set(setup.map((launch) => launch.title))).toEqual(
+      new Set([
+        "Hephaestus: deploy config",
+        "Hephaestus: sign in Claude",
+        "Hephaestus: sign in Codex",
+        "Hephaestus: read usage",
+        "Hephaestus: remove factory setup",
+      ]),
+    );
+    for (const launch of setup) expect(FACTORY).toContain(launch.providerInstanceId);
+    // A sign-in runs on the other provider, which it does not sign out, and so does a cleanup.
+    expect(setup.find((launch) => launch.title === "Hephaestus: sign in Claude")).toMatchObject({
+      providerInstanceId: FACTORY_CODEX,
+    });
+    expect(setup.find((launch) => launch.title === "Hephaestus: sign in Codex")).toMatchObject({
+      providerInstanceId: FACTORY_CLAUDE,
+    });
+    expect(
+      setup.find((launch) => launch.title === "Hephaestus: remove factory setup"),
+    ).toMatchObject({ providerInstanceId: FACTORY_CLAUDE });
+  });
+
+  it("reads both providers' usage on the factory Claude when the owner's own Claude is signed out", async () => {
+    reports = [
+      { providerInstanceId: "claudeAgent", constraints: ["Claude Code is not authenticated."] },
+      { providerInstanceId: FACTORY_CLAUDE, constraints: [] },
+      { providerInstanceId: FACTORY_CODEX, constraints: [] },
+    ];
+    await makeReady();
+    const from = t3.launches.length;
+    await manager.startUsageRead("env-1");
+
+    const read = t3.launches.at(-1);
+    expect(t3.launches).toHaveLength(from + 1);
+    expect(read).toMatchObject({
+      title: "Hephaestus: read usage",
+      providerInstanceId: FACTORY_CLAUDE,
+      model: "claude-sonnet-5-5",
+    });
+    const window = { utilization: 30, resets_at: "2026-11-25T15:00:00Z" };
+    finishThread(
+      `t${String(from + 1)}`,
+      [
+        `USAGE claude-usage ${JSON.stringify({ five_hour: window })}`,
+        `USAGE codex ${JSON.stringify({ rateLimits: { primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 1795705200 } } })}`,
+      ].join("\n"),
+    );
+    await manager.tick();
+    const usage = manager.usageRead("env-1");
+    expect(usage?.claude).toMatchObject({ windows: [{ kind: "five-hour", usedPercent: 30 }] });
+    expect(usage?.codex).toMatchObject({ windows: [{ kind: "five-hour", usedPercent: 20 }] });
+  });
+
+  it("runs setup threads on the one factory provider a worker has signed in, on that provider's model", async () => {
+    await deployWith("Not logged in", "FACTORY-READY");
+    expect(viewOf("env-1")).toMatchObject({ claude: "signed-out", codex: "signed-in" });
+    const from = t3.launches.length;
+
+    await manager.startUsageRead("env-1");
+    await manager.startClaudeSignIn("env-1");
+    await manager.startCleanup("env-1");
+
+    const setup = setupLaunches(from);
+    expect(setup).toHaveLength(3);
+    for (const launch of setup) {
+      expect(launch).toMatchObject({ providerInstanceId: FACTORY_CODEX, model: "gpt-6.2-sol" });
+    }
+  });
+
+  it("runs setup threads on the Claude-only worker's factory Claude, the Housekeeping model included", async () => {
+    const document = sampleConfig();
+    document.factory.setup = {
+      instanceId: "claudeAgent",
+      model: "claude-haiku-5-5",
+      effort: "low",
+    };
+    const second = store.createVersion({ document, author: "t", message: "hk", parentId: 1 });
+    store.approve(second.id);
+    await manager.deployVersion(second.id);
+    finishThread("t1", deployed(second.id, SHA2));
+    await manager.tick();
+    finishThread("t2", "FACTORY-READY");
+    finishThread("t3", "Not logged in");
+    await manager.tick();
+    const from = t3.launches.length;
+
+    await manager.startUsageRead("env-1");
+    await manager.startCodexSignIn("env-1");
+
+    const setup = setupLaunches(from);
+    expect(setup).toHaveLength(2);
+    for (const launch of setup) {
+      expect(launch).toMatchObject({
+        providerInstanceId: FACTORY_CLAUDE,
+        model: "claude-haiku-5-5",
+        options: [{ id: "effort", value: "low" }],
+      });
+    }
+  });
+
+  it("passes over a signed-in instance T3 reports broken after its test turn passed", async () => {
+    await makeReady();
+    reports = [
+      { providerInstanceId: FACTORY_CLAUDE, constraints: ["Provider executable not found."] },
+      { providerInstanceId: FACTORY_CODEX, constraints: [] },
+    ];
+    clock += 11 * 60_000;
+    await manager.tick();
+    expect(manager.worker("env-1")?.instances.claude?.problem).toBe(
+      "Provider executable not found.",
+    );
+
+    await manager.startCodexSignIn("env-1");
+
+    expect(t3.launches.at(-1)).toMatchObject({
+      title: "Hephaestus: sign in Codex",
+      providerInstanceId: FACTORY_CODEX,
+    });
+  });
+
+  /** A Claude-only worker deployed again, whose Claude test turn after that deploy failed with no reply. */
+  async function claudeTestFailed(): Promise<void> {
+    await deployWith("FACTORY-READY", "Not logged in");
+    await manager.deploy("env-1");
+    const deploy = t3.launches.length;
+    finishThread(`t${String(deploy)}`, deployed(1, SHA));
+    await manager.tick();
+    finishThread(`t${String(deploy + 1)}`, "", "failed");
+    finishThread(`t${String(deploy + 2)}`, "Not logged in");
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ claude: "signed-out", codex: "signed-out" });
+  }
+
+  it("runs no setup thread on an instance whose last test turn failed, a sign-in of it included", async () => {
+    await claudeTestFailed();
+    const launches = t3.launches.length;
+
+    const signIn = await manager.startClaudeSignIn("env-1");
+    const deploy = await manager.deploy("env-1");
+
+    expect(t3.launches).toHaveLength(launches);
+    for (const task of [signIn, deploy]) {
+      expect(manager.task(task.id)?.status).toBe("failed");
+    }
+  });
+
+  it("runs every setup thread on an instance whose test failed once T3 reports it working since", async () => {
+    await claudeTestFailed();
+    reports = [
+      { providerInstanceId: FACTORY_CLAUDE, constraints: [] },
+      { providerInstanceId: FACTORY_CODEX, constraints: [] },
+    ];
+    clock += 11 * 60_000;
+    await manager.tick();
+    const from = t3.launches.length;
+
+    await manager.deploy("env-1");
+    finishThread(`t${String(t3.launches.length)}`, "DEPLOY-FAILED boom");
+    await manager.tick();
+    await manager.startClaudeSignIn("env-1");
+
+    expect(setupLaunches(from).map((launch) => [launch.title, launch.providerInstanceId])).toEqual([
+      ["Hephaestus: deploy config", FACTORY_CLAUDE],
+      ["Hephaestus: sign in Claude", FACTORY_CLAUDE],
+    ]);
+  });
+
+  it("puts a provider on its usage limit after one signed in, even when Housekeeping names it", async () => {
+    await makeReady();
+    await manager.deploy("env-1");
+    const deploy = t3.launches.length;
+    finishThread(`t${String(deploy)}`, deployed(1, SHA));
+    await manager.tick();
+    finishThread(`t${String(deploy + 1)}`, "You've hit your usage limit.");
+    finishThread(`t${String(deploy + 2)}`, "FACTORY-READY");
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ claude: "limited", codex: "signed-in" });
+
+    await manager.startUsageRead("env-1");
+
+    expect(t3.launches.at(-1)).toMatchObject({
+      title: "Hephaestus: read usage",
+      providerInstanceId: FACTORY_CODEX,
+    });
+  });
+
+  it("breaks a tie for Housekeeping's provider, except that a cleanup runs on Claude", async () => {
+    const document = sampleConfig();
+    document.factory.setup = { instanceId: "codex", model: "gpt-6.2-sol" };
+    const second = store.createVersion({ document, author: "t", message: "hk", parentId: 1 });
+    store.approve(second.id);
+    await manager.deployVersion(second.id);
+    finishThread("t1", deployed(second.id, SHA2));
+    await manager.tick();
+    finishThread("t2", "FACTORY-READY");
+    finishThread("t3", "FACTORY-READY");
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ claude: "signed-in", codex: "signed-in" });
+    const from = t3.launches.length;
+
+    await manager.startUsageRead("env-1");
+    await manager.startCleanup("env-1");
+
+    expect(setupLaunches(from).map((launch) => [launch.title, launch.providerInstanceId])).toEqual([
+      ["Hephaestus: read usage", FACTORY_CODEX],
+      ["Hephaestus: remove factory setup", FACTORY_CLAUDE],
+    ]);
+  });
+
+  it("puts an instance whose test failed, even one T3 reports working since, after one with no known fault", async () => {
+    await makeReady();
+    await manager.deploy("env-1");
+    const deploy = t3.launches.length;
+    finishThread(`t${String(deploy)}`, deployed(1, SHA));
+    await manager.tick();
+    // Claude's check fails; Codex's is still under way.
+    finishThread(`t${String(deploy + 1)}`, "", "failed");
+    await manager.tick();
+    reports = [
+      { providerInstanceId: FACTORY_CLAUDE, constraints: [] },
+      { providerInstanceId: FACTORY_CODEX, constraints: [] },
+    ];
+    clock += 11 * 60_000;
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ claude: "signed-out", codex: "checking" });
+    const from = t3.launches.length;
+
+    await manager.startUsageRead("env-1");
+
+    expect(setupLaunches(from).map((launch) => launch.providerInstanceId)).toEqual([FACTORY_CODEX]);
+  });
+
+  it("uses the Housekeeping instance only for a worker's first deploy and first sign-in", async () => {
+    await manager.deployVersion(1);
+    expect(t3.launches[0]).toMatchObject({
+      title: "Hephaestus: deploy config",
+      providerInstanceId: "claudeAgent",
+    });
+    finishThread("t1", deployed(1, SHA));
+    await manager.tick();
+    finishThread("t2", "Not logged in");
+    finishThread("t3", "Not logged in");
+    await manager.tick();
+    await manager.startClaudeSignIn("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({
+      title: "Hephaestus: sign in Claude",
+      providerInstanceId: "claudeAgent",
+    });
+    finishThread(`t${String(t3.launches.length)}`, "TOKEN-FAILED no token was given");
+    await manager.tick();
+    // Nothing else falls back: with no factory instance signed in, the thread fails at once.
+    const launches = t3.launches.length;
+    await manager.startUsageRead("env-1");
+    const deploy = await manager.deploy("env-1");
+    expect(t3.launches).toHaveLength(launches);
+    for (const task of [viewOf("env-1").tasks.usage, deploy]) {
+      expect(manager.task(task?.id ?? 0)).toMatchObject({ status: "failed" });
+      expect(String(manager.task(task?.id ?? 0)?.detail.reason)).toMatch(
+        /neither Factory Claude nor Factory Codex on this worker is signed in to run it, and Hephaestus runs your own T3 instance only for a worker's first deploy and first sign-in/,
+      );
+    }
+    expect(viewOf("env-1").blocker).toMatch(/^The last deploy failed: neither Factory Claude/);
+  });
+
+  it("never falls back to the owner's instance once a factory provider was signed in, even after both lose it", async () => {
+    await makeReady();
+    reports = [
+      { providerInstanceId: FACTORY_CLAUDE, constraints: ["Provider is not authenticated."] },
+      { providerInstanceId: FACTORY_CODEX, constraints: ["Provider is not authenticated."] },
+    ];
+    clock += 11 * 60_000;
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ claude: "signed-out", codex: "signed-out" });
+    const launches = t3.launches.length;
+
+    const signIn = await manager.startClaudeSignIn("env-1");
+
+    expect(t3.launches).toHaveLength(launches);
+    expect(manager.task(signIn.id)?.status).toBe("failed");
+  });
+
+  it("starts no setup thread on the owner's instance while the factory instances exist", async () => {
+    await makeReady();
+    const from = t3.launches.length;
+    await manager.deploy("env-1");
+    await manager.startClaudeSignIn("env-1");
+    await manager.startCodexSignIn("env-1");
+    await manager.startUsageRead("env-1");
+    await manager.startCleanup("env-1");
+
+    expect(t3.launches.length).toBeGreaterThan(from);
+    for (const launch of t3.launches.slice(from)) {
+      expect([FACTORY_CLAUDE, FACTORY_CODEX]).toContain(launch.providerInstanceId);
+    }
+  });
+});
+
 describe("WorkerManager usage reads", () => {
   const usageLine = (percent: number): string =>
     `USAGE claude-usage ${JSON.stringify({ five_hour: { utilization: percent, resets_at: "2026-11-25T15:00:00Z" } })}`;
@@ -1272,7 +1607,7 @@ describe("WorkerManager usage reads", () => {
     const read = t3.launches.at(-1);
     expect(read).toMatchObject({
       title: "Hephaestus: read usage",
-      providerInstanceId: "claudeAgent",
+      providerInstanceId: FACTORY_CLAUDE,
     });
     expect(read?.message).toContain("bash read-usage.sh '");
     expect(events.thread("env-1", `t${String(before + 1)}`)?.kind).toBe("setup");
@@ -1389,6 +1724,7 @@ describe("WorkerManager worktree cleanup", () => {
     await manager.tick();
 
     expect(cleanups()).toHaveLength(1);
+    expect(cleanups()[0]?.providerInstanceId).toBe(FACTORY_CLAUDE);
     const message = cleanups()[0]?.message ?? "";
     expect(message).toContain(`bash remove-worktrees.sh ${arg(done)} ${arg(abandoned)}\``);
     for (const id of [escalated, parked, unsettled]) {
