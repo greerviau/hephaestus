@@ -10,7 +10,7 @@ import {
   type Task,
   type TaskEvent,
 } from "../factory/tasks.js";
-import { treeTops, waitsOnTriage, type TrackedIssue, type TreeLeaf } from "../factory/intake.js";
+import { treeTops, waitsOnTriage, type TreeLeaf } from "../factory/intake.js";
 import {
   DEFAULT_PARK_HOURS,
   VALIDATION_FAILED,
@@ -105,14 +105,6 @@ const MAX_DETAILS = 10_000;
 /** The longest note for the lead, and the longest reason to abandon. */
 const MAX_NOTE = 2000;
 const DOT = ' <span aria-hidden="true">&middot;</span> ';
-
-/** Factory projects in the config, plus any repo a task or issue names. */
-export function projects(factory: FactoryPages, tasks: Task[], issues: TrackedIssue[]): string[] {
-  const names = new Set(Object.keys(factory.store.current()?.document.projects ?? {}));
-  for (const item of tasks) names.add(item.repo);
-  for (const issue of issues) names.add(issue.repo);
-  return [...names].sort();
-}
 
 function threadStatus(thread: StoredThread): string {
   if (isRunning(thread)) {

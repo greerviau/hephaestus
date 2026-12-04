@@ -78,7 +78,7 @@ export const INSTANCES: Record<EffortProvider, readonly string[]> = {
 };
 
 /** The T3 option ids that set effort, for reading back which effort a launch used. */
-export const EFFORT_OPTION_IDS: ReadonlySet<string> = new Set(
+const EFFORT_OPTION_IDS: ReadonlySet<string> = new Set(
   Object.values(EFFORT).map(({ optionId }) => optionId),
 );
 

@@ -6,13 +6,13 @@ import { barFigure, CHART_DIR, deliverChart } from "./chart-image.js";
 import { factoryStats, formatFactoryStats, formatUsageStats, usageStats } from "./stats.js";
 
 export const REPORT_KINDS = ["factory_stats", "usage_stats", "chart"] as const;
-export type ReportKind = (typeof REPORT_KINDS)[number];
+type ReportKind = (typeof REPORT_KINDS)[number];
 
 export const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
-export type Weekday = (typeof WEEKDAYS)[number];
+type Weekday = (typeof WEEKDAYS)[number];
 
 /** Which report to make: the same request a stats or chart tool call takes. */
-export interface ReportRequest {
+interface ReportRequest {
   kind: ReportKind;
   metric?: ChartMetric | undefined;
   window?: string | undefined;
@@ -20,14 +20,14 @@ export interface ReportRequest {
 }
 
 /** Days of the week, a time of day as HH:MM, and the IANA time zone that time is read in. */
-export interface ReportSchedule {
+interface ReportSchedule {
   days: Weekday[];
   time: string;
   timeZone: string;
 }
 
 /** Where a report posts: a chat on one platform, as `Messaging.sendTo` takes it. */
-export interface Conversation {
+interface Conversation {
   platform: PlatformName;
   chat: string;
 }
@@ -44,7 +44,7 @@ export interface ScheduledReport {
 }
 
 /** Posts a message to a chat; with `attachments`, its `MEDIA:` lines attach files. */
-export type Send = (
+type Send = (
   platform: PlatformName,
   chat: string,
   text: string,
@@ -264,7 +264,7 @@ function fromRow(row: Row): ScheduledReport {
   };
 }
 
-export interface ScheduledReportsOptions {
+interface ScheduledReportsOptions {
   db: Database;
   now?: () => Date;
   /** Where chart PNGs are written; defaults to the folder the chart tool uses. */
@@ -466,7 +466,7 @@ const ROLE_WORDS = /^(lead|communicator|improver)$/i;
  * Text with each role name, which escalation reasons and errors can carry, said as "the factory".
  * A `MEDIA:` line is kept as is, since it is the attached file's path.
  */
-export function withoutRoleNames(text: string): string {
+function withoutRoleNames(text: string): string {
   return text
     .split("\n")
     .map((line) =>

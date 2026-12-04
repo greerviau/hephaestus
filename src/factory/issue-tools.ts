@@ -3,10 +3,10 @@ import { z } from "zod";
 import { projectKey, type ProjectConfig } from "../config/document.js";
 import type { GitHub, IssueDetail, IssueSummary, LinkedIssue } from "./github.js";
 import { NotAFactoryProjectError, type IssueTreeMember } from "./intake.js";
-import { tool } from "./tool.js";
+import { cut, tool } from "./tool.js";
 
 /** The most issues `list_issues` returns, and how many it returns when no limit is given. */
-export const MAX_LISTED_ISSUES = 100;
+const MAX_LISTED_ISSUES = 100;
 const DEFAULT_LISTED_ISSUES = 30;
 
 /** An issue's body or a comment's text longer than this is cut, so one long issue cannot fill the chat agent's context. */
@@ -16,7 +16,7 @@ export const MAX_ISSUE_TEXT = 8_000;
 const MAX_SUB_ISSUE_TEXT = 2_000;
 
 /** The most sub-issues one read of a tree's top issue lists, so a large tree fits one read. */
-export const MAX_LISTED_SUB_ISSUES = 50;
+const MAX_LISTED_SUB_ISSUES = 50;
 
 const repo = z.string().describe("owner/repo of a factory project");
 const issueNumber = z.number().int().positive();
@@ -26,11 +26,6 @@ export type IssueApi = Pick<
   GitHub,
   "listIssues" | "readIssue" | "editIssue" | "setIssueState" | "labelIssue"
 >;
-
-function cut(text: string, limit = MAX_ISSUE_TEXT): string {
-  if (text.length <= limit) return text;
-  return `${text.slice(0, limit)}\n[cut: ${String(text.length - limit)} more characters]`;
-}
 
 function present(issue: IssueSummary): Record<string, unknown> {
   return {
@@ -50,12 +45,12 @@ function presentDetail(issue: IssueDetail): Record<string, unknown> {
   return {
     ...present(issue),
     state_reason: issue.stateReason,
-    body: cut(issue.body),
+    body: cut(issue.body, MAX_ISSUE_TEXT),
     comments: issue.comments.map((comment) => ({
       author: comment.author,
       created_at: comment.createdAt,
       url: comment.url,
-      body: cut(comment.body),
+      body: cut(comment.body, MAX_ISSUE_TEXT),
     })),
     ...(issue.commentCount > shown
       ? { comments_note: `The first ${String(shown)} of ${String(issue.commentCount)} comments.` }
@@ -167,12 +162,12 @@ export class ProjectIssues {
       notice: untrustedNotice(tag),
       ...presentDetail(issue),
       title: wrap(issue.title),
-      body: wrap(cut(issue.body)),
+      body: wrap(cut(issue.body, MAX_ISSUE_TEXT)),
       comments: issue.comments.map((comment) => ({
         author: comment.author,
         created_at: comment.createdAt,
         url: comment.url,
-        body: wrap(cut(comment.body)),
+        body: wrap(cut(comment.body, MAX_ISSUE_TEXT)),
       })),
       ...presentLinks(issue, wrap),
       ...(tree.length === 0

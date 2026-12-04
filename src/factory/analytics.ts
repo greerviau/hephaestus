@@ -1,7 +1,7 @@
 import type { Database } from "../store.js";
 import { dayIn } from "../time.js";
 
-export interface DailyCounts {
+interface DailyCounts {
   /** The day, `YYYY-MM-DD`, in the zone the numbers were asked for. */
   day: string;
   /** Distinct PRs that first reached the merge gate in the window on this day. */

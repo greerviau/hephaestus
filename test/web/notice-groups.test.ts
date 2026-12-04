@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupWorkerNotices, nameList } from "../../src/web/notice-groups.js";
+import { groupWorkerNotices } from "../../src/web/notice-groups.js";
 
 describe("groupWorkerNotices", () => {
   it("merges the notices of one key, keeping each key in the order it first appears", () => {
@@ -38,13 +38,5 @@ describe("groupWorkerNotices", () => {
 
   it("returns no groups for no notices", () => {
     expect(groupWorkerNotices([])).toEqual([]);
-  });
-});
-
-describe("nameList", () => {
-  it("joins one, two, or more names as a phrase", () => {
-    expect(nameList(["a"])).toBe("a");
-    expect(nameList(["a", "b"])).toBe("a and b");
-    expect(nameList(["a", "b", "c"])).toBe("a, b, and c");
   });
 });

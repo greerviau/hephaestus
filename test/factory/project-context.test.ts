@@ -108,7 +108,7 @@ describe("ProjectContext", () => {
     const total = projects.reduce((sum, project) => sum + (project.readme?.length ?? 0), 0);
     expect(total).toBeLessThan(MAX_TOTAL_CHARS + 400);
     expect(projects.every((project) => project.readme_truncated)).toBe(true);
-    expect(projects[0]?.readme).toMatch(/\[cut: the rest is longer than/);
+    expect(projects[0]?.readme).toMatch(/\[cut: \d+ more characters\]/);
   });
 
   it("reads the default branch again once its copy is older than the refresh time", async () => {

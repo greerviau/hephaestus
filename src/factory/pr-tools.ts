@@ -2,19 +2,19 @@ import { z } from "zod";
 import { projectKey, type ProjectConfig } from "../config/document.js";
 import type { GitHub, PullRequestFile, PullRequestReview } from "./github.js";
 import { NotAFactoryProjectError } from "./intake.js";
-import { tool } from "./tool.js";
+import { cut, tool } from "./tool.js";
 
 /** A diff longer than this many characters is cut, so one large PR cannot fill the chat agent's context. */
 export const MAX_DIFF_CHARS = 30_000;
 
 /** The most changed files `read_pull_request_diff` lists. */
-export const MAX_LISTED_FILES = 300;
+const MAX_LISTED_FILES = 300;
 
 /** The most comments of each kind `list_pull_request_comments` returns, newest kept. */
-export const MAX_LISTED_COMMENTS = 100;
+const MAX_LISTED_COMMENTS = 100;
 
 /** A PR's body or a comment's text longer than this is cut. */
-export const MAX_PR_TEXT = 8_000;
+const MAX_PR_TEXT = 8_000;
 
 const repo = z.string().describe("owner/repo of a factory project");
 const prNumber = z.number().int().positive();
@@ -29,7 +29,7 @@ export type PrApi = Pick<
 >;
 
 /** What the factory's own review recorded for the task a PR belongs to. */
-export interface FactoryReview {
+interface FactoryReview {
   task: number;
   stage: string;
   /** Whether a review thread approved exactly the PR's current head commit. */
@@ -37,16 +37,11 @@ export interface FactoryReview {
 }
 
 /** Finds the factory's review of a PR's head, or undefined when no task has that PR. */
-export type FactoryReviewLookup = (
+type FactoryReviewLookup = (
   repo: string,
   number: number,
   headSha: string,
 ) => FactoryReview | undefined;
-
-function cut(text: string): string {
-  if (text.length <= MAX_PR_TEXT) return text;
-  return `${text.slice(0, MAX_PR_TEXT)}\n[cut: ${String(text.length - MAX_PR_TEXT)} more characters]`;
-}
 
 /** The newest items, at most MAX_LISTED_COMMENTS, with a note naming how many were left out. */
 function newest<T>(items: readonly T[], what: string): { items: T[]; note?: string } {
@@ -125,7 +120,7 @@ export class ProjectPulls {
       created_at: pr.createdAt,
       updated_at: pr.updatedAt,
       merged_at: pr.mergedAt,
-      body: cut(pr.body),
+      body: cut(pr.body, MAX_PR_TEXT),
       checks: {
         state: pr.checks.state,
         failed: pr.checks.failed.map(checkName),
@@ -218,7 +213,7 @@ export class ProjectPulls {
         commit: review.commitId,
         submitted_at: review.submittedAt,
         url: review.url,
-        body: cut(review.body),
+        body: cut(review.body, MAX_PR_TEXT),
       })),
       line_comments: inline.items.map((comment) => ({
         author: comment.author,
@@ -227,13 +222,13 @@ export class ProjectPulls {
         commit: comment.commitId,
         created_at: comment.createdAt,
         url: comment.url,
-        body: cut(comment.body),
+        body: cut(comment.body, MAX_PR_TEXT),
       })),
       conversation: conversation.items.map((comment) => ({
         author: comment.author,
         created_at: comment.createdAt,
         url: comment.url,
-        body: cut(comment.body),
+        body: cut(comment.body, MAX_PR_TEXT),
       })),
       ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
     };

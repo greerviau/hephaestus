@@ -16,7 +16,7 @@ export class UpdateRunningError extends Error {
   }
 }
 
-export interface SelfUpdateStatus {
+interface SelfUpdateStatus {
   running: boolean;
   /** The last run's output, when there was one. */
   log?: string;

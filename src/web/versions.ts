@@ -5,7 +5,7 @@ import type { BackgroundDeploys } from "./deploys.js";
 /** Publishes a version and deploys it to every worker. */
 export type Deploy = (id: number) => Promise<{ hermesError?: string }>;
 
-export type Published =
+type Published =
   | { state: "draft"; id: number }
   | { state: "approved"; id: number }
   | { state: "deploying"; id: number };

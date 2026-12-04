@@ -446,16 +446,14 @@ describe("Work", () => {
     );
   });
 
-  it("says a held factory-filed issue whose project was removed was filed by the factory", async () => {
+  it("says a waiting factory-filed issue whose project was removed was filed by the factory", async () => {
     dashboard = await startDashboard();
     dashboard.h.db
       .prepare(
         `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, created_at, updated_at)
-         VALUES ('octo/gone', 77, 'Split part', 'hephaestus', 'factory', 'communicator', 'held-cap', 'x', 'x')`,
+         VALUES ('octo/gone', 77, 'Split part', 'hephaestus', 'factory', 'communicator', 'awaiting-owner', 'x', 'x')`,
       )
       .run();
-    await dashboard.h.intake.poll();
-    expect(dashboard.h.intake.issue("octo/gone", 77)?.state).toBe("awaiting-owner");
 
     const { html } = await dashboard.get("/work?tab=needs");
 

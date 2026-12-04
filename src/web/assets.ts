@@ -16,7 +16,7 @@ import { TRIAGE_SCRIPT, TRIAGE_SCRIPT_PATH } from "./triage.js";
 import { UNCHANGED_SCRIPT, UNCHANGED_SCRIPT_PATH } from "./unchanged.js";
 
 /** A file the dashboard serves to anyone, signed in or not, at a fixed path. */
-export interface Asset {
+interface Asset {
   contentType: string;
   /** Called when the asset is first served; the result is kept. */
   body: () => string | Buffer;

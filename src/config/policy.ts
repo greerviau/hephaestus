@@ -74,9 +74,6 @@ export const PRESETS: Record<PresetName, PolicySettings> = {
   },
 };
 
-/** Policy settings earlier versions had, which a config may still set and which are ignored. */
-export const RETIRED_POLICY_SETTINGS: readonly string[] = ["openIssueCap"];
-
 /** The preset's settings with the project's overrides applied on top. */
 export function resolvePolicy(policy: Policy): PolicySettings {
   return { ...structuredClone(PRESETS[policy.preset]), ...structuredClone(policy.overrides) };

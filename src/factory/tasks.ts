@@ -170,7 +170,7 @@ export interface NotFixed {
 }
 
 /** A task's findings left open, with the task they belong to, for a read across tasks. */
-export type OpenNote<T> = T & { repo: string; title: string };
+type OpenNote<T> = T & { repo: string; title: string };
 
 /** An event with the task it belongs to, as the Activity page lists it. */
 export type RecentEvent = TaskEvent & { title: string; repo: string; issueNumber: number | null };

@@ -6,12 +6,12 @@ export interface DiscordMessage {
   timestamp?: string;
 }
 
-export interface DiscordThread {
+interface DiscordThread {
   id: string;
   parent_id: string | null;
 }
 
-export interface DiscordChannel {
+interface DiscordChannel {
   id: string;
   type: number;
   guild_id?: string;

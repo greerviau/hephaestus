@@ -44,7 +44,7 @@ function gatewayLoads(): string {
 }
 
 /** Whether this build offers the roles MCP tools, a plugin, or dispatcher settings the running factory gateway has not loaded. */
-export function gatewayToolsChanged(db: Database): boolean {
+function gatewayToolsChanged(db: Database): boolean {
   return getMeta(db, GATEWAY_TOOLS_KEY) !== gatewayLoads();
 }
 
@@ -53,7 +53,7 @@ export function recordGatewayTools(db: Database): void {
   setMeta(db, GATEWAY_TOOLS_KEY, gatewayLoads());
 }
 
-export interface SyncOptions {
+interface SyncOptions {
   paths: Paths;
   store: ConfigStore;
   db: Database;

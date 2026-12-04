@@ -45,7 +45,7 @@ function round(value: number, places = 1): number {
 }
 
 /** A task done in a window, as stats, charts, and plots count it. */
-export interface DoneTask {
+interface DoneTask {
   id: number;
   repo: string;
   prNumber: number | null;
@@ -77,7 +77,7 @@ export function doneTasks(db: Database, window: StatsWindow, repo: string | null
     .all({ repo, since: window.since, until: window.until }) as DoneTask[];
 }
 
-export interface FactoryStats {
+interface FactoryStats {
   window: StatsWindow;
   repo: string | null;
   /** Tasks as they stand now, not limited to the window. */
@@ -95,7 +95,7 @@ export interface FactoryStats {
   heldIssues: { repo: string; awaitingOwner: number }[];
 }
 
-export interface EscalationReason {
+interface EscalationReason {
   taskId: number;
   repo: string;
   to: string;
@@ -188,7 +188,7 @@ function roundOrNull(value: number | null): number | null {
 }
 
 /** What one group of threads used, with each total only when it was recorded. */
-export interface UsageGroup {
+interface UsageGroup {
   threads: number;
   /** Threads with recorded token counts. */
   withTokens: number;
@@ -199,7 +199,7 @@ export interface UsageGroup {
   costUsd: number | null;
 }
 
-export interface UsageStats {
+interface UsageStats {
   window: StatsWindow;
   repo: string | null;
   total: UsageGroup;

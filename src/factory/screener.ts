@@ -49,9 +49,9 @@ const SUGGESTION = {
 
 export type SuggestionInput = z.infer<z.ZodObject<typeof SUGGESTION>>;
 
-export type RunOutcome = "suggested" | "failed";
+type RunOutcome = "suggested" | "failed";
 
-export interface ScreenerRun {
+interface ScreenerRun {
   id: number;
   repo: string;
   number: number;

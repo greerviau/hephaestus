@@ -21,9 +21,9 @@ const MAX_REASON = 300;
 const CRITERIA =
   /^#{1,6}[ \t]+acceptance criteria[ \t]*:?[ \t]*\r?$\n(?:[ \t]*\r?\n)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\S/im;
 
-export type SurveyOutcome = "finished" | "failed";
+type SurveyOutcome = "finished" | "failed";
 
-export interface SurveyRun {
+interface SurveyRun {
   id: number;
   repo: string;
   /** The most issues the run may file, from the project's survey config when it started. */
@@ -88,7 +88,7 @@ const FINDING = {
     ),
 };
 
-export type FindingInput = z.infer<z.ZodObject<typeof FINDING>>;
+type FindingInput = z.infer<z.ZodObject<typeof FINDING>>;
 
 /** The design survey's runs, kept in the database so the MCP server and the scheduler share them. */
 export class SurveyRuns {
@@ -241,7 +241,7 @@ export class SurveyRuns {
   }
 }
 
-export interface DesignSurveysOptions {
+interface DesignSurveysOptions {
   db: Database;
   runs: SurveyRuns;
   /** The config in force: the deployed version. */

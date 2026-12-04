@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import { dayFormat } from "../time.js";
+import { MONTHS, dayFormat } from "../time.js";
 import { cookie } from "./http.js";
 
 export const TIMES_SCRIPT_PATH = "/assets/times.js";
@@ -22,7 +22,7 @@ export const ZONE_COOKIE = "hephaestus_tz";
  * a live refresh or a swapped pane brings in are rewritten too.
  */
 export const TIMES_SCRIPT = `(function () {
-  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var MONTHS = ${JSON.stringify(MONTHS)};
   var zone = "";
   try {
     zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";

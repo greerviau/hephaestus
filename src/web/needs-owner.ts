@@ -12,7 +12,7 @@ import { waitsOnTriage, treeTops } from "../factory/intake.js";
 type Notification = ReturnType<TaskStore["notifications"]>[number];
 
 /** The reads that what needs the owner comes from, narrowed to a project where they belong to one. */
-export interface OwnerSources {
+interface OwnerSources {
   /** The project's escalated tasks. */
   tasks: Read<Task[]>;
   issues: Read<TrackedIssue[]>;

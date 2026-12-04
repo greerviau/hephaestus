@@ -26,7 +26,7 @@ export const LOGIN_FAILURE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_CONCURRENT_LOGINS = 4;
 const MAX_LOGIN_FORM_BYTES = 4096;
 
-export interface DashboardOptions {
+interface DashboardOptions {
   db: Database;
   /** Sent with every response, so install can confirm its own dashboard answers on the port. */
   instanceId: string;

@@ -3,6 +3,8 @@
  * keeps under docs/, read from GitHub's default branch. The source can only read, so nothing here
  * can change a repo or run its code.
  */
+import { cut } from "./tool.js";
+
 export interface ProjectDocsSource {
   /** The README on the default branch, or undefined when the repo has none. */
   readme(repo: string): Promise<string | undefined>;
@@ -13,11 +15,11 @@ export interface ProjectDocsSource {
 }
 
 /** The most README text one project gives, so a long README cannot crowd out the conversation. */
-export const MAX_README_CHARS = 16_000;
+const MAX_README_CHARS = 16_000;
 /** The most text one doc gives. */
 export const MAX_DOC_CHARS = 24_000;
 /** The most docs listed for one project. */
-export const MAX_DOCS_LISTED = 50;
+const MAX_DOCS_LISTED = 50;
 /** The most README text all projects give together; each project gets an equal share. */
 export const MAX_TOTAL_CHARS = 48_000;
 /**
@@ -29,7 +31,7 @@ export const CONTEXT_TTL_MS = 10 * 60_000;
 /** Docs the chat agent can read: Markdown and plain text, which carry the project's own words. */
 const DOC_FILE = /\.(md|markdown|mdx|txt|rst)$/i;
 
-export interface ProjectSummary {
+interface ProjectSummary {
   repo: string;
   /** The README's text, cut to fit; null when the repo has none or it could not be read. */
   readme: string | null;
@@ -40,19 +42,11 @@ export interface ProjectSummary {
   error?: string;
 }
 
-export interface ProjectDoc {
+interface ProjectDoc {
   repo: string;
   path: string;
   text: string;
   truncated: boolean;
-}
-
-function cut(text: string, limit: number): { text: string; truncated: boolean } {
-  if (text.length <= limit) return { text, truncated: false };
-  return {
-    text: `${text.slice(0, limit)}\n[cut: the rest is longer than ${String(limit)} characters]`,
-    truncated: true,
-  };
 }
 
 /** The config's own spelling of a factory project, or an error naming a repo that is not one. */
@@ -120,11 +114,10 @@ export class ProjectContext {
       repos.map(async (name): Promise<ProjectSummary> => {
         try {
           const { readme, docs } = await this.read(name);
-          const text = readme === undefined ? undefined : cut(readme, share);
           return {
             repo: name,
-            readme: text?.text ?? null,
-            readme_truncated: text?.truncated ?? false,
+            readme: readme === undefined ? null : cut(readme, share),
+            readme_truncated: readme !== undefined && readme.length > share,
             docs,
           };
         } catch (error) {
@@ -151,6 +144,11 @@ export class ProjectContext {
     }
     const text = await this.source.file(name, path);
     if (text === undefined) throw new Error(`${path} no longer exists in ${name}.`);
-    return { repo: name, path, ...cut(text, MAX_DOC_CHARS) };
+    return {
+      repo: name,
+      path,
+      text: cut(text, MAX_DOC_CHARS),
+      truncated: text.length > MAX_DOC_CHARS,
+    };
   }
 }

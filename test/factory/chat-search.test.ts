@@ -97,6 +97,19 @@ describe("ChatSearch on Slack", () => {
     expect(api.headers.every((header) => header === "Bearer xoxb-1")).toBe(true);
   });
 
+  it("cuts a long match to 500 characters and says how many were left out", async () => {
+    const text = `needle ${"a".repeat(600)}`;
+    const { chat } = search({
+      [history()]: {
+        body: { ok: true, messages: [{ ts: "1700000100.000000", user: "U1", text }] },
+      },
+    });
+    const result = await chat.search("slack", "C0123ABCD", "needle");
+    expect(result.matches.map((match) => match.text)).toEqual([
+      `${text.slice(0, 500)}\n[cut: ${String(text.length - 500)} more characters]`,
+    ]);
+  });
+
   it("reads later pages by cursor, and says when nothing matched", async () => {
     const { chat, api } = search({
       [history()]: {

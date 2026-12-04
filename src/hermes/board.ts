@@ -15,7 +15,7 @@ export const STAGES = [
 ] as const;
 export type Stage = (typeof STAGES)[number];
 
-export type KanbanState = "ready" | "scheduled" | "done" | "archived";
+type KanbanState = "ready" | "scheduled" | "done" | "archived";
 
 /**
  * Where each task stage sits on the board. `running` belongs to a live Hermes
@@ -112,7 +112,7 @@ function holdReason(event: KanbanEvent): string {
   return event.error === undefined ? gaveUp : `${gaveUp} The last one: ${event.error}`;
 }
 
-export interface NewTask {
+interface NewTask {
   title: string;
   body: string;
   /** Retrying with the same key returns the existing task. */

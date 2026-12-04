@@ -9,7 +9,7 @@ export interface Loop {
   now?: boolean;
 }
 
-export interface LoopRunnerOptions {
+interface LoopRunnerOptions {
   log?: (message: string, error: unknown) => void;
 }
 

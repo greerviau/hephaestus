@@ -64,7 +64,7 @@ function hatchFill(color: string): string {
   return `repeating-linear-gradient(45deg,${color} 0 3px,var(--bg) 3px 5px)`;
 }
 
-export interface ColumnsOptions {
+interface ColumnsOptions {
   /** Unique on the page; names the hatch patterns. */
   id: string;
   labels: string[];
@@ -192,7 +192,7 @@ export function columns(options: ColumnsOptions): string {
   return `<div class="chart"><svg class="wide" viewBox="0 0 ${String(width)} ${String(height)}" role="img" aria-label="${escapeHtml(options.aria)}">${wide.join("")}</svg><svg class="narrow" height="${String(height)}" role="img" aria-label="${escapeHtml(options.aria)}">${narrow.join("")}</svg></div>`;
 }
 
-export interface LineOptions {
+interface LineOptions {
   labels: string[];
   /** null means no reading for that label, which breaks the line. */
   values: (number | null)[];

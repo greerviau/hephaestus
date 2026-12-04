@@ -240,7 +240,7 @@ export function stageName(stage: string, pastChecks = false): string {
 }
 
 /** The stage a task in progress is at, by the name the task page's tracker gives it. */
-export function taskStage(task: Task): string {
+function taskStage(task: Task): string {
   return stageName(task.stage, checksPassedAtGate(task.waiting));
 }
 
@@ -424,7 +424,7 @@ export function handoffFailedText(handoff: HandoffState | undefined): string {
  * to their own pages, because a list page reloads and would drop the text.
  * None while a Send to lead runs, so nothing acts on the task meanwhile.
  */
-export function escalationActions(item: Task, back: string, handoff?: HandoffState): string {
+function escalationActions(item: Task, back: string, handoff?: HandoffState): string {
   if (handoff === "sending") return statusText("run", "Sending to lead");
   const actions = taskActions(item);
   const id = String(item.id);

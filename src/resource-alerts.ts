@@ -40,7 +40,7 @@ function valueText(metric: ResourceMetric, value: number): string {
     : `${String(value)}% used`;
 }
 
-export interface ResourceAlertsOptions {
+interface ResourceAlertsOptions {
   db: Database;
   tasks: Pick<TaskStore, "notify">;
   /** The deployed config's thresholds. */

@@ -8,7 +8,7 @@ type BindValues =
  * A prepared statement. Rows come back untyped for each caller to name, and counts are numbers
  * because the store never turns on node:sqlite's BigInt reads.
  */
-export interface Statement {
+interface Statement {
   run(...parameters: BindValues): { changes: number; lastInsertRowid: number };
   get(...parameters: BindValues): unknown;
   all(...parameters: BindValues): unknown[];

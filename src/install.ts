@@ -33,7 +33,7 @@ export class NotInstalledError extends Error {
   }
 }
 
-export interface InstallOptions {
+interface InstallOptions {
   paths: Paths;
   service: ServiceManager;
   password: string;
@@ -130,7 +130,7 @@ export async function install(options: InstallOptions): Promise<void> {
   }
 }
 
-export interface UninstallResult {
+interface UninstallResult {
   /** Baseline entries that changed since install, or undefined when the baseline was unusable. */
   drift: Drift[] | undefined;
 }

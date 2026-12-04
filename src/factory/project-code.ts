@@ -39,13 +39,13 @@ const MAX_MATCH_LINES = 10;
 /** A NUL in a file's first bytes marks it as binary, as git decides. */
 const BINARY_SNIFF_BYTES = 8000;
 
-export interface ProjectDirectory {
+interface ProjectDirectory {
   repo: string;
   path: string;
   entries: { path: string; type: CodeEntry["type"]; size?: number }[];
 }
 
-export interface ProjectFile {
+interface ProjectFile {
   repo: string;
   path: string;
   start_line: number;
@@ -59,7 +59,7 @@ export interface ProjectFile {
   next_start_column?: number;
 }
 
-export interface ProjectSearch {
+interface ProjectSearch {
   repo: string;
   query: string;
   matches: { path: string; lines: string[] }[];

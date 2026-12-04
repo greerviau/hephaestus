@@ -9,7 +9,7 @@ export function hermesModel(text: string): string | undefined {
 }
 
 /** The model and provider a Hermes config.yaml names, each undefined when it names none. */
-export function hermesModelSettings(text: string): { model?: string; provider?: string } {
+function hermesModelSettings(text: string): { model?: string; provider?: string } {
   const block = hermesModelBlock(text);
   const model = block.default ?? block.model;
   return {

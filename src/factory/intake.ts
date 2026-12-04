@@ -29,7 +29,7 @@ import {
 const LOOKUPS_PER_POLL = 10;
 
 /** Deeper than GitHub nests sub-issues, which is 8 levels, so a walk down a tree always ends. */
-export const MAX_TREE_DEPTH = 10;
+const MAX_TREE_DEPTH = 10;
 
 /** How long a filing whose outcome is unknown is looked for among the open issues. */
 const PENDING_FILING_MS = 7 * 24 * 60 * 60 * 1000;
@@ -83,7 +83,7 @@ function unstarted(row: Pick<Candidate, "taskId" | "startedAt" | "stage">): bool
   );
 }
 
-export type IssueState = "admitted" | "awaiting-owner" | "rejected";
+type IssueState = "admitted" | "awaiting-owner" | "rejected";
 
 export interface TrackedIssue {
   repo: string;
@@ -110,7 +110,7 @@ export interface TrackedIssue {
 }
 
 /** An issue directly under another: tracked by intake, on its sub-issue list, or both. */
-export type IssueChild = { tracked: TrackedIssue; sub?: SubIssue } | { sub: SubIssue };
+type IssueChild = { tracked: TrackedIssue; sub?: SubIssue } | { sub: SubIssue };
 
 /**
  * Where an issue in a waiting tree stands for Hephaestus: an issue that waits on Triage with it; a
@@ -147,7 +147,7 @@ export interface TreeLeaf extends IssueRef {
 }
 
 /** What a survey finding's record holds as `filedBy`: the role that files it. */
-export const SURVEY_FILER = "surveyor";
+const SURVEY_FILER = "surveyor";
 
 /** A factory-filed issue the design survey filed, which waits for the owner instead of being admitted. */
 export function isSurveyFinding(issue: Pick<TrackedIssue, "provenance" | "filedBy">): boolean {
@@ -167,7 +167,7 @@ export function waitsOnTriage(issue: TrackedIssue): boolean {
 }
 
 /** {@link waitsOnTriage} as SQL over `issues`, under the alias `table` when one is given. */
-export function waitsOnTriageSql(table?: string): string {
+function waitsOnTriageSql(table?: string): string {
   const column = (name: string): string => (table === undefined ? name : `${table}.${name}`);
   return `(${column("provenance")} = 'external' OR (${column("provenance")} = 'factory' AND ${column("filed_by")} = '${SURVEY_FILER}')) AND ${column("state")} = 'awaiting-owner' AND ${column("closed")} = 0`;
 }
@@ -228,11 +228,11 @@ interface TreeNode {
 }
 
 /** What admission does on the Hermes board; absent when the factory Hermes root is not set up. */
-export interface Board {
+interface Board {
   createTask(task: { title: string; body: string; idempotencyKey: string }): Promise<string>;
 }
 
-export interface IntakeOptions {
+interface IntakeOptions {
   db: Database;
   tasks: TaskStore;
   github: Pick<
@@ -257,7 +257,7 @@ export interface IntakeOptions {
 }
 
 /** What the owner asks for on GitHub when rejecting an issue. Hephaestus writes nothing unless asked. */
-export interface RejectOptions {
+interface RejectOptions {
   reason?: string;
   /** Posts the reason as a comment on the issue; only a reason with text is posted. */
   comment?: boolean;
@@ -537,36 +537,30 @@ export class Intake {
     return this.options.github.commentOnIssue(repo, number, body);
   }
 
-  /** Records open issues nobody has seen, then admits any open issue an earlier version held at its cap. */
+  /** Records open issues nobody has seen, then settles the trees they form. */
   poll(): Promise<void> {
     return this.serial(async () => {
       const repos = Object.keys(this.options.config()?.projects ?? {});
       // Projects run side by side, so a slow list or read in one delays nothing in another,
       // and each has its own share of the reads, so none goes without.
       const share = Math.max(1, Math.floor(LOOKUPS_PER_POLL / Math.max(1, repos.length)));
-      // Issue numbers GitHub showed open in this poll, by repo in lower case.
-      const seenOpen = new Map<string, Set<number>>();
       await Promise.all(
         repos.map(async (repo) => {
-          const seen = new Set<number>();
-          seenOpen.set(repo.toLowerCase(), seen);
           try {
-            await this.pollRepo(repo, share, seen);
+            await this.pollRepo(repo, share);
           } catch (error) {
             console.error(`Polling the issues of ${repo} failed`, error);
           }
         }),
       );
-      await this.admitLegacyHeld(seenOpen);
       await this.linkParents();
       await this.settleTrees();
       await this.closeFinishedContainers(await this.readSubIssueLists());
     });
   }
 
-  private async pollRepo(repo: string, reads: number, seenOpen: Set<number>): Promise<void> {
+  private async pollRepo(repo: string, reads: number): Promise<void> {
     const open = await this.options.github.openIssues(repo);
-    for (const issue of open) seenOpen.add(issue.number);
     // Before anything is recorded as external, so a filing whose reply was lost is found as ours.
     const linked = new Set<number>();
     await this.settlePending(repo, open, undefined, linked);
@@ -589,7 +583,7 @@ export class Intake {
     );
     this.recordWaitingText(repo, open);
     this.options.tasks.recordGitHubText(repo, open);
-    await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads, seenOpen);
+    await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads);
   }
 
   /**
@@ -844,23 +838,17 @@ export class Intake {
    * whose text is compared, closed ones included: a few per poll, in the order they joined the line, to stay well inside
    * GitHub's rate limit.
    */
-  private async reconcile(
-    repo: string,
-    open: Set<number>,
-    reads: number,
-    seenOpen: Set<number>,
-  ): Promise<void> {
+  private async reconcile(repo: string, open: Set<number>, reads: number): Promise<void> {
     const mark = this.db.prepare(
       "UPDATE issues SET closed = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
     );
     const complete = open.size < OPEN_ISSUES_LIMIT;
-    // held-cap is an earlier version's state; its closed mark is kept so a reopened one is admitted.
     const rows = this.db
       .prepare(
         `SELECT i.number, i.state, i.closed, i.task_id AS taskId, c.started_at AS startedAt, c.stage,
            (c.issue_body IS NOT NULL AND c.stage NOT IN ('Done', 'Abandoned')) AS keeps, i.container
          FROM issues i LEFT JOIN tasks c ON c.id = i.task_id WHERE i.repo = ? COLLATE NOCASE
-         AND i.state IN ('admitted', 'awaiting-owner', 'held-cap') ORDER BY i.read_order`,
+         AND i.state IN ('admitted', 'awaiting-owner') ORDER BY i.read_order`,
       )
       .all(repo) as Candidate[];
     const candidates: Candidate[] = [];
@@ -894,7 +882,6 @@ export class Intake {
       try {
         const issue = found.get(issueKey({ repo, number: candidate.number }));
         const state = issue?.state;
-        if (state === "OPEN") seenOpen.add(candidate.number);
         // The open list leaves this issue out, so its own read keeps its links current.
         if (issue !== undefined) this.recordLinks(repo, [issue]);
         if (issue !== undefined && candidate.keeps === 1) {
@@ -1609,32 +1596,6 @@ export class Intake {
     // The project was removed while GitHub filed the issue; it waits for the owner instead.
     if (projectFor(this.options.config()?.projects, repo) === undefined) return;
     await this.admit(issue, text);
-  }
-
-  /**
-   * Admits the issues an earlier version held because their project was at its cap of
-   * factory-filed issues, as filing would now. Only an issue GitHub showed open in this
-   * poll is admitted: the stored mark may be stale when a list or read failed or ran out
-   * of reads, and a task for a closed issue would start work nobody wants. Any other keeps
-   * its old state, which the poll still follows, so it is admitted once seen open. One
-   * whose project is gone waits for the owner, as a filing for a removed project does.
-   */
-  private async admitLegacyHeld(seenOpen: Map<string, Set<number>>): Promise<void> {
-    const rows = this.db
-      .prepare("SELECT * FROM issues WHERE state = 'held-cap' ORDER BY read_order")
-      .all() as Row[];
-    for (const row of rows) {
-      if (projectFor(this.options.config()?.projects, row.repo) === undefined) {
-        this.setState(row.repo, row.number, "awaiting-owner");
-        continue;
-      }
-      if (seenOpen.get(row.repo.toLowerCase())?.has(row.number) !== true) continue;
-      try {
-        await this.admit(toIssue({ ...row, state: "awaiting-owner" }));
-      } catch (error) {
-        console.error(`Admitting ${row.repo}#${String(row.number)} failed`, error);
-      }
-    }
   }
 
   /**

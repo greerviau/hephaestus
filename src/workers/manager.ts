@@ -48,7 +48,7 @@ function testModel(config: FactoryConfig, provider: Provider): ModelChoice {
   return modelFor(config.factory, "implement", provider);
 }
 
-export type TaskKind =
+type TaskKind =
   | "deploy"
   | "claude-sign-in"
   | "codex-sign-in"
@@ -57,7 +57,7 @@ export type TaskKind =
   | "usage"
   | "cleanup"
   | "worktrees";
-export type TaskStatus = "running" | "succeeded" | "failed";
+type TaskStatus = "running" | "succeeded" | "failed";
 
 export interface WorkerTask {
   id: number;
@@ -77,7 +77,7 @@ export interface WorkerTask {
   updatedAt: string;
 }
 
-export interface Worker {
+interface Worker {
   environmentId: string;
   label: string;
   enabled: boolean;
@@ -94,7 +94,7 @@ export interface Worker {
 
 export type Provider = "claude" | "codex";
 
-export interface InstanceCheck {
+interface InstanceCheck {
   exists: boolean;
   enabled: boolean;
   /** False when T3 said the instance is not signed in. */
@@ -138,7 +138,7 @@ export interface WorkerView extends Worker {
 }
 
 /** The version every worker should run, and the commit its tag points at. */
-export interface DesiredDeploy {
+interface DesiredDeploy {
   version: number;
   sha: string;
   tag: string;
@@ -225,7 +225,7 @@ export interface InstanceReport {
   constraints: string[];
 }
 
-export interface WorkerManagerOptions {
+interface WorkerManagerOptions {
   db: Database;
   store: ConfigStore;
   t3: T3Adapter;
