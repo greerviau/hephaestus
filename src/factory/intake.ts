@@ -172,6 +172,15 @@ function waitsOnTriageSql(table?: string): string {
   return `(${column("provenance")} = 'external' OR (${column("provenance")} = 'factory' AND ${column("filed_by")} = '${SURVEY_FILER}')) AND ${column("state")} = 'awaiting-owner' AND ${column("closed")} = 0`;
 }
 
+/**
+ * The note for a sub-issue's board task when an issue above it has a started task: that task
+ * keeps running, so the lead decides how the sub-issues fit with it.
+ */
+function startedNote(above: IssueRef, taskId: number, under: readonly IssueRef[]): string {
+  const label = (ref: IssueRef): string => `${ref.repo}#${String(ref.number)}`;
+  return `Issue ${label(above)} gained new sub-issues after task ${String(taskId)} started work on it: ${under.map(label).join(", ")}. Task ${String(taskId)} keeps running, and each new sub-issue without sub-issues of its own gets its own task. Decide how this one fits with it.`;
+}
+
 /** A title as filing compares it with open issues: in lower case, with its spacing collapsed. */
 export function titleKey(title: string): string {
   return title.trim().replace(/\s+/g, " ").toLowerCase();
@@ -1459,14 +1468,12 @@ export class Intake {
       const task = this.options.tasks.find(above.taskId);
       if (task === undefined || task.startedAt === null) continue;
       if (task.stage === "Done" || task.stage === "Abandoned") continue;
-      const label = (ref: { repo: string; number: number }): string =>
-        `${ref.repo}#${String(ref.number)}`;
       const under = admitted.filter((each) =>
         this.ancestors(each.repo, each.number).some(
           (other) => same(other.repo, above.repo) && other.number === above.number,
         ),
       );
-      return `Issue ${label(above)} gained new sub-issues after task ${String(task.id)} started work on it: ${under.map(label).join(", ")}. Task ${String(task.id)} keeps running, and each new sub-issue without sub-issues of its own gets its own task. Decide how this one fits with it.`;
+      return startedNote(above, task.id, under);
     }
     return undefined;
   }
@@ -1531,8 +1538,9 @@ export class Intake {
 
   /**
    * Marks a container issue and every open issue that waits under it in a factory project,
-   * through open container issues, as admitted in one write, so none of them waits on Triage or
-   * heads a tree the screener reads while the leaf issues' tasks are made one at a time.
+   * through open container issues that wait or are admitted, as admitted in one write, so none of
+   * them waits on Triage or heads a tree the screener reads while the leaf issues' tasks are made
+   * one at a time.
    */
   private admitTree(top: TrackedIssue): void {
     const projects = this.options.config()?.projects;
@@ -1546,11 +1554,9 @@ export class Intake {
     for (const parent of marked) {
       if (!parent.container) continue;
       for (const child of under.get(issueKey(parent)) ?? []) {
-        if (
-          child.state === "awaiting-owner" &&
-          !child.closed &&
-          projectFor(projects, child.repo) !== undefined
-        ) {
+        const reached =
+          child.state === "awaiting-owner" || (child.state === "admitted" && child.container);
+        if (reached && !child.closed && projectFor(projects, child.repo) !== undefined) {
           marked.push(child);
         }
       }
@@ -1669,7 +1675,7 @@ export class Intake {
    */
   private async createBoardTask(
     taskId: number,
-    issue: TrackedIssue,
+    issue: IssueRef & { title: string },
     note: string | undefined,
   ): Promise<boolean> {
     const board = this.options.board?.();
@@ -1694,18 +1700,49 @@ export class Intake {
    */
   private async retryBoardTasks(): Promise<void> {
     if (this.options.board?.() === undefined) return;
-    const rows = this.db
+    const pending = this.db
       .prepare(
-        `SELECT tasks.id, issues.repo, issues.number FROM tasks JOIN issues
+        `SELECT tasks.id AS taskId, issues.repo, issues.number, issues.title FROM tasks JOIN issues
            ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
              AND issues.task_id = tasks.id
          WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL`,
       )
-      .all() as (IssueRef & { id: number })[];
-    for (const row of rows) {
-      const issue = this.issue(row.repo, row.number);
-      if (issue === undefined) continue;
-      await this.createBoardTask(row.id, issue, this.startedAncestorNote(issue, [issue]));
+      .all() as (IssueRef & { taskId: number; title: string })[];
+    if (pending.length === 0) return;
+    // The issues above each one, at any depth, whose own task has started and is unfinished. The
+    // CROSS JOIN keeps the walk the outer loop, so SQLite reads tasks by key instead of scanning it.
+    const started = this.db
+      .prepare(
+        `WITH RECURSIVE up (task_id, repo, number, above_task, parent_repo, parent_number, depth) AS (
+           SELECT tasks.id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, 1
+           FROM tasks JOIN issues
+             ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+               AND issues.task_id = tasks.id
+           JOIN issues parent
+             ON parent.repo = issues.parent_repo COLLATE NOCASE AND parent.number = issues.parent_number
+           WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL
+           UNION ALL
+           SELECT up.task_id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, up.depth + 1
+           FROM up JOIN issues parent
+             ON parent.repo = up.parent_repo COLLATE NOCASE AND parent.number = up.parent_number
+           WHERE up.depth < ?
+         )
+         SELECT up.task_id AS taskId, up.depth, up.repo, up.number, t.id AS aboveTask
+         FROM up CROSS JOIN tasks t ON t.id = up.above_task
+         WHERE t.started_at IS NOT NULL AND t.stage NOT IN ('Done', 'Abandoned')`,
+      )
+      .all(MAX_TREE_DEPTH) as (IssueRef & { taskId: number; depth: number; aboveTask: number })[];
+    const closest = new Map<number, (typeof started)[number]>();
+    for (const above of started) {
+      const known = closest.get(above.taskId);
+      if (known === undefined || above.depth < known.depth) closest.set(above.taskId, above);
+    }
+    for (const issue of pending) {
+      const above = closest.get(issue.taskId);
+      const note = above === undefined ? undefined : startedNote(above, above.aboveTask, [issue]);
+      await this.createBoardTask(issue.taskId, issue, note);
     }
   }
 
