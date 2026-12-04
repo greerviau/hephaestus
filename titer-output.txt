@@ -1,0 +1,8 @@
+titer gate: pass
+  - 1 of 1 changed test(s) proven
+  - 3 of 3 mutant(s) killed by the selected tests
+
+changed tests:
+  Assertion      utcMinute > writes never for no time  (test/time.test.ts:5)
+warning: the change edits package-lock.json, but base runs with head's dependencies, so verdicts on base may be wrong
+exit=0

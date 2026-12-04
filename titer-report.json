@@ -1,0 +1,115 @@
+{
+  "schema_version": "2",
+  "titer_version": "0.2.0",
+  "base_ref": "origin/main",
+  "base_sha": "0180ebe6c8e688a2612c596c074d30df7ad7c18c",
+  "head_tree": "2054b3e3b02f5cbd461dd6003045843a96f5f630",
+  "gate": {
+    "status": "pass",
+    "exit_code": 0,
+    "reasons": [
+      "1 of 1 changed test(s) proven",
+      "3 of 3 mutant(s) killed by the selected tests"
+    ]
+  },
+  "tiers": [
+    "scan",
+    "prove",
+    "mutate",
+    "crap"
+  ],
+  "warnings": [
+    "the change edits package-lock.json, but base runs with head's dependencies, so verdicts on base may be wrong"
+  ],
+  "not_analyzed": [
+    ".agents/skills/titer/SKILL.md",
+    ".claude/skills/titer/SKILL.md",
+    ".github/workflows/titer.yml",
+    "AGENTS.md",
+    "docs/development.md",
+    "node_modules",
+    "package-lock.json",
+    "package.json",
+    "titer.toml"
+  ],
+  "findings": [],
+  "tests": [
+    {
+      "id": "test/time.test.ts:5",
+      "runner": "vitest",
+      "file": "test/time.test.ts",
+      "line": 5,
+      "name": "utcMinute > writes never for no time",
+      "head": "green",
+      "verdict": "assertion",
+      "exception_type": "AssertionError",
+      "message": "expected '1970-01-01 00:00 UTC' to be 'never' // Object.is equality"
+    }
+  ],
+  "mutants": [
+    {
+      "id": "src/time.ts:3:6:negate_if",
+      "runner": "vitest",
+      "file": "src/time.ts",
+      "line": 3,
+      "end_line": 3,
+      "operator": "negate_if",
+      "source": "generated",
+      "original": "(ms === null)",
+      "replacement": "(!(ms === null))",
+      "outcome": "killed",
+      "killed_by": "test/time.test.ts:5",
+      "duration_ms": 3751,
+      "unchanged_from_base": false
+    },
+    {
+      "id": "src/time.ts:3:10:swap_comparison",
+      "runner": "vitest",
+      "file": "src/time.ts",
+      "line": 3,
+      "end_line": 3,
+      "operator": "swap_comparison",
+      "source": "generated",
+      "original": "===",
+      "replacement": "!==",
+      "outcome": "killed",
+      "killed_by": "test/time.test.ts:5",
+      "duration_ms": 4036,
+      "unchanged_from_base": false
+    },
+    {
+      "id": "src/time.ts:3:20:return_none",
+      "runner": "vitest",
+      "file": "src/time.ts",
+      "line": 3,
+      "end_line": 3,
+      "operator": "return_none",
+      "source": "generated",
+      "original": "return \"never\";",
+      "replacement": "return undefined;",
+      "outcome": "killed",
+      "killed_by": "test/time.test.ts:5",
+      "duration_ms": 3562,
+      "unchanged_from_base": false
+    }
+  ],
+  "crap": [
+    {
+      "file": "src/time.ts",
+      "function": "utcMinute",
+      "line": 2,
+      "complexity": 2,
+      "coverage": null,
+      "score": null,
+      "flagged": false
+    }
+  ],
+  "timing": {
+    "total_ms": 16719,
+    "scan_ms": 79,
+    "prove_ms": 3134,
+    "mutate_ms": 7024,
+    "crap_ms": 9,
+    "workers": 3
+  }
+}

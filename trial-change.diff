@@ -1,0 +1,31 @@
+diff --git a/src/time.ts b/src/time.ts
+index bc4f617..1463ff6 100644
+--- a/src/time.ts
++++ b/src/time.ts
+@@ -1,5 +1,6 @@
+-/** A time as "2026-11-27 16:28 UTC". */
+-export function utcMinute(ms: number): string {
++/** A time as "2026-11-27 16:28 UTC", or "never" for no time. */
++export function utcMinute(ms: number | null): string {
++  if (ms === null) return "never";
+   return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+ }
+ 
+diff --git a/test/time.test.ts b/test/time.test.ts
+index fc75311..61ebee9 100644
+--- a/test/time.test.ts
++++ b/test/time.test.ts
+@@ -1,5 +1,12 @@
+ import { describe, expect, it } from "vitest";
+-import { zoneDayStarts, zoneLabel, zoneOffsetMs } from "../src/time.js";
++import { utcMinute, zoneDayStarts, zoneLabel, zoneOffsetMs } from "../src/time.js";
++
++describe("utcMinute", () => {
++  it("writes never for no time", () => {
++    expect(utcMinute(null)).toBe("never");
++    expect(utcMinute(Date.UTC(2026, 10, 27, 16, 28))).toBe("2026-11-27 16:28 UTC");
++  });
++});
+ 
+ describe("chart labels in a zone", () => {
+   it("writes a time as the zone's clock shows it, with or without the time of day", () => {
