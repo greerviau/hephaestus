@@ -174,6 +174,8 @@ ul.rows { list-style: none; margin: 0; padding: 0; }
 a.title:hover, .row a.title:hover, .row .title a:hover, a.row:hover .title, a.grid-row:hover .title { color: var(--accent); }
 a.row:hover .title, a.grid-row:hover .title, a.title:hover { text-decoration: underline; text-underline-offset: 3px; }
 .row .subline, .grid-row .subline { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.row .subline .line { display: block; }
+.nobr { white-space: nowrap; }
 .row .subline.oneline { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .row .aside { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: flex-end; }
 /* Fixed columns keep the provider, model and effort selectors lined up from row to row whatever each shows. */

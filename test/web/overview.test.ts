@@ -190,6 +190,38 @@ describe("Home", () => {
     expect(html).toContain('<a href="/work">Open work</a>');
   });
 
+  it("puts a progress row's project on one line and its activity, wrapping only at spaces, on the next", async () => {
+    dashboard = await startDashboard({
+      ...setUp(),
+      workers: [{ ...readyWorker(), label: "mark-01" }],
+    });
+    const running = runningTask(dashboard.h);
+
+    const { html } = await dashboard.get("/");
+
+    expect(html).toContain(
+      `<a class="row" href="/work/${String(running)}"><div class="main"><span class="title">#8 Add a cache</span><span class="subline">octo/app<span class="line">Implement on <span class="nobr">mark-01,</span> Codex</span></span></div>`,
+    );
+  });
+
+  it("shows why a task went back to the lead on its progress row's second line", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    const id = h.tasks.create({ repo: "octo/other", issueNumber: 3, title: "With the lead" }).id;
+    h.tasks.transition(id, "Queued", "the lead queued the work");
+    h.tasks.transition(id, "Implementing", "work started");
+    h.tasks.transition(id, "Escalated", "needs the lead", {
+      escalatedTo: "lead",
+      reason: "Stuck on a <flaky> test",
+    });
+
+    const { html } = await dashboard.get("/");
+
+    expect(html).toContain(
+      '<span class="subline">octo/other<span class="line">Stuck on a &lt;flaky&gt; test</span></span>',
+    );
+  });
+
   it("leaves queued and admitted tasks out of In progress and out of its counts", async () => {
     dashboard = await startDashboard(setUp());
     const { h } = dashboard;

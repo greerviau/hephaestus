@@ -21,6 +21,19 @@ export function escapeHtml(text: string): string {
 }
 
 /**
+ * `text` escaped, with each hyphenated word kept whole, so a line breaks at
+ * its spaces and never inside a name such as a machine's.
+ */
+export function wrapAtSpaces(text: string): string {
+  return text
+    .split(" ")
+    .map((word) =>
+      word.includes("-") ? `<span class="nobr">${escapeHtml(word)}</span>` : escapeHtml(word),
+    )
+    .join(" ");
+}
+
+/**
  * The entry of `table` that `key` names. A key that comes from a request can
  * name a property every object inherits, such as `constructor`, which is not
  * an entry.
