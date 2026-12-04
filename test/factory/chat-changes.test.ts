@@ -701,6 +701,27 @@ describe("ChatChanges", () => {
       expect(policy()).toEqual({ preset: "standard", overrides: {} });
     });
 
+    it("records an audit under the config's spelling of its repo", async () => {
+      await change(
+        "audit:Octo/App/Test cleanup",
+        JSON.stringify({ name: "Test cleanup", goal: "g", evidence: "e" }),
+      );
+      expect(s.changes.list()[0]?.target).toBe(AUDIT);
+      expect(s.changes.read("audit:OCTO/app/Test cleanup").target).toBe(AUDIT);
+    });
+
+    it("says there is no such audit when asked to remove one that does not exist", async () => {
+      await change(AUDIT, JSON.stringify({ name: "Test cleanup", goal: "g", evidence: "e" }));
+      expect(() =>
+        s.changes.propose({
+          target: "audit:octo/app/test cleanup",
+          content: "",
+          summary: "s",
+          conversation: CHAT,
+        }),
+      ).toThrow(/no audit "test cleanup" in octo\/app/);
+    });
+
     it("lets the agent read the presets, with no blank one", () => {
       const names = s.changes.targets().auditPresets.map((each) => each.name);
       expect(names).toContain("Design drift");

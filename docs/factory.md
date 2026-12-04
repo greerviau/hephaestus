@@ -163,7 +163,7 @@ The `suggestions` factory setting, on by default and on the Settings page's Fact
 
 Each review sees one diff, so a problem that builds up across many pull requests, such as one concept written out in several modules, shows only when someone reads the whole codebase with a goal in mind. An audit is that read: a recurring, read-only check of one factory project's default branch against a goal the owner writes, run by the auditor, which files each finding that meets the audit's evidence bar as an issue that waits for the owner on Triage or, when the audit says so, is admitted as a task when it is filed. The runs, the scheduler, and the `read_ci_timings` and `file_finding` tools are in `src/factory/audit.ts`, the CI read in `src/factory/github.ts`, the settings and presets in `src/config/audit.ts`, and the auditor's run rules in `templates/roles/auditor.md`.
 
-A project has no audit until the owner adds one, with Add audit on the project's page (see [Dashboard](dashboard.md#projects)), which saves the list `projects.<repo>.audits` in a new config version. Each entry has these settings:
+A project has no audit until the owner adds one, with Add audit on the project's page (see [Dashboard](dashboard.md#projects)) or a change agreed in chat (see [Changes agreed in chat](#changes-agreed-in-chat)), each of which saves the list `projects.<repo>.audits` in a new config version. Each entry has these settings:
 
 | Setting     | Default     | What it does                                                                                                                   |
 | ----------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------ |

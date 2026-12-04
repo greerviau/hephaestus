@@ -410,7 +410,7 @@ export class ChatChanges {
 
   /** The current text of a target. */
   read(target: string): { target: string; exists: boolean; content: string | null } {
-    const parsed = parseTarget(target);
+    const parsed = this.parse(target);
     const content = currentText(this.deployed().document, parsed);
     const exists = content !== undefined && !(parsed.kind === "audit" && content === "");
     return { target: targetId(parsed), exists, content: exists ? content : null };
@@ -425,13 +425,16 @@ export class ChatChanges {
     change: ChatChange;
     diff: string;
   } {
-    const parsed = parseTarget(input.target);
+    const parsed = this.parse(input.target);
     const id = targetId(parsed);
     const conversation = input.conversation.trim();
     if (conversation === "") throw new ChangeError("A conversation is required.");
     const text = checkFormat(parsed, input.content);
     const base = this.deployed();
     const before = currentText(base.document, parsed);
+    if (parsed.kind === "audit" && before === "" && text === "") {
+      throw new ChangeError(`There is no audit ${JSON.stringify(parsed.name)} in ${parsed.repo}.`);
+    }
     if (before === text)
       throw new ChangeError(`${id} already has that content; nothing to change.`);
     this.validate(withText(base.document, parsed, text));
@@ -602,6 +605,16 @@ export class ChatChanges {
       Row | undefined;
     if (row === undefined) throw new ChangeError(`There is no change ${String(id)}.`);
     return row;
+  }
+
+  /** A target read from the caller, with an audit's repo in the config's own spelling, so one audit is one target. */
+  private parse(text: string): Target {
+    const target = parseTarget(text);
+    if (target.kind !== "audit") return target;
+    return {
+      ...target,
+      repo: projectKey(this.deployed().document.projects, target.repo) ?? target.repo,
+    };
   }
 
   private validate(config: FactoryConfig): void {
