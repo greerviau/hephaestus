@@ -148,21 +148,20 @@ export function scheduleWordsRoutes(): Route[] {
 /**
  * Rewrites the words under each field marked data-schedule-words as the owner types, from
  * the server, which owns the cron reader. It waits for a pause in typing, and drops an answer
- * that arrives after a later keystroke. A failed request leaves the words as they were.
+ * that arrives after a later keystroke. Discard, which resets the form, asks again for the
+ * restored value and drops any answer still on its way. A failed request leaves the words.
  */
 export const SCHEDULE_WORDS_SCRIPT = `(function () {
   var MARK = "data-schedule-words";
   var WAIT_MS = 250;
   var state = {};
 
-  document.addEventListener("input", function (event) {
-    var input = event.target;
-    if (!input || !input.getAttribute) return;
+  function refresh(input, wait) {
     var id = input.getAttribute(MARK);
     if (!id) return;
     var field = state[id] || (state[id] = { timer: null, asked: 0 });
     if (field.timer !== null) clearTimeout(field.timer);
-    // Each keystroke makes every answer still on its way stale, even before its own request goes.
+    // Each change makes every answer still on its way stale, even before its own request goes.
     field.asked += 1;
     var asked = field.asked;
     field.timer = setTimeout(function () {
@@ -177,7 +176,21 @@ export const SCHEDULE_WORDS_SCRIPT = `(function () {
           words.innerHTML = html;
         })
         .catch(function () {});
-    }, WAIT_MS);
+    }, wait);
+  }
+
+  document.addEventListener("input", function (event) {
+    var input = event.target;
+    if (input && input.getAttribute) refresh(input, WAIT_MS);
+  });
+
+  // A reset event comes before the fields go back, so the request, which reads the value when
+  // its timer fires, waits a turn.
+  document.addEventListener("reset", function (event) {
+    var form = event.target;
+    if (!form || !form.querySelectorAll) return;
+    var inputs = form.querySelectorAll("[" + MARK + "]");
+    for (var i = 0; i < inputs.length; i += 1) refresh(inputs[i], 0);
   });
 })();
 `;

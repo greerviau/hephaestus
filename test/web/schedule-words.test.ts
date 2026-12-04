@@ -77,14 +77,17 @@ describe("the schedule words script", () => {
       value: "0 3 * * 1",
       getAttribute: (name: string) => (name === "data-schedule-words" ? "schedule-words" : null),
     };
-    let onInput: ((event: { target: unknown }) => void) | undefined;
+    const form = {
+      querySelectorAll: (selector: string) => (selector === "[data-schedule-words]" ? [input] : []),
+    };
+    const handlers = new Map<string, (event: { target: unknown }) => void>();
     const timers = new Map<number, () => void>();
     let nextTimer = 0;
     const asked: { url: string; answer: (answer: Answer | Error) => void }[] = [];
     runInNewContext(SCHEDULE_WORDS_SCRIPT, {
       document: {
-        addEventListener: (type: string, handler: typeof onInput) => {
-          if (type === "input") onInput = handler;
+        addEventListener: (type: string, handler: (event: { target: unknown }) => void) => {
+          handlers.set(type, handler);
         },
         getElementById: (id: string) => (id === "schedule-words" ? words : null),
       },
@@ -111,7 +114,12 @@ describe("the schedule words script", () => {
       asked,
       type(value: string) {
         input.value = value;
-        onInput?.({ target: input });
+        handlers.get("input")?.({ target: input });
+      },
+      /** Discard: the reset event comes first, then the browser puts the saved value back. */
+      reset(saved: string) {
+        handlers.get("reset")?.({ target: form });
+        input.value = saved;
       },
       pause() {
         const pending = [...timers.values()];
@@ -142,6 +150,41 @@ describe("the schedule words script", () => {
     p.pause();
     p.type("0 9 * * FUN");
     p.asked[0]?.answer(reply("1st of each month at 04:00"));
+    await settle();
+    expect(p.words.innerHTML).toBe("Mondays at 03:00");
+  });
+
+  it("shows the restored schedule's words when the form is reset after an answer came", async () => {
+    const p = page();
+    p.type("30 9 * * 1-5");
+    p.pause();
+    p.asked[0]?.answer(reply("Weekdays at 09:30"));
+    await settle();
+    expect(p.words.innerHTML).toBe("Weekdays at 09:30");
+
+    p.reset("0 3 * * 1");
+    p.pause();
+    expect(p.asked.map((each) => each.url)).toEqual([
+      "/schedule-words?cron=30%209%20*%20*%201-5",
+      "/schedule-words?cron=0%203%20*%20*%201",
+    ]);
+    p.asked[1]?.answer(reply("Mondays at 03:00"));
+    await settle();
+    expect(p.words.innerHTML).toBe("Mondays at 03:00");
+  });
+
+  it("drops an answer still on its way when the form is reset", async () => {
+    const p = page();
+    p.type("30 9 * * 1-5");
+    p.pause();
+    p.reset("0 3 * * 1");
+    p.asked[0]?.answer(reply("Weekdays at 09:30"));
+    await settle();
+    expect(p.words.innerHTML).toBe("Mondays at 03:00");
+
+    p.pause();
+    expect(p.asked[1]?.url).toBe("/schedule-words?cron=0%203%20*%20*%201");
+    p.asked[1]?.answer(reply("Mondays at 03:00"));
     await settle();
     expect(p.words.innerHTML).toBe("Mondays at 03:00");
   });
