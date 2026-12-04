@@ -9,6 +9,7 @@ import {
   claudeReader,
   codexReader,
   parseUsageRead,
+  remainingPercent,
   type UsageReader,
   type UsageWindow,
   type WorkerUsage,
@@ -509,6 +510,16 @@ describe("UsageMonitor reserves per provider", () => {
     expect(usage.holdBecause("env-2", "claude")).toBeUndefined();
     expect(usage.holdBecause("env-1", "codex")).toBeUndefined();
     expect(usage.holds().map((hold) => hold.subject)).toEqual(["Claude account work on w1"]);
+  });
+});
+
+describe("remainingPercent", () => {
+  it("gives what a window has left, kept between 0 and 100", () => {
+    expect(remainingPercent(0)).toBe(100);
+    expect(remainingPercent(2)).toBe(98);
+    expect(remainingPercent(100)).toBe(0);
+    expect(remainingPercent(104)).toBe(0);
+    expect(remainingPercent(-3)).toBe(100);
   });
 });
 

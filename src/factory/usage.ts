@@ -40,6 +40,11 @@ export type UsageReader = (home: string) => Promise<UsageWindow[]>;
 
 const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
 
+/** The percent of a window left, which a reserve is measured against; a read past 0 or 100 counts as the end it passed. */
+export function remainingPercent(usedPercent: number): number {
+  return Math.min(100, Math.max(0, 100 - usedPercent));
+}
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -684,7 +689,7 @@ export class UsageMonitor {
           : reserves.reserveWeeklyPercent;
       // A window whose reset time has passed has reset, whatever the last read said.
       if (window.resetsAt !== null && Date.parse(window.resetsAt) <= now) continue;
-      if (100 - window.usedPercent >= percent) continue;
+      if (remainingPercent(window.usedPercent) >= percent) continue;
       return {
         window: window.name,
         usedPercent: Math.round(window.usedPercent),

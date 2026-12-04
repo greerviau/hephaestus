@@ -1,5 +1,6 @@
 import type { Provider } from "../factory/tasks.js";
 import {
+  remainingPercent,
   reserveName,
   type UsageHold,
   type UsageRead,
@@ -115,14 +116,14 @@ function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** A window's use as a bar, with a tick where new threads stop: 100% minus its reserve. */
+/** A window's remaining percent as a bar, with a tick at its reserve, where new threads stop. */
 function usageBar(used: number, reserve: number | undefined, held: boolean): string {
-  const shown = Math.round(used);
+  const shown = Math.round(remainingPercent(used));
   const tick =
     reserve === undefined || reserve <= 0
       ? ""
-      : `<span class="rs" style="left:${String(100 - reserve)}%"></span>`;
-  return `<div class="ubar${held ? " warn" : ""}"><span>${String(shown)}%</span><span class="tr"><span class="fl" style="width:${String(Math.min(shown, 100))}%"></span>${tick}</span></div>`;
+      : `<span class="rs" style="left:${String(reserve)}%"></span>`;
+  return `<div class="ubar${held ? " warn" : ""}"><span>${String(shown)}%</span><span class="tr"><span class="fl" style="width:${String(shown)}%"></span>${tick}</span></div>`;
 }
 
 /** One account's windows as cells, or one cell across them that says why there are none. */
@@ -221,7 +222,7 @@ export function accountsSection(usage: NonNullable<FactoryPages["usage"]>, now: 
   return `<div id="accounts">${section({
     title: "Accounts",
     right:
-      '<span class="r">% used; the tick is where new threads stop &middot; <a href="/settings#reserves">Reserves</a></span>',
+      '<span class="r">% remaining; the tick is where new threads stop &middot; <a href="/settings#reserves">Reserves</a></span>',
     body: holds.join("") + table,
   })}</div>`;
 }

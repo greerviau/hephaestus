@@ -84,12 +84,12 @@ describe("Accounts on Machines", () => {
     expect(html).toContain(
       '<span class="title">Claude account work</span><span class="subline">worker one</span>',
     );
-    // 61% used is past the tick at 60%, where the 40% reserve starts.
+    // 61% used leaves 39% remaining, short of the tick at the 40% reserve.
     expect(html).toContain(
-      `<div class="ubar warn"><span>61%</span><span class="tr"><span class="fl" style="width:61%"></span><span class="rs" style="left:60%"></span></span></div><span class="subline t-you">new threads wait; resets ${AT_15}</span>`,
+      `<div class="ubar warn"><span>39%</span><span class="tr"><span class="fl" style="width:39%"></span><span class="rs" style="left:40%"></span></span></div><span class="subline t-you">new threads wait; resets ${AT_15}</span>`,
     );
     expect(html).toContain(
-      '<div class="ubar"><span>12%</span><span class="tr"><span class="fl" style="width:12%"></span><span class="rs" style="left:75%"></span></span></div>',
+      '<div class="ubar"><span>88%</span><span class="tr"><span class="fl" style="width:88%"></span><span class="rs" style="left:25%"></span></span></div>',
     );
     expect(html).toContain("Usage unknown");
     expect(html).toContain(
@@ -98,7 +98,7 @@ describe("Accounts on Machines", () => {
     // Worker two has no shared account, so its own sign-ins report its usage and hold its threads.
     expect(html).toContain("Claude on worker two");
     expect(html).toContain(
-      `<div class="ubar warn"><span>80%</span><span class="tr"><span class="fl" style="width:80%"></span><span class="rs" style="left:75%"></span></span></div><span class="subline t-you">new threads wait; resets ${local("2026-11-28T00:00:00Z", "Nov 28 00:00")}</span>`,
+      `<div class="ubar warn"><span>20%</span><span class="tr"><span class="fl" style="width:20%"></span><span class="rs" style="left:25%"></span></span></div><span class="subline t-you">new threads wait; resets ${local("2026-11-28T00:00:00Z", "Nov 28 00:00")}</span>`,
     );
     expect(html).toContain("New threads wait on Claude on worker two");
     expect(html).toContain(
@@ -109,10 +109,41 @@ describe("Accounts on Machines", () => {
       "Codex is not signed in on this worker. Its reserve is not enforced until a read succeeds.",
     );
     expect(html).toContain(
-      '% used; the tick is where new threads stop &middot; <a href="/settings#reserves">Reserves</a>',
+      '% remaining; the tick is where new threads stop &middot; <a href="/settings#reserves">Reserves</a>',
     );
     expect(html).not.toContain("UTC</time>,");
     expect(html).not.toContain("factory.accounts");
+  });
+
+  it("shows a window at 0% used as full and one at 100% used as empty", async () => {
+    const config = sampleConfig();
+    config.factory.accounts = {
+      work: { provider: "claude", home: "/accounts/work", workers: ["worker one"] },
+    };
+    const usage = new UsageMonitor({
+      config: () => config,
+      readers: {
+        claude: () =>
+          Promise.resolve([
+            { kind: "five-hour", name: "5-hour", usedPercent: 0, resetsAt: null },
+            { kind: "weekly", name: "weekly", usedPercent: 100, resetsAt: null },
+          ]),
+        codex: () => Promise.resolve([]),
+      },
+      workers: () => [],
+      now: () => new Date(NOW),
+    });
+    await usage.poll();
+    dashboard = await startDashboard({ usage });
+
+    const { html } = await dashboard.get("/machines");
+
+    expect(html).toContain(
+      '<div class="ubar"><span>100%</span><span class="tr"><span class="fl" style="width:100%"></span><span class="rs" style="left:40%"></span></span></div>',
+    );
+    expect(html).toContain(
+      '<div class="ubar warn"><span>0%</span><span class="tr"><span class="fl" style="width:0%"></span><span class="rs" style="left:25%"></span></span></div>',
+    );
   });
 
   describe("usage holds on several workers", () => {
@@ -176,8 +207,9 @@ describe("Accounts on Machines", () => {
       expect(html).toContain(
         `Codex on worker one and worker two have used 97% of their 5-hour window, which leaves less than their 40% reserve, and it resets at ${AT_15}. Their waiting tasks start on their own once the window resets.`,
       );
-      // Once in the card, then each worker's bar gives it as its label and its width.
-      expect(html.match(/97%/g)).toHaveLength(1 + 2 * 2);
+      // Once in the card; each worker's bar gives the 3% remaining as its label and its width.
+      expect(html.match(/97%/g)).toHaveLength(1);
+      expect(html.match(/>3%<|width:3%/g)).toHaveLength(2 * 2);
     });
 
     it("keeps a short line per worker for a detail that differs", async () => {
