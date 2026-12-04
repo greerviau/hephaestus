@@ -13,7 +13,7 @@ import {
   type TaskStore,
   evidenceRefFor,
 } from "./factory/tasks.js";
-import type { GitHub } from "./factory/github.js";
+import { prUrl, type GitHub } from "./factory/github.js";
 import type { Stage } from "./hermes/board.js";
 import { getMeta, setMeta } from "./meta.js";
 import { statusReaction } from "./status-reactions.js";
@@ -540,7 +540,7 @@ export function milestone(
   history: PrHistory = "new",
 ): string | undefined {
   const pr = (number: number | null): string =>
-    number === null ? "the PR" : `https://github.com/${task.repo}/pull/${String(number)}`;
+    number === null ? "the PR" : prUrl(task.repo, number);
   const detail = event.detail;
   // The PR the event names, which may be older than the task's current one in a backlog.
   const named = namedPr(detail)?.number ?? task.prNumber;

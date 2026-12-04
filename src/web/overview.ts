@@ -28,6 +28,7 @@ import {
   when,
   type Row,
   type Shell,
+  wrapAtSpaces,
 } from "./html.js";
 import type { Route } from "./http.js";
 import { diffBlocks } from "./version-diff.js";
@@ -45,6 +46,20 @@ const FINISHED_ROWS = 5;
 const PHONE_FINISHED_ROWS = 3;
 
 const DOT = " &middot; ";
+
+/**
+ * The line under a progress row's project: what its threads are doing, or why
+ * it went back to the lead. A reason may hold a long link, so it wraps anywhere.
+ */
+function activityLine(doing: readonly string[], reason: string | null): string {
+  const text =
+    doing.length > 0
+      ? doing.map(wrapAtSpaces).join(DOT)
+      : reason === null
+        ? ""
+        : escapeHtml(reason);
+  return text === "" ? "" : `<span class="line">${text}</span>`;
+}
 
 function group(label: string, rows: readonly Row[]): string {
   return rows.length === 0 ? "" : `<div class="ghead">${escapeHtml(label)}</div>${rowList(rows)}`;
@@ -333,12 +348,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
                     title: taskLabel(item),
                     href: `/work/${String(item.id)}`,
                     wholeRow: true,
-                    sub: [
-                      item.repo,
-                      ...(doing.length > 0 ? doing : fallback === null ? [] : [fallback]),
-                    ]
-                      .map(escapeHtml)
-                      .join(DOT),
+                    sub: `${escapeHtml(item.repo)}${activityLine(doing, fallback)}`,
                     aside: stagePill(item),
                   };
                 }),

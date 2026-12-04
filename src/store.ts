@@ -653,6 +653,11 @@ const MIGRATIONS: string[] = [
   // The share of time all non-idle tasks were stalled on IO at once; the load average counts IO
   // waits that CPU use does not.
   "ALTER TABLE metric_samples ADD COLUMN io_pressure REAL;",
+  // The merged PR's title, for the changelog report; NULL for a revert or a merge recorded before.
+  // The indexes serve the changelog's merges in a time range and the reverts of a task's merge.
+  `ALTER TABLE merges ADD COLUMN title TEXT;
+   CREATE INDEX merges_by_at ON merges (at);
+   CREATE INDEX merges_by_task ON merges (task_id, at);`,
   // Audits replace the design survey, and its runs are not kept. Each audit run covers one audit of
   // one project, and each audit has its own next run. A run is open while ended_at is NULL, and the
   // MCP server answers the auditor only about an open run's project. A finding keeps the name of

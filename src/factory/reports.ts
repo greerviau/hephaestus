@@ -3,20 +3,40 @@ import { PLATFORMS, PLATFORM_NAMES, type PlatformName } from "../messaging.js";
 import { utcMinute } from "../time.js";
 import { CHART_METRICS, chartData, type ChartMetric } from "./chart.js";
 import { barFigure, CHART_DIR, deliverChart } from "./chart-image.js";
-import { factoryStats, formatFactoryStats, formatUsageStats, usageStats } from "./stats.js";
+import { prUrl } from "./github.js";
+import {
+  doneTasks,
+  factoryStats,
+  formatFactoryStats,
+  formatUsageStats,
+  mergedPrs,
+  parseWindow,
+  usageStats,
+  type MergedPr,
+} from "./stats.js";
 
-export const REPORT_KINDS = ["factory_stats", "usage_stats", "chart"] as const;
+export const REPORT_KINDS = ["factory_stats", "usage_stats", "chart", "changelog"] as const;
 type ReportKind = (typeof REPORT_KINDS)[number];
 
 export const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 type Weekday = (typeof WEEKDAYS)[number];
 
-/** Which report to make: the same request a stats or chart tool call takes. */
+/**
+ * Which report to make: the request a stats or chart tool call takes, or a changelog of one
+ * project's merged PRs or, with `allProjects`, of every factory project's.
+ */
 interface ReportRequest {
   kind: ReportKind;
   metric?: ChartMetric | undefined;
   window?: string | undefined;
   repo?: string | undefined;
+  /** A changelog of every factory project; a changelog without it names its project in `repo`. */
+  allProjects?: boolean | undefined;
+}
+
+/** The window a report covers when it names none: a day for a changelog, a week for the rest. */
+function windowOf(request: ReportRequest): string {
+  return request.window ?? (request.kind === "changelog" ? "24h" : "7d");
 }
 
 /** Days of the week, a time of day as HH:MM, and the IANA time zone that time is read in. */
@@ -228,15 +248,70 @@ export function describeSchedule(schedule: ReportSchedule): string {
   return `${when} at ${schedule.time}, ${schedule.timeZone} time`;
 }
 
-/** What a report is, in words, such as "factory stats for the last 7 days". */
+/** What a report is, in words, such as "factory stats for the last 7d". */
 export function describeRequest(request: ReportRequest): string {
   const what =
     request.kind === "factory_stats"
       ? "factory stats"
       : request.kind === "usage_stats"
         ? "usage and cost stats"
-        : `a ${request.metric ?? "chart"} chart`;
-  return `${what} for the last ${request.window ?? "7d"}${request.repo === undefined ? "" : ` of ${request.repo}`}`;
+        : request.kind === "changelog"
+          ? "a changelog of merged PRs"
+          : `a ${request.metric ?? "chart"} chart`;
+  const scope =
+    request.repo !== undefined
+      ? ` of ${request.repo}`
+      : request.allProjects === true
+        ? " of every factory project"
+        : "";
+  return `${what} for the last ${windowOf(request)}${scope}`;
+}
+
+/** The projects a report covers, for a changelog, which always names them. */
+export function describeScope(request: ReportRequest): string | undefined {
+  if (request.kind !== "changelog") return undefined;
+  return request.repo ?? "every factory project";
+}
+
+const plural = (n: number, one: string, many = `${one}s`): string =>
+  `${String(n)} ${n === 1 ? one : many}`;
+
+function changelogEntry(pr: MergedPr): string {
+  const issue = pr.issueNumber === null ? "" : `, issue #${String(pr.issueNumber)}`;
+  return `- ${pr.reverted ? "Reverted: " : ""}${pr.title} (PR #${String(pr.prNumber)}${issue}) ${prUrl(pr.repo, pr.prNumber)}`;
+}
+
+/**
+ * The PRs merged in a window as chat lines, grouped by project when it covers every project, or
+ * null when nothing merged. A task done in the window with no recorded merge time is counted, not listed.
+ */
+function formatChangelog(
+  merged: readonly MergedPr[],
+  unrecorded: number,
+  label: string,
+  repo: string | null,
+): string | null {
+  if (merged.length === 0 && unrecorded === 0) return null;
+  const where = repo === null ? "across every factory project" : `in ${repo}`;
+  const lines = [
+    merged.length === 0
+      ? `No merge was recorded ${where} in the last ${label}.`
+      : `${plural(merged.length, "PR")} merged ${where} in the last ${label}:`,
+  ];
+  if (repo === null) {
+    for (const project of [...new Set(merged.map((pr) => pr.repo))].sort()) {
+      lines.push(`${project}:`);
+      lines.push(...merged.filter((pr) => pr.repo === project).map(changelogEntry));
+    }
+  } else {
+    lines.push(...merged.map(changelogEntry));
+  }
+  if (unrecorded > 0) {
+    lines.push(
+      `${plural(unrecorded, "task")} reached Done in this window with no recorded merge time, so ${unrecorded === 1 ? "it is" : "they are"} left out.`,
+    );
+  }
+  return lines.join("\n");
 }
 
 interface Row {
@@ -272,7 +347,7 @@ interface ScheduledReportsOptions {
 }
 
 /**
- * Stats and chart reports the chat agent schedules, each posted on its schedule to the
+ * Stats, chart, and changelog reports the chat agent schedules, each posted on its schedule to the
  * conversation it was made in. They are rows in the state database, so they outlast a restart.
  * A run's next run time is saved before it posts, so a run is never posted twice, but a run cut
  * off by a crash or restart while posting is lost.
@@ -291,11 +366,26 @@ export class ScheduledReports {
     this.send = send;
   }
 
-  /** Makes a report from current data, as text ready to post. A chart's text carries its `MEDIA:` line. */
-  render(request: ReportRequest): { text: string; attachments: boolean } {
+  /**
+   * Makes a report from current data, as text ready to post. A chart's text carries its `MEDIA:`
+   * line. A changelog with nothing merged gives null, so nothing is posted.
+   */
+  render(request: ReportRequest): { text: string; attachments: boolean } | null {
     const { db } = this.options;
     const now = this.now();
     const options = { window: request.window, repo: request.repo, now };
+    if (request.kind === "changelog") {
+      const window = parseWindow(windowOf(request), now);
+      const repo = request.repo ?? null;
+      const unrecorded = doneTasks(db, window, repo).filter((task) => task.mergedAt === null);
+      const text = formatChangelog(
+        mergedPrs(db, window, repo),
+        unrecorded.length,
+        window.label,
+        repo,
+      );
+      return text === null ? null : { text, attachments: false };
+    }
     if (request.kind === "factory_stats") {
       const stats = factoryStats(db, options);
       const byTarget: Record<string, number> = {};
@@ -330,6 +420,21 @@ export class ScheduledReports {
     }
     if (request.kind !== "chart" && request.metric !== undefined) {
       throw new Error("Only a chart report takes a metric.");
+    }
+    if (request.kind !== "changelog" && request.allProjects === true) {
+      throw new Error(
+        "Only a changelog report takes all_projects; the other reports cover every project without a repo.",
+      );
+    }
+    if (
+      request.kind === "changelog" &&
+      (request.repo === undefined) !== (request.allProjects === true)
+    ) {
+      throw new Error(
+        request.repo === undefined
+          ? "A changelog report covers one project: pass its repo, or all_projects to cover every factory project."
+          : "Pass a changelog report either a repo or all_projects, not both.",
+      );
     }
     // Reading the report's data once checks its window now; a repo is not checked, as the stats tools do not check one.
     if (request.kind === "chart") {
@@ -429,7 +534,7 @@ export class ScheduledReports {
   private async post(report: ScheduledReport, send: Send, next: string): Promise<string | null> {
     const { platform, chat } = report.conversation;
     const heading = `Scheduled report ${String(report.id)}: ${describeRequest(report.request)}`;
-    let body: { text: string; attachments: boolean };
+    let body: { text: string; attachments: boolean } | null;
     try {
       body = this.render(report.request);
     } catch (error) {
@@ -448,6 +553,7 @@ export class ScheduledReports {
       }
       return reason;
     }
+    if (body === null) return null;
     try {
       await send(platform, chat, withoutRoleNames(`${heading}\n${body.text}`), body.attachments);
       return null;
@@ -464,7 +570,8 @@ const ROLE_WORDS = /^(lead|communicator|improver)$/i;
 
 /**
  * Text with each role name, which escalation reasons and errors can carry, said as "the factory".
- * A `MEDIA:` line is kept as is, since it is the attached file's path.
+ * A `MEDIA:` line is kept as is, since it is the attached file's path, and so are links and
+ * owner/repo names, such as a changelog's, which only happen to contain a role's word.
  */
 function withoutRoleNames(text: string): string {
   return text
@@ -473,9 +580,13 @@ function withoutRoleNames(text: string): string {
       line.startsWith("MEDIA:")
         ? line
         : line.replace(
-            /\b(?:(the)\s+)?(lead|communicator|improver)\b/gi,
-            (_match, the: string | undefined) =>
-              the?.startsWith("T") === true ? "The factory" : "the factory",
+            /(https?:\/\/\S+|[\w.-]+\/[\w.-]+)|\b(?:(the)\s+)?(lead|communicator|improver)\b/gi,
+            (match, kept: string | undefined, the: string | undefined) =>
+              kept !== undefined
+                ? match
+                : the?.startsWith("T") === true
+                  ? "The factory"
+                  : "the factory",
           ),
     )
     .join("\n");

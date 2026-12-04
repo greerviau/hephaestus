@@ -8,7 +8,7 @@ import {
 import { GitHubRateLimitError } from "../../src/factory/github.js";
 import { Intake, WAITING_TOP_SQL, waitsOnTriage } from "../../src/factory/intake.js";
 import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
-import { harness, type Harness } from "./harness.js";
+import { harness, intakeBoard, type Harness } from "./harness.js";
 
 const SUGGESTION = {
   verdict: "admit" as const,
@@ -742,13 +742,11 @@ describe("Suggestions for issue trees", () => {
       tasks: h.tasks,
       github: h.github,
       config: () => h.config,
-      board: () => ({
-        createTask: async () => {
-          await held;
-          created += 1;
-          return `h${String(created)}`;
-        },
-      }),
+      board: intakeBoard(async () => {
+        await held;
+        created += 1;
+        return `h${String(created)}`;
+      }).board,
     });
     const suggestions = new Suggestions({
       db: h.db,

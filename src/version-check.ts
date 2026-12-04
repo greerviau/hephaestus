@@ -30,6 +30,10 @@ interface VersionState {
   behind?: number;
   /** Whether update would change nothing: the checkout is on the branch, at its tip. */
   upToDate?: boolean;
+  /** The branch's commit on origin, when the check worked. */
+  tip?: string;
+  /** When the last check that worked ended, as ISO 8601. */
+  checkedAt?: string;
   /** Set when origin has no branch by that name. */
   missing?: boolean;
   /** The newest of the commits `behind` counts, newest first, when git could list them. */
@@ -47,6 +51,13 @@ export interface NewCommit {
 /** How many new commits the Update page lists; the count says how many more there are. */
 const LISTED_COMMITS = 20;
 
+/** Thrown by `check` while another check of the update branch runs. */
+export class CheckRunningError extends Error {
+  constructor() {
+    super("A check for updates is already running.");
+  }
+}
+
 /**
  * The commit the service runs, read once when it starts, and how many commits
  * the update branch on origin has that it lacks. A failed fetch, or a checkout
@@ -56,53 +67,43 @@ export class VersionCheck {
   private commit: string | undefined;
   private running: string | undefined;
   private found: Omit<VersionState, "commit"> | undefined;
-  constructor(private readonly options: { exec: GitExec; branch: () => string }) {}
+  /** How many checks run or wait now, scheduled or asked for. */
+  private checking = 0;
+  /** Settles when the last queued check ends; two fetches of one ref at once make git fail one. */
+  private queue: Promise<void> = Promise.resolve();
+  constructor(
+    private readonly options: { exec: GitExec; branch: () => string; now?: () => number },
+  ) {}
 
   /** Fetches the branch every time, so the caller's interval sets how soon a new commit shows. */
   async refresh(): Promise<void> {
-    const { exec } = this.options;
-    let commit: string;
-    try {
-      // Read once: update moves the checkout before it restarts the service.
-      this.commit ??= (await exec(["rev-parse", "HEAD"])).trim();
-      commit = this.commit;
-    } catch {
+    const outcome = await this.compare();
+    if ("error" in outcome) {
+      if (this.commit === undefined) return;
+      const { branch } = outcome;
+      this.keep(
+        branch,
+        outcome.error instanceof MissingBranch ? { branch, missing: true } : { branch },
+      );
       return;
     }
-    // Detached or unreadable leaves it empty, which matches no branch.
-    this.running ??= await exec(["symbolic-ref", "--quiet", "--short", "HEAD"]).then(
-      (out) => out.trim(),
-      () => "",
-    );
-    const branch = this.options.branch();
-    const remote = `refs/remotes/origin/${branch}`;
-    let found: Omit<VersionState, "commit">;
-    try {
-      // fetch, like ls-remote, also takes a ref that only ends in the branch's name, so ask first.
-      if (!(await originHasBranch(exec, branch))) throw new MissingBranch();
-      await exec(["fetch", "--quiet", "origin", `+refs/heads/${branch}:${remote}`]);
-      const count = (await exec(["rev-list", "--count", `${commit}..${remote}`])).trim();
-      const tip = (await exec(["rev-parse", remote])).trim();
-      const behind = /^\d+$/.test(count) ? Number(count) : undefined;
-      const commits =
-        behind === undefined || behind === 0
-          ? undefined
-          : await newCommits(exec, `${commit}..${remote}`);
-      found =
-        behind === undefined
-          ? { branch }
-          : {
-              branch,
-              behind,
-              // On another branch, update switches even when nothing is newer, unless it is at the tip.
-              upToDate: this.running === branch ? behind === 0 : tip === commit,
-              ...(commits === undefined ? {} : { commits }),
-            };
-    } catch (error) {
-      found = error instanceof MissingBranch ? { branch, missing: true } : { branch };
+    this.keep(outcome.found.branch, outcome.found);
+  }
+
+  /**
+   * The check the Update page asks for: the same fetch and comparison as `refresh`, except a
+   * failure rejects with why and keeps what the last check found. It refuses while one runs.
+   */
+  async check(): Promise<void> {
+    if (this.checking > 0) throw new CheckRunningError();
+    const outcome = await this.compare();
+    if ("error" in outcome) {
+      if (outcome.error instanceof MissingBranch) {
+        throw new Error(`origin has no branch named ${outcome.branch}.`, { cause: outcome.error });
+      }
+      throw outcome.error;
     }
-    // A check of a branch the owner has since changed away from says nothing about the new one.
-    if (this.options.branch() === branch) this.found = found;
+    this.keep(outcome.found.branch, outcome.found);
   }
 
   /** The running commit and, when the last check was of the update branch, what it found. */
@@ -112,6 +113,65 @@ export class VersionCheck {
     return this.found?.branch === branch
       ? { commit: this.commit, ...this.found }
       : { commit: this.commit, branch };
+  }
+
+  private keep(branch: string, found: Omit<VersionState, "commit">): void {
+    // A check of a branch the owner has since changed away from says nothing about the new one.
+    if (this.options.branch() === branch) this.found = found;
+  }
+
+  /** Queues a check of the update branch, read when the check starts, after any check before it. */
+  private compare(): Promise<
+    { found: Omit<VersionState, "commit"> } | { branch: string; error: unknown }
+  > {
+    this.checking += 1;
+    const run = this.queue.then(async () => {
+      const branch = this.options.branch();
+      try {
+        return { found: await this.fetchAndCompare(branch) };
+      } catch (error) {
+        return { branch, error };
+      }
+    });
+    this.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run.finally(() => {
+      this.checking -= 1;
+    });
+  }
+
+  /** Fetches `branch` from origin and compares it with the running commit. Throws when git fails. */
+  private async fetchAndCompare(branch: string): Promise<Omit<VersionState, "commit">> {
+    const { exec } = this.options;
+    // Read once: update moves the checkout before it restarts the service.
+    this.commit ??= (await exec(["rev-parse", "HEAD"])).trim();
+    const commit = this.commit;
+    // Detached or unreadable leaves it empty, which matches no branch.
+    this.running ??= await exec(["symbolic-ref", "--quiet", "--short", "HEAD"]).then(
+      (out) => out.trim(),
+      () => "",
+    );
+    const remote = `refs/remotes/origin/${branch}`;
+    // fetch, like ls-remote, also takes a ref that only ends in the branch's name, so ask first.
+    if (!(await originHasBranch(exec, branch))) throw new MissingBranch();
+    await exec(["fetch", "--quiet", "origin", `+refs/heads/${branch}:${remote}`]);
+    const count = (await exec(["rev-list", "--count", `${commit}..${remote}`])).trim();
+    const tip = (await exec(["rev-parse", remote])).trim();
+    const checkedAt = new Date((this.options.now ?? Date.now)()).toISOString();
+    if (!/^\d+$/.test(count)) throw new Error(`git rev-list gave no count: ${count}`);
+    const behind = Number(count);
+    const commits = behind === 0 ? undefined : await newCommits(exec, `${commit}..${remote}`);
+    return {
+      branch,
+      behind,
+      // On another branch, update switches even when nothing is newer, unless it is at the tip.
+      upToDate: this.running === branch ? behind === 0 : tip === commit,
+      tip,
+      checkedAt,
+      ...(commits === undefined ? {} : { commits }),
+    };
   }
 }
 

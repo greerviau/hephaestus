@@ -37,10 +37,6 @@ export const ALLOWED_SCANS = new Map<string, string>([
     "A chart of stage changes over a time range; LIKE cannot use the kind index.",
   ],
   [
-    "SELECT SUBSTR(m.at, 1, 10) AS day FROM tasks c JOIN merges m ON m.repo = c.repo AND m.pr_number = c.pr_number WHERE (@repo IS NULL OR c.repo = @repo) AND m.at >= @since AND m.at <= @until",
-    "A chart of merges over a time range across all tasks.",
-  ],
-  [
     "SELECT e.id, e.task_id AS taskId, e.at, e.kind, e.detail, c.title, c.repo, c.issue_number AS issueNumber FROM task_events e JOIN tasks c ON c.id = e.task_id WHERE @repo IS NULL OR c.repo = @repo ORDER BY e.id DESC LIMIT @limit",
     "The Activity page reads events newest first and stops at the limit.",
   ],
@@ -51,10 +47,6 @@ export const ALLOWED_SCANS = new Map<string, string>([
   [
     "SELECT implement_thread AS i, review_thread AS r FROM tasks WHERE stage NOT IN ('Done', 'Abandoned') AND (implement_thread IS NOT NULL OR review_thread IS NOT NULL)",
     "The threads of unfinished tasks: NOT IN over the finished stages, which no index can serve.",
-  ],
-  [
-    "SELECT m.at, c.repo, c.id FROM tasks c JOIN merges m ON m.repo = c.repo AND m.pr_number = c.pr_number WHERE (@repo IS NULL OR c.repo = @repo) AND m.at >= @since AND m.at <= @until ORDER BY m.at",
-    "A plot of merges over a time range across all tasks.",
   ],
   [
     "SELECT stage, COUNT(*) AS n FROM tasks WHERE (@repo IS NULL OR repo = @repo) GROUP BY stage ORDER BY stage",
