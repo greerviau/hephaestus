@@ -136,6 +136,16 @@ describe("the schedule words script", () => {
     expect(p.words.innerHTML).toBe("1st of each month at 04:00");
   });
 
+  it("drops an answer that arrives after a later keystroke, before that keystroke's request goes", async () => {
+    const p = page();
+    p.type("0 4 1 * *");
+    p.pause();
+    p.type("0 9 * * FUN");
+    p.asked[0]?.answer(reply("1st of each month at 04:00"));
+    await settle();
+    expect(p.words.innerHTML).toBe("Mondays at 03:00");
+  });
+
   it("drops an answer a later keystroke overtook, and keeps the words when a request fails", async () => {
     const p = page();
     p.type("0 4 1 * *");

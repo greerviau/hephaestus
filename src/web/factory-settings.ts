@@ -491,16 +491,14 @@ export function scheduleSummary(job: CronJob, zones: Zones): string {
   const cron = parseCron(job.schedule);
   const at = cron === undefined ? undefined : nextRun(cron, zones.host, zones.now);
   const yours = (ms: number): string => `${clockIn(ms, zones.viewer)} your time`;
-  const clock = dailyClock(job.schedule);
-  if (clock !== undefined) {
-    const time = hhmm(clock.hour, clock.minute);
-    return at === undefined || sameClock(zones)
-      ? `Every day at ${time}.`
-      : `Every day at ${time}, ${yours(at)}.`;
-  }
-  const expression = `<code>${escapeHtml(job.schedule)}</code>`;
   // An every form counts from when Hermes starts it, so it has no time of day or next run.
   const described = describeCron(job.schedule, zones.host, zones.now);
+  if (dailyClock(job.schedule) !== undefined && described !== undefined && "words" in described) {
+    return at === undefined || sameClock(zones)
+      ? `${described.words}.`
+      : `${described.words}, ${yours(at)}.`;
+  }
+  const expression = `<code>${escapeHtml(job.schedule)}</code>`;
   const said =
     described === undefined || !("words" in described)
       ? `A custom schedule (${expression}).`

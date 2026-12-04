@@ -148,7 +148,7 @@ export function scheduleWordsRoutes(): Route[] {
 /**
  * Rewrites the words under each field marked `data-schedule-words` as the owner types, from
  * the server, which owns the cron reader. It waits for a pause in typing, and drops an answer
- * a later keystroke has overtaken. A failed request leaves the words as they were.
+ * that arrives after a later keystroke. A failed request leaves the words as they were.
  */
 export const SCHEDULE_WORDS_SCRIPT = `(function () {
   var MARK = "data-schedule-words";
@@ -162,10 +162,11 @@ export const SCHEDULE_WORDS_SCRIPT = `(function () {
     if (!id) return;
     var field = state[id] || (state[id] = { timer: null, asked: 0 });
     if (field.timer !== null) clearTimeout(field.timer);
+    // Each keystroke makes every answer still on its way stale, even before its own request goes.
+    field.asked += 1;
+    var asked = field.asked;
     field.timer = setTimeout(function () {
       field.timer = null;
-      field.asked += 1;
-      var asked = field.asked;
       fetch("${WORDS_PATH}?cron=" + encodeURIComponent(input.value), { credentials: "same-origin" })
         .then(function (response) {
           return response.ok ? response.text() : null;

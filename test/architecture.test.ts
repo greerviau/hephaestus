@@ -100,6 +100,10 @@ function showStatus(source: string): string {
   return from < 0 ? "" : source.slice(from, source.indexOf("\n  }\n", from));
 }
 
+/** Schedule wording in a string: day names, "of each month", "Every day", "Weekdays at", and the like. */
+const SCHEDULE_WORDS =
+  /["'`][^"'`\n]*?\b(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)(?:days\b|day at\b)|of each month|Every (?:day|hour|\$\{[^}]*\} hours)\b|Weekdays at|at minute \d)/g;
+
 const RULES: Rule[] = [
   {
     name: "config version picked by scanning list()",
@@ -180,6 +184,21 @@ const RULES: Rule[] = [
     fix: "Join the items with sentenceList from src/web/html.ts.",
     applies: (file) => inSrc(file) && file !== "src/web/html.ts",
     find: (source) => matches(source, /\.join\(", "\)\}, and \$\{/g),
+    baseline: {},
+  },
+  {
+    name: "schedule put into words outside describeCron",
+    fix: "Put the cron schedule into words with describeCron from src/web/schedule-words.ts.",
+    applies: (file) => inSrc(file) && file !== "src/web/schedule-words.ts",
+    find: (source) => matches(source, SCHEDULE_WORDS),
+    baseline: {},
+  },
+  {
+    name: "schedule field outside scheduleField",
+    fix: "Render the cron field with scheduleField from src/web/schedule-words.ts.",
+    applies: (file) => inSrc(file) && file !== "src/web/schedule-words.ts",
+    find: (source) =>
+      matches(source, /data-schedule-words|["'`]\/schedule-words\b|<input[^>]*name="schedule"/g),
     baseline: {},
   },
   {
@@ -341,6 +360,43 @@ describe("architecture ratchet", () => {
 
     it("ignores files the rule does not cover", () => {
       expect(run({ "src/a.ts": "bad(1);", "test/a.test.ts": "bad(2);" })).toEqual([]);
+    });
+
+    it("catches schedule wording and a schedule field written outside their owner", () => {
+      const rule = (name: string): Rule => {
+        const found = RULES.find((item) => item.name === name);
+        if (found === undefined) throw new Error(`no rule ${name}`);
+        return found;
+      };
+      const words = rule("schedule put into words outside describeCron");
+      const field = rule("schedule field outside scheduleField");
+      const page = (code: string): Map<string, string> => new Map([["src/web/projects.ts", code]]);
+
+      for (const code of [
+        'parts.push("Mondays at 03:00");',
+        "parts.push(`every Monday at ${time}`);",
+        "return `Every day at ${time}.`;",
+        'const said = "1st of each month at 04:00";',
+        "return `Every ${String(step)} hours, at minute 0`;",
+        'return "Weekdays at 09:30";',
+      ])
+        expect([...measure(words, page(code)).keys()], code).toEqual(["src/web/projects.ts"]);
+      for (const code of [
+        "`reads every ${String(minutes)} minutes`",
+        '"every weekday (Monday to Friday)"',
+        "// runs on Mondays",
+      ])
+        expect(measure(words, page(code)).size, code).toBe(0);
+      expect(
+        measure(words, new Map([["src/web/schedule-words.ts", 'const d = "Mondays";']])).size,
+      ).toBe(0);
+
+      for (const code of [
+        '`<input type="text" id="schedule" name="schedule" value="${value}">`',
+        'fetch("/schedule-words?cron=" + value)',
+        '`<span data-schedule-words="x">`',
+      ])
+        expect([...measure(field, page(code)).keys()], code).toEqual(["src/web/projects.ts"]);
     });
 
     it("counts an export another file imports as used, under any alias or as a type", () => {
