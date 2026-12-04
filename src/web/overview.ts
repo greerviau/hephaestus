@@ -33,6 +33,7 @@ import {
 import type { Route } from "./http.js";
 import { diffBlocks } from "./version-diff.js";
 import { groupWorkerNotices } from "./notice-groups.js";
+import { scriptRow } from "./script-pages.js";
 import { ownerItems, ownerSources, type MachineProblem, type OwnerItems } from "./needs-owner.js";
 import { ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import { SENDING_RELOAD_SECONDS, handoffsFor } from "./handoffs.js";
@@ -214,7 +215,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         const { shell } = context;
         const project = shell?.project;
         const sources = ownerSources(factory, project, snapshot, store);
-        const { issues, proposals, notifications, workers } = sources;
+        const { issues, proposals, scripts, notifications, workers } = sources;
         const owner = ownerItems(sources, now());
         const tasks = store.read("tasks", () =>
           factory.tasks.list().filter((item) => project === undefined || item.repo === project),
@@ -261,6 +262,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
             aside: buttonLink(href, "Review"),
           };
         });
+        configRows.push(...owner.scripts.map((proposal) => scriptRow(proposal, now())));
         const machines = machineRows(owner.machines);
         const needsCount = taskRows.length + issueRows.length + configRows.length + machines.length;
 
@@ -272,7 +274,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         // With any source unread, an empty list or an exact count would be a claim the page cannot make.
         const incomplete =
           t3.state !== "ok" ||
-          [tasks, sources.tasks, issues, proposals, notifications, workers].some(
+          [tasks, sources.tasks, issues, proposals, scripts, notifications, workers].some(
             (part) => !part.ok,
           );
         const boxes = [
