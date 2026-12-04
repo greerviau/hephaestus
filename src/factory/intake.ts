@@ -2,6 +2,7 @@ import { type Database, transaction } from "../store.js";
 import { ThreadEvents } from "../t3/events.js";
 import { projectFor, projectKey, type FactoryConfig } from "../config/document.js";
 import { resolvePolicy } from "../config/policy.js";
+import { projectAudits, type AuditAdmission } from "../config/audit.js";
 import type { CreatedTask, FactoryBoard } from "../hermes/board.js";
 import {
   deferralNote,
@@ -154,7 +155,7 @@ export interface TreeLeaf extends IssueRef {
 /** What a finding's record holds as filedBy: the role that files it. */
 const AUDIT_FILER = "auditor";
 
-/** A factory-filed issue an audit filed, which waits for the owner instead of being admitted. */
+/** A factory-filed issue an audit filed. */
 export function isAuditFinding(issue: Pick<TrackedIssue, "provenance" | "filedBy">): boolean {
   return issue.provenance === "factory" && issue.filedBy === AUDIT_FILER;
 }
@@ -426,9 +427,10 @@ export class Intake {
   }
 
   /**
-   * Files a finding of the audit named audit, which waits for the owner on Triage instead of being admitted. A
-   * retry of a filing whose reply was lost returns the issue that filing created. Otherwise it
-   * refuses a title that an open issue of the project already has, in any case or spacing.
+   * Files a finding of the audit named audit, which waits for the owner on Triage unless the
+   * audit admits its findings when they are filed. A retry of a filing whose reply was lost
+   * returns the issue that filing created. Otherwise it refuses a title that an open issue of the
+   * project already has, in any case or spacing.
    */
   fileFinding(
     repo: string,
@@ -1694,12 +1696,38 @@ export class Intake {
     ).n;
   }
 
+  /**
+   * The findings of the project's audit named audit the owner has not handled: for an audit
+   * whose findings wait on Triage, those still waiting; for one that admits them, those whose
+   * task is unfinished.
+   */
+  unhandledFindings(repo: string, audit: string, admission: AuditAdmission): number {
+    const sql =
+      admission === "triage"
+        ? `SELECT COUNT(*) AS n FROM issues
+           WHERE repo = ? COLLATE NOCASE AND audit = ? AND ${WAITING_SQL}`
+        : `SELECT COUNT(*) AS n FROM issues i JOIN tasks c ON c.id = i.task_id
+           WHERE i.repo = ? COLLATE NOCASE AND i.audit = ? AND i.provenance = 'factory'
+             AND i.filed_by = '${AUDIT_FILER}' AND c.stage NOT IN ('Done', 'Abandoned')`;
+    return (this.db.prepare(sql).get(repo, audit) as { n: number }).n;
+  }
+
+  /** A finding waits on Triage unless the audit that filed it admits its findings. */
   private async admitFiled(repo: string, number: number, text: IssueText): Promise<void> {
     const issue = this.issue(repo, number);
     if (issue === undefined || issue.provenance !== "factory") return;
-    if (issue.state !== "awaiting-owner" || isAuditFinding(issue)) return;
+    if (issue.state !== "awaiting-owner") return;
     // The project was removed while GitHub filed the issue; it waits for the owner instead.
-    if (projectFor(this.options.config()?.projects, repo) === undefined) return;
+    const project = projectFor(this.options.config()?.projects, repo);
+    if (project === undefined) return;
+    if (
+      isAuditFinding(issue) &&
+      !projectAudits(project).some(
+        (audit) => audit.name === issue.audit && audit.admission === "auto",
+      )
+    ) {
+      return;
+    }
     await this.admit(issue, text);
   }
 

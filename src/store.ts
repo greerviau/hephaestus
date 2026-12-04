@@ -728,6 +728,8 @@ const MIGRATIONS: string[] = [
      requested_at TEXT NOT NULL,
      PRIMARY KEY (repo, audit)
    );`,
+  // Each audit run counts the findings of its audit the owner has not handled.
+  "CREATE INDEX issues_by_audit ON issues (repo COLLATE NOCASE, audit) WHERE audit IS NOT NULL;",
 ];
 
 const depths = new WeakMap<Database, number>();

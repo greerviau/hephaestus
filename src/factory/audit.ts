@@ -25,14 +25,18 @@ const CRITERIA =
 /** A finding's body must hold this heading, with text under it before the next heading. */
 const EVIDENCE = /^#{1,6}[ \t]+evidence[ \t]*:?[ \t]*\r?$\n(?:[ \t]*\r?\n)*[ \t]*(?!#)\S/im;
 
-type AuditOutcome = "finished" | "failed";
+/** A skipped run did not start, since the audit's earlier findings filled its cap. */
+type AuditOutcome = "finished" | "failed" | "skipped";
 
 interface AuditRun {
   id: number;
   repo: string;
   /** The audit's name when the run started. */
   audit: string;
-  /** The most issues the run may file, from the audit's config when it started. */
+  /**
+   * The most issues the run may file: the audit's cap when it started, less its findings the
+   * owner had not handled.
+   */
   maxIssues: number;
   calls: number;
   /** The numbers of the issues the run filed, in the order it filed them. */
@@ -43,6 +47,7 @@ interface AuditRun {
   endedAt: string | null;
   durationMs: number | null;
   outcome: AuditOutcome | null;
+  /** Why the run failed or was skipped. */
   error: string | null;
 }
 
@@ -118,6 +123,17 @@ export class AuditRuns {
         .prepare("INSERT INTO audit_runs (repo, audit, max_issues, started_at) VALUES (?, ?, ?, ?)")
         .run(repo, audit, maxIssues, this.now().toISOString()).lastInsertRowid;
     });
+  }
+
+  /** Records a run that did not start, with the reason. */
+  skip(repo: string, audit: string, reason: string): void {
+    const at = this.now().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO audit_runs (repo, audit, max_issues, started_at, ended_at, duration_ms, outcome, error)
+         VALUES (?, ?, 0, ?, ?, 0, 'skipped', ?)`,
+      )
+      .run(repo, audit, at, at, reason);
   }
 
   /** Ends every open run as failed: at startup, each belongs to a Hephaestus that stopped. */
@@ -278,6 +294,8 @@ export class AuditRuns {
 interface AuditsOptions {
   db: Database;
   runs: AuditRuns;
+  /** Counts each audit's findings the owner has not handled, which cut its runs' cap. */
+  intake: Pick<Intake, "unhandledFindings">;
   /** The config in force: the deployed version. */
   config: () => FactoryConfig | undefined;
   /** Runs hermes against the factory root; undefined while it has no auditor profile. */
@@ -527,10 +545,16 @@ export class Audits {
 
   private async run(repo: string, audit: AuditSettings, hermes: HermesRun): Promise<void> {
     const { runs } = this.options;
-    const id = runs.open(repo, audit.name, audit.maxIssues);
+    const unhandled = this.options.intake.unhandledFindings(repo, audit.name, audit.admission);
+    const cap = audit.maxIssues - unhandled;
+    if (cap <= 0) {
+      runs.skip(repo, audit.name, skipReason(audit.admission, unhandled));
+      return;
+    }
+    const id = runs.open(repo, audit.name, cap);
     let failure: string | undefined;
     try {
-      await hermes(["-p", "auditor", "chat", "-q", runPrompt(repo, audit)], {
+      await hermes(["-p", "auditor", "chat", "-q", runPrompt(repo, audit, cap)], {
         timeoutMs: AUDIT_TIMEOUT_MS,
       });
     } catch (error) {
@@ -579,10 +603,18 @@ export class Audits {
   }
 }
 
+/** Why a run did not start: its audit's unhandled findings, by the audit's admission. */
+function skipReason(admission: AuditSettings["admission"], unhandled: number): string {
+  const one = unhandled === 1;
+  return admission === "triage"
+    ? `${String(unhandled)} of its findings ${one ? "waits" : "wait"} on Triage`
+    : `${String(unhandled)} of its tasks ${one ? "is" : "are"} unfinished`;
+}
+
 /** What the auditor is told at the start of a run: its project, the audit, and its cap. */
-function runPrompt(repo: string, audit: AuditSettings): string {
-  const cap = `${String(audit.maxIssues)} ${audit.maxIssues === 1 ? "finding" : "findings"}`;
-  return `Run the audit "${audit.name}" of ${repo}. File at most ${cap}.
+function runPrompt(repo: string, audit: AuditSettings, cap: number): string {
+  const most = `${String(cap)} ${cap === 1 ? "finding" : "findings"}`;
+  return `Run the audit "${audit.name}" of ${repo}. File at most ${most}.
 
 Goal:
 ${audit.goal.trim()}
@@ -610,7 +642,7 @@ export const AUDIT_TOOLS = [
   tool({
     name: "file_finding",
     description:
-      "File one finding of this audit as an issue on the run's project, which waits for the owner to admit or reject it. The body must hold an ## Evidence section that meets the audit's evidence bar, and a ## Acceptance criteria section that lists each check. It refuses a finding after the run's cap, and one whose title an open issue already has; search the open issues with list_issues before you file. It changes no code.",
+      "File one finding of this audit as an issue on the run's project, which waits for the owner to admit or reject it, or is admitted as a task when the audit admits its findings on filing. The body must hold an ## Evidence section that meets the audit's evidence bar, and a ## Acceptance criteria section that lists each check. It refuses a finding after the run's cap, and one whose title an open issue already has; search the open issues with list_issues before you file. It changes no code.",
     shape: FINDING,
     roles: ["auditor"],
     readOnly: false,
