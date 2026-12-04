@@ -386,7 +386,7 @@ const FACTORY_TOOLS = [
   tool({
     name: "get_status",
     description:
-      "One task's stage, PR, and threads, or with no task_id a summary of every factory project and of each worker's machine: its OS, CPU architecture, toolchains, and the owner's labels.",
+      "One task's stage, PR, and threads, or with no task_id a summary of every factory project and of each worker's machine: its OS, CPU architecture, toolchains, and the owner's labels. paused says whether the whole factory is paused, paused_projects names the projects paused on their own, and each project's paused says whether its tasks are held by either pause.",
     shape: { task_id: z.number().int().optional() },
     roles: ["communicator", "lead", "improver"],
     readOnly: true,
@@ -395,8 +395,11 @@ const FACTORY_TOOLS = [
         return { ...summary(tasks.get(task_id)), events: tasks.events(task_id).slice(-20) };
       }
       const config = store.deployed()?.document;
+      const paused = pipeline.paused();
+      const pausedProjects = pipeline.pausedProjects();
       const projects = Object.keys(config?.projects ?? {}).map((repo) => ({
         repo,
+        paused: paused || pausedProjects.includes(repo),
         open_factory_issues_awaiting_work: intake.awaitingWork(repo),
         held_issues: intake.issues(["awaiting-owner"]).filter((issue) => issue.repo === repo)
           .length,
@@ -419,7 +422,7 @@ const FACTORY_TOOLS = [
         .map((worker) =>
           factsSummary(worker.environmentId, worker.label, worker.facts, worker.ownerLabels),
         );
-      return { paused: pipeline.paused(), projects, workers };
+      return { paused, paused_projects: pausedProjects, projects, workers };
     },
   }),
   tool({

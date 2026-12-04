@@ -1,5 +1,5 @@
 import { type Database, transaction } from "../store.js";
-import { projectFor, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
+import { projectFor, projectKey, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
 import { EFFORT, launchModel, providerOfInstance } from "../config/effort.js";
 import { jobBackup, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
 import { resolvePolicy, type PolicySettings } from "../config/policy.js";
@@ -137,6 +137,8 @@ interface PipelineOptions {
 }
 
 const PAUSED_KEY = "factory_paused";
+/** The repos paused on their own, as a JSON array in the config's spelling. */
+const PAUSED_PROJECTS_KEY = "factory_paused_projects";
 /** Stages whose tasks the pipeline watches. */
 const ACTIVE: readonly Stage[] = [
   "Admitted",
@@ -396,6 +398,42 @@ export class Pipeline {
   }
 
   /**
+   * The factory projects paused on their own, in the config's spelling. A project's pause is
+   * apart from the factory's, so resuming the factory leaves it paused.
+   */
+  pausedProjects(): string[] {
+    const projects = this.options.config()?.document.projects;
+    const stored = JSON.parse(
+      getMeta(this.options.db, PAUSED_PROJECTS_KEY) ?? "[]",
+    ) as readonly string[];
+    const keys = stored.flatMap((repo) => projectKey(projects, repo) ?? []);
+    return [...new Set(keys)].sort((a, b) => a.localeCompare(b));
+  }
+
+  /**
+   * Pauses or resumes one factory project and returns the projects paused after it. A repo that
+   * is not a factory project is refused, and nothing changes.
+   */
+  setProjectPaused(repo: string, paused: boolean): string[] {
+    const key = projectKey(this.options.config()?.document.projects, repo);
+    if (key === undefined) throw new Error(`${repo} is not a factory project.`);
+    const others = this.pausedProjects().filter((name) => name !== key);
+    const next = paused ? [...others, key].sort((a, b) => a.localeCompare(b)) : others;
+    setMeta(this.options.db, PAUSED_PROJECTS_KEY, JSON.stringify(next));
+    return next;
+  }
+
+  /** Why no thread may start or continue for a task of `repo` because of a pause, if one holds. */
+  private pausedBecause(repo?: string): string | undefined {
+    if (this.paused()) return "The factory is paused.";
+    if (repo === undefined) return undefined;
+    const key = projectKey(this.options.config()?.document.projects, repo);
+    return key !== undefined && this.pausedProjects().includes(key)
+      ? `The project ${key} is paused.`
+      : undefined;
+  }
+
+  /**
    * Factory threads running, or launched and not yet answered by T3, on one
    * worker or on all of them, leaving out `except`.
    */
@@ -563,8 +601,9 @@ export class Pipeline {
     return this.haltedBecause(true);
   }
 
-  private haltedBecause(newStart: boolean): string | undefined {
-    if (this.paused()) return "The factory is paused.";
+  private haltedBecause(newStart: boolean, repo?: string): string | undefined {
+    const paused = this.pausedBecause(repo);
+    if (paused !== undefined) return paused;
     const limits = this.options.config()?.document.factory.limits;
     if (limits === undefined) return "No config version is deployed.";
     if (newStart && this.startsToday() >= limits.startsPerDay) {
@@ -578,17 +617,18 @@ export class Pipeline {
    * when one may. A resume passes its own thread as `resuming`: it needs no
    * new slot, and it is not a new start. Tasks that hold a slot with no
    * thread running count against new starts only, so work already under
-   * way can always go on.
+   * way can always go on. `repo` is the task's project, whose own pause holds it too.
    */
   blockedBecause(
     environmentId: string | undefined,
+    repo?: string,
     resuming?: string,
     request?: string,
     slots: Slots = this.slots(),
   ): string | undefined {
     // A replay of a launch whose reply was lost already holds its start for the day.
     const replaying = request !== undefined && this.pendingLaunch(request) !== undefined;
-    const halted = this.haltedBecause(resuming === undefined && !replaying);
+    const halted = this.haltedBecause(resuming === undefined && !replaying, repo);
     if (halted !== undefined) return halted;
     const limits = this.options.config()?.document.factory.limits;
     if (limits === undefined) return "No config version is deployed.";
@@ -1578,6 +1618,7 @@ export class Pipeline {
             ? "The task's worker changed or is not ready."
             : (this.blockedBecause(
                 worker.environmentId,
+                current.repo,
                 undefined,
                 options.clientRequestId,
                 slots,
@@ -1928,7 +1969,7 @@ export class Pipeline {
         ? `${task.repo} is no longer a factory project.`
         : typeof worker === "string"
           ? worker
-          : this.blockedBecause(env, thread, undefined, slots);
+          : this.blockedBecause(env, task.repo, thread, undefined, slots);
       if (blocked !== undefined) {
         this.wait(current, blocked);
         return;
@@ -1955,7 +1996,7 @@ export class Pipeline {
         ? `${task.repo} is no longer a factory project.`
         : typeof ready === "string"
           ? ready
-          : this.blockedBecause(env, thread, undefined, slots);
+          : this.blockedBecause(env, task.repo, thread, undefined, slots);
       if (after.pendingMessage !== message || recheck !== undefined) {
         if (recheck !== undefined) this.wait(after, recheck);
         return;
@@ -2044,7 +2085,7 @@ export class Pipeline {
       ? `${task.repo} is no longer a factory project.`
       : typeof worker === "string"
         ? worker
-        : this.blockedBecause(env, threadId, undefined, slots);
+        : this.blockedBecause(env, task.repo, threadId, undefined, slots);
   }
 
   /** The models the job of a thread stopped on a usage limit may run on, best first. */
@@ -3158,9 +3199,10 @@ export class Pipeline {
   /**
    * Launches queued tasks in the lead's order while the limits allow. A queued task whose
    * thread is already recorded runs whatever its place, so it is taken up first, and its board
-   * task parked when an upgrade left it unparked. Then, once a limit, a pause, a missing worker,
-   * or a failed start holds one task back, it holds back every task after it too, so a later
-   * task never starts ahead of an earlier one. The queue is read again before each task, so a
+   * task parked when an upgrade left it unparked. Then, once a limit, the factory's pause, a
+   * missing worker, or a failed start holds one task back, it holds back every task after it
+   * too, so a later task never starts ahead of an earlier one. A project's own pause holds back
+   * only that project's tasks. The queue is read again before each task, so a
    * move the lead makes during the pass counts, and a task whose start such a move stopped is
    * tried again after the task that moved ahead. A task whose launch is already pending is
    * replayed wherever it stands, since it holds its slot anyway.
@@ -3195,6 +3237,11 @@ export class Pipeline {
         if (task.stage !== "Queued") return;
         // Again here, since a task can be queued, or linked on GitHub, after the first loop.
         if (await this.deferIfBlocked(task)) return;
+        const projectPause = this.paused() ? undefined : this.pausedBecause(task.repo);
+        if (projectPause !== undefined) {
+          this.wait(task, projectPause);
+          return;
+        }
         if (blocked !== undefined && this.pendingLaunch(implementRequest(task)) === undefined) {
           this.wait(task, blocked);
           return;
@@ -3253,15 +3300,13 @@ export class Pipeline {
       admit = (current, slots) => {
         const pinned = current.workerEnv !== null && this.everLaunched(current.id);
         // Paused first, then a free task slot on a worker, then that worker's thread slots.
-        const worker = this.paused()
-          ? "The factory is paused."
-          : pinned
-            ? this.pinnedWorker(current, slots)
-            : this.freeWorker(slots);
+        const worker =
+          this.pausedBecause(current.repo) ??
+          (pinned ? this.pinnedWorker(current, slots) : this.freeWorker(slots));
         const reason =
           typeof worker === "string"
             ? worker
-            : this.blockedBecause(worker.environmentId, undefined, undefined, slots);
+            : this.blockedBecause(worker.environmentId, current.repo, undefined, undefined, slots);
         if (reason !== undefined) return reason;
         // An unpinned launch picks its worker afresh, and a reason left from an earlier pass must
         // not hold back the tasks after this one.
