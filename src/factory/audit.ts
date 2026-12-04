@@ -26,7 +26,7 @@ const EVIDENCE = /^#{1,6}[ \t]+evidence[ \t]*:?[ \t]*\r?$\n(?:[ \t]*\r?\n)*[ \t]
 
 type AuditOutcome = "finished" | "failed";
 
-interface AuditRun {
+export interface AuditRun {
   id: number;
   repo: string;
   /** The audit's name when the run started. */
@@ -43,6 +43,8 @@ interface AuditRun {
   durationMs: number | null;
   outcome: AuditOutcome | null;
   error: string | null;
+  /** The auditor's summary of the run; null while it has given none, and on a run that ended without one. */
+  summary: string | null;
 }
 
 interface RunRow {
@@ -58,10 +60,11 @@ interface RunRow {
   duration_ms: number | null;
   outcome: AuditOutcome | null;
   error: string | null;
+  summary: string | null;
 }
 
 const RUN_COLUMNS =
-  "id, repo, audit, max_issues, calls, filed, held, started_at, ended_at, duration_ms, outcome, error";
+  "id, repo, audit, max_issues, calls, filed, held, started_at, ended_at, duration_ms, outcome, error, summary";
 
 function toRun(row: RunRow): AuditRun {
   return {
@@ -77,8 +80,15 @@ function toRun(row: RunRow): AuditRun {
     durationMs: row.duration_ms,
     outcome: row.outcome,
     error: row.error,
+    summary: row.summary,
   };
 }
+
+/** How many of an audit's runs its page lists, newest first. */
+export const RECENT_AUDIT_RUNS = 5;
+
+/** The tool the auditor ends each run with, which Hephaestus answers past the call limit too. */
+const SUMMARY_TOOL = "submit_summary";
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
@@ -96,6 +106,18 @@ const FINDING = {
 };
 
 type FindingInput = z.infer<z.ZodObject<typeof FINDING>>;
+
+/** The arguments of submit_summary. */
+const SUMMARY = {
+  summary: z
+    .string()
+    .trim()
+    .min(1)
+    .max(4000)
+    .describe(
+      "what you read, why you filed what you filed or why you filed nothing, and whether the goal could be judged by reading the code",
+    ),
+};
 
 /** The audits' runs, kept in the database so the MCP server and the scheduler share them. */
 export class AuditRuns {
@@ -157,6 +179,18 @@ export class AuditRuns {
     return new Map(rows.map((row) => [row.audit, toRun(row)]));
   }
 
+  /** The audit's last ended runs, newest first, read from one index range. */
+  recent(repo: string, audit: string, limit = RECENT_AUDIT_RUNS): AuditRun[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT ${RUN_COLUMNS} FROM audit_runs
+           WHERE repo = ? AND audit = ? AND ended_at IS NOT NULL ORDER BY id DESC LIMIT ?`,
+        )
+        .all(repo, audit, limit) as RunRow[]
+    ).map(toRun);
+  }
+
   /** The audit the project has a run open for, if any. */
   running(repo: string): string | undefined {
     const row = this.db
@@ -170,12 +204,15 @@ export class AuditRuns {
     this.db.prepare("UPDATE audit_runs SET calls = calls + 1 WHERE ended_at IS NULL").run();
   }
 
-  /** The auditor reads only within its open run, so a call that names no project gets the run's. */
-  scope<T extends Record<string, unknown>>(args: T): T {
+  /**
+   * The auditor reads only within its open run, so a call that names no project gets the run's.
+   * The summary is answered past the call limit, since a run cut off there most needs one.
+   */
+  scope<T extends Record<string, unknown>>(args: T, tool: string): T {
     const run = this.current();
-    if (run.calls > AUDIT_CALL_LIMIT) {
+    if (run.calls > AUDIT_CALL_LIMIT && tool !== SUMMARY_TOOL) {
       throw new Error(
-        `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Stop now.`,
+        `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Submit your summary with ${SUMMARY_TOOL} and stop.`,
       );
     }
     const repo = args.repo;
@@ -242,6 +279,13 @@ export class AuditRuns {
     });
     this.filing = next.catch(() => undefined);
     return next;
+  }
+
+  /** Stores the summary on the open run; a later call replaces it. */
+  summarize(summary: string): Record<string, unknown> {
+    const run = this.current();
+    this.db.prepare("UPDATE audit_runs SET summary = ? WHERE id = ?").run(summary, run.id);
+    return { stored: true };
   }
 
   private current(): AuditRun {
@@ -359,6 +403,11 @@ export class Audits {
       });
     }
     return statuses;
+  }
+
+  /** The audit's last ended runs, newest first, for its page. */
+  recent(repo: string, audit: string): AuditRun[] {
+    return this.options.runs.recent(repo, audit);
   }
 
   /** The next run is set again before each run, so a run a restart cuts off does not run again. */
@@ -511,7 +560,7 @@ Evidence bar, which every finding's ## Evidence section must meet:
 ${audit.evidence.trim()}`;
 }
 
-/** The tool only the auditor has, which files a finding of its open run. */
+/** The tools only the auditor has: filing a finding of its open run, and the run's summary. */
 export const AUDIT_TOOLS = [
   tool({
     name: "file_finding",
@@ -521,5 +570,14 @@ export const AUDIT_TOOLS = [
     roles: ["auditor"],
     readOnly: false,
     run: (input, { audits, intake }) => audits.file(input, intake),
+  }),
+  tool({
+    name: SUMMARY_TOOL,
+    description:
+      "Store your summary of this run for the owner, as the run's last call: what you read, why you filed what you filed or why you filed nothing, and whether the goal could be judged by reading the code. A later call replaces the earlier summary. Hephaestus answers it after the call limit too. It changes nothing on GitHub.",
+    shape: SUMMARY,
+    roles: ["auditor"],
+    readOnly: false,
+    run: ({ summary }, { audits }) => audits.summarize(summary),
   }),
 ];

@@ -689,6 +689,9 @@ const MIGRATIONS: string[] = [
    );
    ALTER TABLE issues ADD COLUMN audit TEXT;
    ALTER TABLE pending_issues ADD COLUMN audit TEXT;`,
+  // The auditor's summary of a run, which says what it read and why it filed what it did. NULL on
+  // a run that ended without one.
+  "ALTER TABLE audit_runs ADD COLUMN summary TEXT;",
 ];
 
 const depths = new WeakMap<Database, number>();
