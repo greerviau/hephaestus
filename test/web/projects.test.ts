@@ -72,6 +72,7 @@ describe("Projects", () => {
     );
     expect(html).toContain('<input type="hidden" name="mode" value="add">');
     expect(html).toContain('list="repos"');
+    expect(html).toContain('<script src="/assets/suggest.js" defer></script>');
     expect(html).not.toContain('http-equiv="refresh"');
     expect(html.match(/<h1/g)).toHaveLength(1);
   });
