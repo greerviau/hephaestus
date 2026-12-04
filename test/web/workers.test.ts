@@ -459,7 +459,7 @@ describe("worker setup", () => {
     );
   });
 
-  it("shows a worker's CPU, memory, and disk with when each was reported", async () => {
+  it("shows a worker's load average, memory, and disk with when each was reported", async () => {
     const { base, cookie } = await start(source, true);
     await post(base, cookie, "/machines/w1/enable");
     const at = new Date(NOW - 10 * 60 * 1000).toISOString();
@@ -483,14 +483,14 @@ describe("worker setup", () => {
     expect(html).toContain('style="width:9%"></span></span>9%</span>');
     expect(html).toContain('style="width:75%"></span></span>75%</span>');
     expect(html).toContain('<span class="cell"><span class="muted">-</span></span>');
-    expect(html).toContain("<dt>CPU</dt><dd>load 0.50, 0.75, 1.00 (1, 5, 15 min)</dd>");
+    expect(html).toContain("<dt>Load</dt><dd>load 0.50, 0.75, 1.00 (1, 5, 15 min)</dd>");
     expect(html).toContain("<dt>Free</dt><dd>4.0 GiB memory</dd>");
     expect(html).toMatch(
       /<dt>Readings<\/dt><dd><span class="muted"><time[^>]*>23:50 UTC<\/time>, about every 30 minutes/,
     );
   });
 
-  it("shows no CPU, memory, or disk value for a worker that has not reported, is offline, or stopped reporting", async () => {
+  it("shows no load average, memory, or disk value for a worker that has not reported, is offline, or stopped reporting", async () => {
     const { base, cookie } = await start(source, true);
     await post(base, cookie, "/machines/w1/enable");
     await post(base, cookie, "/machines/w2/enable");
@@ -522,7 +522,7 @@ describe("worker setup", () => {
     expect(html).not.toContain("88%");
     expect(html).toMatch(/<span class="span3 muted">no report since <time/);
     expect(html).toMatch(/<span class="span3 muted">since <time[^>]*>[^<]*<\/time>, no readings/);
-    expect(html).toContain('<dt>CPU</dt><dd><span class="muted">No report since <time');
+    expect(html).toContain('<dt>Load</dt><dd><span class="muted">No report since <time');
     expect(html).not.toContain("The worker is offline");
   });
 

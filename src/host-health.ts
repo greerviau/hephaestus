@@ -31,6 +31,8 @@ export interface HostProbe {
   osRelease(): string | undefined;
   /** Every IP address on the machine's network interfaces. */
   addresses(): string[];
+  /** The text of /proc/pressure/io, or undefined where the kernel has no pressure stall information. */
+  ioPressure(): string | undefined;
 }
 
 /** What `systemctl --user is-active` says of a unit, or undefined when systemd cannot be asked. */
@@ -61,6 +63,13 @@ const systemProbe: HostProbe = {
   },
   addresses: () =>
     Object.values(networkInterfaces()).flatMap((list) => (list ?? []).map((each) => each.address)),
+  ioPressure() {
+    try {
+      return readFileSync("/proc/pressure/io", "utf8");
+    } catch {
+      return undefined;
+    }
+  },
 };
 
 const systemServiceState: ServiceProbe = async (unit) => {
@@ -241,6 +250,17 @@ export interface HostReadings {
   uptimeSeconds: number | null;
   /** The addresses machineAddresses keeps, or null when the read failed or kept none. */
   addresses: string[] | null;
+  /**
+   * The percent of the last minute in which all non-idle tasks were stalled on IO at the same
+   * time, or null where it cannot be read.
+   */
+  ioPressure: number | null;
+}
+
+/** The full avg60 value of a /proc/pressure/io text, or null when it has none. */
+function fullAvg60(text: string | undefined): number | null {
+  const value = Number(/^full\b.*\bavg60=([\d.]+)/m.exec(text ?? "")?.[1] ?? Number.NaN);
+  return Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
 }
 
 function attempt<T>(read: () => T): T | undefined {
@@ -319,6 +339,7 @@ export function readHost(options: { path: string; probe?: HostProbe }): HostRead
         }
       : null,
     uptimeSeconds: positive(uptimeSeconds) ? Math.round(uptimeSeconds) : null,
+    ioPressure: fullAvg60(attempt(() => probe.ioPressure())),
   };
 }
 

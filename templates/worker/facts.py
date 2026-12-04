@@ -1,5 +1,5 @@
 # Prints one FACTS line about this machine: its OS, CPU architecture, toolchains, IP addresses, and
-# its CPU load, memory, and disk use.
+# its load average, IO pressure, memory, and disk use.
 # Each fact is read on its own, so one that fails is left unreported and the rest still print.
 import json, os, platform, re, shutil, socket, subprocess
 
@@ -91,6 +91,15 @@ def disk():
     usage = shutil.disk_usage(os.path.expanduser("~"))
     return {"total": usage.total, "free": usage.free}
 
+def io_pressure():
+    # Only Linux with pressure stall information has this file; elsewhere the read fails and the
+    # reading is left out.
+    with open("/proc/pressure/io") as f:
+        for line in f:
+            if line.startswith("full "):
+                return float(re.search(r"\bavg60=([\d.]+)", line).group(1))
+    raise OSError("no full line")
+
 def addresses():
     # The standard library cannot list interfaces, so each OS's own tool is read. Loopback and
     # link-local addresses are left in, since Hephaestus drops them.
@@ -127,12 +136,13 @@ facts = {
         "git": guard(lambda: output("git", "--version")),
     }),
     "addresses": guard(addresses),
-    # Windows has no load average, so its CPU load is left unreported.
+    # Windows has no load average, so its load is left unreported.
     "resources": known({
         "load": guard(lambda: list(os.getloadavg())),
         "cpus": guard(os.cpu_count),
         "memory": guard(memory),
         "disk": guard(disk),
+        "io_pressure": guard(io_pressure),
     }),
 }
 facts = {k: (None if v is FAILED else v) for k, v in facts.items()}

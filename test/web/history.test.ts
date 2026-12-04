@@ -33,12 +33,18 @@ async function start(options: Parameters<typeof startDashboard>[0] = {}): Promis
   return dashboard;
 }
 
-function sample(source: string, ago: number, cpuLoad: number | null = 1.25): void {
+function sample(
+  source: string,
+  ago: number,
+  cpuLoad: number | null = 1.25,
+  ioPressure: number | null = 30,
+): void {
   recordSample(current().h.db, source, {
     at: new Date(NOW - ago).toISOString(),
     cpuLoad,
     memoryPercent: 40,
     diskPercent: 80.5,
+    ioPressure,
   });
 }
 
@@ -65,23 +71,29 @@ describe("Host history page", () => {
     expect(section).toContain("Read every 5 minutes. Samples are kept 30 days.");
   });
 
-  it("charts CPU load as a percent of cores, memory, and disk, each tip giving its local time and value", async () => {
+  it("charts the load average as a percent of cores, IO pressure, memory, and disk, each tip giving its local time and value", async () => {
     await start();
     sample(HOST_SOURCE, 2 * HOUR + 50 * 60_000, 1);
     sample(HOST_SOURCE, 2 * HOUR + 10 * 60_000, 2);
     const { html } = await current().get("/host/history");
     expect(html).toContain("<title>anvil history - Hephaestus</title>");
     const section = history(html);
-    expect(section.match(/<svg/g)).toHaveLength(3);
-    for (const title of ["CPU load, % of cores", "Memory used, %", "Disk used, %"]) {
+    expect(section.match(/<svg/g)).toHaveLength(4);
+    for (const title of [
+      "Load average, % of cores",
+      "IO pressure, % stalled",
+      "Memory used, %",
+      "Disk used, %",
+    ]) {
       expect(section).toContain(`<h3>${title}</h3>`);
     }
     // Load 1 and 2 average 1.5, which on the host's 8 cores is 19%.
     const all = tips(section);
-    expect(all).toContain("Nov 25 09:00 | CPU load 19%");
+    expect(all).toContain("Nov 25 09:00 | Load average 19%");
+    expect(all).toContain("Nov 25 09:00 | IO pressure 30.0%");
     expect(all).toContain("Nov 25 09:00 | Memory used 40.0%");
     expect(all).toContain("Nov 25 09:00 | Disk used 80.5%");
-    expect(all).toContain("Nov 25 10:00 | CPU load: no reading");
+    expect(all).toContain("Nov 25 10:00 | Load average: no reading");
     expect(section).toContain('src="/assets/chart-tip.js"');
     expect(section).toContain("Show as a table");
   });
@@ -103,11 +115,13 @@ describe("Host history page", () => {
     const week = (await current().get("/host/history?period=7d")).html;
     expect(week).toContain('<a href="/host/history?period=7d" aria-current="true">7 days</a>');
     expect(week).toContain('<a href="/host/history">24 hours</a>');
-    expect(tips(history(week))).toContain("Nov 22 12:00 | CPU load 16%");
+    expect(tips(history(week))).toContain("Nov 22 12:00 | Load average 16%");
+    expect(tips(history(week))).toContain("Nov 22 12:00 | IO pressure 30.0%");
     expect(tips(history(week)).join()).not.toContain("Nov 5");
     const month = history((await current().get("/host/history?period=30d")).html);
-    expect(tips(month)).toContain("Nov 5 | CPU load 16%");
-    expect(tips(month)).toContain("Nov 22 | CPU load 16%");
+    expect(tips(month)).toContain("Nov 5 | Load average 16%");
+    expect(tips(month)).toContain("Nov 22 | Load average 16%");
+    expect(tips(month)).toContain("Nov 22 | IO pressure 30.0%");
     const unknown = (await current().get("/host/history?period=1y")).html;
     expect(unknown).toContain('<a href="/host/history" aria-current="true">24 hours</a>');
   });
@@ -116,8 +130,42 @@ describe("Host history page", () => {
     await start();
     sample(HOST_SOURCE, HOUR, null);
     const section = history((await current().get("/host/history")).html);
-    expect(section).toContain("No CPU load readings in the last 24 hours.");
-    expect(section.match(/<svg/g)).toHaveLength(2);
+    expect(section).toContain("No load average readings in the last 24 hours.");
+    expect(section.match(/<svg/g)).toHaveLength(3);
+  });
+
+  it("shows a high load and high IO pressure each under its own name, and never calls the load CPU", async () => {
+    await start();
+    // A storage stall: load 16 on the host's 8 cores while processes wait on disk.
+    sample(HOST_SOURCE, 2 * HOUR + 10 * 60_000, 16, 35.25);
+    for (const period of ["", "?period=7d", "?period=30d"]) {
+      const section = history((await current().get(`/host/history${period}`)).html);
+      const all = tips(section);
+      expect(all.some((tip) => tip.endsWith("| Load average 200%"))).toBe(true);
+      expect(all.some((tip) => tip.endsWith("| IO pressure 35.3%"))).toBe(true);
+      expect(section).toContain(
+        '<th scope="col">Time</th><th scope="col" class="r">Load average</th><th scope="col" class="r">IO pressure</th><th scope="col" class="r">Memory used</th><th scope="col" class="r">Disk used</th>',
+      );
+      expect(section).toMatch(/<td class="r">200%<\/td><td class="r">35\.3%<\/td>/);
+      expect(section).not.toMatch(/CPU/);
+    }
+  });
+
+  it("leaves a gap in IO pressure where the machine could not read it", async () => {
+    await start();
+    sample(HOST_SOURCE, 2 * HOUR + 10 * 60_000, 1, null);
+    sample(HOST_SOURCE, HOUR + 10 * 60_000, 1, 20);
+    const all = tips(history((await current().get("/host/history")).html));
+    expect(all).toContain("Nov 25 09:00 | IO pressure: no reading");
+    expect(all).toContain("Nov 25 10:00 | IO pressure 20.0%");
+    expect(all).not.toContain("Nov 25 09:00 | IO pressure 0.0%");
+
+    await dashboard?.close();
+    await start();
+    sample(HOST_SOURCE, HOUR, 1, null);
+    const section = history((await current().get("/host/history")).html);
+    expect(section).toContain("No IO pressure readings in the last 24 hours.");
+    expect(section.match(/<svg/g)).toHaveLength(3);
   });
 
   it("says when the samples cannot be read, and Machines still lists every machine", async () => {
@@ -166,10 +214,10 @@ describe("Host history page", () => {
     sample(HOST_SOURCE, 3 * HOUR + 50 * 60_000, 2);
     const section = history((await current().get("/host/history")).html);
     expect(section).toContain("over the last 24 hours, averaged per 2 hours.");
-    const loads = tips(section).filter((tip) => tip.includes("CPU load"));
+    const loads = tips(section).filter((tip) => tip.includes("Load average"));
     expect(loads).toHaveLength(13);
-    expect(loads).toContain("Nov 25 08:00 | CPU load 19%");
-    expect(loads).toContain("Nov 25 10:00 | CPU load: no reading");
+    expect(loads).toContain("Nov 25 08:00 | Load average 19%");
+    expect(loads).toContain("Nov 25 10:00 | Load average: no reading");
     expect(loads.join()).not.toContain("09:00");
   });
 });
@@ -186,9 +234,9 @@ describe("Worker history page", () => {
     expect(history(day.html)).toContain("No samples in the last 24 hours.");
     const week = await current().get("/machines/w%201/history?period=7d");
     const section = history(week.html);
-    // No core count was reported, so CPU stays the raw load.
-    expect(section).toContain("<h3>CPU load (1 min)</h3>");
-    expect(section.match(/<svg/g)).toHaveLength(3);
+    // No core count was reported, so the load average stays the raw load.
+    expect(section).toContain("<h3>Load average (1 min)</h3>");
+    expect(section.match(/<svg/g)).toHaveLength(4);
     expect(tips(section)).toContain("Nov 23 12:00 | Memory used 40.0%");
     expect(week.html).toContain('<a href="/machines/w%201/history">24 hours</a>');
     expect(section).toContain("latest report, which comes about every 30 minutes");
@@ -223,12 +271,14 @@ describe("metrics API", () => {
           cpuLoad: 1.25,
           memoryPercent: 40,
           diskPercent: 80.5,
+          ioPressure: 30,
         },
         {
           at: new Date(NOW - HOUR).toISOString(),
           cpuLoad: 1.25,
           memoryPercent: 40,
           diskPercent: 80.5,
+          ioPressure: 30,
         },
       ],
     });
@@ -259,6 +309,7 @@ describe("day-long points across a daylight saving change", () => {
       cpuLoad,
       memoryPercent: null,
       diskPercent: null,
+      ioPressure: null,
     });
     const series = chartSeries({
       samples: [

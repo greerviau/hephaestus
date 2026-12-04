@@ -351,7 +351,7 @@ describe("Factory tab", () => {
     const html = await bad.text();
     expect(bad.status).toBe(400);
     expect(html).toContain("Host disk used (%): give a whole number from 0 to 100.");
-    expect(html).toContain("Host CPU load (%): give a whole number from 0 to 1000.");
+    expect(html).toContain("Host load average (%): give a whole number from 0 to 1000.");
     expect(html).toContain("Worker memory used (%): give a whole number from 0 to 100.");
     expect(dashboard.store.list()).toHaveLength(1);
   });

@@ -439,7 +439,7 @@ export function workersRoutes(options: MachinesOptions): Route[] {
         machinesPage(
           context,
           t3.status,
-          `${t3.box}<div class="mach">${machineHead()}${rows.join("")}</div><p class="foot muted">CPU load: 5-minute average as a percent of cores. Amber: within ${String(NEAR_ALERT)} points of its alert.</p>${accounts}`,
+          `${t3.box}<div class="mach">${machineHead()}${rows.join("")}</div><p class="foot muted">Load: 5-minute load average as a percent of cores. Amber: within ${String(NEAR_ALERT)} points of its alert.</p>${accounts}`,
           { refreshSeconds: t3.refreshSeconds, lede },
         );
       },
@@ -505,7 +505,7 @@ function chartsFor(
   return charts;
 }
 
-const COLUMNS = ["Machine", "Status", "CPU load", "Memory", "Disk", "Sign-ins"];
+const COLUMNS = ["Machine", "Status", "Load", "Memory", "Disk", "Sign-ins"];
 
 function machineHead(): string {
   return `<div class="mhead" aria-hidden="true">${COLUMNS.map((name) => `<span>${name}</span>`).join("")}<span class="r wide-only">Link expires</span></div>`;
@@ -998,7 +998,7 @@ function machineRow(row: MachineRow): string {
   // An unreachable worker's callout gives its last report, so its readings are left out here.
   const live: [string, string][] = reachable
     ? [
-        ["CPU", readingFact(readings.cpu, (cpu) => loadText(cpu.load), now)],
+        ["Load", readingFact(readings.cpu, (cpu) => loadText(cpu.load), now)],
         [
           "Free",
           readings.memory.available || readings.disk.available

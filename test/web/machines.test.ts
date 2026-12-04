@@ -106,7 +106,7 @@ describe("Machines rows", () => {
     expect(summary(page, "forge")).toContain("worker &middot; Ubuntu 24.04");
   });
 
-  it("shows CPU as a percent of cores, and turns a bar amber 5 points under its alert", async () => {
+  it("shows the load average as a percent of cores, and turns a bar amber 5 points under its alert", async () => {
     const page = await open();
     const forge = summary(page, "forge");
 
@@ -120,7 +120,7 @@ describe("Machines rows", () => {
     expect(forge).toContain('<span class="meter warn">');
     expect(forge).toMatch(/<span class="meter warn">.*88%<\/span>/);
     expect(page).toContain(
-      "CPU load: 5-minute average as a percent of cores. Amber: within 5 points of its alert.",
+      "Load: 5-minute load average as a percent of cores. Amber: within 5 points of its alert.",
     );
   });
 
@@ -165,6 +165,7 @@ describe("Machines rows", () => {
         cpuLoad: 2,
         memoryPercent: 66,
         diskPercent: 88,
+        ioPressure: null,
       });
     });
     const forge = body(page, "forge");
@@ -175,7 +176,9 @@ describe("Machines rows", () => {
     expect(forge).not.toContain("Reported");
     expect(forge).toContain("<dt>Labels</dt>");
     expect(forge).toContain('<span class="chip">gpu</span>');
-    expect(forge).toContain("CPU load, % of cores");
+    expect(forge).toContain("Load average, % of cores");
+    expect(forge).toContain("IO pressure, % stalled");
+    expect(forge).not.toContain("CPU load");
     expect(forge).toContain(
       '<a href="/machines/w1/history?period=7d">7 and 30 days, and the table</a>',
     );
@@ -193,7 +196,7 @@ describe("Machines rows", () => {
     expect(mac).toContain("Waits until mac answers.");
     // The callout gives the last report, so no fact repeats that the worker is offline.
     expect(mac).not.toContain("offline");
-    expect(mac).not.toContain("<dt>CPU</dt>");
+    expect(mac).not.toContain("<dt>Load</dt>");
     expect(mac).not.toContain("<dt>Readings</dt>");
     expect(mac).not.toContain("Check sign-in");
     expect(mac).not.toContain("Sign in Codex");

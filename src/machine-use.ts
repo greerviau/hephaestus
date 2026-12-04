@@ -8,6 +8,7 @@ export interface MachineUse {
   cores: number | null;
   memoryPercent: number | null;
   diskPercent: number | null;
+  ioPressure: number | null;
 }
 
 interface WorkerUse extends MachineUse {
@@ -50,9 +51,10 @@ export function machinesUse(db: Database, host: HostReadings, now: Date): Machin
       cores: host.cores,
       memoryPercent: host.memory?.usedPercent ?? null,
       diskPercent: host.disk?.usedPercent ?? null,
+      ioPressure: host.ioPressure,
     },
     workers: rows.map(({ environmentId, label, enabled, facts }) => {
-      const { cpu, memory, disk } = resourceReadings(
+      const { cpu, memory, disk, ioPressure } = resourceReadings(
         facts === null ? null : (JSON.parse(facts) as WorkerFacts),
         now.getTime(),
       );
@@ -60,11 +62,12 @@ export function machinesUse(db: Database, host: HostReadings, now: Date): Machin
         environmentId,
         label,
         enabled: enabled === 1,
-        at: [cpu, memory, disk].find((reading) => reading.available)?.at ?? null,
+        at: [cpu, memory, disk, ioPressure].find((reading) => reading.available)?.at ?? null,
         load: cpu.available ? cpu.value.load : null,
         cores: cpu.available ? cpu.value.cores : null,
         memoryPercent: memory.available ? memory.value.usedPercent : null,
         diskPercent: disk.available ? disk.value.usedPercent : null,
+        ioPressure: ioPressure.available ? ioPressure.value : null,
       };
     }),
   };

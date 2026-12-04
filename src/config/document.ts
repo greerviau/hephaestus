@@ -145,7 +145,7 @@ export interface FactorySettings {
   };
   /** The chat agent's internet research. Absent means research is off. */
   research?: ResearchConfig;
-  /** Disk, memory, and CPU thresholds that alert the owner. Absent means the defaults. */
+  /** Disk, memory, and load average thresholds that alert the owner. Absent means the defaults. */
   resourceAlerts?: ResourceAlertsConfig;
   /** How often the host's and workers' resource use is sampled and how long samples are kept. Absent means the defaults. */
   metrics?: MetricsConfig;
