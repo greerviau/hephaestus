@@ -20,7 +20,7 @@ export interface DiscordChannel {
 
 export type Fetch = (
   url: string,
-  init: { headers: Record<string, string> },
+  init: { headers: Record<string, string>; method?: "POST"; body?: string },
 ) => Promise<{
   ok: boolean;
   status: number;
