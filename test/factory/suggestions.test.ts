@@ -6,6 +6,7 @@ import {
   issueTextHash,
 } from "../../src/factory/suggestions.js";
 import { GitHubRateLimitError } from "../../src/factory/github.js";
+import { Intake, WAITING_TOP_SQL, waitsOnTriage } from "../../src/factory/intake.js";
 import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
 import { harness, type Harness } from "./harness.js";
 
@@ -720,6 +721,69 @@ describe("Suggestions for issue trees", () => {
     last.updatedAt = "2026-11-26T10:00:00Z";
     await poll(h, suggestions);
     expect(hermes.calls).toHaveLength(2);
+  });
+
+  it("runs nothing for a sub-issue of a tree while the owner's admission of it is under way", async () => {
+    const { h, hermes, screener } = setUp();
+    // Issue 1 holds 2 and 5, and 2 holds 3 and 4; board tasks wait until the test lets them go.
+    h.github.add({ number: 1, title: "Epic", body: "The goal." });
+    h.github.add({ number: 2, title: "Part", body: "Part body", parent: 1 });
+    h.github.add({ number: 3, title: "Step", body: "Step body", parent: 2 });
+    h.github.add({ number: 4, title: "Other step", body: "Other body", parent: 2 });
+    h.github.add({ number: 5, title: "Other part", body: "Other part body", parent: 1 });
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let created = 0;
+    const intake = new Intake({
+      db: h.db,
+      tasks: h.tasks,
+      github: h.github,
+      config: () => h.config,
+      board: () => ({
+        createTask: async () => {
+          await held;
+          created += 1;
+          return `h${String(created)}`;
+        },
+      }),
+    });
+    const suggestions = new Suggestions({
+      db: h.db,
+      intake,
+      github: h.github,
+      screener,
+      config: () => h.config,
+      hermes: () => hermes.run,
+    });
+    await intake.poll();
+    await suggestions.sweep();
+    expect(runsFor(hermes)).toEqual([TREE_RUN]);
+    // A run queued for a sub-issue, as one queued while it headed a tree of its own.
+    h.db
+      .prepare("UPDATE issues SET suggest_queued_at = 'x' WHERE repo = 'octo/app' AND number = 4")
+      .run();
+
+    const admitting = intake.approve("octo/app", 1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(created).toBe(0);
+    for (const number of [1, 2, 3, 4, 5]) {
+      const issue = intake.issue("octo/app", number);
+      expect(issue === undefined ? undefined : waitsOnTriage(issue)).toBe(false);
+    }
+    expect(h.db.prepare(`SELECT number FROM issues WHERE ${WAITING_TOP_SQL}`).all()).toEqual([]);
+    await suggestions.sweep();
+    expect(runsFor(hermes)).toEqual([TREE_RUN]);
+
+    release();
+    expect((await admitting).map((task) => task.issueNumber).sort()).toEqual([3, 4, 5]);
+    expect(intake.issue("octo/app", 2)).toMatchObject({ state: "admitted", taskId: null });
+    await suggestions.sweep();
+    expect(runsFor(hermes)).toEqual([TREE_RUN]);
+    expect(
+      h.db.prepare("SELECT suggest_queued_at AS queued FROM issues WHERE number = 4").get(),
+    ).toEqual({ queued: null });
   });
 
   it("keeps the run of an issue without sub-issues as it was", async () => {

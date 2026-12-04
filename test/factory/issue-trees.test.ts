@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { OPEN_ISSUES_LIMIT } from "../../src/factory/github.js";
-import { Intake } from "../../src/factory/intake.js";
+import { Intake, waitsOnTriage } from "../../src/factory/intake.js";
 import { harness, only, type Harness } from "./harness.js";
 
 /** Issue 1 holds 2, which holds 3: a three-level tree. */
@@ -414,6 +414,217 @@ describe("Container issue admission", () => {
     await h.intake.poll();
     expect(h.intake.issue("octo/app", 3)).toMatchObject({ state: "admitted", parent: null });
     expect(h.tasks.get(taskId).stage).toBe("Admitted");
+  });
+
+  it("keeps a sub-issue whose admission failed admitted and off Triage, and gives it its task on the next poll", async () => {
+    const h = harness();
+    threeLevels(h);
+    h.github.add({ number: 4, title: "Other part", parent: 1 });
+    await h.intake.poll();
+    const create = h.tasks.create.bind(h.tasks);
+    let fail = true;
+    h.tasks.create = (task) => {
+      if (fail && task.issueNumber === 3) throw new Error("the database is busy");
+      return create(task);
+    };
+
+    await h.intake.approve("octo/app", 1);
+    expect(h.intake.issue("octo/app", 3)).toMatchObject({ state: "admitted", taskId: null });
+    for (const number of [1, 2, 3, 4]) {
+      const issue = h.intake.issue("octo/app", number);
+      expect(issue === undefined ? undefined : waitsOnTriage(issue)).toBe(false);
+    }
+
+    fail = false;
+    await h.intake.poll();
+    expect(tasked(h).sort()).toEqual([3, 4]);
+    expect(h.intake.issue("octo/app", 3)?.taskId).not.toBeNull();
+  });
+
+  it("tries a board task that could not be created again on the next poll, under the same key", async () => {
+    const h = harness();
+    threeLevels(h);
+    await h.intake.poll();
+    const calls: string[] = [];
+    let fail = true;
+    const intake = new Intake({
+      db: h.db,
+      tasks: h.tasks,
+      github: h.github,
+      config: () => h.config,
+      board: () => ({
+        createTask: (task) => {
+          calls.push(task.idempotencyKey);
+          if (fail) return Promise.reject(new Error("the board is down"));
+          return Promise.resolve("h1");
+        },
+      }),
+    });
+
+    const hermesEvents = (): number =>
+      h.tasks.events(task?.id ?? 0).filter((event) => event.kind === "hermes").length;
+    const [task] = await intake.approve("octo/app", 1);
+    expect(task?.hermesTaskId).toBeNull();
+    expect(h.intake.issue("octo/app", 3)).toMatchObject({ state: "admitted", taskId: task?.id });
+    expect(hermesEvents()).toBe(1);
+    // A retry that fails too adds nothing to the task's log.
+    await intake.poll();
+    expect(hermesEvents()).toBe(1);
+    expect(calls).toHaveLength(2);
+
+    fail = false;
+    await intake.poll();
+    expect(calls).toEqual(Array(3).fill(`hephaestus-task-${String(task?.id)}`));
+    expect(h.tasks.get(task?.id ?? 0).hermesTaskId).toBe("h1");
+    // One a board task already holds is not created again.
+    await intake.poll();
+    expect(calls).toHaveLength(3);
+    expect(hermesEvents()).toBe(1);
+    expect(tasked(h)).toEqual([3]);
+
+    // An admission whose board task is made, or that has no board, logs no failed board task.
+    h.github.add({ number: 7, title: "Alone" });
+    h.github.add({ number: 8, title: "Also alone" });
+    await h.intake.poll();
+    const boarded = await only(intake.approve("octo/app", 7));
+    const plain = await only(h.intake.approve("octo/app", 8));
+    for (const each of [boarded, plain]) {
+      expect(h.tasks.events(each.id).filter((event) => event.kind === "hermes")).toEqual([]);
+    }
+  });
+
+  it("marks issues that wait under an admitted container issue in the tree as admitted with the rest", async () => {
+    const h = harness();
+    // 1 waits and holds 2, which the owner admitted on its own; 3 and 4 are attached under 2 later.
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Part", parent: 1 });
+    h.github.add({ number: 6, title: "First step", parent: 2 });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 2);
+    h.github.add({ number: 3, title: "Later step", parent: 2 });
+    h.github.add({ number: 4, title: "Another later step", parent: 2 });
+    const create = h.tasks.create.bind(h.tasks);
+    let fail = true;
+    h.tasks.create = (task) => {
+      if (fail) throw new Error("the database is busy");
+      return create(task);
+    };
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 4)?.state).toBe("awaiting-owner");
+    fail = false;
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const intake = new Intake({
+      db: h.db,
+      tasks: h.tasks,
+      github: h.github,
+      config: () => h.config,
+      board: () => ({
+        createTask: async () => {
+          await held;
+          return "h1";
+        },
+      }),
+    });
+
+    const admitting = intake.approve("octo/app", 1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (const number of [1, 2, 3, 4, 6]) {
+      const issue = intake.issue("octo/app", number);
+      expect(issue === undefined ? undefined : waitsOnTriage(issue)).toBe(false);
+    }
+    release();
+    await admitting;
+    expect(tasked(h).sort()).toEqual([3, 4, 6]);
+  });
+
+  it("reads every board task it tries again, with the notes of started issues above, before the first board call", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Started work" });
+    h.github.add({ number: 7, title: "Alone" });
+    h.github.add({ number: 8, title: "Also alone" });
+    await h.intake.poll();
+    const bodies: string[] = [];
+    let fail = true;
+    // Statements prepared so far, by the board call that saw them.
+    const prepared: string[] = [];
+    const seen: number[] = [];
+    const intake = new Intake({
+      db: h.db,
+      tasks: h.tasks,
+      github: h.github,
+      config: () => h.config,
+      board: () => ({
+        createTask: (task) => {
+          if (fail) return Promise.reject(new Error("the board is down"));
+          bodies.push(task.body);
+          seen.push(prepared.length);
+          return Promise.resolve(`h${String(bodies.length)}`);
+        },
+      }),
+    });
+    start(h, (await only(h.intake.approve("octo/app", 1))).id);
+    await intake.approve("octo/app", 7);
+    await intake.approve("octo/app", 8);
+    h.github.add({ number: 2, title: "New part", parent: 1 });
+    await intake.poll();
+    expect(tasked(h).sort()).toEqual([1, 2, 7, 8]);
+
+    fail = false;
+    const prepare = h.db.prepare.bind(h.db);
+    h.db.prepare = (sql: string) => {
+      prepared.push(sql);
+      return prepare(sql);
+    };
+    await intake.poll();
+    expect(bodies).toHaveLength(3);
+    expect(
+      bodies.filter((body) => body.includes("Issue octo/app#1 gained new sub-issues")),
+    ).toEqual([expect.stringContaining("octo/app/issues/2.")]);
+    const between = prepared.slice(seen[0], seen.at(-1));
+    expect(between.filter((sql) => /\bissues\b/.test(sql))).toEqual([]);
+  });
+
+  it("marks no issue admitted that the tree's admission does not reach", async () => {
+    const h = harness();
+    // 1 holds 2, which is closed and holds 3; 4, which the owner rejected; and 5, which GitHub
+    // does not yet count as a container issue, over 6.
+    h.github.add({ number: 1, title: "Epic" });
+    h.github.add({ number: 2, title: "Closed part", parent: 1 });
+    h.github.add({ number: 3, title: "Under closed", parent: 2 });
+    h.github.add({ number: 4, title: "Rejected part", parent: 1 });
+    h.github.add({ number: 5, title: "New container", parent: 1 });
+    h.github.add({ number: 6, title: "Not counted yet", parent: 5 });
+    await h.intake.poll();
+    await h.intake.reject("octo/app", 4);
+    // Attached under the rejected issue afterwards, so it waits on its own.
+    h.github.add({ number: 10, title: "Under rejected", parent: 4 });
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 10)?.state).toBe("awaiting-owner");
+    h.db.prepare("UPDATE issues SET closed = 1 WHERE number = 2").run();
+    h.db.prepare("UPDATE issues SET container = 0 WHERE number = 5").run();
+
+    await h.intake.approve("octo/app", 1);
+    expect(h.intake.issue("octo/app", 2)?.state).toBe("awaiting-owner");
+    expect(h.intake.issue("octo/app", 3)?.state).toBe("awaiting-owner");
+    expect(h.intake.issue("octo/app", 4)?.state).toBe("rejected");
+    expect(h.intake.issue("octo/app", 6)?.state).toBe("awaiting-owner");
+    expect(h.intake.issue("octo/app", 10)?.state).toBe("awaiting-owner");
+    expect(tasked(h)).toEqual([5]);
+  });
+
+  it("admits a leaf issue on its own as before, leaving the tree around it waiting", async () => {
+    const h = harness();
+    threeLevels(h);
+    await h.intake.poll();
+
+    const [task] = await h.intake.approve("octo/app", 3);
+    expect(task?.issueNumber).toBe(3);
+    expect(h.intake.issue("octo/app", 3)).toMatchObject({ state: "admitted", taskId: task?.id });
+    expect(h.intake.issue("octo/app", 1)?.state).toBe("awaiting-owner");
+    expect(h.intake.issue("octo/app", 2)?.state).toBe("awaiting-owner");
   });
 });
 
