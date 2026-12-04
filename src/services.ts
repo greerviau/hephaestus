@@ -146,6 +146,7 @@ export function factoryEngine(
     issues: github,
     pulls: github,
     projectCode: github,
+    changeHistory: github,
     reports,
     chatTokens: (platform) => chat.messaging?.credentials(platform)?.token,
   });

@@ -7,6 +7,7 @@ import {
   type CodeEntry,
   type CodeMatch,
 } from "./project-code.js";
+import type { CommitChange } from "./hotspots.js";
 
 export type CheckState = "success" | "pending" | "failure" | "none";
 
@@ -177,6 +178,18 @@ function parseRefusal(error: unknown): { status: number; message: string } | und
   if (message.length > MESSAGE_LIMIT) message = `${message.slice(0, MESSAGE_LIMIT - 3)}...`;
   return { status: Number(status), message };
 }
+
+/** GitHub answers a commit list of a repo with no commits with a 409. */
+function isEmptyRepo(error: unknown): boolean {
+  return /HTTP 409/.test(error instanceof Error ? error.message : String(error));
+}
+
+/** How many commits' files one history read fetches at once, so it leaves gh's other slots free. */
+const COMMIT_READS = 2;
+
+/** GitHub lists a commit's files 300 to a page, and no more than 3000 of them. */
+const COMMIT_FILES_PAGE = 300;
+const COMMIT_FILE_PAGES = 10;
 
 /** Whether gh failed because GitHub answered 404. */
 function isNotFound(error: unknown): boolean {
@@ -1685,6 +1698,64 @@ export class GitHub {
           .filter((match) => match.property === "content" && typeof match.fragment === "string")
           .map((match) => match.fragment ?? ""),
       }));
+  }
+
+  /**
+   * The newest commits on the default branch, at most count, each with the files it changed. The
+   * commit list gives no files, so each commit other than a merge is read on its own, one call per
+   * 300 of its files: at most 10 calls a commit, since GitHub lists no more than 3000 files of one
+   * commit, and a commit whose list fills them all is marked truncated.
+   */
+  async recentChanges(repo: string, count: number): Promise<CommitChange[]> {
+    let listed: string;
+    try {
+      listed = await this.gh(
+        [
+          "api",
+          `repos/${repo}/commits?per_page=${String(count)}`,
+          "--jq",
+          ".[] | {sha, parents: (.parents | length)} | @json",
+        ],
+        INTAKE_READ_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (isEmptyRepo(error)) return [];
+      throw error;
+    }
+    const commits = listed
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as { sha: string; parents: number })
+      .slice(0, count);
+    const changes: CommitChange[] = commits.map((commit) => ({
+      merge: commit.parents > 1,
+      files: [],
+      truncated: false,
+    }));
+    let next = 0;
+    const reader = async (): Promise<void> => {
+      for (let index = next++; index < commits.length; index = next++) {
+        const commit = commits[index];
+        const change = changes[index];
+        if (commit === undefined || change === undefined || change.merge) continue;
+        for (let page = 1; page <= COMMIT_FILE_PAGES; page++) {
+          const files = await this.json<string[]>(
+            [
+              "api",
+              `repos/${repo}/commits/${commit.sha}?per_page=${String(COMMIT_FILES_PAGE)}&page=${String(page)}`,
+              "--jq",
+              "[.files[]?.filename] | @json",
+            ],
+            INTAKE_READ_TIMEOUT_MS,
+          );
+          change.files.push(...files);
+          if (files.length < COMMIT_FILES_PAGE) break;
+          change.truncated = page === COMMIT_FILE_PAGES;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: COMMIT_READS }, reader));
+    return changes;
   }
 
   /** Repos the gh account owns, collaborates on, or reaches through an organization, for the Projects page's suggestions. */

@@ -62,6 +62,7 @@ import {
 import { researchSettings } from "../config/research.js";
 import { SCREENER_TOOLS, Screener } from "./screener.js";
 import { AUDIT_TOOLS, AuditRuns } from "./audit.js";
+import { ChangeHotspots, type ChangeHistorySource } from "./hotspots.js";
 import { SCRIPT_TOOLS, ScriptProposals } from "./script-proposals.js";
 import { tool, type AnyTool, type ToolContext } from "./tool.js";
 
@@ -96,6 +97,8 @@ interface FactoryMcpOptions {
   pulls?: PrApi;
   /** Reads each project's code from GitHub; without it, the code tools are unavailable. */
   projectCode?: ProjectCodeSource;
+  /** Reads each project's commit history from GitHub; without it, the change hotspots are unavailable. */
+  changeHistory?: ChangeHistorySource;
   /** The connected chat bot's token on a platform, for searching a chat's earlier messages. */
   chatTokens?: (platform: SearchPlatform) => string | undefined;
   /** Reaches Slack and Discord; defaults to the global fetch. Tests supply their own. */
@@ -915,6 +918,7 @@ export class FactoryMcp {
   private readonly pulls: ProjectPulls;
   private readonly confirmations: Confirmations;
   private readonly projectCode: ProjectCode | undefined;
+  private readonly hotspots: ChangeHotspots | undefined;
   private readonly chatSearch: ChatSearch;
   private readonly reports: ScheduledReports;
   private readonly research: WebResearch;
@@ -994,6 +998,10 @@ export class FactoryMcp {
       options.projectCode === undefined
         ? undefined
         : new ProjectCode(options.projectCode, projects);
+    this.hotspots =
+      options.changeHistory === undefined
+        ? undefined
+        : new ChangeHotspots(options.changeHistory, this.now);
     const deployedConfig = () => options.store.deployed()?.document;
     this.research = new WebResearch({
       db: options.db,
@@ -1280,6 +1288,7 @@ export class FactoryMcp {
         }),
       projectContext: this.projectContext,
       projectCode: this.projectCode,
+      hotspots: this.hotspots,
       changes: this.changes,
       issues: this.issues,
       pulls: this.pulls,
