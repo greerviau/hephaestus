@@ -175,6 +175,38 @@ describe("script proposals", () => {
     expect(scripts.get(first.id)).toMatchObject({ state: "filed", issueNumber: filed.number });
   });
 
+  it("gives a lost-reply issue to the draft whose text it has when another same-titled draft also started filing", async () => {
+    const { h, scripts, tasks } = setup();
+    const filedDraft = scripts.propose(input(tasks));
+    const other = scripts.propose({ ...input(tasks), message: "Links broke in a third task too." });
+    const projects = h.config.projects;
+    h.config.projects = {};
+    await expect(scripts.approve(other.id)).rejects.toThrow(/not a factory project/);
+    h.config.projects = projects;
+    h.github.createIssueLostReplies = 1;
+    await expect(scripts.approve(filedDraft.id)).rejects.toThrow(/timed out/);
+    await h.intake.poll();
+    const recorded = h.intake.issues().find((issue) => issue.title === input(tasks).title);
+    expect(scripts.waiting().map((each) => each.id)).toEqual([other.id]);
+    expect(scripts.get(filedDraft.id)).toMatchObject({
+      state: "filed",
+      issueNumber: recorded?.number,
+    });
+    expect(scripts.get(other.id)).toMatchObject({ state: "draft", issueNumber: null });
+  });
+
+  it("refuses to reject a suggestion whose lost-reply issue a poll recorded", async () => {
+    const { h, scripts, tasks } = setup();
+    const { id } = scripts.propose(input(tasks));
+    h.github.createIssueLostReplies = 1;
+    await expect(scripts.approve(id)).rejects.toThrow(/timed out/);
+    await h.intake.poll();
+    expect(() => {
+      scripts.reject(id);
+    }).toThrow(/is filed/);
+    expect(scripts.get(id).state).toBe("filed");
+  });
+
   it("keeps the suggestion a draft when filing fails, so it can be approved again", async () => {
     const { h, scripts, tasks } = setup();
     const { id } = scripts.propose(input(tasks));

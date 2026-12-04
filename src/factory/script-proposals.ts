@@ -381,7 +381,9 @@ export class ScriptProposals {
   }
 
   reject(id: number): void {
-    const proposal = this.get(id);
+    const found = this.get(id);
+    // A poll may have recorded the issue of an approval whose reply was lost.
+    const proposal = this.settle([found]).length === 0 ? this.get(id) : found;
     this.assertDraft(proposal);
     if (this.filing.has(id)) {
       throw new Error(`Script proposal ${String(id)} is being filed now.`);
