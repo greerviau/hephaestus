@@ -475,6 +475,86 @@ describe("list_reports and delete_report", () => {
   });
 });
 
+describe("changing a report outside the chat", () => {
+  it("runs an edited report on its new schedule and destination only, and lists it in both channels' lists", async () => {
+    const { call, clock, reports, sent } = await start();
+    await call("schedule_report", WEEKDAY_STATS);
+    const [report] = reports.all();
+    if (report === undefined) throw new Error("no report");
+    const edited = reports.update(
+      report.id,
+      parseConversation("slack:C0999ZZZZ"),
+      { kind: "factory_stats", repo: "octo/app" },
+      makeSchedule({ days: ["mon"], time: "17:00", timeZone: "Europe/Berlin" }),
+    );
+    expect(edited.nextRunAt).toBe("2026-11-30T16:00:00.000Z");
+    expect((await call("list_reports", { conversation: SLACK_THREAD })).body.reports).toEqual([]);
+    const moved = await call("list_reports", { conversation: "slack:C0999ZZZZ" });
+    expect(moved.body.reports).toMatchObject([
+      {
+        report_id: report.id,
+        report: "factory stats for the last 7d of octo/app",
+        schedule: "every Monday at 17:00, Europe/Berlin time",
+      },
+    ]);
+    clock.now = Date.parse("2026-11-30T08:00:10Z");
+    await reports.tick();
+    expect(sent).toEqual([]);
+    clock.now = Date.parse("2026-11-30T16:00:10Z");
+    await reports.tick();
+    expect(sent.map((each) => each.chat)).toEqual(["C0999ZZZZ"]);
+  });
+
+  it("refuses an edit it cannot run and keeps the report as it was", async () => {
+    const { call, reports } = await start();
+    await call("schedule_report", WEEKDAY_STATS);
+    const [before] = reports.all();
+    if (before === undefined) throw new Error("no report");
+    expect(() =>
+      reports.update(
+        before.id,
+        before.conversation,
+        { kind: "factory_stats", window: "forever" },
+        before.schedule,
+      ),
+    ).toThrow(/window "forever" is not valid/);
+    expect(() => reports.update(99, before.conversation, before.request, before.schedule)).toThrow(
+      /no scheduled report 99/,
+    );
+    expect(reports.all()).toEqual([before]);
+  });
+
+  it("moves a report into a full channel only when it already counts there", async () => {
+    const { call, reports } = await start();
+    for (let n = 1; n <= MAX_REPORTS_PER_CONVERSATION; n += 1) {
+      await call("schedule_report", WEEKDAY_STATS);
+    }
+    const [first] = reports.all();
+    if (first === undefined) throw new Error("no report");
+    expect(reports.update(first.id, first.conversation, first.request, first.schedule).id).toBe(
+      first.id,
+    );
+    const other = reports.create(
+      parseConversation("slack:C0999ZZZZ"),
+      { kind: "factory_stats" },
+      first.schedule,
+    );
+    expect(() =>
+      reports.update(other.id, first.conversation, other.request, other.schedule),
+    ).toThrow(/already has 20 scheduled reports/);
+  });
+
+  it("deletes a report of any channel so it no longer runs", async () => {
+    const { call, clock, reports, sent } = await start();
+    await call("schedule_report", WEEKDAY_STATS);
+    expect(reports.delete(1).id).toBe(1);
+    expect(() => reports.delete(1)).toThrow(/no scheduled report 1\./);
+    clock.now = Date.parse("2026-11-30T08:00:10Z");
+    await reports.tick();
+    expect(sent).toEqual([]);
+  });
+});
+
 describe("nextRun", () => {
   it("runs a time a clock change skips an hour later, and a repeated time on its first pass", () => {
     const newYork = (time: string): ReturnType<typeof makeSchedule> =>

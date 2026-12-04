@@ -318,6 +318,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     surveys: engine.surveys,
     pipeline: engine.pipeline,
     usage: engine.usage,
+    reports: engine.reports,
     events,
     mcp: engine.mcp,
     store,

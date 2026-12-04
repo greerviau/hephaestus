@@ -234,8 +234,8 @@ function listed(names: string[]): string {
     : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}`;
 }
 
-/** A schedule in words, with its time zone, such as "every weekday (Monday to Friday) at 09:00, Europe/Berlin time". */
-export function describeSchedule(schedule: ReportSchedule): string {
+/** When a schedule runs, without its time zone, such as "every weekday (Monday to Friday) at 09:00". */
+export function describeWhen(schedule: ReportSchedule): string {
   const days = schedule.days.join(",");
   const when =
     days === WEEKDAYS.join(",")
@@ -245,7 +245,12 @@ export function describeSchedule(schedule: ReportSchedule): string {
         : days === "sun,sat"
           ? "every Saturday and Sunday"
           : `every ${listed(schedule.days.map((day) => DAY_NAMES[day]))}`;
-  return `${when} at ${schedule.time}, ${schedule.timeZone} time`;
+  return `${when} at ${schedule.time}`;
+}
+
+/** A schedule in words, with its time zone, such as "every weekday (Monday to Friday) at 09:00, Europe/Berlin time". */
+export function describeSchedule(schedule: ReportSchedule): string {
+  return `${describeWhen(schedule)}, ${schedule.timeZone} time`;
 }
 
 /** What a report is, in words, such as "factory stats for the last 7d". */
@@ -347,8 +352,9 @@ interface ScheduledReportsOptions {
 }
 
 /**
- * Stats, chart, and changelog reports the chat agent schedules, each posted on its schedule to the
- * conversation it was made in. They are rows in the state database, so they outlast a restart.
+ * Stats, chart, and changelog reports the chat agent or the dashboard schedules, each posted on its
+ * schedule to the conversation it names. They are rows in the state database, so they outlast a
+ * restart, and a pass posts only what a row says now, so an edit or delete takes effect at once.
  * A run's next run time is saved before it posts, so a run is never posted twice, but a run cut
  * off by a crash or restart while posting is lost.
  */
@@ -415,6 +421,54 @@ export class ScheduledReports {
     request: ReportRequest,
     schedule: ReportSchedule,
   ): ScheduledReport {
+    this.check(conversation, request);
+    const now = this.now();
+    const result = this.options.db
+      .prepare(
+        `INSERT INTO scheduled_reports (platform, chat, request, schedule, next_run_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        conversation.platform,
+        conversation.chat,
+        JSON.stringify(request),
+        JSON.stringify(schedule),
+        new Date(nextRun(schedule, now.getTime())).toISOString(),
+        now.toISOString(),
+      );
+    return this.get(result.lastInsertRowid) as ScheduledReport;
+  }
+
+  /**
+   * Replaces a report's destination, request, and schedule, checked as `create` checks them. Its
+   * next run is worked out again from now, so it no longer runs at the time the old schedule gave.
+   */
+  update(
+    id: number,
+    conversation: Conversation,
+    request: ReportRequest,
+    schedule: ReportSchedule,
+  ): ScheduledReport {
+    if (this.get(id) === undefined) throw new Error(`There is no scheduled report ${String(id)}.`);
+    this.check(conversation, request, id);
+    this.options.db
+      .prepare(
+        `UPDATE scheduled_reports SET platform = ?, chat = ?, request = ?, schedule = ?, next_run_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        conversation.platform,
+        conversation.chat,
+        JSON.stringify(request),
+        JSON.stringify(schedule),
+        new Date(nextRun(schedule, this.now().getTime())).toISOString(),
+        id,
+      );
+    return this.get(id) as ScheduledReport;
+  }
+
+  /** Refuses a request that cannot be made, or a channel that holds as many reports as it may, not counting `except`. */
+  private check(conversation: Conversation, request: ReportRequest, except?: number): void {
     if (request.kind === "chart" && request.metric === undefined) {
       throw new Error(`A chart report needs a metric: one of ${CHART_METRICS.join(", ")}.`);
     }
@@ -446,26 +500,14 @@ export class ScheduledReports {
     } else {
       this.render(request);
     }
-    if (this.list(conversation).length >= MAX_REPORTS_PER_CONVERSATION) {
+    if (
+      this.list(conversation).filter((report) => report.id !== except).length >=
+      MAX_REPORTS_PER_CONVERSATION
+    ) {
       throw new Error(
         `This channel already has ${String(MAX_REPORTS_PER_CONVERSATION)} scheduled reports. Delete one before adding another.`,
       );
     }
-    const now = this.now();
-    const result = this.options.db
-      .prepare(
-        `INSERT INTO scheduled_reports (platform, chat, request, schedule, next_run_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        conversation.platform,
-        conversation.chat,
-        JSON.stringify(request),
-        JSON.stringify(schedule),
-        new Date(nextRun(schedule, now.getTime())).toISOString(),
-        now.toISOString(),
-      );
-    return this.get(result.lastInsertRowid) as ScheduledReport;
   }
 
   private get(id: number): ScheduledReport | undefined {
@@ -474,23 +516,35 @@ export class ScheduledReports {
     return row === undefined ? undefined : fromRow(row);
   }
 
-  /** The reports of a conversation's channel, oldest first; a Slack channel's threads share one list. */
-  list(conversation: Conversation): ScheduledReport[] {
-    return (this.options.db.prepare("SELECT * FROM scheduled_reports ORDER BY id").all() as Row[])
-      .map(fromRow)
-      .filter(
-        (report) =>
-          report.conversation.platform === conversation.platform &&
-          channelOf(report.conversation) === channelOf(conversation),
-      );
+  /** Every report, of every channel, oldest first. */
+  all(): ScheduledReport[] {
+    return (
+      this.options.db.prepare("SELECT * FROM scheduled_reports ORDER BY id").all() as Row[]
+    ).map(fromRow);
   }
 
-  /** Deletes a report of the conversation's channel; a report of another channel is not found. */
-  delete(conversation: Conversation, id: number): ScheduledReport {
-    const report = this.list(conversation).find((each) => each.id === id);
+  /** The reports of a conversation's channel, oldest first; a Slack channel's threads share one list. */
+  list(conversation: Conversation): ScheduledReport[] {
+    return this.all().filter(
+      (report) =>
+        report.conversation.platform === conversation.platform &&
+        channelOf(report.conversation) === channelOf(conversation),
+    );
+  }
+
+  /**
+   * Deletes a report. Given a conversation, only a report of its channel is found, so a chat
+   * cannot delete another channel's report.
+   */
+  delete(id: number, conversation?: Conversation): ScheduledReport {
+    const report = (conversation === undefined ? this.all() : this.list(conversation)).find(
+      (each) => each.id === id,
+    );
     if (report === undefined) {
       throw new Error(
-        `There is no scheduled report ${String(id)} in this channel. list_reports gives this channel's reports.`,
+        conversation === undefined
+          ? `There is no scheduled report ${String(id)}.`
+          : `There is no scheduled report ${String(id)} in this channel. list_reports gives this channel's reports.`,
       );
     }
     this.options.db.prepare("DELETE FROM scheduled_reports WHERE id = ?").run(id);
