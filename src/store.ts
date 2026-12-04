@@ -689,6 +689,14 @@ const MIGRATIONS: string[] = [
    );
    ALTER TABLE issues ADD COLUMN audit TEXT;
    ALTER TABLE pending_issues ADD COLUMN audit TEXT;`,
+  // An audit the owner asked to run now, waiting for its turn. A run asked for this way leaves the
+  // audit's schedule alone, so it is kept apart from audit_schedules, whose rows only on audits have.
+  `CREATE TABLE audit_requests (
+     repo TEXT NOT NULL COLLATE NOCASE,
+     audit TEXT NOT NULL,
+     requested_at TEXT NOT NULL,
+     PRIMARY KEY (repo, audit)
+   );`,
 ];
 
 const depths = new WeakMap<Database, number>();

@@ -204,7 +204,7 @@ export interface LayoutOptions {
   wide?: boolean;
 }
 
-function hiddenFields(fields: Record<string, string> | undefined): string {
+export function hiddenFields(fields: Record<string, string> | undefined): string {
   return Object.entries(fields ?? {})
     .map(
       ([name, value]) =>

@@ -34,8 +34,14 @@ function backToCardSchema(db: Database): void {
     CREATE INDEX card_events_by_card ON card_events (card_id, id);`);
 }
 
+/** Puts a current database back into the shape it had before audits could be run now. */
+function backToBeforeAuditRequests(db: Database): void {
+  db.exec("DROP TABLE audit_requests");
+}
+
 /** Puts a current database back into the shape it had before audits replaced the design survey. */
 function backToBeforeAudits(db: Database): void {
+  backToBeforeAuditRequests(db);
   db.exec(`DROP TABLE audit_runs;
     DROP TABLE audit_schedules;
     ALTER TABLE issues DROP COLUMN audit;
@@ -361,7 +367,7 @@ describe("store migrations", () => {
       INSERT INTO card_events (card_id, at, kind, detail)
       VALUES (1, 'x', 'stage:Implementing', ''), (1, 'x', 'stage:Reverting', ''),
              (2, 'x', 'stage:Reverting', ''), (2, 'x', 'stage:Implementing', '');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 52)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 53)}`);
     db.close();
 
     db = openStore(path);
@@ -399,7 +405,7 @@ describe("store migrations", () => {
         VALUES ('env', 't1', 'Rename', 'p', 'm', 1, '8', 'implement', 'running', 'x', 'x');
       INSERT INTO factory_launches (client_request_id, environment_id, title, provider_instance_id, model, config_version, card_id, kind, status, created_at, updated_at)
         VALUES ('hephaestus-implement-8-0', 'env', 'Rename', 'p', 'm', 1, '8', 'implement', 'pending', 'x', 'x');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 39)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 40)}`);
     db.close();
 
     db = openStore(path);
@@ -444,7 +450,7 @@ describe("store migrations", () => {
         VALUES (4, 'octo/app', 7, 'Crash', 'Merging', 'x', 'x');
       INSERT INTO review_results (task_id, head_sha, reviewer, author, verdict, thread_id, at)
         VALUES (4, 'abc', 'codex', 'claude', 'approve', 't2', 'x');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 8)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 9)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -461,7 +467,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeScheduledReports(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 30)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 31)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -478,7 +484,7 @@ describe("store migrations", () => {
     db.exec(`INSERT INTO factory_threads (environment_id, thread_id, title, provider_instance_id, model,
         config_version, task_id, kind, status, created_at, updated_at)
       VALUES ('w1', 't1', 'Implement', 'hephaestus-claude', 'm', 1, '1', 'implement', 'completed', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 31)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 32)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -496,7 +502,7 @@ describe("store migrations", () => {
     backToBeforeIssueBody(db);
     db.exec(`INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Crash', 'stranger', 'external', 'awaiting-owner', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 26)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 27)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -512,7 +518,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeResearchRequests(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 27)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 28)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -528,7 +534,7 @@ describe("store migrations", () => {
     backToBeforeRestarts(db);
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, rounds, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Implementing', 2, 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 28)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 29)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -545,7 +551,7 @@ describe("store migrations", () => {
     backToBeforeIssueText(db);
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Queued', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 29)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 30)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -566,7 +572,7 @@ describe("store migrations", () => {
     db.exec(
       "INSERT INTO worker_projects (environment_id, repo, project_id) VALUES ('w1', 'octo/app', 'p1')",
     );
-    db.exec(`PRAGMA user_version = ${String(latest - 32)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 33)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -583,7 +589,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforePendingIssues(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 34)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 35)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -610,7 +616,7 @@ describe("store migrations", () => {
              (3, 'x', 'stage:Escalated', 'to the owner: strict policy'),
              (4, 'x', 'stage:Escalated', 'to the owner: PR #5 comes from another repository'),
              (5, 'x', 'escalated:owner', 'Which format?');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 33)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 34)}`);
     db.close();
 
     db = openStore(path);
@@ -646,7 +652,7 @@ describe("store migrations", () => {
       VALUES ('hephaestus-implement-3-0', 'w1', 'Task 3', 'p', 'm', 1, '3', 'pending', 'x', 'x'),
              ('hephaestus-implement-7-0', 'w1', 'Task 7', 'p', 'm', 1, '7', 'launched', 'x', 'x'),
              ('hephaestus-implement-8-0', 'w1', 'Task 8', 'p', 'm', 1, '8', 'failed', 'x', 'x');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 36)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 37)}`);
     db.close();
 
     db = openStore(path);
@@ -718,7 +724,7 @@ describe("store migrations", () => {
     backToBeforeWorkerFacts(db);
     db.exec(`INSERT INTO workers (environment_id, label, enabled, deployed_version, created_at, updated_at)
       VALUES ('w1', 'worker-1', 1, 3, 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 20)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 21)}`);
     db.close();
 
     db = openStore(path);
@@ -733,13 +739,27 @@ describe("store migrations", () => {
     db.close();
   });
 
+  it("adds the table of audits queued to run now to an installed database", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    let db = openStore(path);
+    const latest = userVersion(db);
+    backToBeforeAuditRequests(db);
+    db.exec(`PRAGMA user_version = ${String(latest - 1)}`);
+    db.close();
+    db = openStore(path);
+    expect(userVersion(db)).toBe(latest);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM audit_requests").get()).toEqual({ n: 0 });
+    db.close();
+  });
+
   it("drops the design survey's tables and their rows, and adds the audit tables", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeAudits(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 1)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 2)}`);
     db.exec(`INSERT INTO survey_runs (repo, max_issues, started_at) VALUES ('octo/app', 3, 'x');
       INSERT INTO survey_schedules (repo, schedule, next_run_at) VALUES ('octo/app', '0 3 * * 1', 'x');
       INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, created_at, updated_at)
@@ -766,7 +786,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeMergeTitles(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 2)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 3)}`);
     db.exec(
       "INSERT INTO merges (repo, pr_number, merge_sha, task_id, revert, at) VALUES ('octo/app', 5, 'abc', 1, 0, 'x')",
     );
@@ -786,7 +806,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeIoPressure(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 3)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 4)}`);
     db.exec(
       "INSERT INTO metric_samples (source, at, cpu_load, memory_percent, disk_percent) VALUES ('host', '2026-11-25T12:00:00.000Z', 1.5, 40, 60)",
     );
@@ -814,7 +834,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeMetricSamples(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 17)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 18)}`);
     db.close();
 
     db = openStore(path);
@@ -833,7 +853,7 @@ describe("store migrations", () => {
       VALUES (4, 'octo/app', 'Before holds', 'Merging', 'a', 'b');
       INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Before holds', 'hephaestus', 'factory', 'awaiting-owner', 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 19)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 20)}`);
     db.close();
 
     db = openStore(path);
@@ -870,7 +890,7 @@ describe("store migrations", () => {
       INSERT INTO worker_tasks (id, environment_id, kind, client_request_id, thread_id, status,
         detail, created_seq, done_seq, created_at, updated_at)
       VALUES (7, 'w1', 'deploy', 'r7', 't7', 'succeeded', '{"instances":"wrote"}', 3, 4, 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 21)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 22)}`);
     db.close();
 
     db = openStore(path);
@@ -906,7 +926,7 @@ describe("store migrations", () => {
     backToUntitledVersions(db);
     db.exec(`INSERT INTO config_versions (state, author, message, created_at, document)
       VALUES ('draft', 'improver', 'Tighten the review skill. It missed two failing tests.', 'x', '{}');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 35)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 36)}`);
     db.close();
 
     db = openStore(path);
@@ -1185,6 +1205,16 @@ describe("schema indexes", () => {
       "one audit's schedule",
       "DELETE FROM audit_schedules WHERE repo = ? AND audit = ?",
       "audit_schedules",
+    ],
+    [
+      "a project's audits queued to run now",
+      "SELECT audit FROM audit_requests WHERE repo = ? COLLATE NOCASE",
+      "audit_requests",
+    ],
+    [
+      "one audit queued to run now",
+      "DELETE FROM audit_requests WHERE repo = ? AND audit = ?",
+      "audit_requests",
     ],
     [
       "a task's advisory review findings",

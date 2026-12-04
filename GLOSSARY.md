@@ -50,7 +50,7 @@ The Hermes role that reads one waiting issue tree at a time, on its top issue, w
 
 ## Auditor
 
-The Hermes role behind audits. Hephaestus runs it for one audit at a time, on the audit's schedule, when the owner has turned the audit on, to check the project's default branch against the audit's goal. It reads the code and the open issues, and its only tool that changes anything is `file_finding`. See `src/factory/audit.ts`.
+The Hermes role behind audits. Hephaestus runs it for one audit at a time, on the audit's schedule, when the owner has turned the audit on, or once when the owner presses Run now, to check the project's default branch against the audit's goal. It reads the code and the open issues, and its only tool that changes anything is `file_finding`. See `src/factory/audit.ts`.
 
 ## Audit
 

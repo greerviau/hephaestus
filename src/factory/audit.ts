@@ -293,8 +293,13 @@ export interface AuditStatus {
   /** When the next run starts, as an ISO time; absent while the audit is off. */
   nextRunAt?: string;
   running: boolean;
+  /** Whether the owner asked for a run now that has not started yet. */
+  queued: boolean;
   last?: AuditRun;
 }
+
+/** What asking to run an audit now did: queued it, or nothing, and why. */
+export type RunNow = "queued" | "already-queued" | "running" | "unknown";
 
 interface ScheduleRow {
   repo: string;
@@ -303,10 +308,21 @@ interface ScheduleRow {
   next_run_at: string;
 }
 
-/** One audit that is on, as the config has it now. */
-interface Due {
+/** One audit as the config has it now. */
+interface Configured {
   repo: string;
   audit: AuditSettings;
+}
+
+/** An audit whose turn has come, and whether its schedule is what made it due. */
+interface Due extends Configured {
+  scheduled: boolean;
+}
+
+interface RequestRow {
+  repo: string;
+  audit: string;
+  requested_at: string;
 }
 
 const scheduleKey = (repo: string, audit: string): string => `${repo.toLowerCase()}\n${audit}`;
@@ -346,6 +362,13 @@ export class Audits {
       audits.map((audit) => audit.name),
     );
     const running = this.options.runs.running(repo);
+    const requested = new Set(
+      (
+        this.options.db
+          .prepare("SELECT audit FROM audit_requests WHERE repo = ? COLLATE NOCASE")
+          .all(repo) as { audit: string }[]
+      ).map((row) => row.audit),
+    );
     const statuses = new Map<string, AuditStatus>();
     for (const audit of audits) {
       const row = rows.find((each) => each.audit === audit.name);
@@ -355,10 +378,27 @@ export class Audits {
           ? { nextRunAt: row.next_run_at }
           : {}),
         running: running === audit.name,
+        queued: requested.has(audit.name),
         ...(last === undefined ? {} : { last }),
       });
     }
     return statuses;
+  }
+
+  /**
+   * Queues one run of the audit, on or off, for the next free turn. The run leaves the audit's
+   * schedule alone, and a run of it already queued or running makes this add nothing.
+   */
+  request(repo: string, name: string): RunNow {
+    const found = this.configured().get(scheduleKey(repo, name));
+    if (found === undefined) return "unknown";
+    if (this.options.runs.running(found.repo) === name) return "running";
+    const added = this.options.db
+      .prepare(
+        "INSERT INTO audit_requests (repo, audit, requested_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+      )
+      .run(found.repo, name, this.now().toISOString()).changes;
+    return added === 0 ? "already-queued" : "queued";
   }
 
   /** The next run is set again before each run, so a run a restart cuts off does not run again. */
@@ -373,31 +413,61 @@ export class Audits {
       if (due === undefined) return;
       const hermes = this.options.hermes();
       if (hermes === undefined) return;
-      const { repo, audit } = due;
+      const { repo, audit, scheduled } = due;
       launched.add(scheduleKey(repo, audit.name));
-      this.schedule(repo, audit.name, audit.schedule, this.now().getTime());
+      // A scheduled run answers a request too, so the audit does not run twice in a row.
+      this.unrequest(repo, audit.name);
+      if (scheduled) this.schedule(repo, audit.name, audit.schedule, this.now().getTime());
       await this.whileSyncing(this.run(repo, audit, hermes));
       // A run longer than the schedule's gap would otherwise leave the next one already due.
-      this.schedule(repo, audit.name, audit.schedule, this.now().getTime());
+      if (scheduled) this.schedule(repo, audit.name, audit.schedule, this.now().getTime());
     }
   }
 
   /**
-   * Brings the schedule rows in line with the deployed config and returns the first audit that is
-   * due, other than those in skip, with its settings as deployed now.
+   * Brings the schedule rows in line with the deployed config, drops the requests of audits it no
+   * longer has, and returns the audit that has waited longest of those due or requested, other
+   * than those in skip, with its settings as deployed now.
    */
   private nextDue(skip: ReadonlySet<string>): Due | undefined {
     const now = this.now().getTime();
+    const waiting: (Due & { since: string })[] = [];
     for (const { repo, audit, row } of this.sync()) {
       if (
         row !== undefined &&
         !skip.has(scheduleKey(repo, audit.name)) &&
         Date.parse(row.next_run_at) <= now
       ) {
-        return { repo, audit };
+        waiting.push({ repo, audit, scheduled: true, since: row.next_run_at });
       }
     }
-    return undefined;
+    const configured = this.configured();
+    const requests = this.options.db
+      .prepare("SELECT repo, audit, requested_at FROM audit_requests")
+      .all() as RequestRow[];
+    for (const request of requests) {
+      const key = scheduleKey(request.repo, request.audit);
+      const found = configured.get(key);
+      if (found === undefined) this.unrequest(request.repo, request.audit);
+      else if (
+        !skip.has(key) &&
+        !waiting.some((each) => scheduleKey(each.repo, each.audit.name) === key)
+      ) {
+        waiting.push({ ...found, scheduled: false, since: request.requested_at });
+      }
+    }
+    return waiting.sort((a, b) => a.since.localeCompare(b.since))[0];
+  }
+
+  /** Every audit of every project in the deployed config, on or off, by its schedule key. */
+  private configured(): Map<string, Configured> {
+    const found = new Map<string, Configured>();
+    for (const [repo, project] of Object.entries(this.options.config()?.projects ?? {})) {
+      for (const audit of projectAudits(project)) {
+        found.set(scheduleKey(repo, audit.name), { repo, audit });
+      }
+    }
+    return found;
   }
 
   /**
@@ -406,11 +476,11 @@ export class Audits {
    * Returns each audit that is on, with the row it had before, or undefined when it was just
    * scheduled.
    */
-  private sync(): (Due & { row: ScheduleRow | undefined })[] {
+  private sync(): (Configured & { row: ScheduleRow | undefined })[] {
     const projects = this.options.config()?.projects ?? {};
     const schedules = this.schedules();
     const now = this.now().getTime();
-    const on: (Due & { row: ScheduleRow | undefined })[] = [];
+    const on: (Configured & { row: ScheduleRow | undefined })[] = [];
     for (const [repo, project] of Object.entries(projects)) {
       for (const audit of projectAudits(project)) {
         if (!audit.enabled) continue;
@@ -488,6 +558,12 @@ export class Audits {
   private unschedule(repo: string, audit: string): void {
     this.options.db
       .prepare("DELETE FROM audit_schedules WHERE repo = ? AND audit = ?")
+      .run(repo, audit);
+  }
+
+  private unrequest(repo: string, audit: string): void {
+    this.options.db
+      .prepare("DELETE FROM audit_requests WHERE repo = ? AND audit = ?")
       .run(repo, audit);
   }
 
