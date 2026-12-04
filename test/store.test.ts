@@ -1,7 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { ConfigStore } from "../src/config/store.js";
@@ -875,6 +876,17 @@ describe("transaction", () => {
   });
 });
 
+const storeModule = fileURLToPath(new URL("../src/store.ts", import.meta.url));
+
+/** Runs an ES module in a new Node process, which a stray worker thread would keep from exiting. */
+function runModule(source: string): SpawnSyncReturns<string> {
+  return spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--input-type=module", "-e", source],
+    { encoding: "utf8", timeout: 20_000 },
+  );
+}
+
 describe("openStore", () => {
   it("commits without an fsync and leaves checkpoints off the main connection", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
@@ -896,6 +908,32 @@ describe("openStore", () => {
     expect(statSync(path).size).toBe(before);
     expect(statSync(`${path}-wal`).size).toBeGreaterThan(8_000_000);
     db.close();
+  });
+
+  it("lets a command exit after a migration fails, with the store never closed", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    const existing = new DatabaseSync(path);
+    existing.exec("CREATE TABLE meta (key TEXT)");
+    existing.close();
+    const run = runModule(
+      `import { openStore } from ${JSON.stringify(storeModule)};
+       try { openStore(${JSON.stringify(path)}); } catch { console.log("migration failed"); }`,
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe("migration failed\n");
+  });
+
+  it("lets a command exit after a checkpoint, with the store never closed", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    const run = runModule(
+      `import { checkpoint, openStore } from ${JSON.stringify(storeModule)};
+       const result = await checkpoint(openStore(${JSON.stringify(path)}));
+       console.log(result === undefined ? "none" : "checkpointed");`,
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe("checkpointed\n");
   });
 
   it("prints no warning that SQLite is experimental", () => {

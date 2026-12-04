@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import type { SQLInputValue } from "node:sqlite";
 import { Worker } from "node:worker_threads";
@@ -700,26 +699,22 @@ export interface Checkpoint {
   checkpointed: number;
 }
 
-/** How often the worker checkpoints the WAL while the store is open. */
-const CHECKPOINT_INTERVAL_MS = 5_000;
+/** How often the service checkpoints the WAL. */
+export const CHECKPOINT_INTERVAL_MS = 5_000;
 
-/** The longest `close` waits for the worker to close its connection. */
+/** The longest close waits for the worker to close its connection. */
 const STOP_WAIT_MS = 10_000;
 
-type CheckpointMessage = { checkpoint: Checkpoint } | { failure: string };
+type CheckpointReply = { id: number; checkpoint: Checkpoint } | { id: number; failure: string };
 
 /**
- * The worker's code. Node runs it from its source text, so the same code works from `dist/` and
- * from the TypeScript sources, and it may use only `require` and its own locals.
+ * The worker's code. Node runs it from its source text, so the same code works from dist and
+ * from the TypeScript sources, and it may use only require and its own locals.
  */
 function checkpointWorker(require: NodeJS.Require): void {
   const threads = require("node:worker_threads") as typeof import("node:worker_threads");
   const parentPort = threads.parentPort;
-  const { path, intervalMs, closed } = threads.workerData as {
-    path: string;
-    intervalMs: number;
-    closed: Int32Array;
-  };
+  const { path, closed } = threads.workerData as { path: string; closed: Int32Array };
   const signalClosed = (): void => {
     Atomics.store(closed, 0, 1);
     Atomics.notify(closed, 0);
@@ -736,8 +731,22 @@ function checkpointWorker(require: NodeJS.Require): void {
     throw error;
   }
   const now = (): number => performance.timeOrigin + performance.now();
-  let timer: NodeJS.Timeout | undefined;
-  const tick = (): void => {
+  parentPort?.on("message", (message: { id: number; hold?: Int32Array } | "stop") => {
+    if (message === "stop") {
+      try {
+        db.close();
+      } finally {
+        signalClosed();
+        parentPort.close();
+      }
+      return;
+    }
+    const { id, hold } = message;
+    if (hold !== undefined) {
+      Atomics.store(hold, 1, 1);
+      Atomics.notify(hold, 1);
+      Atomics.wait(hold, 0, 1);
+    }
     const started = now();
     try {
       // PASSIVE never waits on the main connection's readers or writers, so it cannot stall them.
@@ -746,7 +755,8 @@ function checkpointWorker(require: NodeJS.Require): void {
         log: number;
         checkpointed: number;
       };
-      parentPort?.postMessage({
+      parentPort.postMessage({
+        id,
         checkpoint: {
           started,
           finished: now(),
@@ -756,85 +766,93 @@ function checkpointWorker(require: NodeJS.Require): void {
         },
       });
     } catch (error) {
-      parentPort?.postMessage({ failure: error instanceof Error ? error.message : String(error) });
-    }
-    timer = setTimeout(tick, intervalMs);
-  };
-  parentPort?.on("message", () => {
-    clearTimeout(timer);
-    try {
-      db.close();
-    } finally {
-      signalClosed();
-      parentPort.close();
+      parentPort.postMessage({
+        id,
+        failure: error instanceof Error ? error.message : String(error),
+      });
     }
   });
-  timer = setTimeout(tick, intervalMs);
 }
 
 /**
- * Checkpoints a WAL database from a worker thread with its own connection, so the fsyncs a
- * checkpoint makes never block the main thread. Emits `checkpoint` after each checkpoint, and
- * `failure` with a message and whether the worker stopped when a checkpoint or the worker fails.
+ * A worker thread with its own connection to a WAL database, which checkpoints it on request so
+ * the fsyncs a checkpoint makes never block the main thread.
  */
-export class Checkpoints extends EventEmitter<{
-  checkpoint: [Checkpoint];
-  failure: [message: string, stopped: boolean];
-}> {
+class Checkpoints {
   private readonly worker: Worker;
   private readonly closed = new Int32Array(new SharedArrayBuffer(4));
+  private readonly pending = new Map<
+    number,
+    { resolve: (checkpoint: Checkpoint) => void; reject: (error: Error) => void }
+  >();
+  private nextId = 0;
 
-  constructor(path: string, intervalMs = CHECKPOINT_INTERVAL_MS) {
-    super();
+  constructor(path: string, onStop: (error: Error) => void) {
     this.worker = new Worker(`(${checkpointWorker.toString()})(require)`, {
       eval: true,
-      workerData: { path, intervalMs, closed: this.closed },
+      // The parent's flags, such as --input-type=module, would stop the worker's source from
+      // running as a script.
+      execArgv: [],
+      workerData: { path, closed: this.closed },
     });
-    // A short-lived CLI command that opens the store must still exit when its work is done.
-    this.worker.unref();
-    this.worker.on("message", (message: CheckpointMessage) => {
-      if ("checkpoint" in message) this.emit("checkpoint", message.checkpoint);
-      else this.emit("failure", message.failure, false);
+    this.worker.on("message", (reply: CheckpointReply) => {
+      const waiting = this.pending.get(reply.id);
+      this.pending.delete(reply.id);
+      // The worker keeps the process alive only while a checkpoint waits, so a command that opened
+      // the store still exits.
+      if (this.pending.size === 0) this.worker.unref();
+      if ("checkpoint" in reply) waiting?.resolve(reply.checkpoint);
+      else waiting?.reject(new Error(reply.failure));
     });
     this.worker.on("error", (error) => {
       Atomics.store(this.closed, 0, 1);
-      this.emit("failure", error.message, true);
+      for (const waiting of this.pending.values()) waiting.reject(error);
+      this.pending.clear();
+      onStop(error);
     });
   }
 
-  /**
-   * Stops the worker and waits until its connection is closed, so the caller's connection is the
-   * last one and closing it removes the WAL, as SQLite does for a sole connection.
-   */
+  run(hold: Int32Array | undefined): Promise<Checkpoint> {
+    const id = (this.nextId += 1);
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.worker.ref();
+      this.worker.postMessage(hold === undefined ? { id } : { id, hold });
+    });
+  }
+
+  /** Stops the worker and waits until its connection is closed. */
   stop(): void {
-    this.removeAllListeners();
+    if (Atomics.load(this.closed, 0) === 1) return;
     this.worker.postMessage("stop");
     Atomics.wait(this.closed, 0, 0, STOP_WAIT_MS);
   }
 }
 
+/** The file path of each store with a database file, and its checkpoint worker once one runs. */
+const files = new WeakMap<Database, { path: string; worker?: Checkpoints; stopped?: boolean }>();
+
 /**
- * Lets `checkpoints` checkpoint a file database's WAL until the connection closes, so no commit on
- * the main thread waits on a checkpoint's fsyncs. If the worker stops, the connection goes back to
- * SQLite's own checkpoints.
+ * Checkpoints a store's WAL on a worker thread, which starts on the first call, and resolves with
+ * the result. Resolves with undefined for a store in memory, and for one whose worker stopped,
+ * since that store has gone back to SQLite's own checkpoints. A test passes hold, an Int32Array of
+ * two, with its first value 1 to hold the worker in its checkpoint pass, before the checkpoint
+ * statement, until it sets that value to 0. The worker sets the second value to 1 once it waits.
  */
-export function checkpointInWorker(db: Database, checkpoints: Checkpoints): void {
-  let last = "";
-  checkpoints.on("failure", (message, stopped) => {
-    if (stopped) db.exec("PRAGMA wal_autocheckpoint = 1000");
-    // A failure that repeats on every pass is logged once.
-    if (stopped || message !== last)
-      console.error("Checkpointing the state database failed:", message);
-    last = message;
+export async function checkpoint(db: Database, hold?: Int32Array): Promise<Checkpoint | undefined> {
+  const file = files.get(db);
+  if (file === undefined || file.stopped === true) return undefined;
+  file.worker ??= new Checkpoints(file.path, (error) => {
+    file.stopped = true;
+    // Without the worker, the store must checkpoint on the main thread or the WAL grows forever.
+    try {
+      db.exec("PRAGMA wal_autocheckpoint = 1000");
+    } catch {
+      // The store closed while the worker stopped, so nothing is left to checkpoint.
+    }
+    console.error("The state database's checkpoint worker stopped", error);
   });
-  checkpoints.on("checkpoint", () => {
-    last = "";
-  });
-  const close = db.close.bind(db);
-  db.close = () => {
-    checkpoints.stop();
-    close();
-  };
+  return file.worker.run(hold);
 }
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
@@ -843,13 +861,9 @@ export function openStore(path: string): Database {
   // Writers from other processes, such as a CLI command beside the service, wait for the lock.
   db.exec("PRAGMA busy_timeout = 5000");
   db.exec("PRAGMA journal_mode = WAL");
-  // In WAL mode a commit then makes no fsync. An OS crash can lose the last commits, but nothing
-  // can corrupt the database, and the event loop no longer stalls on a slow disk.
+  // In WAL mode a commit then makes no fsync except when it restarts a fully checkpointed WAL.
+  // An OS crash can lose the last commits, but nothing can corrupt the database.
   db.exec("PRAGMA synchronous = NORMAL");
-  if (path !== ":memory:" && path !== "") {
-    db.exec("PRAGMA wal_autocheckpoint = 0");
-    checkpointInWorker(db, new Checkpoints(path));
-  }
   const applied = userVersion(db);
   for (const [index, sql] of MIGRATIONS.entries()) {
     if (index < applied) continue;
@@ -857,6 +871,17 @@ export function openStore(path: string): Database {
       db.exec(sql);
       db.exec(`PRAGMA user_version = ${String(index + 1)}`);
     });
+  }
+  if (path !== ":memory:" && path !== "") {
+    // Checkpoints run on a worker thread, through checkpoint, so no commit here waits on one.
+    db.exec("PRAGMA wal_autocheckpoint = 0");
+    const file: { path: string; worker?: Checkpoints } = { path };
+    files.set(db, file);
+    const close = db.close.bind(db);
+    db.close = () => {
+      file.worker?.stop();
+      close();
+    };
   }
   return db;
 }
