@@ -180,5 +180,22 @@ export const AUDIT_PRESETS: readonly AuditPreset[] = [
 Read the project's README and docs first, with any rules they give for how the code is organized.`,
     evidence: `Name each file and function involved, and every place the pattern occurs, found by searching the code for it. Quote the lines that show the drift from the default branch, and say what the drift costs.`,
   },
+  {
+    id: "test-cleanup",
+    label: "Test cleanup",
+    name: "Test cleanup",
+    goal: `Find tests that cost upkeep and guard no behavior. Look for:
+
+- Tautological tests: a test whose expected value comes from the code under test or copies its logic, or that asserts only what its own setup put there.
+- Tests that cannot fail: a test that still passes when the behavior it names breaks, such as one whose assertions never reach that behavior, or one that checks only a mock, a getter, or plain wiring.
+- Tests that break on a refactor that keeps behavior: a test that checks how the code works, such as which helper it calls or in what order, instead of what it does.
+- Duplicate tests of one behavior: tests that fail together for the same broken behavior and for nothing else.
+- Skipped or disabled tests left in, and tests commented out.
+- Dead test helpers and fixtures that no test uses.
+- Tests that pin incidental output and guard no behavior, such as a check that a string is absent from a page, which proves one change at merge and nothing after it, or a match of a whole page or message when only one part of it matters.
+
+Read the project's README and docs first, with any rules they give for how tests are written.`,
+    evidence: `Quote each test by its file and name, and name the behavior it claims to guard. Then show either the other test that covers that behavior, quoted by its file and name, or why the test guards no behavior, from the lines of the test and of the code it calls. Propose deleting or merging a test only on that evidence. A test that is the only guard of a behavior is not a candidate for deletion, however it is written: propose rewriting it instead.`,
+  },
   { id: "blank", label: "Blank", name: "", goal: "", evidence: "" },
 ];

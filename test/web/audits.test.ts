@@ -314,11 +314,11 @@ describe("An audit's Recent runs", () => {
 });
 
 describe("The new audit page", () => {
-  it("offers the Design drift and Blank presets, starting from Design drift", async () => {
+  it("offers the Design drift, Test cleanup, and Blank presets, starting from Design drift", async () => {
     dashboard = await startDashboard();
     const drift = (await current().get("/projects/octo/app/new-audit")).html;
     expect(drift).toContain(
-      '<div class="seg" role="group" aria-label="Preset"><a href="/projects/octo/app/new-audit?preset=design-drift" aria-current="true">Design drift</a><a href="/projects/octo/app/new-audit?preset=blank">Blank</a></div>',
+      '<div class="seg" role="group" aria-label="Preset"><a href="/projects/octo/app/new-audit?preset=design-drift" aria-current="true">Design drift</a><a href="/projects/octo/app/new-audit?preset=test-cleanup">Test cleanup</a><a href="/projects/octo/app/new-audit?preset=blank">Blank</a></div>',
     );
     expect(drift).toContain('name="name" class="w-240" value="Design drift"');
     expect(drift).toContain("Find design drift: problems that no single pull request shows");
@@ -332,6 +332,38 @@ describe("The new audit page", () => {
     expect(blank).toContain(
       '<textarea id="goal" name="goal" rows="8" maxlength="4000" required aria-describedby="goal-hint"></textarea>',
     );
+  });
+
+  it("offers Test cleanup, whose goal names what to find and whose evidence bar asks for the guarded behavior and the covering test", async () => {
+    dashboard = await startDashboard();
+    const page = (await current().get("/projects/octo/app/new-audit")).html;
+    expect(page).toContain(
+      '<a href="/projects/octo/app/new-audit?preset=test-cleanup">Test cleanup</a>',
+    );
+
+    const cleanup = (await current().get("/projects/octo/app/new-audit?preset=test-cleanup")).html;
+    expect(cleanup).toContain(
+      '<a href="/projects/octo/app/new-audit?preset=test-cleanup" aria-current="true">Test cleanup</a>',
+    );
+    expect(cleanup).toContain('name="name" class="w-240" value="Test cleanup"');
+    const goal = /<textarea id="goal"[^>]*>([^<]*)<\/textarea>/.exec(cleanup)?.[1] ?? "";
+    for (const kind of [
+      "Tautological tests",
+      "Tests that cannot fail",
+      "Tests that break on a refactor that keeps behavior",
+      "Duplicate tests of one behavior",
+      "Skipped or disabled tests left in",
+      "Dead test helpers and fixtures",
+      "Tests that pin incidental output",
+    ]) {
+      expect(goal).toContain(kind);
+    }
+    const evidence = /<textarea id="evidence"[^>]*>([^<]*)<\/textarea>/.exec(cleanup)?.[1] ?? "";
+    expect(evidence).toContain("Quote each test by its file and name");
+    expect(evidence).toContain("name the behavior it claims to guard");
+    expect(evidence).toContain("the other test that covers that behavior");
+    expect(evidence).toContain("why the test guards no behavior");
+    expect(evidence).toContain("Propose deleting or merging a test only on that evidence");
   });
 
   it("answers 404 for a project that is not a factory project, or an audit it does not have", async () => {
@@ -367,6 +399,35 @@ describe("Saving an audit", () => {
     ]);
     const back = (await current().get(saved.headers.get("location") ?? "")).html;
     expect(back).toContain("Audit saved");
+  });
+
+  it("saves the owner's edit to the Test cleanup text, which a later change to the preset leaves as saved", async () => {
+    dashboard = await startDashboard({ deploy: markDeployed });
+    const preset = AUDIT_PRESETS.find((each) => each.id === "test-cleanup") as
+      { goal: string; evidence: string } | undefined;
+    if (preset === undefined) throw new Error("no Test cleanup preset");
+    const shipped = { goal: preset.goal, evidence: preset.evidence };
+    const evidence = `${shipped.evidence} Leave the end-to-end tests under test/e2e alone.`;
+    const saved = await postAudit(current(), "/projects/octo/app/new-audit?preset=test-cleanup", {
+      evidence,
+      deploy: "on",
+    });
+    expect(saved.status).toBe(303);
+    await current().deploysSettled();
+    const stored = () => current().store.current()?.document.projects["octo/app"]?.audits?.[0];
+    expect(stored()).toMatchObject({ name: "Test cleanup", goal: shipped.goal, evidence });
+
+    try {
+      preset.goal = "A later release's goal.";
+      preset.evidence = "A later release's evidence bar.";
+      expect(stored()).toMatchObject({ goal: shipped.goal, evidence });
+      const page = (await current().get("/projects/octo/app/audits/Test%20cleanup")).html;
+      expect(page).toContain("Leave the end-to-end tests under test/e2e alone.");
+      expect(page).toContain("Find tests that cost upkeep and guard no behavior");
+      expect(page).not.toContain("A later release");
+    } finally {
+      Object.assign(preset, shipped);
+    }
   });
 
   it("refuses a duplicate name, an empty goal or evidence, a bad cron, and a cap outside 1 to 20", async () => {
