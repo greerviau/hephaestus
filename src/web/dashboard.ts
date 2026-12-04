@@ -9,6 +9,7 @@ import { analyticsRoutes } from "./analytics.js";
 import { auditRoutes } from "./audits.js";
 import { projectsRoutes } from "./projects.js";
 import { messagingRoutes } from "./messaging.js";
+import { reportRoutes } from "./reports.js";
 import { configRoutes } from "./settings.js";
 import { movedRoutes, shellRoutes } from "./shell.js";
 import { historyRoutes } from "./history.js";
@@ -26,6 +27,7 @@ export function dashboardRoutes(factory: FactoryPages): Route[] {
     ...auditRoutes(factory),
     ...historyRoutes(factory),
     ...messagingRoutes(factory),
+    ...reportRoutes(factory),
     ...configRoutes(factory),
     ...factoryActionRoutes(factory),
     ...shellRoutes(factory),
