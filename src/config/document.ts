@@ -126,7 +126,10 @@ export interface FactorySettings {
   triageAlertMinutes: number;
   /** Whether the screener suggests a verdict for each outside issue and survey finding on the Triage page. */
   suggestions: boolean;
-  /** The owner's own provider instance and model that run deploy and sign-in threads on a worker. */
+  /**
+   * The model setup threads run on a worker's factory instance of its provider. The instance runs
+   * them only on a worker with no factory instance signed in yet, such as before its first sign-in.
+   */
   setup: ModelChoice & { instanceId: string };
   limits: {
     /**

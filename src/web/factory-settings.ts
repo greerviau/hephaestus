@@ -624,7 +624,7 @@ function applyJob(role: string, job: CronJob, form: URLSearchParams, errors: str
 /**
  * The coding jobs, each a model setting that exists today. Implement and Review each run on the
  * factory instance of the provider chosen for them, and both may choose the same one. Their form
- * keys are the config slots that hold their choices. Housekeeping runs on one of the owner's
+ * keys are the config slots that hold their choices. Housekeeping names one of the owner's
  * instances, whose provider its id names, and the save picks that instance from the provider
  * chosen, so every row shows the same controls.
  */
@@ -634,7 +634,7 @@ const JOBS = [
   {
     key: "setup",
     job: "Housekeeping",
-    does: "Deploys config to workers and signs them in. Runs on one of your T3 provider instances.",
+    does: "Deploys config to workers and signs them in, on each worker's Claude or Codex, with this model on its provider. Runs on your own T3 instance only on a worker with neither signed in yet.",
   },
 ] as const;
 

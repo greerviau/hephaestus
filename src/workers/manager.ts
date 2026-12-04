@@ -39,6 +39,11 @@ import {
 
 export const FACTORY_CLAUDE = "hephaestus-claude";
 export const FACTORY_CODEX = "hephaestus-codex";
+/** Each provider's factory instance on a worker, which every factory and setup thread runs on. */
+export const FACTORY_INSTANCES: Record<Provider, string> = {
+  claude: FACTORY_CLAUDE,
+  codex: FACTORY_CODEX,
+};
 
 /**
  * The model a test turn on a provider's factory instance runs: the one a coding job on that
@@ -911,13 +916,7 @@ export class WorkerManager {
               providerInstanceId: FACTORY_CODEX,
               ...launchModel(testModel(config, "codex"), "codex"),
             }
-          : {
-              providerInstanceId: config.factory.setup.instanceId,
-              ...launchModel(
-                config.factory.setup,
-                providerOfInstance(config.factory.setup.instanceId),
-              ),
-            };
+          : this.setupChoice(environmentId, kind, config);
     try {
       const threadId = await this.options.threads.launch(
         {
@@ -948,6 +947,75 @@ export class WorkerManager {
         console.error(`Starting ${kind} on ${environmentId} got no reply from T3`, error);
       }
     }
+  }
+
+  /**
+   * Where a setup thread runs: the worker's factory instance of `setupProvider`, on the
+   * Housekeeping model when Housekeeping names that provider, or else the model its test turn
+   * runs. Only a worker with no factory instance to run on uses the owner's Housekeeping instance.
+   */
+  private setupChoice(
+    environmentId: string,
+    kind: TaskKind,
+    config: FactoryConfig,
+  ): {
+    providerInstanceId: string;
+    model: string;
+    options?: { id: string; value: string | boolean }[];
+  } {
+    const housekeeping = config.factory.setup;
+    const own = providerOfInstance(housekeeping.instanceId);
+    const worker = this.worker(environmentId);
+    const provider = worker === undefined ? undefined : this.setupProvider(worker, kind, own);
+    if (provider === undefined) {
+      return { providerInstanceId: housekeeping.instanceId, ...launchModel(housekeeping, own) };
+    }
+    const choice = provider === own ? housekeeping : testModel(config, provider);
+    return { providerInstanceId: FACTORY_INSTANCES[provider], ...launchModel(choice, provider) };
+  }
+
+  /**
+   * The factory provider a setup thread on the worker runs on: one signed in there, a passed test
+   * turn first, then one with no known fault, then one on its usage limit. A sign-in thread
+   * prefers the other provider, since it rewrites its own provider's login, and a cleanup prefers
+   * Claude, since it signs Codex out. Ties go to Housekeeping's provider. Undefined when neither
+   * factory instance has been signed in, or both have lost their sign-in.
+   */
+  private setupProvider(
+    worker: Worker,
+    kind: TaskKind,
+    preferred: Provider | undefined,
+  ): Provider | undefined {
+    const id = worker.environmentId;
+    const states = this.instanceStates(worker, this.latestTasks(id));
+    const rank = (provider: Provider): number | undefined => {
+      const state = states[provider];
+      const check = worker.instances[provider];
+      const signedIn =
+        state === "signed-in" ||
+        this.latestTask(id, `${provider}-sign-in`, "succeeded") !== undefined ||
+        this.latestTask(id, `test-${provider}`, "succeeded") !== undefined;
+      // A passed test outranks an older check; any other state trusts what T3 reported last.
+      const faulty =
+        state !== "signed-in" && check !== undefined && (isBroken(check) || !check.authenticated);
+      if (!signedIn || state === "signed-out" || faulty) {
+        return undefined;
+      }
+      const base = state === "signed-in" ? 0 : state === "limited" ? 2 : 1;
+      const avoid =
+        kind === `${provider}-sign-in` || (kind === "cleanup" && provider === "codex") ? 3 : 0;
+      return base + avoid;
+    };
+    let best: { provider: Provider; rank: number } | undefined;
+    for (const provider of preferred === undefined
+      ? PROVIDERS
+      : [preferred, ...PROVIDERS.filter((each) => each !== preferred)]) {
+      const value = rank(provider);
+      if (value !== undefined && (best === undefined || value < best.rank)) {
+        best = { provider, rank: value };
+      }
+    }
+    return best?.provider;
   }
 
   /**
