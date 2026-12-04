@@ -298,7 +298,8 @@ interface FakeCommit {
 
 /**
  * Answers gh as GitHub does after each call's jq filter: the commit list, newest first and at most
- * per_page long, and one commit's changed files. Records each call's endpoint.
+ * per_page long, and one page of a commit's changed files, which GitHub stops listing after 3000.
+ * Records each call's endpoint.
  */
 function fakeHistory(byRepo: Record<string, FakeCommit[] | "empty">): {
   gh: CommandRun;
@@ -325,11 +326,14 @@ function fakeHistory(byRepo: Record<string, FakeCommit[] | "empty">): {
           .join("\n"),
       );
     }
-    const one = /^repos\/([^/]+\/[^/]+)\/commits\/(\w+)$/.exec(endpoint);
+    const one = /^repos\/([^/]+\/[^/]+)\/commits\/(\w+)\?per_page=(\d+)&page=(\d+)$/.exec(endpoint);
     const commits = byRepo[one?.[1] ?? ""];
     const commit = commits === "empty" ? undefined : commits?.find((each) => each.sha === one?.[2]);
     if (commit === undefined) return Promise.reject(new Error(`gh failed: (HTTP 404) ${endpoint}`));
-    return Promise.resolve(JSON.stringify(commit.files ?? []));
+    const size = Number(one?.[3]);
+    const start = (Number(one?.[4]) - 1) * size;
+    const listed = (commit.files ?? []).slice(0, 3000);
+    return Promise.resolve(JSON.stringify(listed.slice(start, start + size)));
   };
   return { gh, calls };
 }
@@ -362,10 +366,10 @@ describe("get_change_hotspots", () => {
     });
     expect(fake.calls[0]).toBe("repos/octo/app/commits?per_page=100");
     expect(fake.calls.slice(1).sort()).toEqual([
-      "repos/octo/app/commits/c1",
-      "repos/octo/app/commits/c2",
-      "repos/octo/app/commits/c3",
-      "repos/octo/app/commits/c4",
+      "repos/octo/app/commits/c1?per_page=300&page=1",
+      "repos/octo/app/commits/c2?per_page=300&page=1",
+      "repos/octo/app/commits/c3?per_page=300&page=1",
+      "repos/octo/app/commits/c4?per_page=300&page=1",
     ]);
     expect(runs.run(id)?.calls).toBe(1);
   });
@@ -401,7 +405,7 @@ describe("get_change_hotspots", () => {
       files: [{ path: "src/a.ts", commits: 100 }],
     });
     expect(fake.calls).toHaveLength(101);
-    expect(fake.calls).not.toContain("repos/octo/app/commits/s100");
+    expect(fake.calls).not.toContain("repos/octo/app/commits/s100?per_page=300&page=1");
   });
 
   it("counts a commit that changed very many files toward churn but pairs none of its files, and lists the 40 files changed most", async () => {
@@ -425,6 +429,32 @@ describe("get_change_hotspots", () => {
     expect(files.map((each) => each.path)).not.toContain("src/f40.ts");
   });
 
+  it("reads every page of a commit's files, and marks a commit whose list GitHub cut at 3000 files", async () => {
+    const paths = (count: number): string[] =>
+      Array.from({ length: count }, (_, index) => `src/f${String(index).padStart(4, "0")}.ts`);
+    const fake = fakeHistory({
+      "octo/app": [
+        { sha: "last", files: ["src/f0649.ts"] },
+        { sha: "big", files: paths(650) },
+        { sha: "huge", files: paths(3500) },
+      ],
+    });
+    const { call, runs } = await start({ gh: fake.gh });
+    runs.open("octo/app", "Module deepening", 3);
+    const result = await call("get_change_hotspots");
+    expect(result.value).toMatchObject({ truncated_commits: 1 });
+    expect((result.value.files as unknown[])[0]).toEqual({ path: "src/f0649.ts", commits: 3 });
+    const pages = (sha: string): string[] =>
+      fake.calls.filter((each) => each.startsWith(`repos/octo/app/commits/${sha}?`)).sort();
+    expect(pages("big")).toEqual([
+      "repos/octo/app/commits/big?per_page=300&page=1",
+      "repos/octo/app/commits/big?per_page=300&page=2",
+      "repos/octo/app/commits/big?per_page=300&page=3",
+    ]);
+    expect(pages("huge")).toHaveLength(10);
+    expect(pages("last")).toHaveLength(1);
+  });
+
   it("answers only about the run's project, even when a call names another", async () => {
     const fake = fakeHistory({
       "octo/app": history,
@@ -443,7 +473,13 @@ describe("get_change_hotspots", () => {
     runs.open("octo/app", "Module deepening", 3);
     const result = await call("get_change_hotspots");
     expect(result.error).toBe(false);
-    expect(result.value).toMatchObject({ commits: 0, merge_commits: 0, files: [], pairs: [] });
+    expect(result.value).toMatchObject({
+      commits: 0,
+      merge_commits: 0,
+      truncated_commits: 0,
+      files: [],
+      pairs: [],
+    });
   });
 
   it("keeps no failed read, so the next call reads GitHub again", async () => {

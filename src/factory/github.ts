@@ -179,7 +179,6 @@ function parseRefusal(error: unknown): { status: number; message: string } | und
   return { status: Number(status), message };
 }
 
-/** Whether gh failed because GitHub answered 404. */
 /** GitHub answers a commit list of a repo with no commits with a 409. */
 function isEmptyRepo(error: unknown): boolean {
   return /HTTP 409/.test(error instanceof Error ? error.message : String(error));
@@ -188,6 +187,11 @@ function isEmptyRepo(error: unknown): boolean {
 /** How many commits' files one history read fetches at once, so it leaves gh's other slots free. */
 const COMMIT_READS = 2;
 
+/** GitHub lists a commit's files 300 to a page, and no more than 3000 of them. */
+const COMMIT_FILES_PAGE = 300;
+const COMMIT_FILE_PAGES = 10;
+
+/** Whether gh failed because GitHub answered 404. */
 function isNotFound(error: unknown): boolean {
   return /HTTP 404|Not Found/i.test(error instanceof Error ? error.message : String(error));
 }
@@ -1659,8 +1663,9 @@ export class GitHub {
 
   /**
    * The newest commits on the default branch, at most count, each with the files it changed. The
-   * commit list gives no files, so each commit other than a merge is read on its own: at most
-   * count + 1 calls. GitHub lists at most 300 files of one commit.
+   * commit list gives no files, so each commit other than a merge is read on its own, one call per
+   * 300 of its files: at most 10 calls a commit, since GitHub lists no more than 3000 files of one
+   * commit, and a commit whose list fills them all is marked truncated.
    */
   async recentChanges(repo: string, count: number): Promise<CommitChange[]> {
     let listed: string;
@@ -1686,6 +1691,7 @@ export class GitHub {
     const changes: CommitChange[] = commits.map((commit) => ({
       merge: commit.parents > 1,
       files: [],
+      truncated: false,
     }));
     let next = 0;
     const reader = async (): Promise<void> => {
@@ -1693,10 +1699,20 @@ export class GitHub {
         const commit = commits[index];
         const change = changes[index];
         if (commit === undefined || change === undefined || change.merge) continue;
-        change.files = await this.json<string[]>(
-          ["api", `repos/${repo}/commits/${commit.sha}`, "--jq", "[.files[]?.filename] | @json"],
-          INTAKE_READ_TIMEOUT_MS,
-        );
+        for (let page = 1; page <= COMMIT_FILE_PAGES; page++) {
+          const files = await this.json<string[]>(
+            [
+              "api",
+              `repos/${repo}/commits/${commit.sha}?per_page=${String(COMMIT_FILES_PAGE)}&page=${String(page)}`,
+              "--jq",
+              "[.files[]?.filename] | @json",
+            ],
+            INTAKE_READ_TIMEOUT_MS,
+          );
+          change.files.push(...files);
+          if (files.length < COMMIT_FILES_PAGE) break;
+          change.truncated = page === COMMIT_FILE_PAGES;
+        }
       }
     };
     await Promise.all(Array.from({ length: COMMIT_READS }, reader));

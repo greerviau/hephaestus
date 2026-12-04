@@ -4,6 +4,8 @@ export interface CommitChange {
   merge: boolean;
   /** The files it changed; empty for a merge commit, which is not read. */
   files: string[];
+  /** GitHub stopped listing its files before the end. */
+  truncated: boolean;
 }
 
 export interface ChangeHistorySource {
@@ -32,6 +34,8 @@ interface Hotspots {
   merge_commits: number;
   /** Commits that changed too many files to count their pairs. */
   wide_commits: number;
+  /** Commits whose file list GitHub cut, so some of their files are not counted. */
+  truncated_commits: number;
   /** The files changed most often, with how many commits changed each. */
   files: { path: string; commits: number }[];
   /** The file pairs changed together most often, in two commits or more. */
@@ -93,6 +97,7 @@ function hotspots(repo: string, at: Date, commits: readonly CommitChange[]): Hot
     commits: commits.length,
     merge_commits: commits.filter((commit) => commit.merge).length,
     wide_commits: wide,
+    truncated_commits: commits.filter((commit) => commit.truncated).length,
     files: [...churn]
       .sort(byCount)
       .slice(0, MAX_FILES)

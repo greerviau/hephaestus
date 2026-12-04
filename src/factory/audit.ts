@@ -632,7 +632,7 @@ ${audit.evidence.trim()}`;
 export const AUDIT_TOOLS = [
   tool({
     name: "get_change_hotspots",
-    description: `Read-only change history of the run's project, from the newest ${String(HOTSPOT_COMMITS)} commits on its default branch: each file's churn, the number of commits that changed it, and the file pairs that changed together in two commits or more, most often first. Merge commits add nothing, since the commits they merge are counted, and a commit that changed very many files counts toward churn but not toward pairs. It is read from GitHub at most once a day, and each call counts as one call of the run.`,
+    description: `Read-only change history of the run's project, from the newest ${String(HOTSPOT_COMMITS)} commits on its default branch: each file's churn, the number of commits that changed it, and the file pairs that changed together in two commits or more, most often first. Merge commits add nothing, since the commits they merge are counted, and a commit that changed very many files counts toward churn but not toward pairs. GitHub lists at most 3000 files of one commit; truncated_commits counts the commits it cut. It is read from GitHub at most once a day, and each call counts as one call of the run.`,
     shape: {},
     roles: ["auditor"],
     readOnly: true,
