@@ -22,7 +22,7 @@ export function gitIn(root: string, git: string): GitExec {
 class MissingBranch extends Error {}
 
 /** What the last check found, for the branch it checked. */
-export interface VersionState {
+interface VersionState {
   commit: string;
   /** The update branch on origin that `behind` and `upToDate` are about. */
   branch: string;

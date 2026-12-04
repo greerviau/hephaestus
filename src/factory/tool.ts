@@ -55,7 +55,7 @@ export interface ToolContext {
 }
 
 /** One MCP tool: everything the server, the role lists, and the config pages know of it. */
-export interface ToolDefinition<Name extends string, Shape extends z.ZodRawShape> {
+interface ToolDefinition<Name extends string, Shape extends z.ZodRawShape> {
   name: Name;
   /** What the agent reads to decide when to call the tool; a function when it names a setting. */
   description: string | ((context: ToolContext) => string);
@@ -80,4 +80,10 @@ export function tool<const Name extends string, Shape extends z.ZodRawShape>(
   definition: ToolDefinition<Name, Shape>,
 ): ToolDefinition<Name, Shape> {
   return definition;
+}
+
+/** The text, or its first `limit` characters with a note that says how many were left out. */
+export function cut(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  return `${text.slice(0, limit)}\n[cut: ${String(text.length - limit)} more characters]`;
 }

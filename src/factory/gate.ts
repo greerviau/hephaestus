@@ -1,7 +1,7 @@
 import type { PolicySettings } from "../config/policy.js";
 import type { CheckState } from "./github.js";
 
-export interface ImplementResult {
+interface ImplementResult {
   status: "done" | "blocked";
   pr?: number;
   headSha?: string;
@@ -91,7 +91,7 @@ export function matchesGlob(pattern: string, path: string): boolean {
   return !pattern.includes("/") && expression.test(path.split("/").at(-1) ?? "");
 }
 
-export type DeployRequirements =
+type DeployRequirements =
   | { kind: "none" }
   | { kind: "items"; items: string[] }
   | { kind: "missing" }
@@ -235,7 +235,7 @@ export interface GateInput {
   holdMerge?: boolean;
 }
 
-export type GateDecision =
+type GateDecision =
   | { action: "merge" }
   | { action: "wait"; reason: string }
   | { action: "escalate"; to: "lead" | "owner"; reason: string };

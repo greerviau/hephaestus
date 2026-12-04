@@ -109,7 +109,7 @@ export function worktreesMessage(cleanups: readonly WorktreeCleanup[]): string {
 ${script("remove-worktrees.sh")}\`\`\``;
 }
 
-export interface WorktreesResult {
+interface WorktreesResult {
   /** Whether the script reached its end. */
   done: boolean;
   removed: string[];
@@ -167,7 +167,7 @@ export function finalMessage(items: ThreadItem[]): string | undefined {
   return items.filter((item) => item.type === "assistant_message").at(-1)?.text;
 }
 
-export interface DeployResult {
+interface DeployResult {
   version: number;
   head: string;
   home: string;
@@ -188,7 +188,7 @@ export function parseDeploy(text: string): DeployResult | { failure: string } {
   };
 }
 
-export interface DeviceCode {
+interface DeviceCode {
   url: string;
   code: string;
 }

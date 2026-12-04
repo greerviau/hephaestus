@@ -4,12 +4,12 @@ import { SERIES_COLORS, type PlotFigure, type PlotPoint } from "./chart-image.js
 import { doneTasks, parseWindow, type StatsWindow } from "./stats.js";
 
 export const PLOT_DATASETS = ["tasks", "merges", "threads", "stage_changes"] as const;
-export type PlotDataset = (typeof PLOT_DATASETS)[number];
+type PlotDataset = (typeof PLOT_DATASETS)[number];
 export const PLOT_MARKS = ["bar", "line", "point"] as const;
 export const PLOT_AGGREGATES = ["count", "sum", "mean", "median", "min", "max", "none"] as const;
-export type PlotAggregate = (typeof PLOT_AGGREGATES)[number];
+type PlotAggregate = (typeof PLOT_AGGREGATES)[number];
 export const PLOT_BUCKETS = ["hour", "day", "week", "month"] as const;
-export type PlotBucket = (typeof PLOT_BUCKETS)[number];
+type PlotBucket = (typeof PLOT_BUCKETS)[number];
 export const PLOT_FILTER_OPS = ["eq", "ne", "gt", "gte", "lt", "lte"] as const;
 
 type FieldKind = "time" | "number" | "category";
@@ -76,7 +76,7 @@ export interface PlotSpec {
   repo?: string | undefined;
 }
 
-export type PlotResult =
+type PlotResult =
   | { kind: "chart"; figure: PlotFigure; rows: number }
   /** Nothing recorded in the window fits the request, so there is nothing to draw. */
   | { kind: "no-data"; message: string };

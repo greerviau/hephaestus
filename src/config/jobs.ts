@@ -11,7 +11,7 @@ import { PROVIDERS, type EffortProvider } from "./effort.js";
 export type FactoryJob = "implement" | "review";
 
 /** The slot in `FactorySettings.models` that holds each job's choice. */
-export const JOB_SLOTS = { implement: "claude", review: "codex" } as const satisfies Record<
+const JOB_SLOTS = { implement: "claude", review: "codex" } as const satisfies Record<
   FactoryJob,
   EffortProvider
 >;

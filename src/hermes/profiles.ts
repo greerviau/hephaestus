@@ -18,32 +18,32 @@ import { getMeta, setMeta } from "../meta.js";
 import { stripAnsi, type FactoryHermes } from "./cli.js";
 import { hermesModel, hermesModelBlock } from "./model.js";
 
-export interface McpEntry {
+interface McpEntry {
   url: string;
   /** The `.env` variable that holds the credential; the header refers to it, so config.yaml holds no secret. */
   tokenEnv: string;
   token: string;
 }
 
-export const MCP_SERVER_NAME = "hephaestus";
+const MCP_SERVER_NAME = "hephaestus";
 
 /**
  * The platforms a factory role runs on: `cli` for board workers, `cron` for scheduled jobs, and
  * the chat platforms. A platform without a saved list gets every built-in toolset.
  */
-export const ROLE_PLATFORMS = ["cli", "cron", "discord", "slack", "telegram"];
+const ROLE_PLATFORMS = ["cli", "cron", "discord", "slack", "telegram"];
 
 /**
  * Toolsets no factory profile gets on any platform, including one outside {@link ROLE_PLATFORMS}.
  * `cronjob` can schedule scripts, which would bring the shell back.
  */
-export const DISABLED_TOOLSETS = ["terminal", "code_execution", "cronjob"];
+const DISABLED_TOOLSETS = ["terminal", "code_execution", "cronjob"];
 
 /** Hermes's own context-file cap when nothing sets one; a lower cap would cut other context files. */
 const CONTEXT_FILE_FLOOR = 20_000;
 
 /** The only toolsets a role's profile gets: the Hephaestus MCP server, and the board tools for the lead. */
-export function roleToolsets(role: RoleName): string[] {
+function roleToolsets(role: RoleName): string[] {
   return role === "lead" ? [MCP_SERVER_NAME, "kanban"] : [MCP_SERVER_NAME];
 }
 
@@ -182,7 +182,6 @@ export class FactoryProfiles {
     // `profile install` creates the profile when it is missing. `profile create`
     // would first add Hermes's default persona and skills.
     const profileDir = join(this.hermes.root, "profiles", role);
-    this.removeInstalledSkills(role, profileDir);
     const distribution = this.writeDistribution(role, version);
     try {
       await run(["profile", "install", distribution, "--name", role, "--force", "-y"]);
@@ -274,19 +273,6 @@ export class FactoryProfiles {
     const temporary = `${path}.hephaestus-tmp`;
     writeFileSync(temporary, `${lines.join("\n")}\n`, { mode: 0o600 });
     renameSync(temporary, path);
-  }
-
-  /** Deletes the skill folders earlier builds installed in the profile, which a role now gets in SOUL.md. */
-  private removeInstalledSkills(role: RoleName, profileDir: string): void {
-    const rows = this.db.prepare("SELECT name FROM hermes_skills WHERE role = ?").all(role) as {
-      name: string;
-    }[];
-    for (const { name } of rows) {
-      const target = join(profileDir, "skills", name);
-      this.assertInsideRoot(target);
-      rmSync(target, { recursive: true, force: true });
-      this.db.prepare("DELETE FROM hermes_skills WHERE role = ? AND name = ?").run(role, name);
-    }
   }
 
   /**

@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -302,37 +303,17 @@ describe("FactoryProfiles.sync", () => {
     }
   });
 
-  it("removes the skill folders an earlier sync installed in a profile", async () => {
-    mkdirSync(join(root, "profiles", "communicator", "skills", "triage"), { recursive: true });
-    mkdirSync(join(root, "profiles", "communicator", "skills", "owned-by-hermes"), {
-      recursive: true,
-    });
-    db.prepare("INSERT INTO hermes_skills (role, name) VALUES ('communicator', 'triage')").run();
-
-    await profiles.sync(sampleConfig(), 2, mcp);
-
-    expect(existsSync(join(root, "profiles", "communicator", "skills", "triage"))).toBe(false);
-    expect(existsSync(join(root, "profiles", "communicator", "skills", "owned-by-hermes"))).toBe(
-      true,
-    );
-    expect(db.prepare("SELECT COUNT(*) AS n FROM hermes_skills").get()).toEqual({ n: 0 });
-  });
-
-  it("refuses to delete a skill through a symlink that leaves the factory root", async () => {
-    db.prepare("INSERT INTO hermes_skills (role, name) VALUES ('communicator', 'triage')").run();
-    mkdirSync(join(root, "profiles", "communicator"), { recursive: true });
+  it("refuses to write a profile through a symlink that leaves the factory root", async () => {
+    mkdirSync(join(root, "profiles"), { recursive: true });
     const outside = mkdtempSync(join(tmpdir(), "hephaestus-outside-"));
     try {
-      mkdirSync(join(outside, "triage"));
-      rmSync(join(root, "profiles", "communicator", "skills"), { recursive: true, force: true });
-      symlinkSync(outside, join(root, "profiles", "communicator", "skills"));
-      const config = sampleConfig();
-      config.roles.communicator.skills = [];
+      rmSync(join(root, "profiles", "communicator"), { recursive: true, force: true });
+      symlinkSync(outside, join(root, "profiles", "communicator"));
 
-      await expect(profiles.sync(config, 2, mcp)).rejects.toThrow(
+      await expect(profiles.sync(sampleConfig(), 2, mcp)).rejects.toThrow(
         /outside the factory root|symlink/,
       );
-      expect(existsSync(join(outside, "triage"))).toBe(true);
+      expect(readdirSync(outside)).toEqual([]);
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }

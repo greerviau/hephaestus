@@ -9,9 +9,9 @@ import { RESEARCH_PATHS, allowlistEntryFor, type ResearchSettings } from "../con
 import { formatConversation, parseConversation } from "./reports.js";
 
 /** Where a search goes: DuckDuckGo's HTML page, which needs no key. */
-export const SEARCH_URL = "https://html.duckduckgo.com/html/";
+const SEARCH_URL = "https://html.duckduckgo.com/html/";
 /** The most bytes of a page that are read. */
-export const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+const MAX_PAGE_BYTES = 2 * 1024 * 1024;
 /** The most characters of a page's text one fetch gives; `next_start_char` reads on. */
 export const MAX_PAGE_CHARS = 30_000;
 /** The longest query that is sent, so a pasted message cannot go out as a search. */
@@ -44,7 +44,7 @@ export interface PrivateText {
   issues: readonly string[];
 }
 
-export interface ResearchOptions {
+interface ResearchOptions {
   db: Database;
   settings: () => ResearchSettings;
   privateText: () => PrivateText;

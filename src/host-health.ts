@@ -33,7 +33,7 @@ export interface HostProbe {
 /** What `systemctl --user is-active` says of a unit, or undefined when systemd cannot be asked. */
 export type ServiceProbe = (unit: string) => Promise<string | undefined>;
 
-export const systemProbe: HostProbe = {
+const systemProbe: HostProbe = {
   loadAverage: () => loadavg(),
   cpuCount: () => cpus().length,
   totalMemory: () => totalmem(),
@@ -58,7 +58,7 @@ export const systemProbe: HostProbe = {
   },
 };
 
-export const systemServiceState: ServiceProbe = async (unit) => {
+const systemServiceState: ServiceProbe = async (unit) => {
   let stdout: string;
   try {
     stdout = (await exec("systemctl", ["--user", "is-active", unit], { timeoutMs: 5_000 })).stdout;

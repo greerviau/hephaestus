@@ -1,18 +1,19 @@
 import { DiscordApi, DiscordError, type DiscordMessage, type Fetch } from "../discord.js";
 import { SlackApi, SlackError, type SlackMessage } from "../slack.js";
 import { utcMinute } from "../time.js";
+import { cut } from "./tool.js";
 
 export const SEARCH_PLATFORMS = ["slack", "discord", "telegram"] as const;
 export type SearchPlatform = (typeof SEARCH_PLATFORMS)[number];
 
 /** The newest top-level messages of a channel that a search reads. */
-export const MAX_SEARCHED_MESSAGES = 1000;
+const MAX_SEARCHED_MESSAGES = 1000;
 /** The newest threads of a channel whose replies a search reads. */
 export const MAX_SEARCHED_THREADS = 20;
 /** The pages of a Slack thread's replies a search reads, 200 messages each. */
 export const MAX_THREAD_PAGES = 5;
 /** The most matches a search gives, newest first. */
-export const MAX_MATCHES = 20;
+const MAX_MATCHES = 20;
 /** Longer messages are cut, so a few long ones cannot fill the agent's context. */
 const MATCH_CHARS = 500;
 const DISCORD_THREADS = new Set([10, 11, 12]);
@@ -24,7 +25,7 @@ const DISCORD_MESSAGE_CONTENT = (1 << 18) | (1 << 19);
 /** Search cannot run in this chat; the message says why and, for a missing scope or permission, names it. */
 export class SearchUnavailable extends Error {}
 
-export interface SearchMatch {
+interface SearchMatch {
   at: string;
   author: string;
   text: string;
@@ -43,7 +44,7 @@ export interface SearchResult {
   note: string;
 }
 
-export interface ChatSearchOptions {
+interface ChatSearchOptions {
   /** The connected bot's token on a platform, or undefined when none is connected. */
   token: (platform: SearchPlatform) => string | undefined;
   fetcher?: Fetch;
@@ -74,10 +75,6 @@ function matcher(query: string): (text: string) => boolean {
     const lower = text.toLowerCase();
     return words.every((word) => lower.includes(word));
   };
-}
-
-function cut(text: string): string {
-  return text.length > MATCH_CHARS ? `${text.slice(0, MATCH_CHARS)}...` : text;
 }
 
 function slackSeconds(ts: string): number {
@@ -133,7 +130,7 @@ export class ChatSearch {
       matches: found.slice(0, MAX_MATCHES).map((item) => ({
         at: utcMinute(item.at),
         author: item.author,
-        text: cut(item.text),
+        text: cut(item.text, MATCH_CHARS),
         ...(item.thread === undefined ? {} : { thread: item.thread }),
         ...(item.link === undefined ? {} : { link: item.link }),
       })),

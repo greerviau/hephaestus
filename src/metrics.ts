@@ -65,7 +65,7 @@ export function readSamplesFor(
 }
 
 /** Deletes every sample taken before `before`, and returns how many it deleted. */
-export function pruneSamples(db: Database, before: Date): number {
+function pruneSamples(db: Database, before: Date): number {
   return db.prepare("DELETE FROM metric_samples WHERE at < ?").run(before.toISOString()).changes;
 }
 

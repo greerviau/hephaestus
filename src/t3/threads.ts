@@ -3,7 +3,7 @@ import { effortOf } from "../config/effort.js";
 import { T3ToolError } from "./connection.js";
 import type { FactoryThread, ThreadEvents } from "./events.js";
 
-export interface ThreadRecord {
+interface ThreadRecord {
   configVersion: number;
   taskId: string | null;
   kind?: string;

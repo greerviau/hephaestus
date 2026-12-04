@@ -40,7 +40,7 @@ function namedPr(detail: string): { number: number; head: string } | undefined {
 /** Whether a PR an event names was put up before: never, at another head, or at this head. */
 type PrHistory = "new" | "updated" | "same";
 
-export interface RequestThreadsOptions {
+interface RequestThreadsOptions {
   db: Database;
   /** This install's id, which scopes each task's evidence ref. */
   install: string;

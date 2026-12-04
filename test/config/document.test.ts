@@ -91,18 +91,6 @@ describe("factory settings", () => {
     });
   });
 
-  it("accepts a project that still sets openIssueCap, and drops the setting", () => {
-    const config = sampleConfig() as unknown as {
-      projects: Record<string, { policy: { preset: string; overrides: Record<string, unknown> } }>;
-    };
-    config.projects["octo/app"] = {
-      policy: { preset: "standard", overrides: { openIssueCap: 3, maxReviewRounds: 4 } },
-    };
-    expect(problems(config)).toEqual([]);
-    const normalized = validateConfig(normalizeConfig(config));
-    expect(normalized.projects["octo/app"]?.policy.overrides).toEqual({ maxReviewRounds: 4 });
-  });
-
   it("rejects unknown thread skills, bad limits, and models without a name", () => {
     const config = sampleConfig();
     config.factory.threadSkills = ["missing"];

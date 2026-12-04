@@ -1,10 +1,5 @@
 import { PROVIDERS, effortProblem, providerOfInstance, type EffortProvider } from "./effort.js";
-import {
-  POLICY_SETTING_NAMES,
-  PRESET_NAMES,
-  RETIRED_POLICY_SETTINGS,
-  type Policy,
-} from "./policy.js";
+import { POLICY_SETTING_NAMES, PRESET_NAMES, type Policy } from "./policy.js";
 import { metricsProblems, type MetricsConfig } from "./metrics.js";
 import { researchProblems, type ResearchConfig } from "./research.js";
 import { resourceAlertsProblems, type ResourceAlertsConfig } from "./resource-alerts.js";
@@ -358,16 +353,9 @@ export function normalizeConfig(value: unknown): unknown {
       continue;
     }
     const policy = isRecord(project.policy) ? project.policy : {};
-    const overrides = isRecord(policy.overrides)
-      ? Object.fromEntries(
-          Object.entries(policy.overrides).filter(
-            ([name]) => !RETIRED_POLICY_SETTINGS.includes(name),
-          ),
-        )
-      : policy.overrides;
     projects[repo] = {
       ...project,
-      policy: { preset: "standard", ...policy, overrides: overrides ?? {} },
+      policy: { preset: "standard", ...policy, overrides: policy.overrides ?? {} },
     };
   }
   return { ...value, projects };

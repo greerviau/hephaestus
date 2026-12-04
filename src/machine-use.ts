@@ -10,7 +10,7 @@ export interface MachineUse {
   diskPercent: number | null;
 }
 
-export interface WorkerUse extends MachineUse {
+interface WorkerUse extends MachineUse {
   environmentId: string;
   label: string;
   enabled: boolean;
@@ -18,7 +18,7 @@ export interface WorkerUse extends MachineUse {
   at: string | null;
 }
 
-export interface MachinesUse {
+interface MachinesUse {
   host: MachineUse;
   /** Every worker, by label. */
   workers: WorkerUse[];

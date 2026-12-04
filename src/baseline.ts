@@ -95,9 +95,9 @@ export const BASELINE_TARGETS = [
  * that cannot be read, and `absent` for a missing target.
  * The files inside a linked directory are recorded under the link's path.
  */
-export type BaselineEntry = string;
+type BaselineEntry = string;
 
-export interface Baseline {
+interface Baseline {
   takenAt: string;
   roots: ConfigRoots;
   /** Keyed by path relative to the home directory, or absolute for paths outside it. */

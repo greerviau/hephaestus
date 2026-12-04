@@ -16,7 +16,7 @@ import { redirect, type PageOptions, type Route, type RouteContext } from "./htt
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
 
-export type ConfigTab = "factory" | "models" | "agents" | "chat" | "versions" | "json";
+type ConfigTab = "factory" | "models" | "agents" | "chat" | "versions" | "json";
 
 /** The forms first, then the versions they save, then the whole config. */
 const TABS: readonly (readonly [ConfigTab, string, string])[] = [
@@ -305,7 +305,7 @@ export function baseOf(factory: FactoryPages, form: URLSearchParams): ConfigVers
   return base !== undefined && String(base.id) === (form.get("parentId") ?? "") ? base : undefined;
 }
 
-export interface Save {
+interface Save {
   document: FactoryConfig;
   message: string;
   base: ConfigVersion;

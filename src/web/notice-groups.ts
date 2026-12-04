@@ -1,5 +1,5 @@
 /** One worker's notice, of a kind that several workers can raise at once. */
-export interface WorkerNotice<D extends Record<string, string>> {
+interface WorkerNotice<D extends Record<string, string>> {
   /** The notice's type, provider, and cause: notices with the same key show as one. */
   key: string;
   worker: string;
@@ -8,7 +8,7 @@ export interface WorkerNotice<D extends Record<string, string>> {
 }
 
 /** The notices of one key, with the details every worker shares split from those that differ. */
-export interface NoticeGroup<D extends Record<string, string>> {
+interface NoticeGroup<D extends Record<string, string>> {
   key: string;
   workers: string[];
   /** Each detail that has the same value on every worker of the group. */
@@ -53,10 +53,4 @@ export function groupWorkerNotices<D extends Record<string, string>>(
             })),
     };
   });
-}
-
-/** Names as one phrase: "a", "a and b", or "a, b, and c". */
-export function nameList(names: string[]): string {
-  if (names.length <= 2) return names.join(" and ");
-  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1] ?? ""}`;
 }

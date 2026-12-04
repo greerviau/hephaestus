@@ -29,7 +29,7 @@ export type UsageRead =
   | { at: string; windows: UsageWindow[]; error?: undefined }
   | { at: string; error: string; windows?: undefined };
 
-export interface AccountUsage {
+interface AccountUsage {
   name: string;
   provider: Provider;
   read: UsageRead | undefined;
@@ -64,7 +64,7 @@ function claudeWindow(kind: WindowKind, name: string, value: unknown): UsageWind
 }
 
 /** The windows in Claude's OAuth usage reply: 5-hour, weekly, and each per-model weekly limit. */
-export function claudeWindows(body: unknown): UsageWindow[] {
+function claudeWindows(body: unknown): UsageWindow[] {
   const usage = record(body) ?? {};
   const scoped = (Array.isArray(usage.limits) ? usage.limits : []).flatMap((entry) => {
     const limit = record(entry);
@@ -135,7 +135,7 @@ function codexSnapshotWindows(snapshot: Record<string, unknown>): UsageWindow[] 
 }
 
 /** The windows in a Codex app server's account/rateLimits/read reply, for every limit it meters. */
-export function codexWindows(result: unknown): UsageWindow[] {
+function codexWindows(result: unknown): UsageWindow[] {
   const reply = record(result) ?? {};
   const byId = record(reply.rateLimitsByLimitId);
   const snapshots = byId === undefined ? [reply.rateLimits] : Object.values(byId);
@@ -302,7 +302,7 @@ export function codexReader(command: readonly string[] = ["codex", "app-server"]
 }
 
 /** A worker's factory instance of one provider, and where its usage comes from. */
-export interface InstanceAccount {
+interface InstanceAccount {
   environmentId: string;
   label: string;
   provider: Provider;
@@ -316,10 +316,10 @@ export interface InstanceAccount {
  * Where a reserve comes from: a worker's value for one provider, its value for both, its shared
  * account's, the provider's default, or `factory.limits`.
  */
-export type ReserveSource = "worker-provider" | "worker" | "account" | "provider" | "limits";
+type ReserveSource = "worker-provider" | "worker" | "account" | "provider" | "limits";
 
 /** The window of a read that is below its reserve. */
-export interface ReserveShortfall {
+interface ReserveShortfall {
   /** The window's name, such as "5-hour" or "weekly Opus". */
   window: string;
   /** The percent used, rounded. */
@@ -357,14 +357,14 @@ export interface UsageHold extends ReserveShortfall {
 }
 
 /** Reads of the sign-ins the factory set up on each worker, which run as threads on the worker. */
-export interface WorkerUsageReads {
+interface WorkerUsageReads {
   /** The latest finished read of the worker, or undefined before its first. */
   read(environmentId: string): WorkerUsage | undefined;
   /** Starts a read on the worker when one is due; does nothing otherwise. */
   start(environmentId: string): Promise<void>;
 }
 
-export interface UsageMonitorOptions {
+interface UsageMonitorOptions {
   config: () => FactoryConfig | undefined;
   readers: Record<Provider, UsageReader>;
   /** The workers whose factory instances the monitor follows. */

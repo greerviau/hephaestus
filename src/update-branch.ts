@@ -3,7 +3,7 @@ import { getMeta, setMeta } from "./meta.js";
 import type { GitExec } from "./version-check.js";
 
 /** The branch on origin that update checks, pulls, and builds when the owner chose none. */
-export const DEFAULT_UPDATE_BRANCH = "main";
+const DEFAULT_UPDATE_BRANCH = "main";
 /** The meta key the chosen branch is kept under, so it outlives a restart. */
 export const UPDATE_BRANCH_KEY = "update_branch";
 const MAX_BRANCH_LENGTH = 200;

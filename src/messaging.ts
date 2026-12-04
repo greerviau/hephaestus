@@ -182,7 +182,7 @@ export interface ChannelInput {
 }
 
 /** A connected bot's token and the channels it reads and posts to. */
-export interface BotCredentials {
+interface BotCredentials {
   token: string;
   request: string | undefined;
   status: string | undefined;
@@ -192,7 +192,7 @@ export interface BotCredentials {
 }
 
 /** What kind of post a message is, which picks its channel. */
-export type PostKind = "status" | "alerts";
+type PostKind = "status" | "alerts";
 
 /** Channels the bot reads besides the request channel, at most. */
 const MAX_READS = 50;
@@ -209,7 +209,7 @@ const ALERT_ATTEMPTS = 3;
  * Text from outside, such as an escalation's reason, cannot attach a file:
  * Hermes reads `MEDIA:<path>` in a message as an attachment.
  */
-export function neutralize(text: string): string {
+function neutralize(text: string): string {
   return text.replace(/MEDIA:/gi, "MEDIA :");
 }
 
@@ -242,7 +242,7 @@ export function proposalAlerts(proposals: readonly { id: number }[]): ExtraAlert
   }));
 }
 
-export interface MessagingOptions {
+interface MessagingOptions {
   /** The factory Hermes root, whose profiles hold the chat's credentials. */
   root: string;
   run: HermesRun;

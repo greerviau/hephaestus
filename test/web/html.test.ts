@@ -22,6 +22,7 @@ import {
   section,
   segmented,
   select,
+  sentenceList,
   setting,
   statusText,
   tabs,
@@ -282,6 +283,14 @@ describe("layout", () => {
     expect(html).toContain(
       '<form class="theme-pick" method="post" action="/theme" role="group" aria-label="Theme"><input type="hidden" name="back" value="/settings">',
     );
+  });
+});
+
+describe("sentenceList", () => {
+  it("joins one, two, or more items as a phrase", () => {
+    expect(sentenceList(["a"])).toBe("a");
+    expect(sentenceList(["a", "b"])).toBe("a and b");
+    expect(sentenceList(["a", "b", "c"])).toBe("a, b, and c");
   });
 });
 

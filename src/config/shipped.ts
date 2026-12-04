@@ -11,7 +11,7 @@ const ROLES = fileURLToPath(new URL("../../templates/roles/", import.meta.url));
  * instructions held up to the build that stopped install copying them into config version 1. A
  * persona's copy of that text is left out of what a role gets. No build copies them now, so the list is fixed.
  */
-export const SHIPPED_PARAGRAPHS: readonly string[] = [
+const SHIPPED_PARAGRAPHS: readonly string[] = [
   "fb8678e399d3894fc3aeb90563f4b04bdd9401baeeb8f26df565c2ca7bf8356f",
   "d5b902be9920f65010cf0fe756a9a8a74d186c8597e6a2489513fb5c8abe8ef3",
   "ebfd5ecf32533b96908f2ffa22e2d3163f1a29d7b779553c1580e1820c0335a0",

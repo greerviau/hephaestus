@@ -2,7 +2,7 @@ import { branchProblem, listsBranch, lsRemoteArgs } from "./update-branch.js";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-export interface UpdateResult {
+interface UpdateResult {
   status: number;
   stdout: string;
   stderr?: string;
@@ -11,7 +11,7 @@ export interface UpdateResult {
 /** Runs a command in the checkout; npm's output goes straight to the terminal. */
 export type UpdateRun = (command: string, args: string[]) => UpdateResult;
 
-export interface UpdateOptions {
+interface UpdateOptions {
   /** The checkout the service runs from. */
   root: string;
   /** The branch on origin to update to. */

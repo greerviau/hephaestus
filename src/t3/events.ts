@@ -24,7 +24,7 @@ const FINAL_ITEM_STATUSES = new Set([
 const FINAL_STATUS_PLACEHOLDERS = [...FINAL_ITEM_STATUSES].map(() => "?").join(", ");
 
 /** What a thread used, when something recorded it. Each field is absent when it was not recorded. */
-export interface ThreadUsage {
+interface ThreadUsage {
   inputTokens?: number;
   outputTokens?: number;
   costUsd?: number;
@@ -44,13 +44,13 @@ export interface FactoryThread {
   kind?: string;
 }
 
-export interface PendingLaunch extends Omit<FactoryThread, "threadId"> {
+interface PendingLaunch extends Omit<FactoryThread, "threadId"> {
   clientRequestId: string;
   kind: string;
   updatedAt: string;
 }
 
-export interface Launch {
+interface Launch {
   status: "pending" | "launched" | "failed";
   environmentId: string;
   threadId: string | null;
@@ -93,7 +93,7 @@ export interface ThreadUse {
 }
 
 /** What the implement and review threads of each task used, by task id. */
-export interface TaskThreadUse {
+interface TaskThreadUse {
   taskId: string;
   threads: number;
   cost: number | null;

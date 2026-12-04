@@ -4,7 +4,7 @@ import type { Deploy } from "./versions.js";
 const SUCCESS_SHOWN_MS = 30_000;
 
 /** How a deploy ended: `hermes-failed` reached the workers but not the factory Hermes root. */
-export type DeployOutcome = "succeeded" | "failed" | "hermes-failed";
+type DeployOutcome = "succeeded" | "failed" | "hermes-failed";
 
 /** What the sidebar shows about deploys. Both parts are absent when there is nothing to say. */
 export interface DeployStatus {

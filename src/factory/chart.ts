@@ -9,7 +9,7 @@ export interface ChartBar {
   value: number;
 }
 
-export type ChartResult =
+type ChartResult =
   | { kind: "chart"; metric: ChartMetric; title: string; caption: string; bars: ChartBar[] }
   /** The window holds nothing recorded for the metric, so there is nothing to draw. */
   | { kind: "no-data"; metric: ChartMetric; message: string };

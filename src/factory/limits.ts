@@ -32,11 +32,6 @@ export const LIMIT_CONTINUED = "limit:continued";
  */
 export const NO_LIMIT = { limitUntil: null, limitRun: null } as const satisfies Partial<Task>;
 
-/** The SQL condition on a tasks row, under `alias`, of a task waiting on a usage limit. */
-export function limitedSql(alias: string): string {
-  return `${alias}.limit_until IS NOT NULL`;
-}
-
 /** The factory instance and model a thread runs on, with its T3 options. */
 export type Selection = Pick<LaunchOptions, "providerInstanceId" | "model" | "options">;
 
@@ -46,7 +41,7 @@ export function limitKey(selection: Pick<Selection, "providerInstanceId" | "mode
 }
 
 /** What limit recovery needs from the pipeline. */
-export interface LimitHost {
+interface LimitHost {
   tasks: TaskStore;
   events: Pick<ThreadEvents, "thread" | "items" | "setModel" | "setStatus">;
   t3: Pick<T3Adapter, "threadState" | "configure" | "selection">;
@@ -503,7 +498,7 @@ function stoppedOnLimit(state: ThreadState, limitRun: string | null): boolean {
 }
 
 /** The items of the thread's latest run, or every item when T3 reported no runs. */
-export function latestRun(items: ThreadItem[], latestRunId?: string | null): ThreadItem[] {
+function latestRun(items: ThreadItem[], latestRunId?: string | null): ThreadItem[] {
   const run = latestRunId ?? items.at(-1)?.runId;
   return run === undefined || run === null ? items : items.filter((item) => item.runId === run);
 }

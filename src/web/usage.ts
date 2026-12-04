@@ -8,8 +8,8 @@ import {
   type WindowKind,
 } from "../factory/usage.js";
 import type { FactoryPages } from "./factory.js";
-import { callout, escapeHtml, icon, section, statusText, when } from "./html.js";
-import { groupWorkerNotices, nameList } from "./notice-groups.js";
+import { callout, escapeHtml, icon, section, sentenceList, statusText, when } from "./html.js";
+import { groupWorkerNotices } from "./notice-groups.js";
 
 const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
 
@@ -32,7 +32,7 @@ function workerHoldSubjects(holds: UsageHold[]): string[] {
   return workerHoldGroups(holds, 0).map(({ first, workers }) =>
     workers.length === 1
       ? first.subject
-      : `${PROVIDER_NAMES[first.provider]} on ${nameList(workers)}`,
+      : `${PROVIDER_NAMES[first.provider]} on ${sentenceList(workers)}`,
   );
 }
 
@@ -61,7 +61,7 @@ function workerHoldGroups(holds: UsageHold[], now: number) {
 function workerHoldCallouts(holds: UsageHold[], now: number): string[] {
   return workerHoldGroups(holds, now).map(({ first, workers, shared, perWorker }) => {
     if (workers.length === 1) return holdCallout(first, now);
-    const subject = `${PROVIDER_NAMES[first.provider]} on ${nameList(workers)}`;
+    const subject = `${PROVIDER_NAMES[first.provider]} on ${sentenceList(workers)}`;
     const reserve = `less than ${reserveName(first, first.provider, "their")}`;
     const used =
       shared.used === undefined

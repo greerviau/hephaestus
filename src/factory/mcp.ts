@@ -61,7 +61,7 @@ import { tool, type AnyTool, type ToolContext } from "./tool.js";
 /** How long the health report waits for T3 to say which workers are online. */
 const LINKS_WAIT_MS = 5_000;
 
-export interface FactoryMcpOptions {
+interface FactoryMcpOptions {
   db: Database;
   tasks: TaskStore;
   intake: Intake;

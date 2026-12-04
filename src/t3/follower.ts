@@ -2,7 +2,7 @@ import type { T3Adapter } from "./adapter.js";
 import { T3ToolError } from "./connection.js";
 import { ENDED_STATUSES, type StoredThread, type ThreadEvents } from "./events.js";
 
-export interface FollowerOptions {
+interface FollowerOptions {
   /** How long each wait on a running thread may block. */
   waitMs?: number;
   onError?: (error: unknown, thread: StoredThread) => void;

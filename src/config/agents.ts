@@ -19,7 +19,7 @@ export type InstructionSetName = (typeof INSTRUCTION_SETS)[number];
 /** The key in `FactoryConfig.instructions` that factory threads read. */
 const THREAD_INSTRUCTIONS = "factory";
 
-export interface InstructionSet {
+interface InstructionSet {
   text: string;
   /** Names of skills in `FactoryConfig.skills`. */
   skills: string[];

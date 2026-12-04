@@ -9,7 +9,7 @@ import {
 } from "./document.js";
 import { isDeepStrictEqual } from "node:util";
 
-export type VersionState = "draft" | "approved" | "deployed" | "rejected" | "superseded";
+type VersionState = "draft" | "approved" | "deployed" | "rejected" | "superseded";
 
 /** Who files a draft version that waits in Settings, on the Versions tab: the improver, or an update's starter skills. */
 const PROPOSERS: readonly string[] = ["improver", "hephaestus"];
@@ -26,7 +26,7 @@ export const MAX_TITLE_LENGTH = 72;
  * A short title from the start of a message, for a version saved without one:
  * its first line, then its first sentence, cut at a word to fit the limit.
  */
-export function titleFromMessage(message: string): string {
+function titleFromMessage(message: string): string {
   const line = message.trim().split("\n")[0]?.trim() ?? "";
   const sentence = /^(.+?[.!?])\s/.exec(`${line} `)?.[1] ?? line;
   const text = sentence.replace(/\.$/, "");
@@ -60,7 +60,7 @@ interface Row {
   document: string;
 }
 
-export interface NewVersion {
+interface NewVersion {
   document: FactoryConfig;
   author: string;
   /** A short name for the change, at most {@link MAX_TITLE_LENGTH} characters. Made from the message when absent. */
@@ -70,7 +70,7 @@ export interface NewVersion {
   parentId?: number;
 }
 
-export interface RevertResult {
+interface RevertResult {
   version: ConfigVersion;
   /** Changes the reverted version made that a later version changed again; these are left as they are. */
   conflicts: Change[];

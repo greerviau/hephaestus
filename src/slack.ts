@@ -25,7 +25,7 @@ export class SlackError extends Error {
 }
 
 /** One page of a channel's or thread's messages, and the cursor of the next page when there is one. */
-export interface SlackHistoryPage {
+interface SlackHistoryPage {
   messages: SlackMessage[];
   next?: string;
 }

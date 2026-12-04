@@ -7,7 +7,7 @@ export const RESOURCE_MACHINES = ["host", "workers"] as const;
 export type ResourceMachine = (typeof RESOURCE_MACHINES)[number];
 
 /** Thresholds in percent for one kind of machine; 0 turns a metric's alert off. */
-export type ResourceThresholds = Partial<Record<ResourceMetric, number>>;
+type ResourceThresholds = Partial<Record<ResourceMetric, number>>;
 
 /**
  * The resource alerts, as `factory.resourceAlerts` holds them. Every field may be left out;

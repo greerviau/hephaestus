@@ -23,7 +23,7 @@ export const PROPOSAL_TTL_MS = 24 * 60 * 60 * 1000;
  */
 export const MIN_REVIEW_MS = 5000;
 /** The largest text a change may write. */
-export const MAX_CHANGE_BYTES = 256 * 1024;
+const MAX_CHANGE_BYTES = 256 * 1024;
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
@@ -70,7 +70,7 @@ type Target =
   | { kind: "setting"; name: string };
 
 /** What chat may edit, for the agent to list and for the docs. */
-export const TARGET_FORMS = [
+const TARGET_FORMS = [
   "skill:<skill>/<file>",
   "instruction:<name>",
   "persona:<role> (the owner's own instructions for a role, which follow the shipped ones)",
@@ -237,7 +237,7 @@ function checkFrontmatter(text: string): void {
   }
 }
 
-export type ChangeState =
+type ChangeState =
   "proposed" | "declined" | "applying" | "applied" | "failed" | "expired" | "reverted";
 
 interface Row {
@@ -292,7 +292,7 @@ function view(row: Row): ChatChange {
   };
 }
 
-export interface ChatChangesOptions {
+interface ChatChangesOptions {
   db: Database;
   store: ConfigStore;
   /** Absent when nothing can deploy a version; a change then stops at an approved version. */

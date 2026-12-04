@@ -253,7 +253,7 @@ const SUB_ISSUES_PER_ISSUE = 100;
 const NAME_PART = /^[A-Za-z0-9_.-]+$/;
 
 /** The most blockers one read gives for each open issue. */
-export const BLOCKERS_READ = 10;
+const BLOCKERS_READ = 10;
 
 /** Open issues one GraphQL page holds, the most GitHub serves. */
 const OPEN_ISSUES_PAGE = 100;
@@ -514,7 +514,7 @@ function isStatus(entry: RollupEntry): boolean {
 }
 
 /** A check's identity: a check run and a commit status of the same name are different checks. */
-export function checkId(entry: RollupEntry): string {
+function checkId(entry: RollupEntry): string {
   return `${isStatus(entry) ? "status" : "check"}:${entry.name ?? entry.context ?? "check"}`;
 }
 
@@ -547,7 +547,7 @@ export function foldChecks(entries: RollupEntry[]): CheckSummary {
 }
 
 /** A pull request as the chat tools read it, without its files or comments. */
-export interface PullRequestDetail {
+interface PullRequestDetail {
   number: number;
   url: string;
   title: string;
@@ -589,7 +589,7 @@ export interface PullRequestFile {
   patch: string | null;
 }
 
-export interface PullRequestComments {
+interface PullRequestComments {
   reviews: PullRequestReview[];
   /** Comments on lines of the diff. */
   inline: {

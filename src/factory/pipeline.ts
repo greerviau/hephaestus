@@ -100,7 +100,7 @@ export interface PipelineBoard {
   park(id: string, note: string): Promise<void>;
 }
 
-export interface PipelineOptions {
+interface PipelineOptions {
   db: Database;
   tasks: TaskStore;
   github: Pick<
