@@ -326,7 +326,11 @@ export class Audits {
     this.options.runs.recover();
   }
 
-  /** Where each audit of repo stands, by audit name; an audit that has never run nor been scheduled is absent. */
+  /**
+   * Where each audit configured for repo stands, by audit name, with an entry for every one. An
+   * entry has no next run while its audit is off or not yet scheduled on its current schedule,
+   * and no last run until a run of it has ended.
+   */
   status(repo: string): Map<string, AuditStatus> {
     const project = Object.entries(this.options.config()?.projects ?? {}).find(([name]) =>
       same(name, repo),

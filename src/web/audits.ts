@@ -17,7 +17,7 @@ import { ConfigValidationError, type FactoryConfig } from "../config/document.js
 import type { ConfigVersion } from "../config/store.js";
 import type { AuditStatus } from "../factory/audit.js";
 import { hostTimeZone } from "../factory/reports.js";
-import { read, type FactoryPages, type Read } from "./factory.js";
+import type { FactoryPages, Read } from "./factory.js";
 import {
   callout,
   checkbox,
@@ -36,7 +36,7 @@ import {
   when,
   type Crumb,
 } from "./html.js";
-import { redirect, type Route, type RouteContext } from "./http.js";
+import { redirect, type Route, type RouteContext, type StoreReads } from "./http.js";
 import {
   formText,
   savedNotice,
@@ -83,10 +83,17 @@ function newAuditPath(repo: string, preset?: string): string {
 /** Where an audit stands, as the project page and the audit's page read it. */
 type Statuses = Read<Map<string, AuditStatus>> | undefined;
 
-/** Reads where each audit of repo stands; undefined where nothing runs audits. */
-export function auditStatuses(factory: Pick<FactoryPages, "audits">, repo: string): Statuses {
+/**
+ * Reads where each audit of repo stands through the request's store reads, so a failed read
+ * shows the page's store error banner; undefined where nothing runs audits.
+ */
+export function auditStatuses(
+  factory: Pick<FactoryPages, "audits">,
+  repo: string,
+  store: StoreReads,
+): Statuses {
   const { audits } = factory;
-  return audits === undefined ? undefined : read("audits", () => audits.status(repo));
+  return audits === undefined ? undefined : store.read("audits", () => audits.status(repo));
 }
 
 /** When an audit runs next, as safe HTML: running now, the time, or off. */
@@ -235,7 +242,7 @@ export function auditRoutes(factory: FactoryPages): Route[] {
       (audit === undefined
         ? fromPreset(preset)
         : { audit, original: audit.name, maxText: String(audit.maxIssues) });
-    const status = audit === undefined ? undefined : auditStatuses(factory, repo);
+    const status = audit === undefined ? undefined : auditStatuses(factory, repo, store);
     const state = status?.ok === true ? status.value.get(audit?.name ?? "") : undefined;
     const now = Date.now();
     const zone = hostTimeZone();
@@ -303,7 +310,7 @@ ${section({ title: "Audit", body: `${failed}${auditControls(shown, zone, now)}` 
     ];
     context.render(
       audit === undefined ? "New audit" : audit.name,
-      `${errors}${form}${removal}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_WORDS_SCRIPT_TAG}`,
+      `${store.banner}${errors}${form}${removal}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_WORDS_SCRIPT_TAG}`,
       {
         status: problem === undefined ? 200 : 400,
         ...(facts.length === 0

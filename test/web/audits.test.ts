@@ -115,6 +115,24 @@ describe("The project page's Audits section", () => {
     expect(html).toContain("<h2>Audits</h2>");
     expect(html).toContain('<p class="empty">No audit yet.</p>');
   });
+
+  it("shows the store error banner on the project page and the audit's page when the audit runs cannot be read", async () => {
+    dashboard = await startDashboard({
+      audits: {
+        status: () => {
+          throw new Error("database is locked");
+        },
+      },
+    });
+    deployAudits([audit({ enabled: true })]);
+
+    for (const path of ["/projects/octo/app", "/projects/octo/app/audits/Design%20drift"]) {
+      const { status, html } = await current().get(path);
+      expect(status).toBe(200);
+      expect(html).toContain("Hephaestus could not read its store");
+      expect(html).toContain(">Design drift<");
+    }
+  });
 });
 
 describe("The new audit page", () => {
