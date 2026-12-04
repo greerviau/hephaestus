@@ -42,7 +42,7 @@ export const FACTORY_CODEX = "hephaestus-codex";
 /** Why a setup thread that is not a worker's first deploy or first sign-in did not start. */
 const NO_SETUP_INSTANCE =
   "neither Factory Claude nor Factory Codex on this worker is signed in to run it, and Hephaestus runs your own T3 instance only for a worker's first deploy and first sign-in";
-/** Each provider's factory instance on a worker, which every factory and setup thread runs on. */
+/** Each provider's factory instance on a worker, which runs every factory thread and every setup thread after first setup. */
 export const FACTORY_INSTANCES: Record<Provider, string> = {
   claude: FACTORY_CLAUDE,
   codex: FACTORY_CODEX,

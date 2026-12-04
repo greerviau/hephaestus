@@ -1480,6 +1480,52 @@ describe("WorkerManager setup threads", () => {
     });
   });
 
+  it("breaks a tie for Housekeeping's provider, except that a cleanup runs on Claude", async () => {
+    const document = sampleConfig();
+    document.factory.setup = { instanceId: "codex", model: "gpt-6.2-sol" };
+    const second = store.createVersion({ document, author: "t", message: "hk", parentId: 1 });
+    store.approve(second.id);
+    await manager.deployVersion(second.id);
+    finishThread("t1", deployed(second.id, SHA2));
+    await manager.tick();
+    finishThread("t2", "FACTORY-READY");
+    finishThread("t3", "FACTORY-READY");
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ claude: "signed-in", codex: "signed-in" });
+    const from = t3.launches.length;
+
+    await manager.startUsageRead("env-1");
+    await manager.startCleanup("env-1");
+
+    expect(setupLaunches(from).map((launch) => [launch.title, launch.providerInstanceId])).toEqual([
+      ["Hephaestus: read usage", FACTORY_CODEX],
+      ["Hephaestus: remove factory setup", FACTORY_CLAUDE],
+    ]);
+  });
+
+  it("puts an instance whose test failed, even one T3 reports working since, after one with no known fault", async () => {
+    await makeReady();
+    await manager.deploy("env-1");
+    const deploy = t3.launches.length;
+    finishThread(`t${String(deploy)}`, deployed(1, SHA));
+    await manager.tick();
+    // Claude's check fails; Codex's is still under way.
+    finishThread(`t${String(deploy + 1)}`, "", "failed");
+    await manager.tick();
+    reports = [
+      { providerInstanceId: FACTORY_CLAUDE, constraints: [] },
+      { providerInstanceId: FACTORY_CODEX, constraints: [] },
+    ];
+    clock += 11 * 60_000;
+    await manager.tick();
+    expect(viewOf("env-1")).toMatchObject({ claude: "signed-out", codex: "checking" });
+    const from = t3.launches.length;
+
+    await manager.startUsageRead("env-1");
+
+    expect(setupLaunches(from).map((launch) => launch.providerInstanceId)).toEqual([FACTORY_CODEX]);
+  });
+
   it("uses the Housekeeping instance only for a worker's first deploy and first sign-in", async () => {
     await manager.deployVersion(1);
     expect(t3.launches[0]).toMatchObject({
