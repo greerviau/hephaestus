@@ -2603,10 +2603,15 @@ export class Pipeline {
     await this.advance(next);
   }
 
-  private async recordOwnMerge(task: Task, pr: PullRequest, mergeSha: string): Promise<void> {
-    const required = this.policy(task).requiredChecks.map((name) =>
+  /** The policy's required checks, named as check summaries name them. */
+  private requiredChecks(task: Task): string[] {
+    return this.policy(task).requiredChecks.map((name) =>
       name.includes(":") ? name : `check:${name}`,
     );
+  }
+
+  private async recordOwnMerge(task: Task, pr: PullRequest, mergeSha: string): Promise<void> {
+    const required = this.requiredChecks(task);
     // The merge commit must finish every check the head ran, and every required one.
     await this.changeStage(
       task.id,
@@ -2633,9 +2638,18 @@ export class Pipeline {
       .prepare("SELECT at FROM merges WHERE repo = ? AND pr_number = ?")
       .get(task.repo, task.prNumber) as { at: string } | undefined;
     const mergedAt = merged?.at ?? null;
+    const required = this.requiredChecks(task);
+    // A head check still absent after the grace, while others have registered, runs only on
+    // pull requests, so waiting for it on the default branch would never end. A required
+    // check is never dropped.
+    const prOnly =
+      checks.names.length > 0 && this.olderThan(mergedAt, CHECKS_GRACE_MS)
+        ? (name: string) => !checks.names.includes(name) && !required.includes(name)
+        : () => false;
+    const expected = (task.expectedChecks ?? []).filter((name) => !prOnly(name));
     if (checks.state !== "failure") {
-      // Every check that ran on the head must also run and finish on the merge commit.
-      const missing = (task.expectedChecks ?? []).filter((name) => !checks.finished.includes(name));
+      // Every other check that ran on the head must also run and finish on the merge commit.
+      const missing = expected.filter((name) => !checks.finished.includes(name));
       const named = missing.map(checkLabel);
       if (checks.state === "pending" || missing.length > 0) {
         if (this.olderThan(mergedAt, CHECKS_DEADLINE_MS) && !task.waiting?.startsWith("overdue")) {
@@ -2666,6 +2680,7 @@ export class Pipeline {
     if (checks.state === "success" || checks.state === "none") {
       await this.changeStage(task.id, "Done", `checks passed on ${task.mergeSha}`, {
         waiting: null,
+        expectedChecks: expected,
       });
       return;
     }
