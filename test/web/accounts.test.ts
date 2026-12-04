@@ -170,6 +170,7 @@ describe("Accounts on Machines", () => {
               resetsAt: "2026-11-25T12:42:00Z",
             },
             { kind: "weekly", name: "weekly", usedPercent: 10, resetsAt: "2026-11-26T19:14:00Z" },
+            { kind: "weekly", name: "weekly Opus", usedPercent: 10, resetsAt: "soon <b>" },
           ]),
         codex: () => Promise.resolve([]),
       },
@@ -186,12 +187,17 @@ describe("Accounts on Machines", () => {
       `<span class="subline">${left("2026-11-26T19:14:00Z", "resets in 1d 7h")}</span>`,
     );
 
+    expect(first).toContain('<span class="subline">resets soon &lt;b&gt;</span>');
+
     const later = accountsSection(usage, NOW + 42 * 60_000 + 30_000);
     expect(later).toContain(
       `<span class="subline">${left("2026-11-25T12:42:00Z", "resetting")}</span>`,
     );
     expect(later).toContain(
       `<span class="subline">${left("2026-11-26T19:14:00Z", "resets in 1d 6h")}</span>`,
+    );
+    expect(accountsSection(usage, NOW + 42 * 60_000)).toContain(
+      left("2026-11-25T12:42:00Z", "resetting"),
     );
     expect(accountsSection(usage, NOW + 41 * 60_000 + 30_000)).toContain(
       left("2026-11-25T12:42:00Z", "resets in <1m"),
