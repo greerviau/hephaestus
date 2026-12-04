@@ -82,7 +82,7 @@ const LINES: Record<InstructionSetName, string> = {
   improver: "Reads the day's threads each night and proposes config changes.",
   screener: "Suggests a decision for each outside issue and audit finding. Reads only.",
   auditor:
-    "Runs each project's audits on their schedules and files findings to Triage. Reads only.",
+    "Runs each project's audits on their schedules and files findings to Triage or as tasks, by each audit's admission. Reads only.",
   threads: "Added to every implement and review thread on workers.",
 };
 

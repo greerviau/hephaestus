@@ -64,8 +64,8 @@ const REPO = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
 
 /** How the pages name each admission choice. */
 const ADMISSION_TEXT: Record<AuditAdmission, string> = {
-  triage: "Waits on Triage",
-  auto: "Admitted on its own",
+  triage: "Wait on Triage",
+  auto: "Admit on filing",
 };
 
 /** The change each audit save makes, by the change its redirect to the project page carries. */
@@ -115,9 +115,10 @@ function nextText(audit: AuditSettings, status: AuditStatus | undefined, now: nu
   return status?.nextRunAt === undefined ? "" : when(status.nextRunAt, now);
 }
 
-/** How an ended run came out, as safe HTML: failed, or the issues it filed. */
+/** How an ended run came out, as safe HTML: failed, skipped and why, or the issues it filed. */
 function outcomeText(repo: string, run: AuditRun): string {
   if (run.outcome === "failed") return statusText("bad", "Failed");
+  if (run.outcome === "skipped") return `Skipped: ${escapeHtml(run.error ?? "")}`;
   if (run.filed.length === 0) return "Filed nothing";
   return `Filed ${run.filed.map((number) => `<a href="https://github.com/${escapeHtml(repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}`;
 }
@@ -150,10 +151,13 @@ function recentRunsSection(repo: string, runs: Read<AuditRun[]>, now: number): s
       run.outcome === "failed" && run.error !== null
         ? `<span class="line">${escapeHtml(run.error)}</span>`
         : "";
+    // A skipped run started no auditor session, so it has no summary to miss.
     const summary =
-      lines.length === 0
-        ? '<span class="line"><em>No summary: the auditor ended the run without one.</em></span>'
-        : lines.join("");
+      run.outcome === "skipped"
+        ? ""
+        : lines.length === 0
+          ? '<span class="line"><em>No summary: the auditor ended the run without one.</em></span>'
+          : lines.join("");
     const calls = `${String(run.calls)} ${run.calls === 1 ? "call" : "calls"}`;
     const took = runDuration(run.durationMs);
     return {
@@ -245,7 +249,7 @@ export function auditsSection(
         )
         .join("")
     : "";
-  const intro = `<p class="note">Each audit reads the default branch on its schedule for the goal you give it, and files each finding that meets its evidence bar as an issue that waits on <a href="/triage">Triage</a>. Audits change no code and run none.</p>`;
+  const intro = `<p class="note">Each audit reads the default branch on its schedule for the goal you give it, and files each finding that meets its evidence bar as an issue that waits on <a href="/triage">Triage</a> or, as its admission says, becomes a task. Audits change no code and run none.</p>`;
   return {
     forms,
     section: section({
@@ -723,7 +727,7 @@ function auditControls({ audit, maxText }: AuditForm, zone: string, now: number)
   )}${setting(
     "admission",
     "Admission",
-    "Every finding waits on Triage for now, whichever you choose.",
+    "Wait on Triage: you admit or reject each finding. Admit on filing: each finding becomes a task when it is filed. A run's cap shrinks by the findings still waiting, or with Admit on filing, by the unfinished tasks of its findings; a run with none left is skipped.",
     selectControl(
       "admission",
       AUDIT_ADMISSIONS.map((each) => [each, ADMISSION_TEXT[each]] as const),

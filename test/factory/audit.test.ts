@@ -337,6 +337,21 @@ describe("submit_summary", () => {
   });
 });
 
+/** Gives octo/app a Dead code audit that admits its findings on filing, beside a Triage one. */
+function admitOnFiling(h: Harness): void {
+  const project = h.config.projects["octo/app"];
+  if (project === undefined) throw new Error("no project");
+  project.audits = [
+    {
+      name: "Design drift",
+      goal: "Find drift.",
+      evidence: "Quote the lines.",
+      admission: "triage",
+    },
+    { name: "Dead code", goal: "Find it.", evidence: "Quote it.", admission: "auto" },
+  ];
+}
+
 describe("file_finding", () => {
   it("files a finding that waits for the owner on Triage and is not admitted", async () => {
     const { call, runs, h } = await start();
@@ -375,6 +390,54 @@ describe("file_finding", () => {
     expect(task).toMatchObject({ repo: "octo/app", issueNumber: number, stage: "Admitted" });
     expect(h.intake.issue("octo/app", number)?.state).toBe("admitted");
   });
+
+  it("admits a finding of an audit that admits on filing as a task, which the screener does not read", async () => {
+    const { call, runs, h } = await start();
+    admitOnFiling(h);
+    runs.open("octo/app", "Dead code", 3);
+    const result = await call("file_finding", { title: "Unused helper", body: BODY });
+    expect(result.error).toBe(false);
+    const number = result.value.issue as number;
+    const issue = h.intake.issue("octo/app", number);
+    expect(issue).toMatchObject({ state: "admitted", filedBy: "auditor", audit: "Dead code" });
+    expect(issue !== undefined && waitsOnTriage(issue)).toBe(false);
+    expect(h.tasks.list()).toMatchObject([
+      { repo: "octo/app", issueNumber: number, stage: "Admitted" },
+    ]);
+  });
+
+  it("admits a finding of an audit that admits on filing when a poll finds its lost filing", async () => {
+    const { call, runs, h } = await start();
+    admitOnFiling(h);
+    runs.open("octo/app", "Dead code", 3);
+    h.github.createIssueLostReplies = 1;
+    expect((await call("file_finding", { title: "Lost reply", body: BODY })).error).toBe(true);
+
+    await h.intake.poll();
+    const [task] = h.tasks.list();
+    expect(task).toMatchObject({ title: "Lost reply", stage: "Admitted" });
+    expect(h.intake.issue("octo/app", task?.issueNumber ?? 0)?.state).toBe("admitted");
+  });
+
+  it.each([
+    ["an audit whose findings wait on Triage", "Design drift"],
+    ["an audit no longer in the config", "Removed audit"],
+  ])(
+    "leaves waiting a finding of %s, though another audit of the project admits on filing",
+    async (_case, audit) => {
+      const { call, runs, h } = await start();
+      admitOnFiling(h);
+      runs.open("octo/app", audit, 3);
+      const result = await call("file_finding", { title: "Stays waiting", body: BODY });
+      expect(result.error).toBe(false);
+      expect(h.intake.issue("octo/app", result.value.issue as number)).toMatchObject({
+        state: "awaiting-owner",
+        audit,
+        taskId: null,
+      });
+      expect(h.tasks.list()).toEqual([]);
+    },
+  );
 
   it("leaves a finding whose filing reply was lost waiting when a poll finds it", async () => {
     const { call, runs, h } = await start();
@@ -614,6 +677,7 @@ describe("Audits", () => {
       audits: new Audits({
         db: h.db,
         runs,
+        intake: h.intake,
         config: () => h.config,
         hermes: () => hermes,
         timeZone: () => "UTC",
@@ -1191,6 +1255,121 @@ Quote the lines.`,
         named("Design drift", "octo/app"),
         named("Design drift", "octo/lib", 5),
       ]);
+    });
+  });
+
+  describe("pile-up cap", () => {
+    /** Files count findings of the audit named audit on octo/app through a run of their own. */
+    async function file(h: Harness, audit: string, count: number): Promise<number[]> {
+      const runs = new AuditRuns({ db: h.db });
+      const id = runs.open("octo/app", audit, count);
+      const numbers: number[] = [];
+      for (let index = 0; index < count; index += 1) {
+        const issue = await runs.file(
+          { title: `${audit} finding ${String(h.github.nextIssue)}`, body: BODY },
+          h.intake,
+        );
+        numbers.push(issue.issue as number);
+      }
+      runs.close(id, "finished");
+      return numbers;
+    }
+
+    /** Runs the audit once at its time, and gives the prompts hermes was given. */
+    async function runOnce(h: Harness): Promise<{ prompts: string[]; runs: AuditRuns }> {
+      const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const { audits: audit, runs } = audits(h, hermes, clock);
+      await audit.tick();
+      clock.now = new Date("2026-12-07T03:00:00Z");
+      await audit.tick();
+      return { prompts: hermes.mock.calls.map(([args]) => headline(args)), runs };
+    }
+
+    it("skips a Triage audit's run while its cap of findings waits on Triage, starting no session", async () => {
+      const h = harness((config) => {
+        setAudits(config, "octo/app", [{ enabled: true, maxIssues: 3 }]);
+      });
+      await file(h, "Design drift", 3);
+      const { prompts, runs } = await runOnce(h);
+      expect(prompts).toEqual([]);
+      expect(runs.latest("octo/app", ["Design drift"]).get("Design drift")).toMatchObject({
+        outcome: "skipped",
+        error: "3 of its findings wait on Triage",
+        filed: [],
+      });
+    });
+
+    it("cuts a Triage audit's run by its findings still waiting, and stops counting one the owner handled", async () => {
+      const h = harness((config) => {
+        setAudits(config, "octo/app", [{ enabled: true, maxIssues: 3 }]);
+      });
+      const [first, second] = await file(h, "Design drift", 2);
+      await h.intake.approve("octo/app", first ?? 0);
+      await h.intake.reject("octo/app", second ?? 0);
+      await file(h, "Design drift", 1);
+      // A finding of another audit waits too, but counts only against its own audit.
+      await file(h, "Test cleanup", 1);
+      const { prompts, runs } = await runOnce(h);
+      expect(prompts).toEqual([named("Design drift", "octo/app", 2)]);
+      expect(runs.latest("octo/app", ["Design drift"]).get("Design drift")).toMatchObject({
+        outcome: "finished",
+        maxIssues: 2,
+      });
+    });
+
+    it("cuts an auto-admit audit's run by its unfinished tasks", async () => {
+      const h = harness((config) => {
+        setAudits(config, "octo/app", [
+          { enabled: true, maxIssues: 3, admission: "auto" },
+          { name: "Test cleanup", admission: "auto" },
+        ]);
+      });
+      await file(h, "Design drift", 1);
+      // Another audit's unfinished task counts only against its own audit.
+      await file(h, "Test cleanup", 1);
+      expect(h.tasks.list()).toHaveLength(2);
+      const { prompts } = await runOnce(h);
+      expect(prompts).toEqual([named("Design drift", "octo/app", 2)]);
+    });
+
+    it("skips an auto-admit audit's run at exactly no cap left, and runs once a task is finished", async () => {
+      const h = harness((config) => {
+        setAudits(config, "octo/app", [
+          { enabled: true, schedule: "0 3 * * *", maxIssues: 2, admission: "auto" },
+        ]);
+      });
+      await file(h, "Design drift", 2);
+      const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const { audits: audit, runs } = audits(h, hermes, clock);
+      await audit.tick();
+      clock.now = new Date("2026-12-07T03:00:00Z");
+      await audit.tick();
+      expect(hermes).not.toHaveBeenCalled();
+      expect(runs.latest("octo/app", ["Design drift"]).get("Design drift")).toMatchObject({
+        outcome: "skipped",
+        error: "2 of its tasks are unfinished",
+      });
+
+      const [task] = h.tasks.list();
+      h.tasks.transition(task?.id ?? 0, "Abandoned", "test");
+      clock.now = new Date("2026-12-08T03:00:00Z");
+      await audit.tick();
+      expect(hermes.mock.calls.map(([args]) => headline(args))).toEqual([
+        named("Design drift", "octo/app", 1),
+      ]);
+    });
+
+    it("words a single unhandled finding in the singular", async () => {
+      const h = harness((config) => {
+        setAudits(config, "octo/app", [{ enabled: true, maxIssues: 1, admission: "auto" }]);
+      });
+      await file(h, "Design drift", 1);
+      const { runs } = await runOnce(h);
+      expect(runs.latest("octo/app", ["Design drift"]).get("Design drift")?.error).toBe(
+        "1 of its tasks is unfinished",
+      );
     });
   });
 

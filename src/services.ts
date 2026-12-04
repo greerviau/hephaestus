@@ -164,6 +164,7 @@ export function factoryEngine(
   const audits = new Audits({
     db,
     runs: new AuditRuns({ db }),
+    intake,
     config: () => deployed()?.document,
     // A deploy, or the sync after an update that added the role, creates the auditor's profile.
     hermes: () =>
