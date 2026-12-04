@@ -224,6 +224,33 @@ describe("MetricsSampler", () => {
     ]);
   });
 
+  it("stores a worker's report that holds only IO pressure", () => {
+    const { db, sampler, at } = setup();
+    db.prepare(
+      `INSERT INTO workers (environment_id, label, enabled, facts, created_at, updated_at)
+       VALUES ('w1', 'worker one', 1, ?, 'x', 'x')`,
+    ).run(
+      JSON.stringify({
+        at: "2026-11-25T11:50:00.000Z",
+        os: { name: "Ubuntu", version: "24.04" },
+        arch: "x86_64",
+        tools: {},
+        resources: { cpu: null, memory: null, disk: null, ioPressure: 35.25 },
+      }),
+    );
+    at(START);
+    sampler.tick();
+    expect(readSamples(db, workerSource("w1"), new Date(0), new Date(START))).toEqual([
+      {
+        at: "2026-11-25T11:50:00.000Z",
+        cpuLoad: null,
+        memoryPercent: null,
+        diskPercent: null,
+        ioPressure: 35.25,
+      },
+    ]);
+  });
+
   it("stores no sample from a worker whose report is stale", () => {
     const { db, sampler, at } = setup();
     addWorker(db, "2026-11-25T09:00:00.000Z");

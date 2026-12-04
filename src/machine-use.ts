@@ -62,7 +62,7 @@ export function machinesUse(db: Database, host: HostReadings, now: Date): Machin
         environmentId,
         label,
         enabled: enabled === 1,
-        at: [cpu, memory, disk].find((reading) => reading.available)?.at ?? null,
+        at: [cpu, memory, disk, ioPressure].find((reading) => reading.available)?.at ?? null,
         load: cpu.available ? cpu.value.load : null,
         cores: cpu.available ? cpu.value.cores : null,
         memoryPercent: memory.available ? memory.value.usedPercent : null,

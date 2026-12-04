@@ -217,8 +217,9 @@ interface ResourceFacts {
   /** The disk that holds the worker's home folder, where its project clones live. */
   disk: { totalBytes: number; freeBytes: number } | null;
   /**
-   * The percent of the last minute every process was stalled on IO, null where the machine has no
-   * Linux pressure stall information; missing from facts reported before workers reported it.
+   * The percent of the last minute in which all non-idle tasks were stalled on IO at the same
+   * time, null where the machine has no Linux pressure stall information. Absent from facts whose
+   * report has no IO pressure field.
    */
   ioPressure?: number | null;
 }
@@ -300,7 +301,7 @@ export interface ResourceReadings {
   cpu: Reading<CpuReading>;
   memory: Reading<MemoryReading>;
   disk: Reading<DiskReading>;
-  /** The percent of the last minute every process was stalled on IO. */
+  /** The percent of the last minute in which all non-idle tasks were stalled on IO at the same time. */
   ioPressure: Reading<number>;
 }
 

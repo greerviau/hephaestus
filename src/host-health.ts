@@ -250,11 +250,14 @@ export interface HostReadings {
   uptimeSeconds: number | null;
   /** The addresses machineAddresses keeps, or null when the read failed or kept none. */
   addresses: string[] | null;
-  /** The percent of the last minute every process was stalled on IO, or null where it cannot be read. */
+  /**
+   * The percent of the last minute in which all non-idle tasks were stalled on IO at the same
+   * time, or null where it cannot be read.
+   */
   ioPressure: number | null;
 }
 
-/** The `full avg60` of a /proc/pressure/io text, or null when it has none. */
+/** The full avg60 value of a /proc/pressure/io text, or null when it has none. */
 function fullAvg60(text: string | undefined): number | null {
   const value = Number(/^full\b.*\bavg60=([\d.]+)/m.exec(text ?? "")?.[1] ?? Number.NaN);
   return Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;

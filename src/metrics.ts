@@ -10,7 +10,10 @@ export interface MetricSample {
   cpuLoad: number | null;
   memoryPercent: number | null;
   diskPercent: number | null;
-  /** The percent of the last minute every process was stalled on IO; null where Linux PSI is missing. */
+  /**
+   * The percent of the last minute in which all non-idle tasks were stalled on IO at the same
+   * time; null where Linux PSI is missing.
+   */
   ioPressure: number | null;
 }
 
