@@ -214,7 +214,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         const { shell } = context;
         const project = shell?.project;
         const sources = ownerSources(factory, project, snapshot, store);
-        const { issues, proposals, notifications, workers } = sources;
+        const { issues, proposals, scripts, notifications, workers } = sources;
         const owner = ownerItems(sources, now());
         const tasks = store.read("tasks", () =>
           factory.tasks.list().filter((item) => project === undefined || item.repo === project),
@@ -261,6 +261,20 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
             aside: buttonLink(href, "Review"),
           };
         });
+        for (const proposal of owner.scripts) {
+          const href = `/settings/scripts/${String(proposal.id)}`;
+          configRows.push({
+            title: proposal.title,
+            href,
+            sub: [
+              `script for ${proposal.repo}`,
+              when(proposal.createdAt, now()),
+              `${String(proposal.tasks.length)} tasks`,
+            ].join(DOT),
+            clamp: true,
+            aside: buttonLink(href, "Review"),
+          });
+        }
         const machines = machineRows(owner.machines);
         const needsCount = taskRows.length + issueRows.length + configRows.length + machines.length;
 
@@ -272,7 +286,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         // With any source unread, an empty list or an exact count would be a claim the page cannot make.
         const incomplete =
           t3.state !== "ok" ||
-          [tasks, sources.tasks, issues, proposals, notifications, workers].some(
+          [tasks, sources.tasks, issues, proposals, scripts, notifications, workers].some(
             (part) => !part.ok,
           );
         const boxes = [

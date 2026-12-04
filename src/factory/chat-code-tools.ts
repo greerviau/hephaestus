@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ProjectCode } from "./project-code.js";
 import { tool } from "./tool.js";
 
-const ROLES = ["communicator", "lead", "screener", "surveyor"] as const;
+const ROLES = ["communicator", "lead", "improver", "screener", "surveyor"] as const;
 
 const repo = z.string().describe("owner/repo of a factory project");
 

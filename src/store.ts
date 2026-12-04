@@ -658,6 +658,33 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE merges ADD COLUMN title TEXT;
    CREATE INDEX merges_by_at ON merges (at);
    CREATE INDEX merges_by_task ON merges (task_id, at);`,
+  // A project script the improver suggests, which waits for the owner. Approving it files an
+  // issue on the project, whose number the row keeps.
+  `CREATE TABLE script_proposals (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     repo TEXT NOT NULL COLLATE NOCASE,
+     title TEXT NOT NULL,
+     message TEXT NOT NULL,
+     purpose TEXT NOT NULL,
+     inputs TEXT NOT NULL,
+     outputs TEXT NOT NULL,
+     path TEXT NOT NULL,
+     saves TEXT NOT NULL,
+     checked TEXT NOT NULL,
+     tasks TEXT NOT NULL,
+     state TEXT NOT NULL DEFAULT 'draft',
+     issue_number INTEGER,
+     created_at TEXT NOT NULL,
+     decided_at TEXT
+   );
+   CREATE INDEX script_proposals_by_state ON script_proposals (state, id);
+   CREATE TABLE script_evidence (
+     proposal_id INTEGER NOT NULL REFERENCES script_proposals (id),
+     environment_id TEXT NOT NULL,
+     thread_id TEXT NOT NULL,
+     note TEXT NOT NULL DEFAULT ''
+   );
+   CREATE INDEX script_evidence_by_proposal ON script_evidence (proposal_id);`,
 ];
 
 const depths = new WeakMap<Database, number>();

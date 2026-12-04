@@ -13,6 +13,7 @@ import type { PullRequestEvidence } from "../factory/pr-evidence.js";
 import type { Intake, TrackedIssue } from "../factory/intake.js";
 import type { Suggestions } from "../factory/suggestions.js";
 import type { DesignSurveys } from "../factory/survey.js";
+import type { ScriptProposals } from "../factory/script-proposals.js";
 import { PAST_CHECKS } from "../factory/gate.js";
 import {
   MergeSettledError,
@@ -92,6 +93,8 @@ export interface FactoryPages {
   suggestions?: Pick<Suggestions, "enabled" | "state" | "suggestAgain" | "recordQuestion">;
   /** Where each project's design survey stands; absent where nothing runs surveys. */
   surveys?: Pick<DesignSurveys, "status">;
+  /** The project scripts proposed for the owner's approval; absent where nothing proposes them. */
+  scripts?: Pick<ScriptProposals, "find" | "waiting" | "evidence" | "issue" | "approve" | "reject">;
   pipeline: Pick<
     Pipeline,
     | "paused"

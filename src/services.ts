@@ -12,6 +12,7 @@ import { Pipeline } from "./factory/pipeline.js";
 import { ScheduledReports } from "./factory/reports.js";
 import { Screener } from "./factory/screener.js";
 import { DesignSurveys, SurveyRuns } from "./factory/survey.js";
+import { ScriptProposals } from "./factory/script-proposals.js";
 import { Suggestions } from "./factory/suggestions.js";
 import { TaskStore } from "./factory/tasks.js";
 import { UsageMonitor, claudeReader, codexReader } from "./factory/usage.js";
@@ -80,6 +81,7 @@ export function factoryEngine(
   usage: UsageMonitor;
   suggestions: Suggestions;
   surveys: DesignSurveys;
+  scripts: ScriptProposals;
 } {
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
   const github = new GitHub(ghPath);
@@ -172,7 +174,8 @@ export function factoryEngine(
   // Runs still open belong to a Hephaestus that stopped during them.
   suggestions.recover();
   surveys.recover();
-  return { intake, pipeline, tasks, mcp, github, reports, usage, suggestions, surveys };
+  const scripts = new ScriptProposals({ db, tasks, events, intake });
+  return { intake, pipeline, tasks, mcp, github, reports, usage, suggestions, surveys, scripts };
 }
 
 /** The worker manager the service and uninstall share. */

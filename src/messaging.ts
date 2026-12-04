@@ -242,6 +242,17 @@ export function proposalAlerts(proposals: readonly { id: number }[]): ExtraAlert
   }));
 }
 
+/** An alert for each project script proposal that waits for the owner. */
+export function scriptAlerts(
+  proposals: readonly { id: number; repo: string; title: string }[],
+): ExtraAlert[] {
+  return proposals.map((proposal) => ({
+    key: `script-${String(proposal.id)}`,
+    text: `A script for ${proposal.repo} is proposed and waits for your approval in Settings, on the Versions tab: ${proposal.title}`,
+    path: `settings/scripts/${String(proposal.id)}`,
+  }));
+}
+
 interface MessagingOptions {
   /** The factory Hermes root, whose profiles hold the chat's credentials. */
   root: string;

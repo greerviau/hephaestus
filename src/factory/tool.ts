@@ -15,6 +15,7 @@ import type { ProjectCode } from "./project-code.js";
 import type { ProjectContext } from "./project-context.js";
 import type { ScheduledReports } from "./reports.js";
 import type { WebResearch } from "./research.js";
+import type { ScriptProposals } from "./script-proposals.js";
 import type { Screener } from "./screener.js";
 import type { SurveyRuns } from "./survey.js";
 import type { Task, TaskStore } from "./tasks.js";
@@ -52,6 +53,7 @@ export interface ToolContext {
   research: WebResearch;
   screener: Screener;
   survey: SurveyRuns;
+  scripts: ScriptProposals;
 }
 
 /** One MCP tool: everything the server, the role lists, and the config pages know of it. */

@@ -23,7 +23,7 @@ import { PLUGIN_NAME } from "./hermes/plugin.js";
 import { applyShippedInstructions } from "./hermes/setup.js";
 import { readHost, readServices } from "./host-health.js";
 import { type Loop, LoopRunner } from "./loops.js";
-import { Messaging, proposalAlerts } from "./messaging.js";
+import { Messaging, proposalAlerts, scriptAlerts } from "./messaging.js";
 import { getMeta, setMeta } from "./meta.js";
 import { MetricsSampler, SAMPLER_TICK_MS, readSamples, readSamplesFor } from "./metrics.js";
 import { GATEWAY_SERVICE_NAME, type Paths } from "./paths.js";
@@ -222,6 +222,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
           dashboardUrl: () => dashboardUrl(config.host, config.port),
           extraAlerts: () => [
             ...proposalAlerts(store.draftProposals()),
+            ...scriptAlerts(engine.scripts.waiting()),
             ...workerAlerts(workers.views()),
           ],
         });
@@ -316,6 +317,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     intake: engine.intake,
     suggestions: engine.suggestions,
     surveys: engine.surveys,
+    scripts: engine.scripts,
     pipeline: engine.pipeline,
     usage: engine.usage,
     events,
