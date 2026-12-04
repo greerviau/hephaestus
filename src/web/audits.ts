@@ -15,8 +15,9 @@ import {
 } from "../config/audit.js";
 import { ConfigValidationError, type FactoryConfig } from "../config/document.js";
 import type { ConfigVersion } from "../config/store.js";
-import type { AuditStatus, RunNow } from "../factory/audit.js";
+import type { AuditRun, AuditStatus, RunNow } from "../factory/audit.js";
 import { hostTimeZone } from "../factory/reports.js";
+import { duration } from "../host-health.js";
 import {
   failureNotice,
   notice,
@@ -37,6 +38,7 @@ import {
   hiddenFields,
   lookup,
   postButton,
+  rowList,
   section,
   segmented,
   selectControl,
@@ -113,14 +115,74 @@ function nextText(audit: AuditSettings, status: AuditStatus | undefined, now: nu
   return status?.nextRunAt === undefined ? "" : when(status.nextRunAt, now);
 }
 
+/** How an ended run came out, as safe HTML: skipped and why, or failed or not, with the issues it filed. */
+function outcomeText(repo: string, run: AuditRun): string {
+  if (run.outcome === "skipped") return `Skipped: ${escapeHtml(run.error ?? "")}`;
+  const links = run.filed
+    .map(
+      (number) =>
+        `<a href="https://github.com/${escapeHtml(repo)}/issues/${String(number)}">#${String(number)}</a>`,
+    )
+    .join(", ");
+  if (run.outcome === "failed") {
+    const failed = statusText("bad", "Failed");
+    // A run keeps the issues it filed before it failed, and they wait for the owner all the same.
+    return links === "" ? failed : `${failed}, filed ${links}`;
+  }
+  return links === "" ? "Filed nothing" : `Filed ${links}`;
+}
+
 /** How the audit's last run ended, as safe HTML. */
 function lastText(repo: string, status: AuditStatus | undefined): string {
   const last = status?.last;
   if (last === undefined || last.endedAt === null) return '<span class="muted">Never run</span>';
-  if (last.outcome === "failed") return statusText("bad", "Failed");
-  if (last.outcome === "skipped") return `Skipped: ${escapeHtml(last.error ?? "")}`;
-  if (last.filed.length === 0) return "Filed nothing";
-  return `Filed ${last.filed.map((number) => `<a href="https://github.com/${escapeHtml(repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}`;
+  return outcomeText(repo, last);
+}
+
+/** How long a run took, as "under 1 min" or minutes and up. */
+function runDuration(ms: number | null): string {
+  if (ms === null) return "";
+  return ms < 60_000 ? "under 1 min" : duration(Math.floor(ms / 1000));
+}
+
+/**
+ * The audit page's Recent runs section: each of the audit's last ended runs, newest first, with
+ * its outcome, start, duration, calls, and the auditor's summary.
+ */
+function recentRunsSection(repo: string, runs: Read<AuditRun[]>, now: number): string {
+  if (!runs.ok) return "";
+  const rows = runs.value.map((run) => {
+    const lines = (run.summary ?? "")
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => `<span class="line">${escapeHtml(line)}</span>`);
+    const failure =
+      run.outcome === "failed" && run.error !== null
+        ? `<span class="line">${escapeHtml(run.error)}</span>`
+        : "";
+    // A skipped run started no auditor session, so it has no summary to miss.
+    const summary =
+      run.outcome === "skipped"
+        ? ""
+        : lines.length === 0
+          ? '<span class="line"><em>No summary: the auditor ended the run without one.</em></span>'
+          : lines.join("");
+    const calls = `${String(run.calls)} ${run.calls === 1 ? "call" : "calls"}`;
+    const took = runDuration(run.durationMs);
+    return {
+      title: "",
+      titleHtml: outcomeText(repo, run),
+      sub: `${failure}${summary}`,
+      aside: `${when(run.startedAt, now)}<span class="muted">${escapeHtml(took === "" ? calls : `${took}, ${calls}`)}</span>`,
+    };
+  });
+  return section({
+    title: "Recent runs",
+    body:
+      rows.length === 0
+        ? empty("No run has ended yet.")
+        : `<div class="audit-runs">${rowList(rows)}</div>`,
+  });
 }
 
 /** The notice a Run now press leads to, by what asking for the run did. */
@@ -336,16 +398,21 @@ export function auditRoutes(factory: FactoryPages): Route[] {
             })),
           )}</div>`
         : "";
-    const failed =
-      state?.last?.outcome === "failed" && state.last.endedAt !== null
-        ? `<p class="note">Last run ${when(state.last.endedAt, now)} failed: ${escapeHtml(state.last.error ?? "")}</p>`
-        : "";
+    const { audits } = factory;
+    const recent =
+      audit === undefined || audits === undefined
+        ? ""
+        : recentRunsSection(
+            repo,
+            store.read("audits", () => audits.recent(repo, audit.name)),
+            now,
+          );
     const removeId = "remove-audit";
     const form = `${picker}<form class="form wide" method="post" action="/projects/audits/save">
 <input type="hidden" name="parentId" value="${escapeHtml(String(base.id))}">
 <input type="hidden" name="repo" value="${escapeHtml(repo)}">
 <input type="hidden" name="original" value="${escapeHtml(shown.original)}">
-${section({ title: "Audit", body: `${failed}${auditControls(shown, zone, now)}` })}${
+${section({ title: "Audit", body: auditControls(shown, zone, now) })}${
       isNew
         ? ""
         : section({
@@ -398,7 +465,7 @@ ${section({ title: "Audit", body: `${failed}${auditControls(shown, zone, now)}` 
     ];
     context.render(
       audit === undefined ? "New audit" : audit.name,
-      `${store.banner}${notice(url)}${errors}${form}${removal}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_WORDS_SCRIPT_TAG}`,
+      `${store.banner}${notice(url)}${errors}${recent}${form}${removal}${UNCHANGED_SCRIPT_TAG}${SCHEDULE_WORDS_SCRIPT_TAG}`,
       {
         status: problem === undefined ? 200 : 400,
         ...(facts.length === 0
