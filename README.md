@@ -2,7 +2,7 @@
 
 Hephaestus turns your repos into a software factory. You ask for work, AI agents build it on your own machines, a second agent reviews it, and Hephaestus merges it when your policy allows. Agents follow test-driven development, know how to write and maintain clean code, hold each change to your repo's own checks and standards, and post evidence that the changes work. The code that reaches your repo has been tested, reviewed and validated, not slop.
 
-Hephaestus is built and maintained by its own hephaestus factory.
+Hephaestus is maintained by its own hephaestus factory.
 
 ## Key features
 
