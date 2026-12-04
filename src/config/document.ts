@@ -3,9 +3,9 @@ import { POLICY_SETTING_NAMES, PRESET_NAMES, type Policy } from "./policy.js";
 import { metricsProblems, type MetricsConfig } from "./metrics.js";
 import { researchProblems, type ResearchConfig } from "./research.js";
 import { resourceAlertsProblems, type ResourceAlertsConfig } from "./resource-alerts.js";
-import { surveyProblems, type SurveyConfig } from "./survey.js";
+import { auditsProblems, type AuditConfig } from "./audit.js";
 
-export const ROLE_NAMES = ["communicator", "lead", "improver", "screener", "surveyor"] as const;
+export const ROLE_NAMES = ["communicator", "lead", "improver", "screener", "auditor"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
 
 /** What each role is for, as the config pages describe it; the tools each role has are `ROLE_TOOLS`. */
@@ -34,14 +34,14 @@ export const ROLES: Record<
   screener: {
     title: "Screener",
     job: "issue screening",
-    does: "Reads each outside issue and design survey finding with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail. It only reads; the owner decides.",
-    startedBy: "Hephaestus, for one outside issue or survey finding at a time",
+    does: "Reads each outside issue and audit finding with its project's docs and code, and suggests admitting it, rejecting it, or asking its author for detail. It only reads; the owner decides.",
+    startedBy: "Hephaestus, for one outside issue or audit finding at a time",
   },
-  surveyor: {
-    title: "Surveyor",
-    job: "design surveys",
-    does: "Surveys the default branch of a project for design drift across modules and files each finding as an issue that waits for the owner on Triage. It only reads the code.",
-    startedBy: "Hephaestus, on the survey schedule of each project that turns it on",
+  auditor: {
+    title: "Auditor",
+    job: "audits",
+    does: "Runs one audit of a project at a time: checks the project's default branch against the audit's goal, and files each finding that meets its evidence bar as an issue that waits for the owner on Triage. It only reads the code.",
+    startedBy: "Hephaestus, on the schedule of each audit the owner turns on",
   },
 };
 
@@ -76,8 +76,8 @@ export interface ProjectConfig {
    * registered. Absent or blank means `t3ProjectTitle`'s default.
    */
   t3Title?: string;
-  /** The project's design survey. Absent means off. */
-  survey?: SurveyConfig;
+  /** The project's audits, each run on its own schedule. Absent means none. */
+  audits?: AuditConfig[];
 }
 
 export interface ModelChoice {
@@ -119,7 +119,7 @@ export interface FactorySettings {
   models: { claude: JobModelChoice; codex: JobModelChoice };
   /** The owner is told about an admitted task the lead has neither queued nor deferred after this many minutes; 0 never tells. */
   triageAlertMinutes: number;
-  /** Whether the screener suggests a verdict for each outside issue and survey finding on the Triage page. */
+  /** Whether the screener suggests a verdict for each outside issue and audit finding on the Triage page. */
   suggestions: boolean;
   /**
    * The model setup threads run on a worker's factory instance of its provider. The instance runs
@@ -547,7 +547,7 @@ export function validateConfig(value: unknown): FactoryConfig {
         `projects.${repo}.t3Title must be text of at most ${String(MAX_T3_TITLE)} characters`,
       );
     }
-    problems.push(...surveyProblems(`projects.${repo}.survey`, entry?.survey));
+    problems.push(...auditsProblems(`projects.${repo}.audits`, entry?.audits));
     const policy = object(`projects.${repo}.policy`, entry?.policy);
     if (policy === undefined) continue;
     if (!PRESET_NAMES.includes(policy.preset as never)) {

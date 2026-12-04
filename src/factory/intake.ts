@@ -38,6 +38,7 @@ interface PendingRow {
   title: string;
   body: string;
   filed_by: string;
+  audit: string | null;
   attachments: string;
   hold_merge: number;
   created_at: string;
@@ -92,6 +93,8 @@ export interface TrackedIssue {
   author: string;
   provenance: "factory" | "external";
   filedBy: string | null;
+  /** The name of the audit that filed it, for a finding. */
+  audit: string | null;
   /** The task admission creates holds its PR for the owner's merge approval. */
   holdMerge: boolean;
   state: IssueState;
@@ -146,21 +149,21 @@ export interface TreeLeaf extends IssueRef {
   taskId: number | null;
 }
 
-/** What a survey finding's record holds as `filedBy`: the role that files it. */
-const SURVEY_FILER = "surveyor";
+/** What a finding's record holds as `filedBy`: the role that files it. */
+const AUDIT_FILER = "auditor";
 
-/** A factory-filed issue the design survey filed, which waits for the owner instead of being admitted. */
-export function isSurveyFinding(issue: Pick<TrackedIssue, "provenance" | "filedBy">): boolean {
-  return issue.provenance === "factory" && issue.filedBy === SURVEY_FILER;
+/** A factory-filed issue an audit filed, which waits for the owner instead of being admitted. */
+export function isAuditFinding(issue: Pick<TrackedIssue, "provenance" | "filedBy">): boolean {
+  return issue.provenance === "factory" && issue.filedBy === AUDIT_FILER;
 }
 
 /**
- * An issue that waits for the owner on Triage: an outside issue or a survey finding. Triage
+ * An issue that waits for the owner on Triage: an outside issue or an audit finding. Triage
  * lists these, and the screener reads them.
  */
 export function waitsOnTriage(issue: TrackedIssue): boolean {
   return (
-    (issue.provenance === "external" || isSurveyFinding(issue)) &&
+    (issue.provenance === "external" || isAuditFinding(issue)) &&
     issue.state === "awaiting-owner" &&
     !issue.closed
   );
@@ -169,7 +172,7 @@ export function waitsOnTriage(issue: TrackedIssue): boolean {
 /** {@link waitsOnTriage} as SQL over `issues`, under the alias `table` when one is given. */
 function waitsOnTriageSql(table?: string): string {
   const column = (name: string): string => (table === undefined ? name : `${table}.${name}`);
-  return `(${column("provenance")} = 'external' OR (${column("provenance")} = 'factory' AND ${column("filed_by")} = '${SURVEY_FILER}')) AND ${column("state")} = 'awaiting-owner' AND ${column("closed")} = 0`;
+  return `(${column("provenance")} = 'external' OR (${column("provenance")} = 'factory' AND ${column("filed_by")} = '${AUDIT_FILER}')) AND ${column("state")} = 'awaiting-owner' AND ${column("closed")} = 0`;
 }
 
 /**
@@ -300,6 +303,7 @@ interface Row {
   author: string;
   provenance: "factory" | "external";
   filed_by: string | null;
+  audit: string | null;
   hold_merge: number;
   state: IssueState;
   task_id: number | null;
@@ -320,6 +324,7 @@ function toIssue(row: Row): TrackedIssue {
     author: row.author,
     provenance: row.provenance,
     filedBy: row.filed_by,
+    audit: row.audit,
     holdMerge: row.hold_merge === 1,
     state: row.state,
     taskId: row.task_id,
@@ -411,12 +416,13 @@ export class Intake {
   }
 
   /**
-   * Files a survey finding, which waits for the owner on Triage instead of being admitted. A
+   * Files a finding of the audit named `audit`, which waits for the owner on Triage instead of being admitted. A
    * retry of a filing whose reply was lost returns the issue that filing created. Otherwise it
    * refuses a title that an open issue of the project already has, in any case or spacing.
    */
   fileFinding(
     repo: string,
+    audit: string,
     title: string,
     body: string,
     /** The run lost the reply of an earlier filing of this title. */
@@ -436,12 +442,7 @@ export class Intake {
       const open = issues.find((issue) => titleKey(issue.title) === key);
       // A poll may already have recorded what the lost filing created.
       const recorded = open === undefined ? undefined : this.issue(repo, open.number);
-      if (
-        retry &&
-        recorded !== undefined &&
-        isSurveyFinding(recorded) &&
-        recorded.title === title
-      ) {
+      if (retry && recorded !== undefined && isAuditFinding(recorded) && recorded.title === title) {
         return recorded;
       }
       if (open !== undefined) {
@@ -449,7 +450,7 @@ export class Intake {
           `Open issue #${String(open.number)} already has this title, so nothing was filed.`,
         );
       }
-      return this.file(SURVEY_FILER, repo, title, body, [], [], false, undefined, issues);
+      return this.file(AUDIT_FILER, repo, title, body, [], [], false, undefined, issues, audit);
     });
   }
 
@@ -464,6 +465,8 @@ export class Intake {
     parent?: number,
     /** The open issues, when the caller has just listed them. */
     listed?: readonly OpenIssue[],
+    /** The audit that files a finding. */
+    audit?: string,
   ): Promise<TrackedIssue & { linked?: boolean }> {
     // The config's spelling, so the same repo under another casing shares its record.
     repo = projectKey(this.options.config()?.projects, repo) ?? repo;
@@ -489,14 +492,15 @@ export class Intake {
     // still found as factory-filed on the next poll.
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO pending_issues (repo, title, body, filed_by, attachments, hold_merge, created_at, parent)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO pending_issues (repo, title, body, filed_by, audit, attachments, hold_merge, created_at, parent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         repo,
         title,
         body,
         role,
+        audit ?? null,
         JSON.stringify(
           stored.map(({ attachment, commit }): PendingAttachment => ({
             path: attachment.path,
@@ -519,6 +523,7 @@ export class Intake {
         author: "hephaestus",
         provenance: "factory",
         filedBy: role,
+        audit: audit ?? null,
         holdMerge,
       });
       // Before admission gives the issue a task, so no engineer starts without them.
@@ -586,6 +591,7 @@ export class Intake {
         author: issue.author,
         provenance: "external",
         filedBy: null,
+        audit: null,
         holdMerge: false,
       });
     }
@@ -810,6 +816,7 @@ export class Intake {
           author: "hephaestus",
           provenance: "factory",
           filedBy: row.filed_by,
+          audit: row.audit,
           holdMerge: row.hold_merge === 1,
         });
         const insert = this.db.prepare(
@@ -1639,7 +1646,7 @@ export class Intake {
   private async admitFiled(repo: string, number: number, text: IssueText): Promise<void> {
     const issue = this.issue(repo, number);
     if (issue === undefined || issue.provenance !== "factory") return;
-    if (issue.state !== "awaiting-owner" || isSurveyFinding(issue)) return;
+    if (issue.state !== "awaiting-owner" || isAuditFinding(issue)) return;
     // The project was removed while GitHub filed the issue; it waits for the owner instead.
     if (projectFor(this.options.config()?.projects, repo) === undefined) return;
     await this.admit(issue, text);
@@ -1755,8 +1762,8 @@ export class Intake {
     const at = this.now().toISOString();
     this.db
       .prepare(
-        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, hold_merge, state, created_at, updated_at, read_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'awaiting-owner', ?, ?, (SELECT COALESCE(MAX(read_order), 0) + 1 FROM issues))
+        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, audit, hold_merge, state, created_at, updated_at, read_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'awaiting-owner', ?, ?, (SELECT COALESCE(MAX(read_order), 0) + 1 FROM issues))
          ON CONFLICT (repo, number) DO NOTHING`,
       )
       .run(
@@ -1766,6 +1773,7 @@ export class Intake {
         issue.author,
         issue.provenance,
         issue.filedBy,
+        issue.audit,
         issue.holdMerge ? 1 : 0,
         at,
         at,

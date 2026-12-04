@@ -5,16 +5,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfigValidationError, validateConfig } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
-import { surveySettings } from "../../src/config/survey.js";
-import { isSurveyFinding, waitsOnTriage, type TrackedIssue } from "../../src/factory/intake.js";
+import { auditSettings, type AuditConfig } from "../../src/config/audit.js";
+import { isAuditFinding, waitsOnTriage, type TrackedIssue } from "../../src/factory/intake.js";
 import type { IssueApi } from "../../src/factory/issue-tools.js";
 import { FactoryMcp, ROLE_TOOLS, changeTools } from "../../src/factory/mcp.js";
-import {
-  DesignSurveys,
-  SURVEY_CALL_LIMIT,
-  SURVEY_TIMEOUT_MS,
-  SurveyRuns,
-} from "../../src/factory/survey.js";
+import { AUDIT_CALL_LIMIT, AUDIT_TIMEOUT_MS, AuditRuns, Audits } from "../../src/factory/audit.js";
 import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
 import { sampleConfig } from "../config/fixtures.js";
 import { harness, type Harness } from "./harness.js";
@@ -24,12 +19,16 @@ const TOKENS = {
   lead: "l-token",
   improver: "i-token",
   screener: "s-token",
-  surveyor: "v-token",
+  auditor: "v-token",
 };
 
 const BODY = `## Problem
 
 Three modules each build the task branch name.
+
+## Evidence
+
+\`src/a.ts\`, \`src/b.ts\`, and \`src/c.ts\` each join the task id and title.
 
 ## Proposed approach
 
@@ -52,7 +51,7 @@ afterEach(async () => {
 
 interface Started {
   h: Harness;
-  runs: SurveyRuns;
+  runs: AuditRuns;
   call: (
     name: string,
     args?: Record<string, unknown>,
@@ -113,7 +112,7 @@ async function start(): Promise<Started> {
   const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/mcp`;
   const connect = async (): Promise<Client> => {
     const transport = new StreamableHTTPClientTransport(new URL(url), {
-      requestInit: { headers: { authorization: `Bearer ${TOKENS.surveyor}` } },
+      requestInit: { headers: { authorization: `Bearer ${TOKENS.auditor}` } },
     });
     const client = new Client({ name: "test", version: "1" });
     await client.connect(transport);
@@ -121,7 +120,7 @@ async function start(): Promise<Started> {
   };
   return {
     h,
-    runs: new SurveyRuns({ db: h.db }),
+    runs: new AuditRuns({ db: h.db }),
     call: async (name, args = {}) => {
       const client = await connect();
       try {
@@ -151,39 +150,81 @@ async function start(): Promise<Started> {
   };
 }
 
-describe("the design survey's config", () => {
-  it("is off by default", () => {
-    expect(surveySettings(undefined)).toEqual({
-      enabled: false,
-      schedule: "0 3 * * 1",
-      maxIssues: 3,
-    });
-    expect(sampleConfig().projects["octo/app"]?.survey).toBeUndefined();
-  });
+describe("an audit's config", () => {
+  const audit = { name: "Design drift", goal: "Find drift.", evidence: "Quote the lines." };
 
-  it("refuses a schedule that is not cron, a cap out of range, and unknown settings", () => {
+  function problems(audits: unknown): string[] {
     const config = sampleConfig();
     config.projects["octo/app"] = {
       policy: { preset: "standard", overrides: {} },
-      survey: { enabled: "yes", schedule: "every day", maxIssues: 0, often: 2 } as never,
+      audits: audits as never,
     };
-    let problems: string[] = [];
     try {
       validateConfig(config);
     } catch (error) {
-      problems = (error as ConfigValidationError).problems;
+      return (error as ConfigValidationError).problems;
     }
-    expect(problems).toEqual([
-      "projects.octo/app.survey.often is not a survey setting",
-      "projects.octo/app.survey.enabled must be true or false",
-      "projects.octo/app.survey.schedule must be a cron expression, such as 0 3 * * 1",
-      "projects.octo/app.survey.maxIssues must be a whole number from 1 to 20",
+    return [];
+  }
+
+  it("fills in an audit that is off, on Mondays at 03:00, with a cap of 3, waiting on Triage", () => {
+    expect(auditSettings(audit)).toEqual({
+      ...audit,
+      enabled: false,
+      schedule: "0 3 * * 1",
+      maxIssues: 3,
+      admission: "triage",
+    });
+    expect(sampleConfig().projects["octo/app"]?.audits).toBeUndefined();
+  });
+
+  it("accepts a valid list of audits", () => {
+    expect(
+      problems([
+        audit,
+        {
+          name: "Test cleanup",
+          goal: "Find tests that test nothing.",
+          evidence: "Name each test.",
+          schedule: "0 4 1 * *",
+          maxIssues: 20,
+          admission: "auto",
+          enabled: true,
+        },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("refuses a duplicate name in any case, an empty goal or evidence, a bad cron, and a cap outside 1 to 20", () => {
+    expect(
+      problems([
+        audit,
+        { ...audit, name: "design DRIFT" },
+        { ...audit, name: "Empty", goal: " ", evidence: "" },
+        { ...audit, name: "Cron", schedule: "every day" },
+        { ...audit, name: "Zero", maxIssues: 0 },
+        { ...audit, name: "Many", maxIssues: 21 },
+        { ...audit, name: "Odd", admission: "later", enabled: "yes", often: 2 },
+        { goal: "No name", evidence: "None" },
+      ]),
+    ).toEqual([
+      "projects.octo/app.audits[1].name design DRIFT is the name of another audit of the project",
+      "projects.octo/app.audits[2].goal must be text of 1 to 4000 characters",
+      "projects.octo/app.audits[2].evidence must be text of 1 to 4000 characters",
+      "projects.octo/app.audits[3].schedule must be a cron expression, such as 0 3 * * 1",
+      "projects.octo/app.audits[4].maxIssues must be a whole number from 1 to 20",
+      "projects.octo/app.audits[5].maxIssues must be a whole number from 1 to 20",
+      "projects.octo/app.audits[6].often is not an audit setting",
+      "projects.octo/app.audits[6].enabled must be true or false",
+      "projects.octo/app.audits[6].admission must be one of triage, auto",
+      "projects.octo/app.audits[7].name must be text of 1 to 60 characters, with no space at either end",
     ]);
+    expect(problems({ name: "Not a list" })).toEqual(["projects.octo/app.audits must be a list"]);
   });
 });
 
-describe("the surveyor's tools", () => {
-  it("are the read tools a survey needs and file_finding, its only tool that changes anything", async () => {
+describe("the auditor's tools", () => {
+  it("are the read tools an audit needs and file_finding, its only tool that changes anything", async () => {
     const { tools } = await start();
     const expected = [
       "file_finding",
@@ -194,21 +235,21 @@ describe("the surveyor's tools", () => {
       "read_project_file",
       "search_project_code",
     ];
-    expect([...ROLE_TOOLS.surveyor].sort()).toEqual(expected);
+    expect([...ROLE_TOOLS.auditor].sort()).toEqual(expected);
     expect(await tools()).toEqual(expected);
-    expect(changeTools("surveyor")).toEqual(["file_finding"]);
+    expect(changeTools("auditor")).toEqual(["file_finding"]);
   });
 
   it("answers no call while no run is open", async () => {
     const { call } = await start();
     const result = await call("list_project_files", { repo: "octo/app" });
     expect(result.error).toBe(true);
-    expect(result.value.error).toBe("No survey run is open, so Hephaestus answers no call.");
+    expect(result.value.error).toBe("No audit run is open, so Hephaestus answers no call.");
   });
 
   it("reads only the run's project, and a call that names none reads it", async () => {
     const { call, runs } = await start();
-    runs.open("octo/app", 3);
+    runs.open("octo/app", "Design drift", 3);
     const other = await call("list_project_files", { repo: "octo/other" });
     expect(other.value.error).toBe(
       "This run is only about octo/app; no other project can be read.",
@@ -221,7 +262,7 @@ describe("the surveyor's tools", () => {
 
   it("gives an issue's text inside untrusted tags", async () => {
     const { call, runs } = await start();
-    runs.open("octo/app", 3);
+    runs.open("octo/app", "Design drift", 3);
     const result = await call("read_issue", { repo: "octo/app", issue_number: 5 });
     expect(result.error).toBe(false);
     expect(String(result.value.title)).toMatch(
@@ -232,11 +273,11 @@ describe("the surveyor's tools", () => {
 
   it("refuses every call after the call limit", async () => {
     const { call, runs, h } = await start();
-    const id = runs.open("octo/app", 3);
-    h.db.prepare("UPDATE survey_runs SET calls = ? WHERE id = ?").run(SURVEY_CALL_LIMIT, id);
+    const id = runs.open("octo/app", "Design drift", 3);
+    h.db.prepare("UPDATE audit_runs SET calls = ? WHERE id = ?").run(AUDIT_CALL_LIMIT, id);
     const result = await call("list_project_files", { repo: "octo/app" });
     expect(result.value.error).toBe(
-      `This run has reached its limit of ${String(SURVEY_CALL_LIMIT)} tool calls. Stop now.`,
+      `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Stop now.`,
     );
   });
 });
@@ -244,7 +285,7 @@ describe("the surveyor's tools", () => {
 describe("file_finding", () => {
   it("files a finding that waits for the owner on Triage and is not admitted", async () => {
     const { call, runs, h } = await start();
-    const id = runs.open("octo/app", 3);
+    const id = runs.open("octo/app", "Design drift", 3);
     const result = await call("file_finding", {
       title: "Three modules build branches",
       body: BODY,
@@ -256,11 +297,12 @@ describe("file_finding", () => {
     expect(issue).toMatchObject({
       state: "awaiting-owner",
       provenance: "factory",
-      filedBy: "surveyor",
+      filedBy: "auditor",
+      audit: "Design drift",
       taskId: null,
     });
     expect(issue !== undefined && waitsOnTriage(issue)).toBe(true);
-    expect(issue !== undefined && isSurveyFinding(issue)).toBe(true);
+    expect(issue !== undefined && isAuditFinding(issue)).toBe(true);
     expect(h.tasks.list()).toEqual([]);
     expect(runs.run(id)?.filed).toEqual([number]);
 
@@ -271,7 +313,7 @@ describe("file_finding", () => {
 
   it("becomes a task when the owner admits it on Triage", async () => {
     const { call, runs, h } = await start();
-    runs.open("octo/app", 3);
+    runs.open("octo/app", "Design drift", 3);
     const result = await call("file_finding", { title: "Admit me", body: BODY });
     const number = result.value.issue as number;
     const [task] = await h.intake.approve("octo/app", number);
@@ -281,20 +323,25 @@ describe("file_finding", () => {
 
   it("leaves a finding whose filing reply was lost waiting when a poll finds it", async () => {
     const { call, runs, h } = await start();
-    runs.open("octo/app", 3);
+    runs.open("octo/app", "Design drift", 3);
     h.github.createIssueLostReplies = 1;
     const result = await call("file_finding", { title: "Lost reply", body: BODY });
     expect(result.error).toBe(true);
 
     await h.intake.poll();
     const found = h.intake.issues(["awaiting-owner"]).find((each) => each.title === "Lost reply");
-    expect(found).toMatchObject({ provenance: "factory", filedBy: "surveyor", taskId: null });
+    expect(found).toMatchObject({
+      provenance: "factory",
+      filedBy: "auditor",
+      audit: "Design drift",
+      taskId: null,
+    });
     expect(h.tasks.list()).toEqual([]);
   });
 
   it("files no more issues than the run's cap", async () => {
     const { call, runs, h } = await start();
-    runs.open("octo/app", 2);
+    runs.open("octo/app", "Design drift", 2);
     expect((await call("file_finding", { title: "One", body: BODY })).error).toBe(false);
     expect((await call("file_finding", { title: "Two", body: BODY })).error).toBe(false);
     const third = await call("file_finding", { title: "Three", body: BODY });
@@ -307,7 +354,7 @@ describe("file_finding", () => {
 
   it("holds a slot of the cap for a filing whose reply was lost, whatever is filed next", async () => {
     const { call, runs, h } = await start();
-    const id = runs.open("octo/app", 2);
+    const id = runs.open("octo/app", "Design drift", 2);
     h.github.createIssueLostReplies = 1;
     expect((await call("file_finding", { title: "Lost reply", body: BODY })).error).toBe(true);
 
@@ -338,7 +385,7 @@ describe("file_finding", () => {
 
   it("gives back the issue a lost filing created when a poll recorded it before the retry", async () => {
     const { call, runs, h } = await start();
-    const id = runs.open("octo/app", 3);
+    const id = runs.open("octo/app", "Design drift", 3);
     h.github.createIssueLostReplies = 1;
     expect((await call("file_finding", { title: "Lost reply", body: BODY })).error).toBe(true);
     await h.intake.poll();
@@ -354,7 +401,7 @@ describe("file_finding", () => {
 
   it("takes a retry of a lost filing in other case or spacing as the same finding", async () => {
     const { call, runs, h } = await start();
-    const id = runs.open("octo/app", 1);
+    const id = runs.open("octo/app", "Design drift", 1);
     h.github.createIssueLostReplies = 1;
     expect((await call("file_finding", { title: "Lost reply", body: BODY })).error).toBe(true);
 
@@ -366,7 +413,7 @@ describe("file_finding", () => {
 
   it("still refuses a title another open issue has when no filing of it was lost", async () => {
     const { call, runs, h } = await start();
-    runs.open("octo/app", 3);
+    runs.open("octo/app", "Design drift", 3);
     h.github.issues.set(9, {
       number: 9,
       title: "Lost reply",
@@ -381,8 +428,8 @@ describe("file_finding", () => {
 
   it("holds to the cap when two findings are filed at once", async () => {
     const h = harness();
-    const runs = new SurveyRuns({ db: h.db });
-    runs.open("octo/app", 1);
+    const runs = new AuditRuns({ db: h.db });
+    runs.open("octo/app", "Design drift", 1);
     let release = (): void => undefined;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -408,9 +455,9 @@ describe("file_finding", () => {
     expect(intake.fileFinding).toHaveBeenCalledTimes(1);
   });
 
-  it("counts a filing whose reply was lost against the cap when the surveyor retries it", async () => {
+  it("counts a filing whose reply was lost against the cap when the auditor retries it", async () => {
     const { call, runs, h } = await start();
-    const id = runs.open("octo/app", 1);
+    const id = runs.open("octo/app", "Design drift", 1);
     h.github.createIssueLostReplies = 1;
     const lost = await call("file_finding", { title: "Lost reply", body: BODY });
     expect(lost.error).toBe(true);
@@ -421,7 +468,7 @@ describe("file_finding", () => {
     const number = retry.value.issue as number;
     expect(h.intake.issue("octo/app", number)).toMatchObject({
       title: "Lost reply",
-      filedBy: "surveyor",
+      filedBy: "auditor",
       state: "awaiting-owner",
     });
     expect(runs.run(id)?.filed).toEqual([number]);
@@ -436,7 +483,7 @@ describe("file_finding", () => {
 
   it("files nothing whose title an open issue already has", async () => {
     const { call, runs, h } = await start();
-    runs.open("octo/app", 3);
+    runs.open("octo/app", "Design drift", 3);
     h.github.issues.set(7, {
       number: 7,
       title: "Three modules build branches",
@@ -455,10 +502,10 @@ describe("file_finding", () => {
 
   it("files nothing without acceptance criteria", async () => {
     const { call, runs, h } = await start();
-    runs.open("octo/app", 3);
+    runs.open("octo/app", "Design drift", 3);
     const result = await call("file_finding", {
       title: "No criteria",
-      body: "## Problem\n\nSomething.\n\n## Acceptance criteria\n\nTo be decided.\n",
+      body: "## Problem\n\nSomething.\n\n## Evidence\n\n`src/a.ts` line 3.\n\n## Acceptance criteria\n\nTo be decided.\n",
     });
     expect(result.error).toBe(true);
     expect(result.value.error).toBe(
@@ -467,9 +514,28 @@ describe("file_finding", () => {
     expect(h.github.issues.size).toBe(0);
   });
 
+  it("files nothing without evidence under its ## Evidence heading", async () => {
+    const { call, runs, h } = await start();
+    runs.open("octo/app", "Design drift", 3);
+    for (const body of [
+      BODY.replace(/## Evidence\n\n[^\n]*\n\n/, ""),
+      BODY.replace(/(## Evidence\n\n)[^\n]*\n\n/, "$1"),
+    ]) {
+      const result = await call("file_finding", { title: "No evidence", body });
+      expect(result.error).toBe(true);
+      expect(result.value.error).toBe(
+        "The body needs an ## Evidence section that meets the audit's evidence bar, so nothing was filed.",
+      );
+    }
+    expect(h.github.issues.size).toBe(0);
+
+    expect((await call("file_finding", { title: "With evidence", body: BODY })).error).toBe(false);
+    expect(h.github.issues.size).toBe(1);
+  });
+
   it("files a finding whose body has Windows line endings", async () => {
     const { call, runs, h } = await start();
-    runs.open("octo/app", 3);
+    runs.open("octo/app", "Design drift", 3);
     const result = await call("file_finding", {
       title: "CRLF body",
       body: BODY.replace(/\n/g, "\r\n"),
@@ -479,16 +545,18 @@ describe("file_finding", () => {
   });
 });
 
-describe("DesignSurveys", () => {
-  function surveys(
+describe("Audits", () => {
+  const DRIFT = { name: "Design drift", goal: "Find drift.", evidence: "Quote the lines." };
+
+  function audits(
     h: Harness,
     hermes: HermesRun | undefined,
     clock: { now: Date },
-  ): { surveys: DesignSurveys; runs: SurveyRuns } {
-    const runs = new SurveyRuns({ db: h.db, now: () => clock.now });
+  ): { audits: Audits; runs: AuditRuns } {
+    const runs = new AuditRuns({ db: h.db, now: () => clock.now });
     return {
       runs,
-      surveys: new DesignSurveys({
+      audits: new Audits({
         db: h.db,
         runs,
         config: () => h.config,
@@ -500,195 +568,300 @@ describe("DesignSurveys", () => {
     };
   }
 
-  it("runs no survey for a project that has not turned it on", async () => {
-    const h = harness();
+  /** Gives `repo` the audits in `list`, each a Design drift audit with the changes given. */
+  function setAudits(
+    config: Harness["config"],
+    repo: string,
+    list: Partial<AuditConfig>[] | undefined,
+  ): void {
+    const project = config.projects[repo];
+    if (project === undefined) return;
+    if (list === undefined) delete project.audits;
+    else project.audits = list.map((each) => ({ ...DRIFT, ...each }));
+  }
+
+  /** The first line of a run's prompt, which names its audit, project, and cap. */
+  const headline = (args: readonly string[]): string => (args[4] ?? "").split("\n")[0] ?? "";
+  const named = (audit: string, repo: string, cap = 3): string =>
+    `Run the audit "${audit}" of ${repo}. File at most ${String(cap)} ${cap === 1 ? "finding" : "findings"}.`;
+
+  it("runs no audit for a project that has none turned on", async () => {
+    const h = harness((config) => {
+      setAudits(config, "octo/lib", undefined);
+      config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+      setAudits(config, "octo/lib", [{}]);
+    });
     const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
     const clock = { now: new Date("2026-12-07T02:59:00Z") };
-    const { surveys: survey } = surveys(h, hermes, clock);
+    const { audits: audit } = audits(h, hermes, clock);
     for (const at of ["2026-12-07T02:59:00Z", "2026-12-07T03:01:00Z", "2026-12-14T03:01:00Z"]) {
       clock.now = new Date(at);
-      await survey.tick();
+      await audit.tick();
     }
     expect(hermes).not.toHaveBeenCalled();
-    expect(survey.status("octo/app")).toEqual({ running: false });
+    expect(audit.status("octo/app")).toEqual(new Map());
+    expect(audit.status("octo/lib")).toEqual(new Map([["Design drift", { running: false }]]));
   });
 
-  it("runs the surveyor on the project's schedule, told its project and cap", async () => {
+  it("runs the auditor on the audit's schedule, told the audit's goal, evidence bar, and cap", async () => {
     const h = harness((config) => {
-      const project = config.projects["octo/app"];
-      if (project !== undefined) project.survey = { enabled: true, maxIssues: 2 };
+      setAudits(config, "octo/app", [{ enabled: true, maxIssues: 2 }]);
     });
     const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
     const clock = { now: new Date("2026-12-06T12:00:00Z") };
-    const { surveys: survey, runs } = surveys(h, hermes, clock);
+    const { audits: audit, runs } = audits(h, hermes, clock);
 
-    await survey.tick();
+    await audit.tick();
     expect(hermes).not.toHaveBeenCalled();
-    expect(survey.status("octo/app").nextRunAt).toBe("2026-12-07T03:00:00.000Z");
+    expect(audit.status("octo/app").get("Design drift")?.nextRunAt).toBe(
+      "2026-12-07T03:00:00.000Z",
+    );
 
     clock.now = new Date("2026-12-07T02:59:00Z");
-    await survey.tick();
+    await audit.tick();
     expect(hermes).not.toHaveBeenCalled();
 
     clock.now = new Date("2026-12-07T03:00:30Z");
-    await survey.tick();
+    await audit.tick();
     expect(hermes).toHaveBeenCalledTimes(1);
     expect(hermes.mock.calls[0]?.[0]).toEqual([
       "-p",
-      "surveyor",
+      "auditor",
       "chat",
       "-q",
-      "Survey octo/app. File at most 2 findings.",
-    ]);
-    expect(hermes.mock.calls[0]?.[1]).toEqual({ timeoutMs: SURVEY_TIMEOUT_MS });
-    expect(runs.latest("octo/app")).toMatchObject({ outcome: "finished", maxIssues: 2 });
-    expect(survey.status("octo/app").nextRunAt).toBe("2026-12-14T03:00:00.000Z");
+      `Run the audit "Design drift" of octo/app. File at most 2 findings.
 
-    await survey.tick();
+Goal:
+Find drift.
+
+Evidence bar, which every finding's ## Evidence section must meet:
+Quote the lines.`,
+    ]);
+    expect(hermes.mock.calls[0]?.[1]).toEqual({ timeoutMs: AUDIT_TIMEOUT_MS });
+    expect(runs.latest("octo/app").get("Design drift")).toMatchObject({
+      outcome: "finished",
+      audit: "Design drift",
+      maxIssues: 2,
+    });
+    expect(audit.status("octo/app").get("Design drift")?.nextRunAt).toBe(
+      "2026-12-14T03:00:00.000Z",
+    );
+
+    await audit.tick();
     expect(hermes).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs two audits of one project each on its own schedule, one at a time", async () => {
+    const h = harness((config) => {
+      setAudits(config, "octo/app", [
+        { enabled: true, schedule: "0 3 * * 1" },
+        { name: "Test cleanup", enabled: true, schedule: "0 4 1 * *", maxIssues: 1 },
+      ]);
+    });
+    const clock = { now: new Date("2026-11-30T12:00:00Z") };
+    let running = 0;
+    let most = 0;
+    const started: string[] = [];
+    const hermes = vi.fn<HermesRun>(async (args) => {
+      running += 1;
+      most = Math.max(most, running);
+      started.push(`${clock.now.toISOString()} ${headline(args)}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      return "";
+    });
+    const { audits: audit } = audits(h, hermes, clock);
+    await audit.tick();
+    expect(audit.status("octo/app")).toEqual(
+      new Map([
+        ["Design drift", { running: false, nextRunAt: "2026-12-07T03:00:00.000Z" }],
+        ["Test cleanup", { running: false, nextRunAt: "2026-12-01T04:00:00.000Z" }],
+      ]),
+    );
+
+    // An hour at a time across two weeks, with two passes started at once each hour.
+    for (
+      let at = Date.parse("2026-11-30T13:00:00Z");
+      at <= Date.parse("2026-12-14T13:00:00Z");
+      at += 3_600_000
+    ) {
+      clock.now = new Date(at);
+      await Promise.all([audit.tick(), audit.tick()]);
+    }
+    expect(most).toBe(1);
+    expect(started).toEqual([
+      `2026-12-01T04:00:00.000Z ${named("Test cleanup", "octo/app", 1)}`,
+      `2026-12-07T03:00:00.000Z ${named("Design drift", "octo/app")}`,
+      `2026-12-14T03:00:00.000Z ${named("Design drift", "octo/app")}`,
+    ]);
+    expect(audit.status("octo/app").get("Test cleanup")?.nextRunAt).toBe(
+      "2027-01-01T04:00:00.000Z",
+    );
+  });
+
+  it("starts a renamed audit's schedule again, from when it was renamed", async () => {
+    const h = harness((config) => {
+      setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
+    });
+    const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+    const clock = { now: new Date("2026-12-06T12:00:00Z") };
+    const { audits: audit } = audits(h, hermes, clock);
+    await audit.tick();
+    expect(audit.status("octo/app").get("Design drift")?.nextRunAt).toBe(
+      "2026-12-07T03:00:00.000Z",
+    );
+
+    // Renamed after its old time passed: the new name waits for the next time from now.
+    clock.now = new Date("2026-12-07T03:30:00Z");
+    setAudits(h.config, "octo/app", [{ name: "Drift", enabled: true, schedule: "0 3 * * *" }]);
+    await audit.tick();
+    expect(hermes).not.toHaveBeenCalled();
+    expect(audit.status("octo/app")).toEqual(
+      new Map([["Drift", { running: false, nextRunAt: "2026-12-08T03:00:00.000Z" }]]),
+    );
+    expect(h.db.prepare("SELECT audit FROM audit_schedules").all()).toEqual([{ audit: "Drift" }]);
   });
 
   it("moves the next run to the new schedule when the schedule changes", async () => {
     const h = harness((config) => {
-      const project = config.projects["octo/app"];
-      if (project !== undefined) project.survey = { enabled: true };
+      setAudits(config, "octo/app", [{ enabled: true }]);
     });
     const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
     const clock = { now: new Date("2026-12-06T12:00:00Z") };
-    const { surveys: survey } = surveys(h, hermes, clock);
-    await survey.tick();
-    expect(survey.status("octo/app").nextRunAt).toBe("2026-12-07T03:00:00.000Z");
+    const { audits: audit } = audits(h, hermes, clock);
+    await audit.tick();
+    expect(audit.status("octo/app").get("Design drift")?.nextRunAt).toBe(
+      "2026-12-07T03:00:00.000Z",
+    );
 
-    const project = h.config.projects["octo/app"];
-    if (project !== undefined) project.survey = { enabled: true, schedule: "0 5 * * 1" };
+    setAudits(h.config, "octo/app", [{ enabled: true, schedule: "0 5 * * 1" }]);
     clock.now = new Date("2026-12-06T12:01:00Z");
-    await survey.tick();
-    expect(survey.status("octo/app").nextRunAt).toBe("2026-12-07T05:00:00.000Z");
+    await audit.tick();
+    expect(audit.status("octo/app").get("Design drift")?.nextRunAt).toBe(
+      "2026-12-07T05:00:00.000Z",
+    );
 
     clock.now = new Date("2026-12-07T03:30:00Z");
-    await survey.tick();
+    await audit.tick();
     expect(hermes).not.toHaveBeenCalled();
     clock.now = new Date("2026-12-07T05:00:30Z");
-    await survey.tick();
+    await audit.tick();
     expect(hermes).toHaveBeenCalledTimes(1);
   });
 
-  it("does not run at once a survey turned off and on again after its old time", async () => {
+  it("does not run at once an audit turned off and on again after its old time", async () => {
     const h = harness((config) => {
-      const project = config.projects["octo/app"];
-      if (project !== undefined) project.survey = { enabled: true };
+      setAudits(config, "octo/app", [{ enabled: true }]);
     });
     const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
     const clock = { now: new Date("2026-12-06T12:00:00Z") };
-    const { surveys: survey } = surveys(h, hermes, clock);
-    await survey.tick();
+    const { audits: audit } = audits(h, hermes, clock);
+    await audit.tick();
 
-    const project = h.config.projects["octo/app"];
-    if (project !== undefined) project.survey = { enabled: false };
+    setAudits(h.config, "octo/app", [{ enabled: false }]);
     clock.now = new Date("2026-12-06T13:00:00Z");
-    await survey.tick();
-    expect(survey.status("octo/app").nextRunAt).toBeUndefined();
+    await audit.tick();
+    expect(audit.status("octo/app").get("Design drift")?.nextRunAt).toBeUndefined();
 
-    if (project !== undefined) project.survey = { enabled: true };
+    setAudits(h.config, "octo/app", [{ enabled: true }]);
     clock.now = new Date("2026-12-07T04:00:00Z");
-    await survey.tick();
+    await audit.tick();
     expect(hermes).not.toHaveBeenCalled();
-    expect(survey.status("octo/app").nextRunAt).toBe("2026-12-14T03:00:00.000Z");
+    expect(audit.status("octo/app").get("Design drift")?.nextRunAt).toBe(
+      "2026-12-14T03:00:00.000Z",
+    );
   });
 
   it("does not run again a run that a restart cut off, before its next time", async () => {
     const h = harness((config) => {
-      const project = config.projects["octo/app"];
-      if (project !== undefined) project.survey = { enabled: true, schedule: "0 3 * * *" };
+      setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
     });
     const clock = { now: new Date("2026-12-06T12:00:00Z") };
     // The first process's run never ends: Hephaestus stops during it.
     const stuck = vi.fn<HermesRun>(() => new Promise<string>(() => undefined));
-    const first = surveys(h, stuck, clock);
-    await first.surveys.tick();
+    const first = audits(h, stuck, clock);
+    await first.audits.tick();
     clock.now = new Date("2026-12-07T03:00:00Z");
-    void first.surveys.tick();
+    void first.audits.tick();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(stuck).toHaveBeenCalledTimes(1);
+    expect(first.audits.status("octo/app").get("Design drift")?.running).toBe(true);
 
     const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
-    const second = surveys(h, hermes, clock);
-    second.surveys.recover();
-    expect(second.runs.latest("octo/app")).toMatchObject({ outcome: "failed" });
+    const second = audits(h, hermes, clock);
+    second.audits.recover();
+    expect(second.runs.latest("octo/app").get("Design drift")).toMatchObject({
+      outcome: "failed",
+    });
     clock.now = new Date("2026-12-07T03:05:00Z");
-    await second.surveys.tick();
+    await second.audits.tick();
     expect(hermes).not.toHaveBeenCalled();
     clock.now = new Date("2026-12-08T03:00:00Z");
-    await second.surveys.tick();
+    await second.audits.tick();
     expect(hermes).toHaveBeenCalledTimes(1);
   });
 
   it("sets the next run from when a run ends, so a long run does not start another at once", async () => {
     const h = harness((config) => {
-      const project = config.projects["octo/app"];
-      if (project !== undefined) project.survey = { enabled: true, schedule: "0 3 * * *" };
+      setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
     });
     const clock = { now: new Date("2026-12-06T12:00:00Z") };
     const hermes = vi.fn<HermesRun>(() => {
       clock.now = new Date("2026-12-08T03:30:00Z");
       return Promise.resolve("");
     });
-    const { surveys: survey } = surveys(h, hermes, clock);
-    await survey.tick();
+    const { audits: audit } = audits(h, hermes, clock);
+    await audit.tick();
     clock.now = new Date("2026-12-07T03:00:00Z");
-    await survey.tick();
+    await audit.tick();
     expect(hermes).toHaveBeenCalledTimes(1);
-    expect(survey.status("octo/app").nextRunAt).toBe("2026-12-09T03:00:00.000Z");
-    await survey.tick();
+    expect(audit.status("octo/app").get("Design drift")?.nextRunAt).toBe(
+      "2026-12-09T03:00:00.000Z",
+    );
+    await audit.tick();
     expect(hermes).toHaveBeenCalledTimes(1);
   });
 
-  it("runs each project at most once a pass, though surveys fall due during each other's runs", async () => {
+  it("runs each audit at most once a pass, though audits fall due during each other's runs", async () => {
     const h = harness((config) => {
       config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
-      for (const repo of ["octo/app", "octo/lib"]) {
-        const project = config.projects[repo];
-        if (project !== undefined) project.survey = { enabled: true, schedule: "* * * * *" };
-      }
+      setAudits(config, "octo/app", [{ enabled: true, schedule: "* * * * *" }]);
+      setAudits(config, "octo/lib", [{ enabled: true, schedule: "* * * * *" }]);
     });
     const clock = { now: new Date("2026-12-07T03:00:00Z") };
     let launches = 0;
     const hermes = vi.fn<HermesRun>(() => {
       clock.now = new Date(clock.now.getTime() + 2 * 60_000);
       launches += 1;
-      // Turns both surveys off after a few runs, so a pass that is not bounded still ends.
+      // Turns both audits off after a few runs, so a pass that is not bounded still ends.
       if (launches === 6) {
-        for (const repo of ["octo/app", "octo/lib"]) {
-          const project = h.config.projects[repo];
-          if (project !== undefined) project.survey = { enabled: false, schedule: "* * * * *" };
-        }
+        setAudits(h.config, "octo/app", [{ enabled: false, schedule: "* * * * *" }]);
+        setAudits(h.config, "octo/lib", [{ enabled: false, schedule: "* * * * *" }]);
       }
       return Promise.resolve("");
     });
-    const { surveys: survey } = surveys(h, hermes, clock);
-    await survey.tick();
+    const { audits: audit } = audits(h, hermes, clock);
+    await audit.tick();
     clock.now = new Date("2026-12-07T03:01:00Z");
-    await survey.tick();
-    expect(hermes.mock.calls.map((call) => call[0][4])).toEqual([
-      "Survey octo/app. File at most 3 findings.",
-      "Survey octo/lib. File at most 3 findings.",
+    await audit.tick();
+    expect(hermes.mock.calls.map((call) => headline(call[0]))).toEqual([
+      named("Design drift", "octo/app"),
+      named("Design drift", "octo/lib"),
     ]);
-    await survey.tick();
+    await audit.tick();
     expect(hermes).toHaveBeenCalledTimes(4);
     expect(launches).toBeLessThan(6);
   });
 
-  describe("with a second project queued behind a running survey", () => {
+  describe("with a second project queued behind a running audit", () => {
     /** Runs a tick with octo/app and octo/lib both due, applying `change` during octo/app's run. */
     async function queued(
       change: (config: Harness["config"], h: Harness) => void | Promise<void>,
-    ): Promise<{ prompts: string[]; survey: DesignSurveys }> {
+    ): Promise<{ prompts: string[]; audit: Audits }> {
       const h = harness((config) => {
         config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
-        for (const repo of ["octo/app", "octo/lib"]) {
-          const project = config.projects[repo];
-          if (project !== undefined) project.survey = { enabled: true, schedule: "0 3 * * *" };
-        }
+        setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
+        setAudits(config, "octo/lib", [{ enabled: true, schedule: "0 3 * * *" }]);
       });
       const clock = { now: new Date("2026-12-06T12:00:00Z") };
       const prompts: string[] = [];
@@ -697,120 +870,123 @@ describe("DesignSurveys", () => {
         release = resolve;
       });
       const hermes = vi.fn<HermesRun>(async (args) => {
-        prompts.push(args[4] ?? "");
+        prompts.push(headline(args));
         if (prompts.length === 1) await gate;
         return "";
       });
-      const { surveys: survey } = surveys(h, hermes, clock);
-      await survey.tick();
+      const { audits: audit } = audits(h, hermes, clock);
+      await audit.tick();
       clock.now = new Date("2026-12-07T03:00:00Z");
-      const ticking = survey.tick();
+      const ticking = audit.tick();
       await vi.waitFor(() => {
         expect(prompts).toHaveLength(1);
       });
       await change(h.config, h);
       release();
       await ticking;
-      return { prompts, survey };
+      return { prompts, audit };
     }
 
-    it("launches nothing for a project whose survey was turned off meanwhile", async () => {
-      const { prompts, survey } = await queued((config) => {
-        const project = config.projects["octo/lib"];
-        if (project !== undefined) project.survey = { enabled: false };
+    it("launches nothing for an audit turned off meanwhile", async () => {
+      const { prompts, audit } = await queued((config) => {
+        setAudits(config, "octo/lib", [{ enabled: false }]);
       });
-      expect(prompts).toEqual(["Survey octo/app. File at most 3 findings."]);
-      expect(survey.status("octo/lib").nextRunAt).toBeUndefined();
+      expect(prompts).toEqual([named("Design drift", "octo/app")]);
+      expect(audit.status("octo/lib").get("Design drift")?.nextRunAt).toBeUndefined();
     });
 
-    it("starts a survey turned off and on again meanwhile from the time it was turned on", async () => {
+    it("starts an audit turned off and on again meanwhile from the time it was turned on", async () => {
       const row = (h: Harness): unknown =>
-        h.db.prepare("SELECT next_run_at FROM survey_schedules WHERE repo = 'octo/lib'").get();
-      const { prompts, survey } = await queued(async (config, h) => {
-        const project = config.projects["octo/lib"];
-        if (project === undefined) return;
-        project.survey = { enabled: false };
+        h.db.prepare("SELECT next_run_at FROM audit_schedules WHERE repo = 'octo/lib'").get();
+      const { prompts, audit } = await queued(async (config, h) => {
+        setAudits(config, "octo/lib", [{ enabled: false }]);
         await vi.waitFor(() => {
           expect(row(h)).toBeUndefined();
         });
-        project.survey = { enabled: true, schedule: "0 3 * * *" };
+        setAudits(config, "octo/lib", [{ enabled: true, schedule: "0 3 * * *" }]);
         await vi.waitFor(() => {
           expect(row(h)).toEqual({ next_run_at: "2026-12-08T03:00:00.000Z" });
         });
       });
-      expect(prompts).toEqual(["Survey octo/app. File at most 3 findings."]);
-      expect(survey.status("octo/lib").nextRunAt).toBe("2026-12-08T03:00:00.000Z");
+      expect(prompts).toEqual([named("Design drift", "octo/app")]);
+      expect(audit.status("octo/lib").get("Design drift")?.nextRunAt).toBe(
+        "2026-12-08T03:00:00.000Z",
+      );
     });
 
     it("launches nothing for a project removed meanwhile", async () => {
       const { prompts } = await queued((config) => {
         delete config.projects["octo/lib"];
       });
-      expect(prompts).toEqual(["Survey octo/app. File at most 3 findings."]);
+      expect(prompts).toEqual([named("Design drift", "octo/app")]);
     });
 
-    it("waits for the new time of a project whose schedule changed meanwhile", async () => {
-      const { prompts, survey } = await queued((config) => {
-        const project = config.projects["octo/lib"];
-        if (project !== undefined) project.survey = { enabled: true, schedule: "0 5 * * *" };
+    it("launches nothing for an audit renamed meanwhile, which waits for its next time", async () => {
+      const { prompts, audit } = await queued((config) => {
+        setAudits(config, "octo/lib", [{ name: "Drift", enabled: true, schedule: "0 3 * * *" }]);
       });
-      expect(prompts).toEqual(["Survey octo/app. File at most 3 findings."]);
-      expect(survey.status("octo/lib").nextRunAt).toBe("2026-12-07T05:00:00.000Z");
+      expect(prompts).toEqual([named("Design drift", "octo/app")]);
+      expect(audit.status("octo/lib").get("Drift")?.nextRunAt).toBe("2026-12-08T03:00:00.000Z");
     });
 
-    it("runs a project with the cap it has when its run starts", async () => {
+    it("waits for the new time of an audit whose schedule changed meanwhile", async () => {
+      const { prompts, audit } = await queued((config) => {
+        setAudits(config, "octo/lib", [{ enabled: true, schedule: "0 5 * * *" }]);
+      });
+      expect(prompts).toEqual([named("Design drift", "octo/app")]);
+      expect(audit.status("octo/lib").get("Design drift")?.nextRunAt).toBe(
+        "2026-12-07T05:00:00.000Z",
+      );
+    });
+
+    it("runs an audit with the cap it has when its run starts", async () => {
       const { prompts } = await queued((config) => {
-        const project = config.projects["octo/lib"];
-        if (project !== undefined) {
-          project.survey = { enabled: true, schedule: "0 3 * * *", maxIssues: 5 };
-        }
+        setAudits(config, "octo/lib", [{ enabled: true, schedule: "0 3 * * *", maxIssues: 5 }]);
       });
       expect(prompts).toEqual([
-        "Survey octo/app. File at most 3 findings.",
-        "Survey octo/lib. File at most 5 findings.",
+        named("Design drift", "octo/app"),
+        named("Design drift", "octo/lib", 5),
       ]);
     });
   });
 
   it("records a run that times out as failed and runs again at its next time", async () => {
     const h = harness((config) => {
-      const project = config.projects["octo/app"];
-      if (project !== undefined) project.survey = { enabled: true, schedule: "0 3 * * *" };
+      setAudits(config, "octo/app", [{ enabled: true, schedule: "0 3 * * *" }]);
     });
     const hermes = vi.fn<HermesRun>(() => Promise.reject(new HermesTimeoutError("timed out")));
     const clock = { now: new Date("2026-12-06T12:00:00Z") };
-    const { surveys: survey, runs } = surveys(h, hermes, clock);
-    await survey.tick();
+    const { audits: audit, runs } = audits(h, hermes, clock);
+    await audit.tick();
     clock.now = new Date("2026-12-07T03:00:00Z");
-    await survey.tick();
-    expect(runs.latest("octo/app")).toMatchObject({
+    await audit.tick();
+    expect(runs.latest("octo/app").get("Design drift")).toMatchObject({
       outcome: "failed",
       error: "The run took longer than 20 minutes, so Hephaestus stopped it.",
     });
     clock.now = new Date("2026-12-08T03:00:00Z");
-    await survey.tick();
+    await audit.tick();
     expect(hermes).toHaveBeenCalledTimes(2);
   });
 
-  it("waits while the factory Hermes root has no surveyor profile", async () => {
+  it("waits while the factory Hermes root has no auditor profile", async () => {
     const h = harness((config) => {
-      const project = config.projects["octo/app"];
-      if (project !== undefined) project.survey = { enabled: true };
+      setAudits(config, "octo/app", [{ enabled: true }]);
     });
     const clock = { now: new Date("2026-12-06T12:00:00Z") };
-    const { surveys: survey, runs } = surveys(h, undefined, clock);
-    await survey.tick();
+    const { audits: audit, runs } = audits(h, undefined, clock);
+    await audit.tick();
     clock.now = new Date("2026-12-07T03:00:00Z");
-    await survey.tick();
-    expect(runs.latest("octo/app")).toBeUndefined();
+    await audit.tick();
+    expect(runs.latest("octo/app")).toEqual(new Map());
   });
 
   it("ends a run a stopped Hephaestus left open as failed", () => {
     const h = harness();
     const clock = { now: new Date("2026-12-07T03:00:00Z") };
-    const { surveys: survey, runs } = surveys(h, undefined, clock);
-    const id = runs.open("octo/app", 3);
-    survey.recover();
+    const { audits: audit, runs } = audits(h, undefined, clock);
+    const id = runs.open("octo/app", "Design drift", 3);
+    audit.recover();
     expect(runs.run(id)).toMatchObject({
       outcome: "failed",
       error: "Hephaestus stopped during the run.",

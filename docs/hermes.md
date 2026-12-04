@@ -1,6 +1,6 @@
 # Factory Hermes
 
-Deploying a version also applies it to the factory Hermes root. The factory's communicator, lead, improver, screener, and surveyor run as Hermes profiles in a Hermes root of their own, `~/.hephaestus/hermes/`, never in the owner's `~/.hermes`. With the factory under the owner's home, the owner's running gateway rewrites the owner's `config.yaml`, and the two gateways run each other's tasks and cron jobs (see the Hermes prototype in issue #4).
+Deploying a version also applies it to the factory Hermes root. The factory's communicator, lead, improver, screener, and auditor run as Hermes profiles in a Hermes root of their own, `~/.hephaestus/hermes/`, never in the owner's `~/.hermes`. With the factory under the owner's home, the owner's running gateway rewrites the owner's `config.yaml`, and the two gateways run each other's tasks and cron jobs (see the Hermes prototype in issue #4).
 
 ```sh
 node dist/cli.js hermes sync
@@ -30,7 +30,7 @@ A Hermes profile is not a sandbox: a built-in tool such as `read_file` or `web_s
 | lead         | `hephaestus`, `kanban` |
 | improver     | `hephaestus`           |
 | screener     | `hephaestus`           |
-| surveyor     | `hephaestus`           |
+| auditor      | `hephaestus`           |
 
 - `hephaestus` is the Hephaestus MCP server, which gives each role its own tools.
 - `kanban` is the lead's, which works the factory board. Hermes also adds the board's lifecycle tools to any worker it starts for a board task.
@@ -39,7 +39,7 @@ No role has the `skills` toolset. Hermes shows a skill only to a session with it
 
 Every other built-in toolset, including `file`, `web`, `browser`, `memory`, `delegation`, `terminal`, and `code_execution`, is off, and Hermes answers a call to one of its tools that the tool does not exist in this session. `agent.disabled_toolsets` also turns off `terminal`, `code_execution`, and `cronjob` on every platform, including one without a list, because a cron job can run a script. The communicator researches the web only through the server's `web_search` and `fetch_url` tools, which `factory.research` in the config limits, never through Hermes's `web` toolset (see [Research](#research)).
 
-The screener reads issues that strangers opened, and the surveyor reads a whole repo's text, so both profiles also have memory off: each sync sets `memory.memory_enabled` and `memory.user_profile_enabled` to false, and nothing one run reads carries into the next. Each one's only toolset is `hephaestus`, where the MCP server gives the screener read tools and `submit_suggestion` (see [The factory](factory.md#screener)), and the surveyor read tools and `file_finding` (see [Design survey](factory.md#design-survey)).
+The screener reads issues that strangers opened, and the auditor reads a whole repo's text, so both profiles also have memory off: each sync sets `memory.memory_enabled` and `memory.user_profile_enabled` to false, and nothing one run reads carries into the next. Each one's only toolset is `hephaestus`, where the MCP server gives the screener read tools and `submit_suggestion` (see [The factory](factory.md#screener)), and the auditor read tools and `file_finding` (see [Audits](factory.md#audits)).
 
 ## Chat
 

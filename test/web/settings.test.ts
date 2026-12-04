@@ -1055,7 +1055,7 @@ describe("Models tab", () => {
 
     expect(html).not.toContain("Plan, brief, and chat");
     expect(html).toContain(
-      '<span class="title">Chat, task planning, self-improvement, issue screening, and design surveys</span>',
+      '<span class="title">Chat, task planning, self-improvement, issue screening, and audits</span>',
     );
     expect(html).toContain('<a href="/settings/agents">Agents</a>');
   });

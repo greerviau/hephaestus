@@ -653,6 +653,37 @@ const MIGRATIONS: string[] = [
   // The share of time all non-idle tasks were stalled on IO at once; the load average counts IO
   // waits that CPU use does not.
   "ALTER TABLE metric_samples ADD COLUMN io_pressure REAL;",
+  // Audits replace the design survey, and its runs are not kept. Each audit run covers one audit of
+  // one project, and each audit has its own next run. A run is open while ended_at is NULL, and the
+  // MCP server answers the auditor only about an open run's project. A finding keeps the name of
+  // the audit that filed it, and so does a filing that waits to be found on GitHub.
+  `DROP TABLE survey_runs;
+   DROP TABLE survey_schedules;
+   CREATE TABLE audit_runs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     repo TEXT NOT NULL COLLATE NOCASE,
+     audit TEXT NOT NULL,
+     max_issues INTEGER NOT NULL,
+     calls INTEGER NOT NULL DEFAULT 0,
+     filed TEXT NOT NULL DEFAULT '[]',
+     held TEXT NOT NULL DEFAULT '[]',
+     started_at TEXT NOT NULL,
+     ended_at TEXT,
+     duration_ms INTEGER,
+     outcome TEXT,
+     error TEXT
+   );
+   CREATE INDEX audit_runs_open ON audit_runs (ended_at);
+   CREATE INDEX audit_runs_by_audit ON audit_runs (repo, audit, id);
+   CREATE TABLE audit_schedules (
+     repo TEXT NOT NULL COLLATE NOCASE,
+     audit TEXT NOT NULL,
+     schedule TEXT NOT NULL,
+     next_run_at TEXT NOT NULL,
+     PRIMARY KEY (repo, audit)
+   );
+   ALTER TABLE issues ADD COLUMN audit TEXT;
+   ALTER TABLE pending_issues ADD COLUMN audit TEXT;`,
 ];
 
 const depths = new WeakMap<Database, number>();

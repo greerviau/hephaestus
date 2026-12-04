@@ -149,10 +149,11 @@ describe("Suggestions", () => {
     expect(suggestions.state("octo/app", 7).kind).toBe("ready");
   });
 
-  it("runs the screener for a design survey finding that waits for the owner", async () => {
+  it("runs the screener for an audit finding that waits for the owner", async () => {
     const { h, hermes, suggestions, screener } = setUp();
     const finding = await h.intake.fileFinding(
       "octo/app",
+      "Design drift",
       "Branch name built twice",
       "## Problem\n\nTwo modules build it.\n\n## Acceptance criteria\n\n1. One module builds it.",
     );

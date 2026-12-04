@@ -305,7 +305,7 @@ export function factoryFields(options: {
   const suggestions = setting(
     "f-suggestions",
     "Suggestions on Triage",
-    "Read each outside issue and survey finding, and suggest admitting, rejecting, or asking.",
+    "Read each outside issue and audit finding, and suggest admitting, rejecting, or asking.",
     `<label class="check"><input type="checkbox" id="f-suggestions" name="suggestions" value="1"${
       (submitted === undefined ? factory.suggestions : submitted.get("suggestions") === "1")
         ? " checked"
