@@ -389,6 +389,27 @@ describe("rolePrompt", () => {
     expect(improver).toContain("cite each task that shows it by number");
   });
 
+  it("tell the improver to look for friction in Done work, name its signals, and cite its cost", () => {
+    const improver = collapse(shippedInstructions("improver"));
+    expect(improver).toContain(
+      "Each night, look also for friction in tasks that reached Done, not only in failed ones: work that was hard, took long, or used many tokens.",
+    );
+    expect(improver).toContain("`list_threads` gives each thread's minutes, tokens, and cost");
+    expect(improver).toContain("far above the median in time, tokens, or cost");
+    expect(improver).toContain(
+      "the same command failing again and again, or the same step retried",
+    );
+    expect(improver).toContain(
+      "the same files read or the same facts worked out again across tasks",
+    );
+    expect(improver).toContain(
+      "with `propose_version` and under the same rules as any other proposal below",
+    );
+    expect(improver).toContain(
+      "A friction proposal cites the tasks and threads that show it by number, and says what the friction cost in minutes or tokens.",
+    );
+  });
+
   it("tell the lead to read the issue, docs, and code through its read tools before it queues", () => {
     const lead = collapse(shippedInstructions("lead"));
     expect(lead).toContain("read its issue with `read_issue`");

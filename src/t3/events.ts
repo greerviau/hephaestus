@@ -81,7 +81,12 @@ export interface Busy {
 
 /** A factory thread with its task, for reports on what threads used. */
 export interface ThreadUse {
+  environmentId: string;
+  threadId: string;
   createdAt: string;
+  /** The thread's last status change, which is when it ended once its status is an ended one. */
+  updatedAt: string;
+  status: string;
   kind: string;
   model: string;
   taskId: number | null;
@@ -594,15 +599,6 @@ export class ThreadEvents {
   }
 
   /** Implement and review threads started since `since`, oldest first. */
-  codingThreadsSince(since: string): unknown[] {
-    return this.db
-      .prepare(
-        `SELECT environment_id, thread_id, title, kind, task_id, status, config_version, created_at
-         FROM factory_threads WHERE kind IN ('implement', 'review') AND created_at >= ? ORDER BY created_at`,
-      )
-      .all(since);
-  }
-
   /**
    * Implement and review threads started in the window, oldest first, with their task, of one
    * project's tasks when `repo` is given.
@@ -610,7 +606,8 @@ export class ThreadEvents {
   threadUse(window: { since: string; until: string }, repo: string | null): ThreadUse[] {
     return this.db
       .prepare(
-        `SELECT t.created_at AS createdAt, t.kind, t.model, c.id AS taskId, c.repo, c.title,
+        `SELECT t.environment_id AS environmentId, t.thread_id AS threadId, t.created_at AS createdAt,
+           t.updated_at AS updatedAt, t.status, t.kind, t.model, c.id AS taskId, c.repo, c.title,
            t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost
          FROM factory_threads t LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*'
          WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until

@@ -1,5 +1,5 @@
 import type { Database } from "../store.js";
-import { ThreadEvents, type ThreadUse } from "../t3/events.js";
+import { ENDED_STATUSES, ThreadEvents, type ThreadUse } from "../t3/events.js";
 
 /** The longest window a stats call may ask for. */
 const MAX_WINDOW_DAYS = 365;
@@ -298,6 +298,131 @@ export function usageStats(
       .slice(0, 20)
       .map(tidy),
   };
+}
+
+/** One implement or review thread with what it took: its minutes and what it used. */
+interface ThreadCost {
+  environment_id: string;
+  thread_id: string;
+  kind: string;
+  task_id: number | null;
+  repo: string | null;
+  task_title: string | null;
+  status: string;
+  model: string;
+  started_at: string;
+  /** Minutes from start to the last status change, or null while the thread has not ended. */
+  minutes: number | null;
+  /** Input and output tokens together, or null when none were recorded. */
+  tokens: number | null;
+  cost_usd: number | null;
+}
+
+/** The medians over the threads of one kind that have each value. */
+interface ThreadMedians {
+  threads: number;
+  minutes: number | null;
+  tokens: number | null;
+  cost_usd: number | null;
+}
+
+/** A task's threads in the window, summed; a sum is null when no thread recorded it. */
+interface TaskCost {
+  task_id: number;
+  repo: string;
+  title: string;
+  threads: number;
+  minutes: number | null;
+  tokens: number | null;
+  cost_usd: number | null;
+}
+
+const sumOrNull = (a: number | null, b: number | null): number | null =>
+  a === null && b === null ? null : (a ?? 0) + (b ?? 0);
+
+function median(values: (number | null)[]): number | null {
+  const known = values.filter((value): value is number => value !== null).sort((a, b) => a - b);
+  if (known.length === 0) return null;
+  const middle = Math.floor(known.length / 2);
+  const value =
+    known.length % 2 === 1
+      ? (known[middle] ?? 0)
+      : ((known[middle - 1] ?? 0) + (known[middle] ?? 0)) / 2;
+  return round(value, 4);
+}
+
+/**
+ * The implement and review threads started from `since` to `until`, oldest first, each with its
+ * minutes, tokens, and cost, the medians of each kind, and each task's sums, so a thread or task
+ * far above the median stands out.
+ */
+export function threadCosts(
+  db: Database,
+  window: { since: string; until: string },
+): {
+  since: string;
+  until: string;
+  medians: Record<string, ThreadMedians>;
+  threads: ThreadCost[];
+  tasks: TaskCost[];
+} {
+  const since = isoTime(window.since, "since");
+  const until = isoTime(window.until, "until");
+  const threads = new ThreadEvents(db).threadUse({ since, until }, null).map((row): ThreadCost => ({
+    environment_id: row.environmentId,
+    thread_id: row.threadId,
+    kind: row.kind,
+    task_id: row.taskId,
+    repo: row.repo,
+    task_title: row.title,
+    status: row.status,
+    model: row.model,
+    started_at: row.createdAt,
+    minutes: ENDED_STATUSES.has(row.status)
+      ? round((Date.parse(row.updatedAt) - Date.parse(row.createdAt)) / 60_000)
+      : null,
+    tokens: sumOrNull(row.input, row.output),
+    cost_usd: row.cost === null ? null : round(row.cost, 4),
+  }));
+  const byKind = new Map<string, ThreadCost[]>();
+  const byTask = new Map<number, TaskCost>();
+  for (const thread of threads) {
+    slot(byKind, thread.kind, () => []).push(thread);
+    if (thread.task_id === null) continue;
+    const { task_id } = thread;
+    const task = slot(byTask, task_id, () => ({
+      task_id,
+      repo: thread.repo ?? "",
+      title: thread.task_title ?? "",
+      threads: 0,
+      minutes: null,
+      tokens: null,
+      cost_usd: null,
+    }));
+    task.threads += 1;
+    task.minutes = roundOrNull(sumOrNull(task.minutes, thread.minutes));
+    task.tokens = sumOrNull(task.tokens, thread.tokens);
+    const cost = sumOrNull(task.cost_usd, thread.cost_usd);
+    task.cost_usd = cost === null ? null : round(cost, 4);
+  }
+  const medians = Object.fromEntries(
+    [...byKind].map(([kind, rows]) => [
+      kind,
+      {
+        threads: rows.length,
+        minutes: median(rows.map((row) => row.minutes)),
+        tokens: median(rows.map((row) => row.tokens)),
+        cost_usd: median(rows.map((row) => row.cost_usd)),
+      },
+    ]),
+  );
+  return { since, until, medians, threads, tasks: [...byTask.values()] };
+}
+
+function isoTime(value: string, name: string): string {
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) throw new Error(`${name} "${value}" is not an ISO 8601 time.`);
+  return new Date(ms).toISOString();
 }
 
 const plural = (n: number, one: string, many = `${one}s`): string =>

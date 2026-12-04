@@ -36,7 +36,13 @@ import type { Intake } from "./intake.js";
 import { ISSUE_TOOLS, ProjectIssues, type IssueApi } from "./issue-tools.js";
 import { PR_TOOLS, ProjectPulls, type PrApi } from "./pr-tools.js";
 import { DEFAULT_PARK_HOURS, MAX_PARK_HOURS, type Pipeline } from "./pipeline.js";
-import { factoryStats, formatFactoryStats, formatUsageStats, usageStats } from "./stats.js";
+import {
+  factoryStats,
+  formatFactoryStats,
+  formatUsageStats,
+  threadCosts,
+  usageStats,
+} from "./stats.js";
 import { ProjectContext, type ProjectDocsSource } from "./project-context.js";
 import { ProjectCode, type ProjectCodeSource } from "./project-code.js";
 import { CODE_TOOLS } from "./chat-code-tools.js";
@@ -433,11 +439,15 @@ const FACTORY_TOOLS = [
   tool({
     name: "list_threads",
     description:
-      "Factory threads (implement and review) started since a time, with their task and status.",
-    shape: { since: z.string().describe("ISO 8601 time") },
+      "Factory threads (implement and review) started in a window, oldest first, with their task, status, minutes from start to end, tokens, and cost; the medians of each kind; and each task's threads, minutes, tokens, and cost summed over the window. A value is null when it was not recorded, and minutes are null while a thread runs.",
+    shape: {
+      since: z.string().describe("ISO 8601 time the window starts"),
+      until: z.string().optional().describe("ISO 8601 time the window ends; now when left out"),
+    },
     roles: ["improver"],
     readOnly: true,
-    run: ({ since }, { events }) => events.codingThreadsSince(since),
+    run: ({ since, until }, { db, now }) =>
+      threadCosts(db, { since, until: until ?? now().toISOString() }),
   }),
   tool({
     name: "list_open_findings",

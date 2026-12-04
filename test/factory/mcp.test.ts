@@ -232,6 +232,149 @@ describe("FactoryMcp", () => {
     await c.close();
   });
 
+  it("lists the improver the threads of a window with their minutes, tokens, and cost", async () => {
+    const { h, url } = await start();
+    const task = h.tasks.create({ repo: "octo/app", issueNumber: 7, title: "Fix the chart" });
+    const record = (
+      threadId: string,
+      kind: string,
+      started: string,
+      ended: string,
+      status: string,
+      usage: { inputTokens?: number; outputTokens?: number; costUsd?: number },
+    ): void => {
+      h.events.recordThread({
+        environmentId: "env-1",
+        threadId,
+        title: threadId,
+        providerInstanceId: "i",
+        model: "m",
+        configVersion: 1,
+        taskId: String(task.id),
+        kind,
+      });
+      h.events.setUsage("env-1", threadId, usage);
+      h.db
+        .prepare(
+          "UPDATE factory_threads SET status = ?, created_at = ?, updated_at = ? WHERE thread_id = ?",
+        )
+        .run(status, started, ended, threadId);
+    };
+    record(
+      "before",
+      "implement",
+      "2026-11-23T23:59:59.999Z",
+      "2026-11-24T01:00:00.000Z",
+      "completed",
+      {
+        inputTokens: 1,
+        costUsd: 1,
+      },
+    );
+    record(
+      "first",
+      "implement",
+      "2026-11-24T00:00:00.000Z",
+      "2026-11-24T00:30:00.000Z",
+      "completed",
+      {
+        inputTokens: 1000,
+        outputTokens: 200,
+        costUsd: 0.500049,
+      },
+    );
+    record(
+      "slow",
+      "implement",
+      "2026-11-24T06:00:00.000Z",
+      "2026-11-24T08:00:00.000Z",
+      "completed",
+      {
+        inputTokens: 90000,
+        outputTokens: 10000,
+        costUsd: 4.25,
+      },
+    );
+    record(
+      "review",
+      "review",
+      "2026-11-24T09:00:00.000Z",
+      "2026-11-24T09:10:00.000Z",
+      "failed",
+      {},
+    );
+    record(
+      "running",
+      "implement",
+      "2026-11-25T00:00:00.000Z",
+      "2026-11-25T05:00:00.000Z",
+      "running",
+      {
+        inputTokens: 300,
+        outputTokens: 0,
+        costUsd: 0.25,
+      },
+    );
+    record(
+      "after",
+      "implement",
+      "2026-11-25T00:00:00.001Z",
+      "2026-11-25T01:00:00.000Z",
+      "completed",
+      {
+        costUsd: 9,
+      },
+    );
+    const c = await client(url, TOKENS.improver);
+
+    const listed = json(
+      await c.callTool({
+        name: "list_threads",
+        arguments: { since: "2026-11-24T00:00:00Z", until: "2026-11-25T00:00:00Z" },
+      }),
+    ) as { threads: Record<string, unknown>[]; medians: unknown; tasks: unknown };
+
+    expect(listed.threads.map((thread) => thread.thread_id)).toEqual([
+      "first",
+      "slow",
+      "review",
+      "running",
+    ]);
+    expect(listed.threads[1]).toMatchObject({
+      environment_id: "env-1",
+      kind: "implement",
+      task_id: task.id,
+      repo: "octo/app",
+      status: "completed",
+      minutes: 120,
+      tokens: 100000,
+      cost_usd: 4.25,
+    });
+    expect(listed.threads[0]).toMatchObject({ minutes: 30, tokens: 1200, cost_usd: 0.5 });
+    expect(listed.threads[2]).toMatchObject({ minutes: 10, tokens: null, cost_usd: null });
+    expect(listed.threads[3]).toMatchObject({ minutes: null, tokens: 300, cost_usd: 0.25 });
+    expect(listed.medians).toEqual({
+      implement: { threads: 3, minutes: 75, tokens: 1200, cost_usd: 0.5 },
+      review: { threads: 1, minutes: 10, tokens: null, cost_usd: null },
+    });
+    expect(listed.tasks).toEqual([
+      {
+        task_id: task.id,
+        repo: "octo/app",
+        title: "Fix the chart",
+        threads: 4,
+        minutes: 160,
+        tokens: 101500,
+        cost_usd: 5,
+      },
+    ]);
+
+    const bad = await c.callTool({ name: "list_threads", arguments: { since: "yesterday" } });
+    expect(bad.isError).toBe(true);
+    expect(JSON.stringify(bad.content)).toContain("not an ISO 8601 time");
+    await c.close();
+  });
+
   it("names no tool, description, or parameter after a card", async () => {
     const { url } = await start();
     for (const token of Object.values(TOKENS)) {
