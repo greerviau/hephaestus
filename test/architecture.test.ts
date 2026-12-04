@@ -347,8 +347,14 @@ describe("architecture ratchet", () => {
   it("takes the Slack status reaction from statusReaction alone", () => {
     const body = showStatus(sources.get("src/request-threads.ts") ?? "");
     // The emoji it adds is the one statusReaction gives, unchanged.
-    expect(matches(body, /\bwanted\b\s*=[^=][^;]*;/g)).toEqual(["wanted = statusReaction(stage);"]);
-    expect(matches(body, /\.react\([^)]*\)/g)).toEqual([".react(channel, ts, wanted)"]);
+    const chosen = /\bconst (\w+) = statusReaction\(\w+\);/.exec(body)?.[1];
+    expect(chosen).toBeDefined();
+    const emoji = [...body.matchAll(/\.react\([^)]*,\s*([^,)]+?)\s*\)/g)].map((call) => call[1]);
+    expect(emoji).toEqual([chosen]);
+    // Nothing reassigns the chosen emoji before it is added.
+    expect(body.match(new RegExp(`\\b${chosen ?? "-"}\\b\\s*(?:=[^=]|\\?\\?=)`, "g"))).toEqual([
+      `${chosen ?? ""} = `,
+    ]);
   });
 
   it("lists baselines only for files that exist and that the rule covers", () => {

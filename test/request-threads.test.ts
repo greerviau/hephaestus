@@ -963,11 +963,36 @@ describe("RequestThreads on Slack", () => {
     const id = task();
     await threads.progress();
     await followSeven();
-    throughMerge(id);
+    // The emoji would change twice in this backlog, but the stage it ends on keeps the first one.
+    tasks.transition(id, "Queued", "the lead queued the work");
+    tasks.transition(id, "Implementing", "work started");
+    tasks.transition(id, "Escalated", "to the lead: stuck");
+    tasks.transition(id, "Implementing", "the lead restarted the work");
+    await threads.progress();
+    expect(reactions[`${SLACK_CHANNEL}:${ROOT}`]).toEqual(["hourglass_flowing_sand"]);
+    expect(reactionCalls()).toEqual(["reactions.add"]);
+
+    tasks.update(id, { prNumber: 5 });
+    tasks.transition(id, "Reviewing", "PR #5 at abc");
+    tasks.transition(id, "Merging", "approved at abc");
+    tasks.transition(id, "Validating", "merged PR #5 as def");
     tasks.transition(id, "Done", "checks passed");
     await threads.progress();
     expect(reactions[`${SLACK_CHANNEL}:${ROOT}`]).toEqual(["white_check_mark"]);
     expect(reactionCalls()).toEqual(["reactions.add", "reactions.remove", "reactions.add"]);
+  });
+
+  it("shows the hourglass for a task admitted after its thread is followed", async () => {
+    db.prepare(
+      `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, created_at, updated_at)
+       VALUES ('octo/app', 7, 't', 'x', 'factory', 'communicator', 'awaiting-owner', 'x', 'x')`,
+    ).run();
+    await threads.progress();
+    await followSeven();
+    expect(reactionCalls()).toEqual([]);
+    tasks.create({ repo: "octo/app", issueNumber: 7, title: "Add a flag" });
+    await threads.progress();
+    expect(reactions[`${SLACK_CHANNEL}:${ROOT}`]).toEqual(["hourglass_flowing_sand"]);
   });
 
   it("gives a thread linked mid-task the reaction for the task's current stage", async () => {

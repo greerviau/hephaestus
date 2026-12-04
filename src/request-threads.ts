@@ -358,9 +358,8 @@ export class RequestThreads {
           ? undefined
           : milestone(event, task, this.options.dashboardUrl(), this.prHistory(event));
       if (thread !== undefined && text !== undefined) await this.post(thread, text);
-      if (thread !== undefined && event.kind.startsWith("stage:")) {
-        statuses.set(thread.chat, { thread, stage: event.kind.slice("stage:".length) as Stage });
-      }
+      const stage = stageOf(event);
+      if (thread !== undefined && stage !== undefined) statuses.set(thread.chat, { thread, stage });
       // Saved before the evidence, so a failure there cannot hold the feed on this event.
       setMeta(this.db, CURSOR_KEY, String(event.id));
       const opened =
@@ -482,6 +481,12 @@ export class RequestThreads {
       if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
     }
   }
+}
+
+/** The stage an event moves its task to; a new task's `admitted` event puts it in Admitted. */
+function stageOf(event: TaskEvent): Stage | undefined {
+  if (event.kind === "admitted") return "Admitted";
+  return event.kind.startsWith("stage:") ? (event.kind.slice("stage:".length) as Stage) : undefined;
 }
 
 /** A reason as a clause: trimmed, kept short, and without its final stop, which the caller adds. */
