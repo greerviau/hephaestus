@@ -19,6 +19,7 @@ import {
 import { ATTACHMENT_BRANCH, type Attachment } from "../../src/factory/attachments.js";
 import { Intake, issueKey } from "../../src/factory/intake.js";
 import { Pipeline, type PipelineBoard } from "../../src/factory/pipeline.js";
+import type { FactoryBoard, NewTask } from "../../src/hermes/board.js";
 import { type Database, openStore } from "../../src/store.js";
 import type { LaunchOptions, T3Adapter } from "../../src/t3/adapter.js";
 import { T3ToolError } from "../../src/t3/connection.js";
@@ -798,4 +799,36 @@ export async function only<T>(items: Promise<readonly T[]>): Promise<T> {
     throw new Error(`expected one item, got ${String(all.length)}`);
   }
   return item;
+}
+
+/**
+ * A board for intake that records each batch of board tasks it is asked to create, and answers
+ * each task with the id `create` gives, as parked when it asked to be. A `create` that throws
+ * fails the whole batch, as a failed Hermes process does.
+ */
+export function intakeBoard(create: (task: NewTask) => Promise<string> | string): {
+  board: () => Pick<FactoryBoard, "createTasks" | "park">;
+  batches: NewTask[][];
+  parked: string[];
+} {
+  const batches: NewTask[][] = [];
+  const parked: string[] = [];
+  const board = {
+    createTasks: async (tasks: readonly NewTask[]) => {
+      batches.push([...tasks]);
+      const created = [];
+      for (const task of tasks) {
+        created.push({
+          id: await create(task),
+          status: task.park === undefined ? "ready" : "scheduled",
+        });
+      }
+      return created;
+    },
+    park: (id: string, note: string) => {
+      parked.push(`${id} ${note}`);
+      return Promise.resolve();
+    },
+  };
+  return { board: () => board, batches, parked };
 }
