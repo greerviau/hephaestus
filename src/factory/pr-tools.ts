@@ -10,7 +10,7 @@ export const MAX_DIFF_CHARS = 30_000;
 /** The most changed files `read_pull_request_diff` lists. */
 const MAX_LISTED_FILES = 300;
 
-/** How many of the default branch's newest commits `read_ci_timings` gives the CI runs of. */
+/** How many of the default branch's newest commits read_ci_timings gives the CI runs of. */
 export const CI_TIMING_COMMITS = 10;
 
 /** The most comments of each kind `list_pull_request_comments` returns, newest kept. */
@@ -98,6 +98,22 @@ function timing(
       ? { note: "GitHub gives no usable start and end time for this run." }
       : {}),
   };
+}
+
+/** An unread check suite may hold any number of check runs, so it adds no count of runs. */
+function omittedNote(runs: number, suites: number): string {
+  const notes: string[] = [];
+  if (runs > 0) {
+    notes.push(
+      `${String(runs)} more check ${runs === 1 ? "run" : "runs"} in the listed check suites ${runs === 1 ? "is" : "are"} left out.`,
+    );
+  }
+  if (suites > 0) {
+    notes.push(
+      `${String(suites)} more check ${suites === 1 ? "suite" : "suites"} on these commits ${suites === 1 ? "is" : "are"} left out, with an unknown number of check runs.`,
+    );
+  }
+  return notes.join(" ");
 }
 
 const checkName = (id: string): string => id.replace(/^(check|status):/, "");
@@ -306,10 +322,8 @@ export class ProjectPulls {
         ),
         event: run.event,
       })),
-      ...(found.omittedCheckRuns > 0
-        ? {
-            note: `${String(found.omittedCheckRuns)} more check runs on these commits are left out.`,
-          }
+      ...(found.omittedCheckRuns > 0 || found.omittedCheckSuites > 0
+        ? { note: omittedNote(found.omittedCheckRuns, found.omittedCheckSuites) }
         : {}),
     };
   }

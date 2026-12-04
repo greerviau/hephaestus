@@ -500,10 +500,10 @@ interface RollupEntry {
 
 const PASSING = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
-/** The most check suites `ciTimings` reads of one commit. */
+/** The most check suites ciTimings reads of one commit. */
 const CI_SUITES_PER_COMMIT = 20;
 
-/** The most check runs `ciTimings` reads of one check suite. */
+/** The most check runs ciTimings reads of one check suite. */
 const CI_RUNS_PER_SUITE = 50;
 
 /** A check run on a default-branch commit; GitHub's status is upper case, such as COMPLETED. */
@@ -532,8 +532,10 @@ export interface CiTimings {
   branch: string;
   commits: { sha: string; committedAt: string }[];
   checkRuns: CiCheckRun[];
-  /** Check runs past the bounds of the read, which it leaves out. */
+  /** Check runs past the bound of a check suite the read lists. */
   omittedCheckRuns: number;
+  /** Check suites past the bound of a commit; how many check runs they hold is not read. */
+  omittedCheckSuites: number;
   workflowRuns: CiWorkflowRun[];
 }
 
@@ -2021,8 +2023,7 @@ export class GitHub {
   }
 
   /**
-   * The check runs and GitHub Actions workflow runs of the default branch's newest `commits`
-   * commits, with their times as GitHub gives them: one GraphQL read for the commits and their
+   * The check runs and GitHub Actions workflow runs of the default branch's newest commits, with their times as GitHub gives them: one GraphQL read for the commits and their
    * check runs, and one page of the branch's workflow runs.
    */
   async ciTimings(repo: string, commits: number): Promise<CiTimings> {
@@ -2091,13 +2092,14 @@ export class GitHub {
       throw new Error(`GitHub gives no default branch for ${repo}.`);
     }
     const history = branch.target?.history?.nodes ?? [];
-    let omitted = 0;
+    let omittedRuns = 0;
+    let omittedSuites = 0;
     const checkRuns: CiCheckRun[] = history.flatMap((commit) => {
       const suites = commit.checkSuites.nodes;
-      omitted += commit.checkSuites.totalCount - suites.length;
+      omittedSuites += commit.checkSuites.totalCount - suites.length;
       return suites.flatMap((suite) => {
         const runs = suite.checkRuns?.nodes ?? [];
-        omitted += (suite.checkRuns?.totalCount ?? 0) - runs.length;
+        omittedRuns += (suite.checkRuns?.totalCount ?? 0) - runs.length;
         return runs.map((run) => ({ ...run, commit: commit.oid }));
       });
     });
@@ -2123,7 +2125,8 @@ export class GitHub {
       branch: branch.name,
       commits: history.map((commit) => ({ sha: commit.oid, committedAt: commit.committedDate })),
       checkRuns,
-      omittedCheckRuns: omitted,
+      omittedCheckRuns: omittedRuns,
+      omittedCheckSuites: omittedSuites,
       workflowRuns,
     };
   }

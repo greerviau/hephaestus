@@ -101,6 +101,7 @@ const CI: CiTimings = {
     },
   ],
   omittedCheckRuns: 0,
+  omittedCheckSuites: 0,
   workflowRuns: [
     {
       name: "CI",
@@ -451,11 +452,19 @@ describe("read_ci_timings", () => {
     ]);
   });
 
-  it("says how many check runs the read's bounds left out", async () => {
-    const { call, runs } = await start({ ...CI, omittedCheckRuns: 1 });
-    runs.open("octo/app", "CI time", 3);
-    const result = await call("read_ci_timings");
-    expect(result.value.note).toBe("1 more check runs on these commits are left out.");
+  it("says how many check runs the read's bounds left out, and gives no run count for unread suites", async () => {
+    const note = async (omittedCheckRuns: number, omittedCheckSuites: number) => {
+      const { call, runs } = await start({ ...CI, omittedCheckRuns, omittedCheckSuites });
+      runs.open("octo/app", "CI time", 3);
+      return (await call("read_ci_timings")).value.note;
+    };
+    expect(await note(1, 0)).toBe("1 more check run in the listed check suites is left out.");
+    expect(await note(0, 2)).toBe(
+      "2 more check suites on these commits are left out, with an unknown number of check runs.",
+    );
+    expect(await note(3, 1)).toBe(
+      "3 more check runs in the listed check suites are left out. 1 more check suite on these commits is left out, with an unknown number of check runs.",
+    );
   });
 
   it("reads no other project, and counts each call against the run's limit", async () => {

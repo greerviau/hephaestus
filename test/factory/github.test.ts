@@ -1204,7 +1204,9 @@ describe("GitHub.ciTimings", () => {
       ["lint", "c2"],
       ["test", "c1"],
     ]);
-    expect(timings.omittedCheckRuns).toBe(2);
+    // c2's one suite lists 2 of its 3 runs; c1 lists 1 of its 2 suites, whose runs are not read.
+    expect(timings.omittedCheckRuns).toBe(1);
+    expect(timings.omittedCheckSuites).toBe(1);
     expect(timings.workflowRuns.map((each) => each.commit)).toEqual(["c1"]);
   });
 
