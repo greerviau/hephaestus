@@ -13,7 +13,7 @@ Hephaestus installs a systemd user service on the owner's machine and changes T3
 
 ## Checks
 
-Run these before you open a PR. CI runs the same checks, plus the container test and the Hermes test (`npm run test:hermes`).
+Run these before you open a PR. CI runs the same checks, plus the container test, the Hermes test (`npm run test:hermes`), and titer, described below.
 
 ```sh
 npm ci
@@ -27,6 +27,10 @@ npm run build
 The repo needs Node 22.13 or later and npm 11 or later, as `package.json` requires. If npm is older than 11, `npm ci` fails with a lockfile error: run `npx -y npm@11.6.2 ci` instead. Never run `npm install` to fix that error, and never change the lockfile or the `engines` field for it.
 
 `npm run test:container` needs Docker. It boots systemd in a privileged container. [Development](docs/development.md) describes the integration tests, which run against a real T3 or Hermes and are skipped by default.
+
+### titer
+
+While you develop a change, run `npx titer check --json` and read the report: it shows whether the change's tests fail on the base code and catch mutants of the changed lines. The repo skill in `.agents/skills/titer/` says how to read it. Never weaken a test to make the check pass: do not delete or skip a test, remove an assertion, loosen a matcher, or update a snapshot without a reason in the PR, and do not change `titer.toml` to pass. A reviewer reads the titer report, from the PR's `titer` job summary or a local run, as evidence of what the tests cover, and asks for changes when a test was weakened. CI runs it report-only, so a failing gate does not fail the job.
 
 ## Design rules
 
