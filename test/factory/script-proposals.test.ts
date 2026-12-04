@@ -130,6 +130,34 @@ describe("script proposals", () => {
     expect(scripts.get(id).state).toBe("filed");
   });
 
+  it("gives a lost-reply issue to the approved draft, not an older draft of the same title", async () => {
+    const { h, scripts, tasks } = setup();
+    const older = scripts.propose(input(tasks));
+    const newer = scripts.propose(input(tasks));
+    h.github.createIssueLostReplies = 1;
+    await expect(scripts.approve(newer.id)).rejects.toThrow(/timed out/);
+    await h.intake.poll();
+    const recorded = h.intake.issues().find((issue) => issue.title === input(tasks).title);
+    expect(scripts.waiting().map((each) => each.id)).toEqual([older.id]);
+    expect(scripts.get(newer.id)).toMatchObject({ state: "filed", issueNumber: recorded?.number });
+    expect(scripts.get(older.id)).toMatchObject({ state: "draft", issueNumber: null });
+    await expect(scripts.approve(newer.id)).rejects.toThrow(/is filed/);
+    expect(h.github.writes).toEqual(["issue"]);
+  });
+
+  it("reads no filed proposals while no approval has started", () => {
+    const { h, scripts, tasks } = setup();
+    scripts.propose(input(tasks));
+    const seen: string[] = [];
+    const prepare = h.db.prepare.bind(h.db);
+    h.db.prepare = (sql: string) => {
+      seen.push(sql);
+      return prepare(sql);
+    };
+    expect(scripts.waiting()).toHaveLength(1);
+    expect(seen.filter((sql) => /state = 'filed'|FROM issues/.test(sql))).toEqual([]);
+  });
+
   it("does not take an issue filed for an earlier suggestion of the same title", async () => {
     const { scripts, tasks } = setup();
     const first = scripts.propose(input(tasks));

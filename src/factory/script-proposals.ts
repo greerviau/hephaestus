@@ -33,6 +33,8 @@ export interface ScriptProposal {
   state: ScriptState;
   /** The issue approving it filed on the project; null until then. */
   issueNumber: number | null;
+  /** When an approval started filing its issue; null until one did. */
+  filingAt: string | null;
   createdAt: string;
   decidedAt: string | null;
 }
@@ -57,12 +59,13 @@ interface Row {
   tasks: string;
   state: ScriptState;
   issue_number: number | null;
+  filing_at: string | null;
   created_at: string;
   decided_at: string | null;
 }
 
 const COLUMNS =
-  "id, repo, title, message, purpose, inputs, outputs, path, saves, checked, tasks, state, issue_number, created_at, decided_at";
+  "id, repo, title, message, purpose, inputs, outputs, path, saves, checked, tasks, state, issue_number, filing_at, created_at, decided_at";
 
 function toProposal(row: Row): ScriptProposal {
   return {
@@ -79,6 +82,7 @@ function toProposal(row: Row): ScriptProposal {
     tasks: JSON.parse(row.tasks) as number[],
     state: row.state,
     issueNumber: row.issue_number,
+    filingAt: row.filing_at,
     createdAt: row.created_at,
     decidedAt: row.decided_at,
   };
@@ -193,7 +197,7 @@ export class ScriptProposals {
       db: Database;
       tasks: TaskStore;
       events: ThreadEvents;
-      intake: Pick<Intake, "fileIssue" | "filedTitled">;
+      intake: Pick<Intake, "fileIssue" | "filedMatching">;
       now?: () => Date;
     },
   ) {
@@ -283,37 +287,39 @@ export class ScriptProposals {
   }
 
   /**
-   * Marks filed each draft whose issue intake has recorded, as it does on a poll after a filing
-   * lost its reply, and returns the drafts left. A draft takes the first issue of its project and
-   * title that no other proposal holds, the oldest draft first.
+   * Marks filed each draft whose approval started filing and whose issue intake has since
+   * recorded, as a poll does after a filing lost its reply, and returns the drafts left. The issue
+   * must have the draft's project, title, and body, and no other proposal may hold it; drafts take
+   * issues in the order their filings started.
    */
   private settle(drafts: readonly ScriptProposal[]): ScriptProposal[] {
-    if (drafts.length === 0) return [];
-    const issues = this.options.intake.filedTitled(FILER, [
-      ...new Set(drafts.map((draft) => draft.title)),
-    ]);
-    if (issues.length === 0) return [...drafts];
+    const started = drafts
+      .filter((draft) => draft.filingAt !== null)
+      .sort((a, b) => (a.filingAt ?? "").localeCompare(b.filingAt ?? "") || a.id - b.id);
+    if (started.length === 0) return [...drafts];
+    const matches = this.options.intake.filedMatching(
+      FILER,
+      started.map((draft) => ({ repo: draft.repo, ...this.issue(draft.id) })),
+    );
+    const numbers = [...new Set(matches.flat().map((issue) => issue.number))];
+    if (numbers.length === 0) return [...drafts];
     const held = new Set(
       (
         this.db
           .prepare(
-            "SELECT repo, issue_number AS number FROM script_proposals WHERE state = 'filed'",
+            `SELECT repo, issue_number AS number FROM script_proposals
+             WHERE issue_number IN (${numbers.map(() => "?").join(", ")}) AND state = 'filed'`,
           )
-          .all() as { repo: string; number: number }[]
+          .all(...numbers) as { repo: string; number: number }[]
       ).map(issueKey),
     );
     const settled = new Map<number, number>();
-    for (const draft of [...drafts].sort((a, b) => a.id - b.id)) {
-      const issue = issues.find(
-        (each) =>
-          each.title === draft.title &&
-          each.repo.toLowerCase() === draft.repo.toLowerCase() &&
-          !held.has(issueKey(each)),
-      );
-      if (issue === undefined) continue;
+    started.forEach((draft, index) => {
+      const issue = matches[index]?.find((each) => !held.has(issueKey(each)));
+      if (issue === undefined) return;
       held.add(issueKey(issue));
       settled.set(draft.id, issue.number);
-    }
+    });
     if (settled.size === 0) return [...drafts];
     const at = this.now().toISOString();
     const update = this.db.prepare(
@@ -357,6 +363,10 @@ export class ScriptProposals {
     }
     this.filing.add(id);
     try {
+      // Marked before filing, so a filing whose reply is lost can be matched to this proposal.
+      this.db
+        .prepare("UPDATE script_proposals SET filing_at = ? WHERE id = ?")
+        .run(this.now().toISOString(), id);
       const { title, body } = this.issue(id);
       const issue = await this.options.intake.fileIssue(FILER, proposal.repo, title, body);
       this.db

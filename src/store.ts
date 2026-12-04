@@ -659,8 +659,8 @@ const MIGRATIONS: string[] = [
    CREATE INDEX merges_by_at ON merges (at);
    CREATE INDEX merges_by_task ON merges (task_id, at);`,
   // A project script the improver suggests, which waits for the owner. Approving it files an
-  // issue on the project, whose number the row keeps; the issues index finds that issue by title
-  // when the filing lost its reply.
+  // issue on the project, whose number the row keeps. filing_at marks an approval that started
+  // filing, and the issues index finds its issue by title when the filing lost its reply.
   `CREATE TABLE script_proposals (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      repo TEXT NOT NULL COLLATE NOCASE,
@@ -675,10 +675,12 @@ const MIGRATIONS: string[] = [
      tasks TEXT NOT NULL,
      state TEXT NOT NULL DEFAULT 'draft',
      issue_number INTEGER,
+     filing_at TEXT,
      created_at TEXT NOT NULL,
      decided_at TEXT
    );
    CREATE INDEX script_proposals_by_state ON script_proposals (state, id);
+   CREATE INDEX script_proposals_by_issue ON script_proposals (issue_number);
    CREATE TABLE script_evidence (
      proposal_id INTEGER NOT NULL REFERENCES script_proposals (id),
      environment_id TEXT NOT NULL,

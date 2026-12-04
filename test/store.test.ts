@@ -1073,15 +1073,17 @@ describe("schema indexes", () => {
       "script_proposals",
     ],
     [
-      "the script proposals that hold a filed issue",
-      "SELECT repo, issue_number AS number FROM script_proposals WHERE state = 'filed'",
+      "the filed script proposals that hold one of some issues",
+      `SELECT repo, issue_number AS number FROM script_proposals
+       WHERE issue_number IN (?, ?) AND state = 'filed'`,
       "script_proposals",
     ],
     [
-      "the factory issues a filer filed under some titles",
-      `SELECT repo, number FROM issues WHERE filed_by = ? AND provenance = 'factory'
-         AND title IN (?, ?)`,
-      "issues",
+      "the factory issues a filer filed under some titles, with their tasks' text",
+      `SELECT i.repo, i.number, t.issue_body AS kept_body
+       FROM issues i LEFT JOIN tasks t ON t.id = i.task_id
+       WHERE i.filed_by = ? AND i.provenance = 'factory' AND i.title IN (?, ?)`,
+      "i",
     ],
     [
       "a script proposal's evidence",
