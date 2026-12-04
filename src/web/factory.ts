@@ -56,10 +56,19 @@ export interface FactoryPages {
         behind?: number;
         upToDate?: boolean;
         missing?: boolean;
+        /** The branch's commit on origin at the last check that worked. */
+        tip?: string;
+        /** When the last check that worked ended, as ISO 8601. */
+        checkedAt?: string;
         commits?: readonly NewCommit[];
         command: string;
       }
     | undefined;
+  /**
+   * Fetches the update branch and compares it with the running commit, for the Update page's
+   * Check for updates. Rejects with why when the check failed, keeping the last result.
+   */
+  checkForUpdates?: () => Promise<void>;
   /** The branch the update page checks and updates to, and how to change it. */
   updateBranch?: Pick<UpdateBranchSetting, "current" | "save">;
   /** Runs `update` for the update page; absent in tests that leave the page out. */

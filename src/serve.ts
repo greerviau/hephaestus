@@ -307,6 +307,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     }),
     updating: () => updateLocked(paths.updateLock),
     updateBranch,
+    checkForUpdates: () => versionCheck.check(),
     version: () => {
       const state = versionCheck.state();
       return state === undefined ? undefined : { ...state, command: updateCommand };

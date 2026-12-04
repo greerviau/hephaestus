@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { setUp, startDashboard, type Dashboard } from "./dashboard.js";
+import { CheckRunningError } from "../../src/version-check.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -387,5 +388,153 @@ describe("Update page layout", () => {
     expect(html).toContain('<span class="title">fix: keep &lt;the&gt; log short</span>');
     expect(html).toContain('<p class="note">And 1 older commit.</p>');
     expect(html).toContain("node /srv/hephaestus/dist/cli.js update");
+  });
+});
+
+/** A version check whose next answer the test sets, like the one the service runs. */
+function fakeCheck(start: { behind?: number; tip?: string; checkedAt?: string }) {
+  let found = start;
+  let next: typeof found | Error = start;
+  let checks = 0;
+  return {
+    get checks() {
+      return checks;
+    },
+    answer(value: typeof found | Error) {
+      next = value;
+    },
+    version: () => ({ ...version(), upToDate: found.behind === 0, ...found }),
+    checkForUpdates: () => {
+      checks += 1;
+      if (next instanceof Error) return Promise.reject(next);
+      found = next;
+      return Promise.resolve();
+    },
+  };
+}
+
+describe("Check for updates", () => {
+  const EARLIER = "2026-12-04T09:00:00.000Z";
+  const LATER = "2026-12-04T09:30:00.000Z";
+
+  it("has its own button beside Update now", async () => {
+    const fake = fakeCheck({ behind: 0, checkedAt: EARLIER });
+    dashboard = await startDashboard({
+      updater: fakeUpdater({ running: false }).updater,
+      version: fake.version,
+      checkForUpdates: fake.checkForUpdates,
+    });
+
+    const page = await dashboard.get("/update");
+    const head = /<div class="head">[^]*?<p class="sub">/.exec(page.html)?.[0];
+    expect(head).toMatch(
+      /<form class="inline" method="post" action="\/update\/check"><button type="submit">Check for updates<\/button><\/form><form class="inline" method="post" action="\/update">/,
+    );
+    expect(facts(page.html)).toContain(
+      `<span class="k">last check</span><time datetime="${EARLIER}"`,
+    );
+  });
+
+  it("finds nothing newer, and the page says so with the new check time", async () => {
+    const fake = fakeCheck({ behind: 3, checkedAt: EARLIER });
+    const runner = fakeUpdater({ running: false });
+    dashboard = await startDashboard({
+      updater: runner.updater,
+      version: fake.version,
+      checkForUpdates: fake.checkForUpdates,
+    });
+    expect(facts((await dashboard.get("/update")).html)).toContain(
+      '<span class="k">origin/main</span>3 new commits',
+    );
+
+    fake.answer({ behind: 0, tip: "abcdef1234567890", checkedAt: LATER });
+    const response = await dashboard.post("/update/check");
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/update");
+    expect(fake.checks).toBe(1);
+    expect(runner.started).toHaveLength(0);
+
+    const page = await dashboard.get("/update");
+    expect(facts(page.html)).toContain(
+      '<span class="k">origin/main</span>Nothing newer at the last check',
+    );
+    expect(facts(page.html)).toContain(`<time datetime="${LATER}"`);
+    expect(page.html).toContain("Up to date at <code>abcdef1</code>");
+  });
+
+  it("finds a newer commit and names its short hash", async () => {
+    const fake = fakeCheck({ behind: 0, checkedAt: EARLIER });
+    const runner = fakeUpdater({ running: false });
+    dashboard = await startDashboard({
+      updater: runner.updater,
+      version: fake.version,
+      checkForUpdates: fake.checkForUpdates,
+    });
+
+    fake.answer({ behind: 1, tip: "9876543210fedcba", checkedAt: LATER });
+    expect((await dashboard.post("/update/check")).status).toBe(303);
+    expect(runner.started).toHaveLength(0);
+
+    const page = await dashboard.get("/update");
+    expect(facts(page.html)).toContain(
+      '<span class="k">origin/main</span>1 new commit, newest 9876543</span>',
+    );
+    expect(facts(page.html)).toContain(`<time datetime="${LATER}"`);
+    expect(page.html).not.toContain("Up to date at");
+    expect(page.html).toMatch(/<button type="submit" class="primary">Update now<\/button>/);
+  });
+
+  it("shows why a check failed and keeps the last status", async () => {
+    const fake = fakeCheck({ behind: 2, tip: "9876543210fedcba", checkedAt: EARLIER });
+    dashboard = await startDashboard({
+      updater: fakeUpdater({ running: false }).updater,
+      version: fake.version,
+      checkForUpdates: fake.checkForUpdates,
+    });
+
+    fake.answer(new Error("git fetch failed: Could not resolve host"));
+    const response = await dashboard.post("/update/check");
+    expect(response.status).toBe(502);
+    const html = await response.text();
+    expect(html).toContain("The check for updates failed");
+    expect(html).toContain("git fetch failed: Could not resolve host");
+    expect(facts(html)).toContain(
+      '<span class="k">origin/main</span>2 new commits, newest 9876543</span>',
+    );
+    expect(facts(html)).toContain(`<time datetime="${EARLIER}"`);
+  });
+
+  it("refuses a check while another runs", async () => {
+    const fake = fakeCheck({ behind: 0, checkedAt: EARLIER });
+    dashboard = await startDashboard({
+      updater: fakeUpdater({ running: false }).updater,
+      version: fake.version,
+      checkForUpdates: () => Promise.reject(new CheckRunningError()),
+    });
+
+    const response = await dashboard.post("/update/check");
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("A check for updates is already running.");
+  });
+
+  it("does not check while an update runs", async () => {
+    const fake = fakeCheck({ behind: 2, checkedAt: EARLIER });
+    dashboard = await startDashboard({
+      updater: fakeUpdater({ running: true }).updater,
+      version: fake.version,
+      checkForUpdates: fake.checkForUpdates,
+    });
+
+    const page = await dashboard.get("/update");
+    expect(page.html).not.toContain("Check for updates");
+    const response = await dashboard.post("/update/check");
+    expect(response.status).toBe(409);
+    expect(fake.checks).toBe(0);
+  });
+
+  it("has no check when the service cannot check", async () => {
+    dashboard = await startDashboard({ updater: fakeUpdater({ running: false }).updater, version });
+    expect((await dashboard.get("/update")).html).not.toContain("Check for updates");
+    expect((await dashboard.post("/update/check")).status).toBe(404);
   });
 });
