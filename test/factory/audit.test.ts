@@ -8,6 +8,8 @@ import { ConfigStore } from "../../src/config/store.js";
 import { auditSettings, type AuditConfig } from "../../src/config/audit.js";
 import { isAuditFinding, waitsOnTriage, type TrackedIssue } from "../../src/factory/intake.js";
 import type { IssueApi } from "../../src/factory/issue-tools.js";
+import type { CiTimings } from "../../src/factory/github.js";
+import type { PrApi } from "../../src/factory/pr-tools.js";
 import { FactoryMcp, ROLE_TOOLS, changeTools } from "../../src/factory/mcp.js";
 import { AUDIT_CALL_LIMIT, AUDIT_TIMEOUT_MS, AuditRuns, Audits } from "../../src/factory/audit.js";
 import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
@@ -49,8 +51,66 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+/** What the fake GitHub client gives as the CI runs of a project's default branch. */
+const CI: CiTimings = {
+  branch: "main",
+  commits: [
+    { sha: "c2", committedAt: "2026-11-02T10:00:00Z" },
+    { sha: "c1", committedAt: "2026-11-01T10:00:00Z" },
+  ],
+  checkRuns: [
+    {
+      name: "test",
+      commit: "c2",
+      status: "IN_PROGRESS",
+      conclusion: null,
+      startedAt: "2026-11-02T10:01:00Z",
+      completedAt: null,
+    },
+    {
+      name: "test",
+      commit: "c1",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      startedAt: "2026-11-01T10:01:00Z",
+      completedAt: "2026-11-01T10:13:30Z",
+    },
+    {
+      name: "lint",
+      commit: "c1",
+      status: "COMPLETED",
+      conclusion: "SKIPPED",
+      startedAt: null,
+      completedAt: "2026-11-01T10:01:00Z",
+    },
+  ],
+  omittedCheckRuns: 0,
+  workflowRuns: [
+    {
+      name: "CI",
+      commit: "c2",
+      event: "push",
+      status: "queued",
+      conclusion: null,
+      startedAt: "2026-11-02T10:00:30Z",
+      updatedAt: "2026-11-02T10:00:40Z",
+    },
+    {
+      name: "CI",
+      commit: "c1",
+      event: "push",
+      status: "completed",
+      conclusion: "failure",
+      startedAt: "2026-11-01T10:00:30Z",
+      updatedAt: "2026-11-01T10:15:30Z",
+    },
+  ],
+};
+
 interface Started {
   h: Harness;
+  /** The repos and commit counts the fake GitHub client was asked for CI times. */
+  ciReads: [string, number][];
   runs: AuditRuns;
   call: (
     name: string,
@@ -61,6 +121,7 @@ interface Started {
 
 async function start(): Promise<Started> {
   const h = harness();
+  const ciReads: [string, number][] = [];
   const store = new ConfigStore(h.db);
   const config = sampleConfig();
   config.projects["octo/other"] = { policy: { preset: "standard", overrides: {} } };
@@ -93,6 +154,12 @@ async function start(): Promise<Started> {
           subIssues: [],
         }),
     } as unknown as IssueApi,
+    pulls: {
+      ciTimings: (repo: string, commits: number) => {
+        ciReads.push([repo, commits]);
+        return Promise.resolve(CI);
+      },
+    } as unknown as PrApi,
     projectDocs: {
       readme: (repo) => Promise.resolve(`# ${repo}\n`),
       docs: () => Promise.resolve([]),
@@ -120,6 +187,7 @@ async function start(): Promise<Started> {
   };
   return {
     h,
+    ciReads,
     runs: new AuditRuns({ db: h.db }),
     call: async (name, args = {}) => {
       const client = await connect();
@@ -233,6 +301,7 @@ describe("the auditor's tools", () => {
       "get_project_context",
       "list_issues",
       "list_project_files",
+      "read_ci_timings",
       "read_issue",
       "read_project_file",
       "search_project_code",
@@ -281,6 +350,88 @@ describe("the auditor's tools", () => {
     expect(result.value.error).toBe(
       `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Stop now.`,
     );
+  });
+});
+
+describe("read_ci_timings", () => {
+  it("gives an audit run the durations of CI on its project's newest default-branch commits", async () => {
+    const { call, runs, ciReads } = await start();
+    runs.open("octo/app", "CI time", 3);
+    const result = await call("read_ci_timings");
+    expect(result.error).toBe(false);
+    expect(ciReads).toEqual([["octo/app", 10]]);
+    expect(result.value).toMatchObject({
+      repo: "octo/app",
+      branch: "main",
+      commits: [
+        { commit: "c2", committed_at: "2026-11-02T10:00:00Z" },
+        { commit: "c1", committed_at: "2026-11-01T10:00:00Z" },
+      ],
+    });
+    expect(result.value.check_runs).toEqual([
+      {
+        name: "test",
+        commit: "c2",
+        started_at: "2026-11-02T10:01:00Z",
+        ended_at: null,
+        duration_seconds: null,
+        unfinished: "The run has not finished; GitHub says it is in_progress.",
+      },
+      {
+        name: "test",
+        commit: "c1",
+        started_at: "2026-11-01T10:01:00Z",
+        ended_at: "2026-11-01T10:13:30Z",
+        duration_seconds: 750,
+        conclusion: "success",
+      },
+      {
+        name: "lint",
+        commit: "c1",
+        started_at: null,
+        ended_at: "2026-11-01T10:01:00Z",
+        duration_seconds: null,
+        conclusion: "skipped",
+        note: "GitHub gives no usable start and end time for this run.",
+      },
+    ]);
+    expect(result.value.workflow_runs).toEqual([
+      {
+        name: "CI",
+        commit: "c2",
+        event: "push",
+        started_at: "2026-11-02T10:00:30Z",
+        ended_at: null,
+        duration_seconds: null,
+        unfinished: "The run has not finished; GitHub says it is queued.",
+      },
+      {
+        name: "CI",
+        commit: "c1",
+        event: "push",
+        started_at: "2026-11-01T10:00:30Z",
+        ended_at: "2026-11-01T10:15:30Z",
+        duration_seconds: 900,
+        conclusion: "failure",
+      },
+    ]);
+  });
+
+  it("reads no other project, and counts each call against the run's limit", async () => {
+    const { call, runs, ciReads, h } = await start();
+    const id = runs.open("octo/app", "CI time", 3);
+    const other = await call("read_ci_timings", { repo: "octo/other" });
+    expect(other.value.error).toBe(
+      "This run is only about octo/app; no other project can be read.",
+    );
+    expect((await call("read_ci_timings", { repo: "OCTO/app" })).error).toBe(false);
+    expect(runs.run(id)?.calls).toBe(2);
+    h.db.prepare("UPDATE audit_runs SET calls = ? WHERE id = ?").run(AUDIT_CALL_LIMIT, id);
+    const late = await call("read_ci_timings");
+    expect(late.value.error).toBe(
+      `This run has reached its limit of ${String(AUDIT_CALL_LIMIT)} tool calls. Stop now.`,
+    );
+    expect(ciReads).toEqual([["octo/app", 10]]);
   });
 });
 

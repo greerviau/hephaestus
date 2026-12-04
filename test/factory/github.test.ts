@@ -1128,6 +1128,84 @@ describe("GitHub.workflowsRunning", () => {
   });
 });
 
+describe("GitHub.ciTimings", () => {
+  it("reads the default branch's newest commits with their check runs, and that branch's workflow runs on them", async () => {
+    const calls: string[][] = [];
+    const run: CommandRun = (_file, args) => {
+      calls.push([...args]);
+      if (args[1] === "graphql") {
+        const suite = (names: string[], total: number) => ({
+          checkRuns: {
+            totalCount: total,
+            nodes: names.map((name) => ({
+              name,
+              status: "COMPLETED",
+              conclusion: "SUCCESS",
+              startedAt: "2026-11-01T10:00:00Z",
+              completedAt: "2026-11-01T10:05:00Z",
+            })),
+          },
+        });
+        return Promise.resolve(
+          JSON.stringify({
+            data: {
+              repository: {
+                defaultBranchRef: {
+                  name: "trunk",
+                  target: {
+                    history: {
+                      nodes: [
+                        {
+                          oid: "c2",
+                          committedDate: "2026-11-02T10:00:00Z",
+                          checkSuites: { totalCount: 1, nodes: [suite(["test", "lint"], 3)] },
+                        },
+                        {
+                          oid: "c1",
+                          committedDate: "2026-11-01T10:00:00Z",
+                          checkSuites: { totalCount: 2, nodes: [suite(["test"], 1)] },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        );
+      }
+      const workflow = (commit: string) => ({
+        name: "CI",
+        commit,
+        event: "push",
+        status: "completed",
+        conclusion: "success",
+        startedAt: "2026-11-01T10:00:00Z",
+        updatedAt: "2026-11-01T10:06:00Z",
+      });
+      return Promise.resolve(JSON.stringify([workflow("c1"), workflow("old")]));
+    };
+    const timings = await new GitHub("gh", run).ciTimings("octo/app", 10);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual(expect.arrayContaining(["owner=octo", "name=app", "commits=10"]));
+    expect(calls[1]).toEqual(
+      expect.arrayContaining(["GET", "repos/octo/app/actions/runs", "branch=trunk"]),
+    );
+    expect(timings.branch).toBe("trunk");
+    expect(timings.commits).toEqual([
+      { sha: "c2", committedAt: "2026-11-02T10:00:00Z" },
+      { sha: "c1", committedAt: "2026-11-01T10:00:00Z" },
+    ]);
+    expect(timings.checkRuns.map((each) => [each.name, each.commit])).toEqual([
+      ["test", "c2"],
+      ["lint", "c2"],
+      ["test", "c1"],
+    ]);
+    expect(timings.omittedCheckRuns).toBe(2);
+    expect(timings.workflowRuns.map((each) => each.commit)).toEqual(["c1"]);
+  });
+});
+
 describe("GitHub merges it did not make", () => {
   /** A gh whose merge reply is lost after the PR merged as `mergeCommit`, by `mergedBy`. */
   function merged(mergedBy: string, fields: Record<string, unknown> = {}): CommandRun {

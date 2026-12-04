@@ -10,6 +10,9 @@ export const MAX_DIFF_CHARS = 30_000;
 /** The most changed files `read_pull_request_diff` lists. */
 const MAX_LISTED_FILES = 300;
 
+/** How many of the default branch's newest commits `read_ci_timings` gives the CI runs of. */
+const CI_TIMING_COMMITS = 10;
+
 /** The most comments of each kind `list_pull_request_comments` returns, newest kept. */
 const MAX_LISTED_COMMENTS = 100;
 
@@ -26,6 +29,7 @@ export type PrApi = Pick<
   | "pullRequestFiles"
   | "pullRequestComments"
   | "commentOnPullRequest"
+  | "ciTimings"
 >;
 
 /** What the factory's own review recorded for the task a PR belongs to. */
@@ -60,6 +64,40 @@ function latestDecisive(reviews: readonly PullRequestReview[]): PullRequestRevie
     latest.set(review.author.toLowerCase(), review);
   }
   return [...latest.values()];
+}
+
+/**
+ * One CI run's times. A run that has not finished, or lacks a time, or whose end comes before its
+ * start, has no duration, so no partial or bogus number reads as how long it took.
+ */
+function timing(
+  name: string,
+  commit: string,
+  finished: boolean,
+  startedAt: string | null,
+  endedAt: string | null,
+  conclusion: string | null,
+  status: string | null,
+): Record<string, unknown> {
+  const start = startedAt === null ? Number.NaN : Date.parse(startedAt);
+  const end = endedAt === null ? Number.NaN : Date.parse(endedAt);
+  const ms = end - start;
+  const timed = finished && Number.isFinite(ms) && ms >= 0;
+  return {
+    name,
+    commit,
+    started_at: startedAt,
+    ended_at: finished ? endedAt : null,
+    duration_seconds: timed ? Math.round(ms / 1000) : null,
+    ...(finished
+      ? { conclusion: conclusion?.toLowerCase() ?? null }
+      : {
+          unfinished: `The run has not finished; GitHub says it is ${(status ?? "unknown").toLowerCase()}.`,
+        }),
+    ...(finished && !timed
+      ? { note: "GitHub gives no usable start and end time for this run." }
+      : {}),
+  };
 }
 
 const checkName = (id: string): string => id.replace(/^(check|status):/, "");
@@ -234,6 +272,48 @@ export class ProjectPulls {
     };
   }
 
+  /** The durations of the CI runs on the default branch's newest commits. */
+  async ciTimings(repo: string): Promise<Record<string, unknown>> {
+    const target = this.target(repo);
+    const found = await target.api.ciTimings(target.repo, CI_TIMING_COMMITS);
+    return {
+      repo: target.repo,
+      branch: found.branch,
+      commits: found.commits.map((commit) => ({
+        commit: commit.sha,
+        committed_at: commit.committedAt,
+      })),
+      check_runs: found.checkRuns.map((run) =>
+        timing(
+          run.name,
+          run.commit,
+          run.status === "COMPLETED",
+          run.startedAt,
+          run.completedAt,
+          run.conclusion,
+          run.status,
+        ),
+      ),
+      workflow_runs: found.workflowRuns.map((run) => ({
+        ...timing(
+          run.name ?? "workflow",
+          run.commit,
+          run.status === "completed",
+          run.startedAt,
+          run.updatedAt,
+          run.conclusion,
+          run.status,
+        ),
+        event: run.event,
+      })),
+      ...(found.omittedCheckRuns > 0
+        ? {
+            note: `${String(found.omittedCheckRuns)} more check runs on these commits are left out.`,
+          }
+        : {}),
+    };
+  }
+
   async comment(repo: string, number: number, body: string): Promise<Record<string, unknown>> {
     const target = this.target(repo);
     if (body.trim() === "") throw new Error("The comment is empty; nothing was posted.");
@@ -252,8 +332,9 @@ const filePath = z
   .describe("one changed file's path, to read only that file's diff; leave it out for all");
 
 /**
- * The tools for reading the pull requests of factory projects from a chat, and commenting on them.
- * The descriptions say when to use each, because they are all the agent reads.
+ * The tools for reading the pull requests of factory projects from a chat, and commenting on them,
+ * and the auditor's read of a project's CI times. The descriptions say when to use each, because
+ * they are all the agent reads.
  */
 export const PR_TOOLS = [
   tool({
@@ -300,5 +381,21 @@ export const PR_TOOLS = [
     roles: COMMUNICATOR,
     readOnly: false,
     run: ({ repo, pr_number, body }, { pulls }) => pulls.comment(repo, pr_number, body),
+  }),
+  tool({
+    name: "read_ci_timings",
+    description: `List how long CI took on the newest ${String(CI_TIMING_COMMITS)} commits of the project's default branch: each check run and each GitHub Actions workflow run, with its name, commit, start time, end time, duration in seconds, and conclusion. A run that has not finished has no end time or duration and says it is unfinished. A workflow run's end is GitHub's last update of it. It reads only.`,
+    shape: {
+      repo: z
+        .string()
+        .optional()
+        .describe("owner/repo of the run's project; leave it out for the run's project"),
+    },
+    roles: ["auditor"],
+    readOnly: true,
+    run: ({ repo }, { pulls }) => {
+      if (repo === undefined) throw new Error("Pass repo.");
+      return pulls.ciTimings(repo);
+    },
   }),
 ];
