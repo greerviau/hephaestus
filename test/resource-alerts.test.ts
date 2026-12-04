@@ -49,6 +49,7 @@ function hostWith(use: { disk?: number; memory?: number; load?: number }): HostR
       usedPercent: use.disk ?? 50,
     },
     uptimeSeconds: 1000,
+    addresses: null,
   };
 }
 

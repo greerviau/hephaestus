@@ -1,11 +1,12 @@
 import { readFileSync, statfsSync } from "node:fs";
-import { cpus, freemem, hostname, loadavg, totalmem, uptime } from "node:os";
+import { cpus, freemem, hostname, loadavg, networkInterfaces, totalmem, uptime } from "node:os";
 import { ExecError, exec } from "./exec.js";
 import type { Database } from "./store.js";
 import { ThreadEvents } from "./t3/events.js";
 import { GATEWAY_SERVICE_NAME, SERVICE_NAME } from "./paths.js";
 import { parseWindow } from "./factory/stats.js";
 import {
+  machineAddresses,
   resourceReadings,
   resourcesText,
   usedPercent,
@@ -28,6 +29,8 @@ export interface HostProbe {
   hostname(): string;
   /** The text of /etc/os-release, or undefined where there is none. */
   osRelease(): string | undefined;
+  /** Every IP address on the machine's network interfaces. */
+  addresses(): string[];
 }
 
 /** What `systemctl --user is-active` says of a unit, or undefined when systemd cannot be asked. */
@@ -56,6 +59,8 @@ const systemProbe: HostProbe = {
       return undefined;
     }
   },
+  addresses: () =>
+    Object.values(networkInterfaces()).flatMap((list) => (list ?? []).map((each) => each.address)),
 };
 
 const systemServiceState: ServiceProbe = async (unit) => {
@@ -234,6 +239,8 @@ export interface HostReadings {
   memory: { totalBytes: number; freeBytes: number; usedBytes: number; usedPercent: number } | null;
   disk: { totalBytes: number; freeBytes: number; usedPercent: number } | null;
   uptimeSeconds: number | null;
+  /** The addresses machineAddresses keeps, or null when the read failed or kept none. */
+  addresses: string[] | null;
 }
 
 function attempt<T>(read: () => T): T | undefined {
@@ -275,6 +282,7 @@ export function readHost(options: { path: string; probe?: HostProbe }): HostRead
   const uptimeSeconds = attempt(() => probe.uptimeSeconds());
   const name = attempt(() => probe.hostname())?.trim();
   const os = osName(attempt(() => probe.osRelease()));
+  const addresses = machineAddresses(attempt(() => probe.addresses()) ?? []);
   const [one, five, fifteen] = load ?? [];
   const loadRead =
     one !== undefined &&
@@ -292,6 +300,7 @@ export function readHost(options: { path: string; probe?: HostProbe }): HostRead
   return {
     name: name === undefined || name === "" ? null : name,
     os: os ?? null,
+    addresses: addresses.length === 0 ? null : addresses,
     cores: positive(cores) ? cores : null,
     load: loadRead ? { oneMinute: one, fiveMinutes: five, fifteenMinutes: fifteen } : null,
     memory: memoryRead

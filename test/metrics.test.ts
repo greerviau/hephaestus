@@ -25,6 +25,7 @@ const HOST: HostReadings = {
   memory: { totalBytes: 16 * GIB, freeBytes: 4 * GIB, usedBytes: 12 * GIB, usedPercent: 75 },
   disk: { totalBytes: 100 * GIB, freeBytes: 40 * GIB, usedPercent: 60 },
   uptimeSeconds: 90_000,
+  addresses: ["192.0.2.5"],
 };
 
 function setup(settings: MetricsSettings = DEFAULT_METRICS, host: HostReadings = HOST) {

@@ -698,6 +698,7 @@ function hostRow(row: {
       "Services",
       `${serviceState("Hephaestus", services.service)} ${serviceState("Hermes gateway", services.hermesGateway)}`,
     ],
+    ["Address", host.addresses === null ? UNREAD : escapeHtml(host.addresses.join(", "))],
     ["Uptime", host.uptimeSeconds === null ? UNREAD : duration(host.uptimeSeconds)],
     [
       "CPU",
@@ -771,6 +772,15 @@ function systemFact(facts: WorkerFacts | null): string {
       : `${gibText(resources.disk.totalBytes)} disk`,
   ].filter((part) => part !== "");
   return escapeHtml([line, ...size].join(", "));
+}
+
+/** A report whose addresses were all loopback or link-local differs from one that sent none. */
+function addressFact(facts: WorkerFacts | null): string {
+  const addresses = facts?.addresses;
+  if (addresses === undefined) return NOT_REPORTED;
+  return addresses.length === 0
+    ? '<span class="muted">None found</span>'
+    : escapeHtml(addresses.join(", "));
 }
 
 /** The tools found with their versions, then those the worker lacks and those it did not report. */
@@ -1008,6 +1018,7 @@ function machineRow(row: MachineRow): string {
     : [];
   const pairs: [string, string][] = [
     ["System", systemFact(view.facts)],
+    ["Address", addressFact(view.facts)],
     ...live,
     ["Tools", toolFacts(view.facts)],
     [

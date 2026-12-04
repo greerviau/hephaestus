@@ -24,6 +24,7 @@ const probe: HostProbe = {
   processUptimeSeconds: () => 3_700,
   hostname: () => "anvil",
   osRelease: () => 'NAME="Ubuntu"\nVERSION_ID="26.04"\n',
+  addresses: () => ["192.0.2.5"],
 };
 
 const SERVICES = { service: "active", hermesGateway: null };
