@@ -634,7 +634,7 @@ const JOBS = [
   {
     key: "setup",
     job: "Housekeeping",
-    does: "Deploys config to workers and signs them in, on each worker's Claude or Codex, with this model on its provider. Runs on your own T3 instance only on a worker with neither signed in yet.",
+    does: "Deploys config to workers and signs them in, on each worker's Claude or Codex, with this model on its provider. Runs on your own T3 instance only for a worker's first deploy and first sign-in.",
   },
 ] as const;
 

@@ -128,7 +128,7 @@ export interface FactorySettings {
   suggestions: boolean;
   /**
    * The model setup threads run on a worker's factory instance of its provider. The instance runs
-   * them only on a worker with no factory instance signed in yet, such as before its first sign-in.
+   * only a worker's first deploy and first sign-in, before any factory instance can run them.
    */
   setup: ModelChoice & { instanceId: string };
   limits: {

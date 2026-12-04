@@ -1035,9 +1035,9 @@ describe("Models tab", () => {
     expect(selected(html, "Implement model")).toBe("claude-sonnet-5-5");
     expect(selected(html, "Review model")).toBe("gpt-6.2-sol");
     expect(selected(html, "Housekeeping model")).toBe("claude-sonnet-5-5");
-    // Setup threads run on the workers' factory instances; the owner's instance is a fallback.
+    // Setup threads run on the workers' factory instances; the owner's only bootstraps a worker.
     expect(html).toContain(
-      "Deploys config to workers and signs them in, on each worker's Claude or Codex, with this model on its provider. Runs on your own T3 instance only on a worker with neither signed in yet.",
+      "Deploys config to workers and signs them in, on each worker's Claude or Codex, with this model on its provider. Runs on your own T3 instance only for a worker's first deploy and first sign-in.",
     );
     expect(html).not.toMatch(/<input [^>]*name="(claude|codex|setup)\.model"/);
     expect(html).toContain("<summary>Provider options</summary>");

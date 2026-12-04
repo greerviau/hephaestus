@@ -40,6 +40,9 @@ import {
 export const FACTORY_CLAUDE = "hephaestus-claude";
 export const FACTORY_CODEX = "hephaestus-codex";
 /** Each provider's factory instance on a worker, which every factory and setup thread runs on. */
+/** Why a setup thread that is not a worker's first deploy or first sign-in did not start. */
+const NO_SETUP_INSTANCE =
+  "neither Factory Claude nor Factory Codex on this worker is signed in to run it, and Hephaestus runs your own T3 instance only for a worker's first deploy and first sign-in";
 export const FACTORY_INSTANCES: Record<Provider, string> = {
   claude: FACTORY_CLAUDE,
   codex: FACTORY_CODEX,
@@ -917,6 +920,10 @@ export class WorkerManager {
               ...launchModel(testModel(config, "codex"), "codex"),
             }
           : this.setupChoice(environmentId, kind, config);
+    if (choice === undefined) {
+      this.update(id, { status: "failed", detail: { reason: NO_SETUP_INSTANCE } });
+      return;
+    }
     try {
       const threadId = await this.options.threads.launch(
         {
@@ -952,26 +959,47 @@ export class WorkerManager {
   /**
    * Where a setup thread runs: the worker's factory instance of `setupProvider`, on the
    * Housekeeping model when Housekeeping names that provider, or else the model its test turn
-   * runs. Only a worker with no factory instance to run on uses the owner's Housekeeping instance.
+   * runs. With no factory instance to run on, only a bootstrap thread runs on the owner's
+   * Housekeeping instance, and any other is undefined, so it fails instead.
    */
   private setupChoice(
     environmentId: string,
     kind: TaskKind,
     config: FactoryConfig,
-  ): {
-    providerInstanceId: string;
-    model: string;
-    options?: { id: string; value: string | boolean }[];
-  } {
+  ):
+    | {
+        providerInstanceId: string;
+        model: string;
+        options?: { id: string; value: string | boolean }[];
+      }
+    | undefined {
     const housekeeping = config.factory.setup;
     const own = providerOfInstance(housekeeping.instanceId);
     const worker = this.worker(environmentId);
     const provider = worker === undefined ? undefined : this.setupProvider(worker, kind, own);
     if (provider === undefined) {
-      return { providerInstanceId: housekeeping.instanceId, ...launchModel(housekeeping, own) };
+      return this.bootstrap(environmentId, kind)
+        ? { providerInstanceId: housekeeping.instanceId, ...launchModel(housekeeping, own) }
+        : undefined;
     }
     const choice = provider === own ? housekeeping : testModel(config, provider);
     return { providerInstanceId: FACTORY_INSTANCES[provider], ...launchModel(choice, provider) };
+  }
+
+  /**
+   * Whether a setup thread is one of the two a worker runs before it has a factory instance that
+   * can run anything: the first deploy, which writes the factory instances, and a sign-in before
+   * either factory provider was ever signed in there. Only these may use the owner's instance.
+   */
+  private bootstrap(environmentId: string, kind: TaskKind): boolean {
+    if (kind === "deploy")
+      return this.latestTask(environmentId, "deploy", "succeeded") === undefined;
+    if (kind !== "claude-sign-in" && kind !== "codex-sign-in") return false;
+    return PROVIDERS.every(
+      (provider) =>
+        this.latestTask(environmentId, `${provider}-sign-in`, "succeeded") === undefined &&
+        this.latestTask(environmentId, `test-${provider}`, "succeeded") === undefined,
+    );
   }
 
   /**
