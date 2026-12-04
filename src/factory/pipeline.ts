@@ -64,6 +64,7 @@ import {
   MergeConflictError,
   MergeRefusedError,
   MergeOutcomeUnknownError,
+  type CheckSummary,
   type GitHub,
   type MergeState,
   type PullRequest,
@@ -112,6 +113,7 @@ interface PipelineOptions {
     | "merge"
     | "mergedWith"
     | "commitChecks"
+    | "workflowsRunning"
     | "revertPullRequest"
     | "reopenIssue"
     | "rateLimitedAt"
@@ -2603,10 +2605,38 @@ export class Pipeline {
     await this.advance(next);
   }
 
-  private async recordOwnMerge(task: Task, pr: PullRequest, mergeSha: string): Promise<void> {
-    const required = this.policy(task).requiredChecks.map((name) =>
+  /**
+   * The checks the merge commit must finish. A head check still absent after the grace, while
+   * others have registered and no workflow run on the commit is unfinished, runs only on pull
+   * requests, so waiting for it on the default branch would never end. A required check is
+   * never dropped. The task keeps the narrowed list, so its page names what it waits for.
+   */
+  private async mergeCommitChecks(
+    task: Task,
+    mergeSha: string,
+    checks: CheckSummary,
+    mergedAt: string | null,
+  ): Promise<string[]> {
+    const all = task.expectedChecks ?? [];
+    if (checks.names.length === 0 || !this.olderThan(mergedAt, CHECKS_GRACE_MS)) return all;
+    const required = this.requiredChecks(task);
+    const absent = all.filter((name) => !checks.names.includes(name) && !required.includes(name));
+    if (absent.length === 0) return all;
+    if (await this.options.github.workflowsRunning(task.repo, mergeSha)) return all;
+    const expected = all.filter((name) => !absent.includes(name));
+    this.tasks.update(task.id, { expectedChecks: expected });
+    return expected;
+  }
+
+  /** The policy's required checks, named as check summaries name them. */
+  private requiredChecks(task: Task): string[] {
+    return this.policy(task).requiredChecks.map((name) =>
       name.includes(":") ? name : `check:${name}`,
     );
+  }
+
+  private async recordOwnMerge(task: Task, pr: PullRequest, mergeSha: string): Promise<void> {
+    const required = this.requiredChecks(task);
     // The merge commit must finish every check the head ran, and every required one.
     await this.changeStage(
       task.id,
@@ -2634,8 +2664,9 @@ export class Pipeline {
       .get(task.repo, task.prNumber) as { at: string } | undefined;
     const mergedAt = merged?.at ?? null;
     if (checks.state !== "failure") {
-      // Every check that ran on the head must also run and finish on the merge commit.
-      const missing = (task.expectedChecks ?? []).filter((name) => !checks.finished.includes(name));
+      // Every check that ran on the head, but for PR-only ones, must also finish on the merge commit.
+      const expected = await this.mergeCommitChecks(task, task.mergeSha, checks, mergedAt);
+      const missing = expected.filter((name) => !checks.finished.includes(name));
       const named = missing.map(checkLabel);
       if (checks.state === "pending" || missing.length > 0) {
         if (this.olderThan(mergedAt, CHECKS_DEADLINE_MS) && !task.waiting?.startsWith("overdue")) {

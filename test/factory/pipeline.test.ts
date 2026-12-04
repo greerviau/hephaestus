@@ -1951,6 +1951,121 @@ describe("Pipeline", () => {
     expect(h.tasks.get(id).waiting).toBe("checks are running on the merge commit: check");
   });
 
+  it("stops waiting for a PR-only check that never appears on the merge commit", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:titer"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("success", ["check:ci"]));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Validating",
+      waiting: "checks are running on the merge commit: titer",
+    });
+
+    h.setClock(Date.parse("2026-11-25T12:11:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Done", expectedChecks: ["check:ci"] });
+  });
+
+  it("keeps waiting past the grace for a check whose workflow run has not finished", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:e2e"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    // e2e's run waits on a concurrency group, so only ci has registered.
+    h.github.commits.set(MERGE, checks("success", ["check:ci"]));
+    h.github.runningWorkflows.add(MERGE);
+    h.setClock(Date.parse("2026-11-25T12:11:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Validating",
+      waiting: "checks are running on the merge commit: e2e",
+      expectedChecks: ["check:ci", "check:e2e"],
+    });
+
+    h.github.runningWorkflows.delete(MERGE);
+    h.github.commits.set(MERGE, checks("failure", ["check:ci", "check:e2e"], ["check:e2e"]));
+    h.setClock(Date.parse("2026-11-25T12:14:00Z"));
+    await h.pipeline.tick();
+    expect(h.github.reverted).toEqual([5]);
+  });
+
+  it("finishes a task left overdue on a PR-only check", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:titer"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("success", ["check:ci"]));
+    h.tasks.update(id, { waiting: "overdue: titer" });
+    h.setClock(Date.parse("2026-11-25T14:00:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Done", expectedChecks: ["check:ci"] });
+  });
+
+  it("drops a PR-only check from the expected checks while the others still run", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:titer"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, {
+      state: "pending",
+      failed: [],
+      names: ["check:ci"],
+      finished: [],
+    });
+    h.setClock(Date.parse("2026-11-25T12:11:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Validating",
+      waiting: "checks are running on the merge commit: ci",
+      expectedChecks: ["check:ci"],
+    });
+  });
+
+  it("keeps waiting past the grace for a required check, a started check, or a commit with no checks", async () => {
+    const required = harness((config) => {
+      config.projects["octo/app"] = {
+        policy: { preset: "standard", overrides: { requiredChecks: ["e2e"] } },
+      };
+    });
+    const started = harness();
+    const empty = harness();
+    const ids = [];
+    for (const h of [required, started, empty]) {
+      const id = admitted(h);
+      await toReview(h, id);
+      h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:e2e"] }));
+      h.finish("t2", reviewResult("approve", SHA));
+      await h.pipeline.tick();
+      ids.push(id);
+    }
+    required.github.commits.set(MERGE, checks("success", ["check:ci"]));
+    started.github.commits.set(MERGE, {
+      state: "pending",
+      failed: [],
+      names: ["check:ci", "check:e2e"],
+      finished: ["check:ci"],
+    });
+    empty.github.commits.set(MERGE, checks("none"));
+    for (const [i, h] of [required, started, empty].entries()) {
+      h.setClock(Date.parse("2026-11-25T12:11:00Z"));
+      await h.pipeline.tick();
+      const task = h.tasks.get(ids[i] ?? -1);
+      expect(task.stage).toBe("Validating");
+      expect(task.waiting).toMatch(/e2e/);
+      expect(h.github.ghReads).not.toContain(`runs:${MERGE}`);
+    }
+  });
+
   it("merges a repo without CI only when the policy allows no checks", async () => {
     const h = harness((config) => {
       config.projects["octo/app"] = {

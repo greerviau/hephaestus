@@ -1074,6 +1074,28 @@ function prView(fields: Record<string, unknown> = {}): string {
   });
 }
 
+describe("GitHub.workflowsRunning", () => {
+  /** A gh that lists the given run statuses for commit `m` and none for any other. */
+  function runs(statuses: string[]): CommandRun {
+    return (_file, args) => {
+      const own = args.includes("repos/octo/app/actions/runs") && args.includes("head_sha=m");
+      return Promise.resolve(`${JSON.stringify(own ? statuses : [])}\n`);
+    };
+  }
+
+  it("says whether a GitHub Actions run on the commit has not finished", async () => {
+    expect(
+      await new GitHub("gh", runs(["completed", "queued"])).workflowsRunning("octo/app", "m"),
+    ).toBe(true);
+    expect(
+      await new GitHub("gh", runs(["completed", "completed"])).workflowsRunning("octo/app", "m"),
+    ).toBe(false);
+    expect(await new GitHub("gh", runs(["pending"])).workflowsRunning("octo/app", "other")).toBe(
+      false,
+    );
+  });
+});
+
 describe("GitHub merges it did not make", () => {
   /** A gh whose merge reply is lost after the PR merged as `mergeCommit`, by `mergedBy`. */
   function merged(mergedBy: string, fields: Record<string, unknown> = {}): CommandRun {

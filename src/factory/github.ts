@@ -1958,6 +1958,29 @@ export class GitHub {
   }
 
   /**
+   * Whether a GitHub Actions run on the commit has not finished, such as one queued behind a
+   * concurrency group or one whose later jobs have not been created yet.
+   */
+  async workflowsRunning(repo: string, sha: string): Promise<boolean> {
+    const statuses = await this.json<string[]>(
+      [
+        "api",
+        "-X",
+        "GET",
+        `repos/${repo}/actions/runs`,
+        "-f",
+        `head_sha=${sha}`,
+        "-f",
+        `per_page=${String(LIST_PAGE)}`,
+        "--jq",
+        "[.workflow_runs[].status]",
+      ],
+      GH_TIMEOUT_MS,
+    );
+    return statuses.some((status) => status !== "completed");
+  }
+
+  /**
    * Opens GitHub's revert PR for a merged PR and returns its number. An open revert PR of
    * the merged PR is taken instead, so an earlier call whose reply was lost after GitHub
    * opened one leaves no second one.
