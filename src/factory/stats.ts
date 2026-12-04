@@ -1,5 +1,5 @@
 import type { Database } from "../store.js";
-import { ENDED_STATUSES, ThreadEvents, type ThreadUse } from "../t3/events.js";
+import { ThreadEvents, type ThreadUse } from "../t3/events.js";
 
 /** The longest window a stats call may ask for. */
 const MAX_WINDOW_DAYS = 365;
@@ -310,8 +310,12 @@ interface ThreadCost {
   task_title: string | null;
   status: string;
   model: string;
+  config_version: number;
   started_at: string;
-  /** Minutes from start to the last status change, or null while the thread has not ended. */
+  /**
+   * Minutes the thread spent working, summed over its runs up to now, without the time it sat
+   * ended or waiting between runs; null when it was not measured.
+   */
   minutes: number | null;
   /** Input and output tokens together, or null when none were recorded. */
   tokens: number | null;
@@ -343,12 +347,8 @@ const sumOrNull = (a: number | null, b: number | null): number | null =>
 function median(values: (number | null)[]): number | null {
   const known = values.filter((value): value is number => value !== null).sort((a, b) => a - b);
   if (known.length === 0) return null;
-  const middle = Math.floor(known.length / 2);
-  const value =
-    known.length % 2 === 1
-      ? (known[middle] ?? 0)
-      : ((known[middle - 1] ?? 0) + (known[middle] ?? 0)) / 2;
-  return round(value, 4);
+  const middle = known.slice((known.length - 1) >> 1, (known.length >> 1) + 1);
+  return round(middle.reduce((sum, value) => sum + value, 0) / middle.length, 4);
 }
 
 /**
@@ -359,6 +359,7 @@ function median(values: (number | null)[]): number | null {
 export function threadCosts(
   db: Database,
   window: { since: string; until: string },
+  now: Date,
 ): {
   since: string;
   until: string;
@@ -368,22 +369,23 @@ export function threadCosts(
 } {
   const since = isoTime(window.since, "since");
   const until = isoTime(window.until, "until");
-  const threads = new ThreadEvents(db).threadUse({ since, until }, null).map((row): ThreadCost => ({
-    environment_id: row.environmentId,
-    thread_id: row.threadId,
-    kind: row.kind,
-    task_id: row.taskId,
-    repo: row.repo,
-    task_title: row.title,
-    status: row.status,
-    model: row.model,
-    started_at: row.createdAt,
-    minutes: ENDED_STATUSES.has(row.status)
-      ? round((Date.parse(row.updatedAt) - Date.parse(row.createdAt)) / 60_000)
-      : null,
-    tokens: sumOrNull(row.input, row.output),
-    cost_usd: row.cost === null ? null : round(row.cost, 4),
-  }));
+  const threads = new ThreadEvents(db, () => now)
+    .threadUse({ since, until }, null)
+    .map((row): ThreadCost => ({
+      environment_id: row.environmentId,
+      thread_id: row.threadId,
+      kind: row.kind,
+      task_id: row.taskId,
+      repo: row.repo,
+      task_title: row.title,
+      status: row.status,
+      model: row.model,
+      config_version: row.configVersion,
+      started_at: row.createdAt,
+      minutes: row.workMs === null ? null : round(row.workMs / 60_000),
+      tokens: sumOrNull(row.input, row.output),
+      cost_usd: row.cost === null ? null : round(row.cost, 4),
+    }));
   const byKind = new Map<string, ThreadCost[]>();
   const byTask = new Map<number, TaskCost>();
   for (const thread of threads) {
@@ -419,9 +421,12 @@ export function threadCosts(
   return { since, until, medians, threads, tasks: [...byTask.values()] };
 }
 
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+
 function isoTime(value: string, name: string): string {
   const ms = Date.parse(value);
-  if (!Number.isFinite(ms)) throw new Error(`${name} "${value}" is not an ISO 8601 time.`);
+  if (!ISO_TIME.test(value) || !Number.isFinite(ms))
+    throw new Error(`${name} "${value}" is not an ISO 8601 time.`);
   return new Date(ms).toISOString();
 }
 

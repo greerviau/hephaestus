@@ -232,147 +232,115 @@ describe("FactoryMcp", () => {
     await c.close();
   });
 
-  it("lists the improver the threads of a window with their minutes, tokens, and cost", async () => {
+  it("lists the improver the threads of a window with their working minutes, tokens, and cost", async () => {
     const { h, url } = await start();
     const task = h.tasks.create({ repo: "octo/app", issueNumber: 7, title: "Fix the chart" });
-    const record = (
-      threadId: string,
-      kind: string,
-      started: string,
-      ended: string,
-      status: string,
-      usage: { inputTokens?: number; outputTokens?: number; costUsd?: number },
-    ): void => {
+    const at = (time: string): void => {
+      h.setClock(Date.parse(`2026-11-${time}Z`));
+    };
+    const launch = (threadId: string, kind: string, time: string): void => {
+      at(time);
       h.events.recordThread({
         environmentId: "env-1",
         threadId,
         title: threadId,
         providerInstanceId: "i",
         model: "m",
-        configVersion: 1,
+        configVersion: 3,
         taskId: String(task.id),
         kind,
       });
-      h.events.setUsage("env-1", threadId, usage);
-      h.db
-        .prepare(
-          "UPDATE factory_threads SET status = ?, created_at = ?, updated_at = ? WHERE thread_id = ?",
-        )
-        .run(status, started, ended, threadId);
     };
-    record(
-      "before",
-      "implement",
-      "2026-11-23T23:59:59.999Z",
-      "2026-11-24T01:00:00.000Z",
-      "completed",
-      {
-        inputTokens: 1,
-        costUsd: 1,
-      },
-    );
-    record(
-      "first",
-      "implement",
-      "2026-11-24T00:00:00.000Z",
-      "2026-11-24T00:30:00.000Z",
-      "completed",
-      {
-        inputTokens: 1000,
-        outputTokens: 200,
-        costUsd: 0.500049,
-      },
-    );
-    record(
-      "slow",
-      "implement",
-      "2026-11-24T06:00:00.000Z",
-      "2026-11-24T08:00:00.000Z",
-      "completed",
-      {
-        inputTokens: 90000,
-        outputTokens: 10000,
-        costUsd: 4.25,
-      },
-    );
-    record(
-      "review",
-      "review",
-      "2026-11-24T09:00:00.000Z",
-      "2026-11-24T09:10:00.000Z",
-      "failed",
-      {},
-    );
-    record(
-      "running",
-      "implement",
-      "2026-11-25T00:00:00.000Z",
-      "2026-11-25T05:00:00.000Z",
-      "running",
-      {
-        inputTokens: 300,
-        outputTokens: 0,
-        costUsd: 0.25,
-      },
-    );
-    record(
-      "after",
-      "implement",
-      "2026-11-25T00:00:00.001Z",
-      "2026-11-25T01:00:00.000Z",
-      "completed",
-      {
-        costUsd: 9,
-      },
-    );
+    const status = (threadId: string, value: string, time: string): void => {
+      at(time);
+      h.events.setStatus("env-1", threadId, value);
+    };
+    launch("before", "implement", "23T23:59:59.999");
+    status("before", "completed", "24T01:00:00");
+    // The engineer's thread works 10 minutes, sits ended while its review runs, is resumed with
+    // the findings, waits 9 minutes on a question, and ends: 15 minutes of work in 44.
+    launch("first", "implement", "24T00:00:00");
+    status("first", "running", "24T00:00:00");
+    status("first", "completed", "24T00:10:00");
+    launch("review", "review", "24T00:15:00");
+    status("review", "running", "24T00:15:00");
+    status("review", "completed", "24T00:25:00");
+    status("first", "running", "24T00:30:00");
+    status("first", "waiting", "24T00:31:00");
+    status("first", "running", "24T00:40:00");
+    status("first", "completed", "24T00:44:00");
+    launch("review-2", "review", "24T01:00:00");
+    status("review-2", "running", "24T01:00:00");
+    status("review-2", "failed", "24T01:20:00");
+    launch("slow", "implement", "24T06:00:00");
+    status("slow", "running", "24T06:00:00");
+    status("slow", "completed", "24T08:00:00");
+    launch("running", "implement", "25T00:00:00");
+    status("running", "running", "25T00:00:00");
+    launch("after", "implement", "25T00:00:00.001");
+    h.events.setUsage("env-1", "first", {
+      inputTokens: 1000,
+      outputTokens: 200,
+      costUsd: 0.500049,
+    });
+    h.events.setUsage("env-1", "slow", { inputTokens: 90000, outputTokens: 10000, costUsd: 4.25 });
+    h.events.setUsage("env-1", "running", { inputTokens: 300, outputTokens: 0, costUsd: 0.25 });
+    h.events.setUsage("env-1", "after", { costUsd: 9 });
+    const mcpNow = clock.now;
+    clock.now = Date.parse("2026-11-25T00:30:00Z");
     const c = await client(url, TOKENS.improver);
 
-    const listed = json(
-      await c.callTool({
-        name: "list_threads",
-        arguments: { since: "2026-11-24T00:00:00Z", until: "2026-11-25T00:00:00Z" },
-      }),
-    ) as { threads: Record<string, unknown>[]; medians: unknown; tasks: unknown };
+    try {
+      const listed = json(
+        await c.callTool({
+          name: "list_threads",
+          arguments: { since: "2026-11-24T00:00:00Z", until: "2026-11-25T00:00:00Z" },
+        }),
+      ) as { threads: Record<string, unknown>[]; medians: unknown; tasks: unknown };
 
-    expect(listed.threads.map((thread) => thread.thread_id)).toEqual([
-      "first",
-      "slow",
-      "review",
-      "running",
-    ]);
-    expect(listed.threads[1]).toMatchObject({
-      environment_id: "env-1",
-      kind: "implement",
-      task_id: task.id,
-      repo: "octo/app",
-      status: "completed",
-      minutes: 120,
-      tokens: 100000,
-      cost_usd: 4.25,
-    });
-    expect(listed.threads[0]).toMatchObject({ minutes: 30, tokens: 1200, cost_usd: 0.5 });
-    expect(listed.threads[2]).toMatchObject({ minutes: 10, tokens: null, cost_usd: null });
-    expect(listed.threads[3]).toMatchObject({ minutes: null, tokens: 300, cost_usd: 0.25 });
-    expect(listed.medians).toEqual({
-      implement: { threads: 3, minutes: 75, tokens: 1200, cost_usd: 0.5 },
-      review: { threads: 1, minutes: 10, tokens: null, cost_usd: null },
-    });
-    expect(listed.tasks).toEqual([
-      {
+      expect(listed.threads.map((thread) => [thread.thread_id, thread.minutes])).toEqual([
+        ["first", 15],
+        ["review", 10],
+        ["review-2", 20],
+        ["slow", 120],
+        ["running", 30],
+      ]);
+      expect(listed.threads[0]).toMatchObject({
+        environment_id: "env-1",
+        kind: "implement",
         task_id: task.id,
         repo: "octo/app",
-        title: "Fix the chart",
-        threads: 4,
-        minutes: 160,
-        tokens: 101500,
-        cost_usd: 5,
-      },
-    ]);
+        status: "completed",
+        config_version: 3,
+        tokens: 1200,
+        cost_usd: 0.5,
+      });
+      expect(listed.threads[1]).toMatchObject({ tokens: null, cost_usd: null });
+      expect(listed.medians).toEqual({
+        implement: { threads: 3, minutes: 30, tokens: 1200, cost_usd: 0.5 },
+        review: { threads: 2, minutes: 15, tokens: null, cost_usd: null },
+      });
+      expect(listed.tasks).toEqual([
+        {
+          task_id: task.id,
+          repo: "octo/app",
+          title: "Fix the chart",
+          threads: 5,
+          minutes: 195,
+          tokens: 101500,
+          cost_usd: 5,
+        },
+      ]);
 
-    const bad = await c.callTool({ name: "list_threads", arguments: { since: "yesterday" } });
-    expect(bad.isError).toBe(true);
-    expect(JSON.stringify(bad.content)).toContain("not an ISO 8601 time");
-    await c.close();
+      for (const since of ["yesterday", "Nov 24 2026", "2026-13-45"]) {
+        const bad = await c.callTool({ name: "list_threads", arguments: { since } });
+        expect(bad.isError).toBe(true);
+        expect(JSON.stringify(bad.content)).toContain("not an ISO 8601 time");
+      }
+    } finally {
+      clock.now = mcpNow;
+      await c.close();
+    }
   });
 
   it("names no tool, description, or parameter after a card", async () => {

@@ -439,15 +439,17 @@ const FACTORY_TOOLS = [
   tool({
     name: "list_threads",
     description:
-      "Factory threads (implement and review) started in a window, oldest first, with their task, status, minutes from start to end, tokens, and cost; the medians of each kind; and each task's threads, minutes, tokens, and cost summed over the window. A value is null when it was not recorded, and minutes are null while a thread runs.",
+      "Factory threads (implement and review) started in a window, oldest first, with their task, status, config version, minutes spent working (summed over the thread's runs, without the time it sat ended or waiting between them), tokens, and cost; the medians of each kind; and each task's threads, minutes, tokens, and cost summed over the window. A value is null when it was not recorded.",
     shape: {
       since: z.string().describe("ISO 8601 time the window starts"),
       until: z.string().optional().describe("ISO 8601 time the window ends; now when left out"),
     },
     roles: ["improver"],
     readOnly: true,
-    run: ({ since, until }, { db, now }) =>
-      threadCosts(db, { since, until: until ?? now().toISOString() }),
+    run: ({ since, until }, { db, now }) => {
+      const at = now();
+      return threadCosts(db, { since, until: until ?? at.toISOString() }, at);
+    },
   }),
   tool({
     name: "list_open_findings",

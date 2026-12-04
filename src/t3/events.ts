@@ -13,6 +13,17 @@ export const ENDED_STATUSES = new Set([
 ]);
 /** Thread statuses in which T3 runs nothing until someone answers the thread's question. */
 const IDLE_STATUSES = new Set(["waiting"]);
+/** The working time recorded plus, while the thread works, the span from its last status change to `@at`. */
+const WORK_AT = `CASE WHEN work_ms IS NOT NULL AND status NOT IN (${[
+  ...ENDED_STATUSES,
+  ...IDLE_STATUSES,
+]
+  .map((status) => `'${status}'`)
+  .join(", ")})
+    THEN work_ms + CAST(ROUND((julianday(@at) - julianday(status_at)) * 86400000) AS INTEGER)
+    ELSE work_ms END`;
+/** The SET terms of a status change at `@at`, which close the span the old status started. */
+const ADD_WORK = `work_ms = ${WORK_AT}, status_at = @at`;
 /** Item statuses that will not change again. */
 const FINAL_ITEM_STATUSES = new Set([
   "completed",
@@ -84,9 +95,13 @@ export interface ThreadUse {
   environmentId: string;
   threadId: string;
   createdAt: string;
-  /** The thread's last status change, which is when it ended once its status is an ended one. */
-  updatedAt: string;
   status: string;
+  /**
+   * Time the thread spent neither ended nor waiting on an answer, summed over its runs up to now,
+   * or null when it was not measured.
+   */
+  workMs: number | null;
+  configVersion: number;
   kind: string;
   model: string;
   taskId: number | null;
@@ -167,8 +182,8 @@ export class ThreadEvents {
     this.db
       .prepare(
         `INSERT INTO factory_threads (environment_id, thread_id, title, provider_instance_id, model,
-           effort, config_version, task_id, kind, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?)
+           effort, config_version, task_id, kind, status, created_at, updated_at, work_ms, status_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?, 0, ?)
          ON CONFLICT (environment_id, thread_id) DO NOTHING`,
       )
       .run(
@@ -181,6 +196,7 @@ export class ThreadEvents {
         thread.configVersion,
         thread.taskId,
         thread.kind ?? "factory",
+        at,
         at,
         at,
       );
@@ -271,9 +287,10 @@ export class ThreadEvents {
   setStatus(environmentId: string, threadId: string, status: string): void {
     this.db
       .prepare(
-        "UPDATE factory_threads SET status = ?, updated_at = ? WHERE environment_id = ? AND thread_id = ?",
+        `UPDATE factory_threads SET status = @status, ${ADD_WORK}, updated_at = @at
+         WHERE environment_id = @environmentId AND thread_id = @threadId`,
       )
-      .run(status, this.now().toISOString(), environmentId, threadId);
+      .run({ status, at: this.now().toISOString(), environmentId, threadId });
   }
 
   /**
@@ -289,9 +306,18 @@ export class ThreadEvents {
   ): boolean {
     const result = this.db
       .prepare(
-        "UPDATE factory_threads SET status = ?, latest_run_id = COALESCE(?, latest_run_id), updated_at = ? WHERE environment_id = ? AND thread_id = ? AND status = ?",
+        `UPDATE factory_threads SET status = @status, latest_run_id = COALESCE(@latestRunId, latest_run_id),
+           ${ADD_WORK}, updated_at = @at
+         WHERE environment_id = @environmentId AND thread_id = @threadId AND status = @expected`,
       )
-      .run(status, latestRunId, this.now().toISOString(), environmentId, threadId, expected);
+      .run({
+        status,
+        latestRunId,
+        at: this.now().toISOString(),
+        environmentId,
+        threadId,
+        expected,
+      });
     return result.changes > 0;
   }
 
@@ -598,7 +624,6 @@ export class ThreadEvents {
       { environmentId: string; threadId: string } | undefined;
   }
 
-  /** Implement and review threads started since `since`, oldest first. */
   /**
    * Implement and review threads started in the window, oldest first, with their task, of one
    * project's tasks when `repo` is given.
@@ -607,13 +632,19 @@ export class ThreadEvents {
     return this.db
       .prepare(
         `SELECT t.environment_id AS environmentId, t.thread_id AS threadId, t.created_at AS createdAt,
-           t.updated_at AS updatedAt, t.status, t.kind, t.model, c.id AS taskId, c.repo, c.title,
+           t.status, ${WORK_AT} AS workMs, t.config_version AS configVersion,
+           t.kind, t.model, c.id AS taskId, c.repo, c.title,
            t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost
          FROM factory_threads t LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*'
          WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until
            AND (@repo IS NULL OR c.repo = @repo) ORDER BY t.created_at`,
       )
-      .all({ repo, since: window.since, until: window.until }) as ThreadUse[];
+      .all({
+        repo,
+        since: window.since,
+        until: window.until,
+        at: this.now().toISOString(),
+      }) as ThreadUse[];
   }
 
   /** What the implement and review threads of the tasks used, for tasks that had any. */

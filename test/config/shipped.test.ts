@@ -394,7 +394,9 @@ describe("rolePrompt", () => {
     expect(improver).toContain(
       "Each night, look also for friction in tasks that reached Done, not only in failed ones: work that was hard, took long, or used many tokens.",
     );
-    expect(improver).toContain("`list_threads` gives each thread's minutes, tokens, and cost");
+    expect(improver).toContain(
+      "`list_threads` gives each thread's working minutes, which leave out the time it sat ended or waiting between runs, its tokens, and its cost",
+    );
     expect(improver).toContain("far above the median in time, tokens, or cost");
     expect(improver).toContain(
       "the same command failing again and again, or the same step retried",
