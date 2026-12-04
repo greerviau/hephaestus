@@ -32,7 +32,8 @@ async function start(options: DashboardOptions = {}, withDeploy = false): Promis
 }
 
 afterEach(async () => {
-  await dashboard.close();
+  // The scheduleSummary tests start no dashboard, so one run alone has none to close.
+  await (dashboard as Dashboard | undefined)?.close();
 });
 
 const TABS = [
