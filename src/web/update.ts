@@ -227,7 +227,7 @@ export function updateRoutes(factory: FactoryPages): Route[] {
         }
         // An update moves the checkout and fetches the branch itself, so a check then has nothing to add.
         if (updater.status().running) {
-          show(context, 409, { checkFailed: "An update is running." });
+          show(context, 409, { refused: "An update is running. Check for updates after it ends." });
           return;
         }
         try {

@@ -529,6 +529,10 @@ describe("Check for updates", () => {
     expect(page.html).not.toContain("Check for updates");
     const response = await dashboard.post("/update/check");
     expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain("Not started");
+    expect(html).toContain("An update is running. Check for updates after it ends.");
+    expect(html).not.toContain("The check for updates failed");
     expect(fake.checks).toBe(0);
   });
 

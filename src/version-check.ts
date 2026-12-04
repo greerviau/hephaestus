@@ -133,7 +133,10 @@ export class VersionCheck {
         return { branch, error };
       }
     });
-    this.queue = run.then(() => undefined);
+    this.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
     return run.finally(() => {
       this.checking -= 1;
     });

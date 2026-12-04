@@ -62,7 +62,7 @@ function check(answers: {
     branch: () => answers.branch ?? "main",
     now: () => Date.parse(NOW),
   });
-  return { version, fetches, logs, commands, fetching, answers };
+  return { version, exec, fetches, logs, commands, fetching, answers };
 }
 
 describe("VersionCheck", () => {
@@ -274,6 +274,24 @@ describe("VersionCheck", () => {
         "fetch --quiet origin +refs/heads/try-fix:refs/remotes/origin/try-fix",
       );
       expect(t.version.state()).toMatchObject({ branch: "try-fix", behind: 0 });
+    });
+
+    it("checks again after a check whose branch read failed", async () => {
+      const t = check({ fetch: true, behind: "2\n", log: "" });
+      let reads = 0;
+      const version = new VersionCheck({
+        exec: t.exec,
+        branch: () => {
+          reads += 1;
+          if (reads === 1) throw new Error("database is locked");
+          return "main";
+        },
+        now: () => Date.parse(NOW),
+      });
+      await expect(version.refresh()).rejects.toThrow("database is locked");
+      await version.refresh();
+      expect(version.state()).toMatchObject({ behind: 2, checkedAt: NOW });
+      await expect(version.check()).resolves.toBeUndefined();
     });
 
     it("rejects when git gives no count, keeping what the last check found", async () => {
