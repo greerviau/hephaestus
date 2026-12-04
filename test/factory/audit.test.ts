@@ -284,11 +284,17 @@ describe("the auditor's tools", () => {
   });
 });
 
-/** Gives octo/app a Dead code audit that admits its findings on filing. */
+/** Gives octo/app a Dead code audit that admits its findings on filing, beside a Triage one. */
 function admitOnFiling(h: Harness): void {
   const project = h.config.projects["octo/app"];
   if (project === undefined) throw new Error("no project");
   project.audits = [
+    {
+      name: "Design drift",
+      goal: "Find drift.",
+      evidence: "Quote the lines.",
+      admission: "triage",
+    },
     { name: "Dead code", goal: "Find it.", evidence: "Quote it.", admission: "auto" },
   ];
 }
@@ -359,6 +365,26 @@ describe("file_finding", () => {
     expect(task).toMatchObject({ title: "Lost reply", stage: "Admitted" });
     expect(h.intake.issue("octo/app", task?.issueNumber ?? 0)?.state).toBe("admitted");
   });
+
+  it.each([
+    ["an audit whose findings wait on Triage", "Design drift"],
+    ["an audit no longer in the config", "Removed audit"],
+  ])(
+    "leaves waiting a finding of %s, though another audit of the project admits on filing",
+    async (_case, audit) => {
+      const { call, runs, h } = await start();
+      admitOnFiling(h);
+      runs.open("octo/app", audit, 3);
+      const result = await call("file_finding", { title: "Stays waiting", body: BODY });
+      expect(result.error).toBe(false);
+      expect(h.intake.issue("octo/app", result.value.issue as number)).toMatchObject({
+        state: "awaiting-owner",
+        audit,
+        taskId: null,
+      });
+      expect(h.tasks.list()).toEqual([]);
+    },
+  );
 
   it("leaves a finding whose filing reply was lost waiting when a poll finds it", async () => {
     const { call, runs, h } = await start();
@@ -1052,10 +1078,15 @@ Quote the lines.`,
 
     it("cuts an auto-admit audit's run by its unfinished tasks", async () => {
       const h = harness((config) => {
-        setAudits(config, "octo/app", [{ enabled: true, maxIssues: 3, admission: "auto" }]);
+        setAudits(config, "octo/app", [
+          { enabled: true, maxIssues: 3, admission: "auto" },
+          { name: "Test cleanup", admission: "auto" },
+        ]);
       });
       await file(h, "Design drift", 1);
-      expect(h.tasks.list()).toHaveLength(1);
+      // Another audit's unfinished task counts only against its own audit.
+      await file(h, "Test cleanup", 1);
+      expect(h.tasks.list()).toHaveLength(2);
       const { prompts } = await runOnce(h);
       expect(prompts).toEqual([named("Design drift", "octo/app", 2)]);
     });
