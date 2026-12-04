@@ -82,7 +82,10 @@ export function tool<const Name extends string, Shape extends z.ZodRawShape>(
   return definition;
 }
 
-/** The text, or its first `limit` characters with a note that says how many were left out. */
+/**
+ * Tool text goes into a model's context, so a long text is bounded there, and the note tells the
+ * model that it did not see all of it.
+ */
 export function cut(text: string, limit: number): string {
   if (text.length <= limit) return text;
   return `${text.slice(0, limit)}\n[cut: ${String(text.length - limit)} more characters]`;

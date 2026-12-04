@@ -144,6 +144,28 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "tool text cut outside cut",
+    fix: "Cut the text with cut from src/factory/tool.ts.",
+    applies: (file) => inSrc(file) && file !== "src/factory/tool.ts",
+    find: (source) =>
+      matches(source, /\bfunction cut\(|\[cut: \$\{String\([^)]*\)\} more characters\]/g),
+    baseline: {},
+  },
+  {
+    name: "month names outside MONTHS",
+    fix: "Import MONTHS from src/time.ts.",
+    applies: (file) => inSrc(file) && file !== "src/time.ts",
+    find: (source) => matches(source, /["']Jan["'],\s*["']Feb["']/g),
+    baseline: {},
+  },
+  {
+    name: "list phrase outside sentenceList",
+    fix: "Join the items with sentenceList from src/web/html.ts.",
+    applies: (file) => inSrc(file) && file !== "src/web/html.ts",
+    find: (source) => matches(source, /\.join\(", "\)\}, and \$\{/g),
+    baseline: {},
+  },
+  {
     name: "SELECT *",
     fix: "List the columns the read needs.",
     applies: inSrc,

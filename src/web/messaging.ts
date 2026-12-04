@@ -25,6 +25,7 @@ import {
   postButton,
   rowList,
   section,
+  sentenceList,
   statusText,
   textarea,
   type MenuItem,
@@ -339,7 +340,7 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
         ? empty("Connect a platform first.")
         : rowList([
             {
-              title: `Post what needs you to the alerts ${alertsNoun(connected)} on ${listed(connected.map((state) => state.label))}`,
+              title: `Post what needs you to the alerts ${alertsNoun(connected)} on ${sentenceList(connected.map((state) => state.label))}`,
               sub: "Escalations, reverts, proposals, worker sign-ins, and resource alerts.",
               aside: `${statusText(alerts ? "done" : "off", alerts ? "On" : "Off")}${postButton(
                 `/settings/chat/alerts/${alerts ? "off" : "on"}`,
@@ -543,13 +544,6 @@ function alertsNoun(connected: readonly PlatformState[]): string {
   const telegram = connected.filter((state) => state.platform === "telegram").length;
   if (telegram === 0) return "channel";
   return telegram === connected.length ? "chat" : "chat or channel";
-}
-
-/** Names as a sentence lists them: "A", "A and B", or "A, B, and C". */
-function listed(names: string[]): string {
-  return names.length < 3
-    ? names.join(" and ")
-    : `${names.slice(0, -1).join(", ")}, and ${names.at(-1) ?? ""}`;
 }
 
 function disconnectId(state: PlatformState): string {

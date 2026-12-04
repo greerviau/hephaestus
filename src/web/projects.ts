@@ -42,6 +42,7 @@ import {
   noticeLine,
   section,
   selectControl,
+  sentenceList,
   setting,
   when,
   type Crumb,
@@ -470,7 +471,7 @@ ${section({
     document.projects[repo] = next;
     const message =
       parts.length > 1
-        ? `Change the ${listed(parts.map((part) => PARTS[part].noun))} of ${repo}`
+        ? `Change the ${sentenceList(parts.map((part) => PARTS[part].noun))} of ${repo}`
         : only === "survey" && typed.survey.enabled !== editState(project).survey.enabled
           ? `${typed.survey.enabled ? "Turn on" : "Turn off"} the design survey of ${repo}`
           : `Change the ${PARTS[only].noun} of ${repo}`;
@@ -690,13 +691,6 @@ function surveyErrors(survey: SurveySettings): string[] {
     );
   }
   return errors;
-}
-
-/** Names as a sentence lists them: "A", "A and B", or "A, B, and C". */
-function listed(names: readonly string[]): string {
-  return names.length < 3
-    ? names.join(" and ")
-    : `${names.slice(0, -1).join(", ")}, and ${names.at(-1) ?? ""}`;
 }
 
 /** A link to the repo on GitHub as a button: an icon alone on the list, with `label` on the project page. */
