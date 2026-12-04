@@ -664,7 +664,7 @@ describe("store migrations", () => {
     const latest = userVersion(db);
     backToBeforeWorkerFacts(db);
     db.exec(`INSERT INTO workers (environment_id, label, enabled, deployed_version, created_at, updated_at)
-      VALUES ('w1', 'mark-01', 1, 3, 'a', 'b');`);
+      VALUES ('w1', 'worker-1', 1, 3, 'a', 'b');`);
     db.exec(`PRAGMA user_version = ${String(latest - 16)}`);
     db.close();
 
@@ -672,7 +672,7 @@ describe("store migrations", () => {
     expect(
       db.prepare("SELECT label, deployed_version, facts, owner_labels FROM workers").get(),
     ).toEqual({
-      label: "mark-01",
+      label: "worker-1",
       deployed_version: 3,
       facts: null,
       owner_labels: "[]",

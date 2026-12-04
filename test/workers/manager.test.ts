@@ -168,8 +168,8 @@ beforeEach(() => {
     activeThreads: () => Promise.resolve(active),
     now,
   });
-  manager.setEnabled("env-1", "mark-01", true);
-  manager.setEnabled("env-2", "mark-02", false);
+  manager.setEnabled("env-1", "worker-1", true);
+  manager.setEnabled("env-2", "worker-2", false);
 });
 
 describe("WorkerManager", () => {
@@ -1427,7 +1427,7 @@ describe("WorkerManager worktree cleanup", () => {
     }
 
     expect(tasks.notifications().map((note) => note.text)).toEqual([
-      `Kept the worktree of task ${String(id)} on mark-01: uncommitted changes in /w/x. Remove it by hand once nothing in it is needed.`,
+      `Kept the worktree of task ${String(id)} on worker-1: uncommitted changes in /w/x. Remove it by hand once nothing in it is needed.`,
     ]);
     expect(warnings.flat().join(" ")).toContain("uncommitted changes in /w/x");
     clock += 24 * 60 * 60_000;
@@ -1479,7 +1479,7 @@ describe("WorkerManager worktree cleanup", () => {
     }
 
     expect(tasks.notifications()[0]?.text).toBe(
-      `Kept the worktree of task ${String(id)} on mark-01: git failed 5 times, last with: git could not remove /w/x: locked. Remove it by hand once nothing in it is needed.`,
+      `Kept the worktree of task ${String(id)} on worker-1: git failed 5 times, last with: git could not remove /w/x: locked. Remove it by hand once nothing in it is needed.`,
     );
     clock += 24 * 60 * 60_000;
     await manager.tick();
@@ -1647,7 +1647,7 @@ describe("WorkerManager machine facts and labels", () => {
     manager.addLabel("env-1", "gpu");
 
     await makeReady();
-    manager.setEnabled("env-1", "mark-01", true);
+    manager.setEnabled("env-1", "worker-1", true);
     expect(manager.worker("env-1")?.ownerLabels).toEqual(["big disk", "gpu"]);
   });
 
