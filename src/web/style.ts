@@ -800,6 +800,7 @@ kbd { font: inherit; font-size: 12px; border: 1px solid var(--ctl); border-radiu
   .row .aside { justify-content: flex-start; }
   /* Three columns on a phone would cut model names short, so each selector takes the row's full width. */
   .row[data-provider-row] .aside { grid-template-columns: minmax(0, 1fr); }
+  .row[data-provider-row] .aside .link { grid-column: 1 / -1; justify-self: start; }
   .grid-head { display: none; }
   .grid-row { grid-template-columns: minmax(0, 1fr) auto !important; }
   .grid-row .c-pr { display: none; }
