@@ -1459,6 +1459,27 @@ describe("Pipeline", () => {
     }
   });
 
+  it("keeps the size GitHub gave a PR it merges with the merge", async () => {
+    const h = harness((config) => {
+      config.projects["octo/app"] = {
+        policy: { preset: "yolo", overrides: { requireReview: false } },
+      };
+    });
+    const sized = admitted(h);
+    await h.pipeline.queue(sized, "brief");
+    h.github.prs.set(5, pr(5, SHA, { size: { additions: 40, deletions: 12, files: 3 } }));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    expect(h.github.merged).toEqual([5]);
+
+    const merges = h.db.prepare(
+      "SELECT pr_number, additions, deletions, changed_files FROM merges ORDER BY pr_number",
+    );
+    expect(merges.all()).toEqual([
+      { pr_number: 5, additions: 40, deletions: 12, changed_files: 3 },
+    ]);
+  });
+
   it("waits for running checks and escalates failing ones", async () => {
     const h = harness();
     const id = admitted(h);

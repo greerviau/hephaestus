@@ -501,6 +501,8 @@ textarea.config.short { min-height: 144px; }
 .legend li { display: inline-flex; gap: 8px; align-items: center; }
 .key { width: 12px; height: 12px; border-radius: 2px; flex: none; display: inline-block; }
 .chart { position: relative; }
+/* A chart heading that follows another chart needs room below that chart's day labels. */
+.chart + h3 { margin-top: 32px; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
 /* The narrow drawing has no viewBox, so it gets its height here and its value labels the box's left padding. */
 .chart svg.narrow { display: none; width: calc(100% - 32px); height: 220px; margin-left: 32px; }

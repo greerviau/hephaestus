@@ -1,5 +1,10 @@
 import type { Database } from "../store.js";
+import { ThreadEvents } from "../t3/events.js";
 import { dayIn } from "../time.js";
+import { ROLE_LABELS } from "./stats.js";
+
+/** The roles of the coding threads Analytics counts, as `ROLE_LABELS` names them. */
+type Role = "engineer" | "reviewer";
 
 interface DailyCounts {
   /** The day, `YYYY-MM-DD`, in the zone the numbers were asked for. */
@@ -14,6 +19,26 @@ interface DailyCounts {
   abandoned: number;
   /** Median hours from first thread to Done for tasks done that day, or null when none were. */
   cycleHours: number | null;
+  /** Recorded cost, in US dollars, of the threads each role started that day. */
+  spend: Record<Role, number>;
+  /** Recorded input and output tokens of the threads each role started that day. */
+  tokens: Record<Role, number>;
+  /** Lines added and deleted by the PRs merged that day whose size was recorded. */
+  added: number;
+  deleted: number;
+}
+
+/** What the engineer and reviewer threads started in the window used, as far as it was recorded. */
+interface Usage {
+  threads: number;
+  /** Threads with no recorded cost, which `spend` leaves out. */
+  unpriced: number;
+  /** Threads with no recorded tokens, which `tokens` leaves out. */
+  uncounted: number;
+  /** Null when no thread had a recorded cost. */
+  spend: number | null;
+  /** Null when no thread had recorded tokens. */
+  tokens: number | null;
 }
 
 export interface Analytics {
@@ -28,6 +53,37 @@ export interface Analytics {
   };
   /** Hours from a task's first thread to Done, for tasks done in the window. */
   cycleHours: { median: number | null; p90: number | null; count: number };
+  usage: Usage & { byModel: (Usage & { model: string })[] };
+  /**
+   * What the engineer and reviewer threads of each task with a PR merged in the window cost over
+   * the task's life. A task with a thread whose cost was not recorded is left out and counted.
+   */
+  taskCost: { average: number | null; median: number | null; count: number; unpriced: number };
+  /** Lines changed, added plus deleted, of the PRs merged in the window whose size was recorded. */
+  prSize: {
+    merged: number;
+    /** Merged PRs whose size was not recorded, which every other figure here leaves out. */
+    unrecorded: number;
+    added: number;
+    deleted: number;
+    average: number | null;
+    median: number | null;
+  };
+  /** Review rounds of the tasks whose PRs merged in the window, over each task's life. */
+  reviews: {
+    merged: number;
+    /** The percentage of merged PRs with exactly one review round, or null when none merged. */
+    firstPass: number | null;
+    averageRounds: number | null;
+  };
+}
+
+function emptyUsage(): Usage {
+  return { threads: 0, unpriced: 0, uncounted: 0, spend: null, tokens: null };
+}
+
+function average(values: readonly number[]): number | null {
+  return values.length === 0 ? null : values.reduce((a, b) => a + b, 0) / values.length;
 }
 
 function percentile(sorted: number[], p: number): number | null {
@@ -37,9 +93,9 @@ function percentile(sorted: number[], p: number): number | null {
 }
 
 /**
- * Throughput, merges, reverts, cycle time, and escalations over the last
- * `days` days in `zone` (UTC by default), for one factory project or all of
- * them, read from the task log and the merge record.
+ * Throughput, merges, reverts, cycle time, escalations, thread spend and tokens, PR size, and
+ * review rounds over the last `days` days in `zone` (UTC by default), for one factory project or
+ * all of them, read from the task log, the merge record, and the recorded thread usage.
  */
 export function analytics(
   db: Database,
@@ -70,6 +126,10 @@ export function analytics(
       escalations: 0,
       abandoned: 0,
       cycleHours: null,
+      spend: { engineer: 0, reviewer: 0 },
+      tokens: { engineer: 0, reviewer: 0 },
+      added: 0,
+      deleted: 0,
     };
     days.push(counts);
     byDay.set(day, counts);
@@ -105,17 +165,75 @@ export function analytics(
 
   const merges = db
     .prepare(
-      `SELECT m.at, m.revert FROM merges m JOIN tasks c ON c.id = m.task_id
+      `SELECT m.at, m.revert, m.task_id AS taskId, m.additions, m.deletions,
+         c.rounds + c.earlier_rounds AS rounds
+       FROM merges m JOIN tasks c ON c.id = m.task_id
        WHERE m.at >= ?${repoFilter}`,
     )
-    .all(since, ...repoArgs) as { at: string; revert: number }[];
+    .all(since, ...repoArgs) as {
+    at: string;
+    revert: number;
+    taskId: number;
+    additions: number | null;
+    deletions: number | null;
+    rounds: number;
+  }[];
+  const merged: typeof merges = [];
+  const sizes: number[] = [];
   // A revert counts when its revert PR merged, so a task that re-enters Reverting counts once.
   for (const merge of merges) {
     const counts = byDay.get(dayOf(merge.at));
     if (counts === undefined) continue;
-    if (merge.revert === 1) counts.reverts += 1;
-    else counts.merges += 1;
+    if (merge.revert === 1) {
+      counts.reverts += 1;
+      continue;
+    }
+    counts.merges += 1;
+    merged.push(merge);
+    if (merge.additions !== null && merge.deletions !== null) {
+      counts.added += merge.additions;
+      counts.deleted += merge.deletions;
+      sizes.push(merge.additions + merge.deletions);
+    }
   }
+  sizes.sort((a, b) => a - b);
+  const rounds = merged.map((merge) => merge.rounds);
+
+  const threads = new ThreadEvents(db);
+  const usage = { ...emptyUsage(), byModel: new Map<string, Usage>() };
+  const use = (into: Usage, cost: number | null, tokens: number | null): void => {
+    into.threads += 1;
+    if (cost === null) into.unpriced += 1;
+    else into.spend = (into.spend ?? 0) + cost;
+    if (tokens === null) into.uncounted += 1;
+    else into.tokens = (into.tokens ?? 0) + tokens;
+  };
+  const window = { since, until: new Date(today + 2 * 86_400_000).toISOString() };
+  for (const row of threads.threadUse(window, options.repo ?? null)) {
+    const counts = byDay.get(dayOf(row.createdAt));
+    if (counts === undefined) continue;
+    const role = ROLE_LABELS[row.kind] as Role;
+    const tokens =
+      row.input === null && row.output === null ? null : (row.input ?? 0) + (row.output ?? 0);
+    if (row.cost !== null) counts.spend[role] += row.cost;
+    if (tokens !== null) counts.tokens[role] += tokens;
+    use(usage, row.cost, tokens);
+    let model = usage.byModel.get(row.model);
+    if (model === undefined) {
+      model = emptyUsage();
+      usage.byModel.set(row.model, model);
+    }
+    use(model, row.cost, tokens);
+  }
+
+  const mergedTasks = [...new Set(merged.map((merge) => merge.taskId))];
+  const taskUse = new Map(threads.taskThreadUse(mergedTasks).map((row) => [row.taskId, row]));
+  const costs: number[] = [];
+  for (const id of mergedTasks) {
+    const used = taskUse.get(String(id));
+    if (used !== undefined && used.priced === used.threads) costs.push(used.cost ?? 0);
+  }
+  costs.sort((a, b) => a - b);
 
   const done = db
     .prepare(
@@ -156,6 +274,38 @@ export function analytics(
       median: percentile(hours, 0.5),
       p90: percentile(hours, 0.9),
       count: hours.length,
+    },
+    usage: {
+      threads: usage.threads,
+      unpriced: usage.unpriced,
+      uncounted: usage.uncounted,
+      spend: usage.spend,
+      tokens: usage.tokens,
+      byModel: [...usage.byModel]
+        .map(([model, used]) => ({ model, ...used }))
+        .sort((a, b) => (b.spend ?? 0) - (a.spend ?? 0) || a.model.localeCompare(b.model)),
+    },
+    taskCost: {
+      average: average(costs),
+      median: percentile(costs, 0.5),
+      count: costs.length,
+      unpriced: mergedTasks.length - costs.length,
+    },
+    prSize: {
+      merged: merged.length,
+      unrecorded: merged.length - sizes.length,
+      added: days.reduce((sum, counts) => sum + counts.added, 0),
+      deleted: days.reduce((sum, counts) => sum + counts.deleted, 0),
+      average: average(sizes),
+      median: percentile(sizes, 0.5),
+    },
+    reviews: {
+      merged: merged.length,
+      firstPass:
+        merged.length === 0
+          ? null
+          : (rounds.filter((count) => count === 1).length / merged.length) * 100,
+      averageRounds: average(rounds),
     },
   };
 }

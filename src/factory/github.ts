@@ -500,6 +500,14 @@ export interface PullRequest {
   checkNames: string[];
   /** The PR's description as its author wrote it, in Markdown. */
   body: string;
+  /** Lines added and deleted and files changed, as GitHub counts them; null when it gave none. */
+  size: PrSize | null;
+}
+
+export interface PrSize {
+  additions: number;
+  deletions: number;
+  files: number;
 }
 
 interface RollupEntry {
@@ -1917,6 +1925,9 @@ export class GitHub {
       mergeable?: PullRequest["mergeable"];
       body?: string;
       title: string;
+      additions?: number;
+      deletions?: number;
+      changedFiles?: number;
     }>([
       "pr",
       "view",
@@ -1924,7 +1935,7 @@ export class GitHub {
       "-R",
       repo,
       "--json",
-      "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergeable,body,title",
+      "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergeable,body,title,additions,deletions,changedFiles",
     ]);
     const listed = await this.pages<string>(`repos/${repo}/pulls/${String(number)}/files`, {
       items: ".[] | .filename, (.previous_filename // empty)",
@@ -1950,6 +1961,10 @@ export class GitHub {
       failedChecks: checks.failed,
       checkNames: checks.names,
       body: pr.body ?? "",
+      size:
+        pr.additions === undefined || pr.deletions === undefined || pr.changedFiles === undefined
+          ? null
+          : { additions: pr.additions, deletions: pr.deletions, files: pr.changedFiles },
     };
   }
 

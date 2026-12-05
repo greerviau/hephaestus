@@ -735,6 +735,11 @@ const MIGRATIONS: string[] = [
   "ALTER TABLE audit_runs ADD COLUMN summary TEXT;",
   // Nothing reads the flag the queue's migration set, so the column goes.
   "ALTER TABLE tasks DROP COLUMN park_pending;",
+  // The merged PR's size as GitHub counted it when Hephaestus merged it. NULL on a revert and on a
+  // merge recorded without one, which Analytics shows as not recorded rather than as zero.
+  `ALTER TABLE merges ADD COLUMN additions INTEGER;
+   ALTER TABLE merges ADD COLUMN deletions INTEGER;
+   ALTER TABLE merges ADD COLUMN changed_files INTEGER;`,
 ];
 
 const depths = new WeakMap<Database, number>();

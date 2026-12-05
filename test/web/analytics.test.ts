@@ -58,8 +58,8 @@ describe("Analytics", () => {
     expect(page).toContain("<h3>PRs at the merge gate</h3>");
     expect(page).toContain("<h3>Escalations</h3>");
     expect(page).toContain("<h3>Median cycle time, hours</h3>");
-    // The finished-tasks chart has a wide and a narrow drawing, and only one shows.
-    expect(page.match(/role="img"/g)).toHaveLength(5);
+    // Each column chart has a wide and a narrow drawing, and only one shows.
+    expect(page.match(/role="img"/g)).toHaveLength(11);
     expect(page).toContain("Nov 23");
   });
 
@@ -95,8 +95,8 @@ describe("Analytics", () => {
     expect(page).toContain('data-tip="Nov 23\nEscalations 0"');
     expect(page).toContain('data-tip="Nov 23\nMedian cycle time 4.0 h"');
     expect(page).toContain('data-tip="Nov 24\nMedian cycle time: no reading"');
-    // Seven days in each of four charts, twice in the one with a narrow drawing.
-    expect(page.match(/<g class="hit"/g)).toHaveLength(35);
+    // Seven days in each of seven charts, twice in the four column charts with a narrow drawing.
+    expect(page.match(/<g class="hit"/g)).toHaveLength(77);
     // The browser's own title tips would show beside ours.
     expect(page).not.toContain("<title>");
     expect(page).toContain('<pattern id="hatch-finished"');
@@ -125,16 +125,133 @@ describe("Analytics", () => {
       '<div class="table-region" tabindex="0" role="region" aria-label="Daily numbers">',
     );
     expect(page).toContain(
-      '<tr><th scope="col">Day</th><th scope="col" class="r">Merged</th><th scope="col" class="r">Reverted</th><th scope="col" class="r">Abandoned</th><th scope="col" class="r">Review rounds</th><th scope="col" class="r">At the merge gate</th><th scope="col" class="r">Escalations</th><th scope="col" class="r">Median hours</th></tr>',
+      '<tr><th scope="col">Day</th><th scope="col" class="r">Merged</th><th scope="col" class="r">Reverted</th><th scope="col" class="r">Abandoned</th><th scope="col" class="r">Review rounds</th><th scope="col" class="r">At the merge gate</th><th scope="col" class="r">Escalations</th><th scope="col" class="r">Median hours</th><th scope="col" class="r">Engineer spend</th><th scope="col" class="r">Reviewer spend</th><th scope="col" class="r">Engineer tokens</th><th scope="col" class="r">Reviewer tokens</th><th scope="col" class="r">Lines added</th><th scope="col" class="r">Lines deleted</th></tr>',
     );
     expect(page).toContain(
-      '<tr><th scope="row">Nov 23</th><td class="r">1</td><td class="r">0</td><td class="r">0</td><td class="r">1</td><td class="r">1</td><td class="r">0</td><td class="r">4.0</td></tr>',
+      '<tr><th scope="row">Nov 23</th><td class="r">1</td><td class="r">0</td><td class="r">0</td><td class="r">1</td><td class="r">1</td><td class="r">0</td><td class="r">4.0</td><td class="r">0.00</td><td class="r">0.00</td><td class="r">0</td><td class="r">0</td><td class="r">0</td><td class="r">0</td></tr>',
     );
     expect(page).toContain('<th scope="row">Nov 25</th><td class="r">0</td>');
     expect(page.match(/<th scope="row">/g)).toHaveLength(7);
     expect(page.indexOf("Nov 25</th>")).toBeLessThan(page.indexOf("Nov 23</th>"));
     expect(page).toMatch(
       /<th scope="row">Nov 25<\/th>(<td class="r">0<\/td>){6}<td class="r"><\/td>/,
+    );
+  });
+
+  it("totals spend and tokens by role and model, and says how many threads had no cost", async () => {
+    dashboard = await startDashboard();
+    const h = dashboard.h;
+    shipped(h, "octo/app", 1);
+    const record = (id: string, kind: string, model: string, taskId: number): void => {
+      h.events.recordThread({
+        environmentId: "w1",
+        threadId: id,
+        title: id,
+        providerInstanceId: "i",
+        model,
+        configVersion: 1,
+        taskId: String(taskId),
+        kind,
+      });
+    };
+    const task = h.tasks.list().find((t) => t.issueNumber === 1);
+    if (task === undefined) throw new Error("no task");
+    h.setClock(NOW - 2 * 86_400_000);
+    record("e1", "implement", "opus", task.id);
+    h.events.setUsage("w1", "e1", { inputTokens: 1_000_000, outputTokens: 200_000, costUsd: 3 });
+    record("r1", "review", "gpt", task.id);
+    h.events.setUsage("w1", "r1", { inputTokens: 300_000, costUsd: 1.5 });
+    record("r2", "review", "gpt", task.id);
+
+    const page = main((await dashboard.get("/analytics?days=7")).html);
+
+    expect(page).toContain("<h2>Spend and tokens</h2>");
+    expect(page).toContain(
+      "<li><b>$4.50</b><span>Estimated spend</span><span>1 thread with no recorded cost left out</span></li>",
+    );
+    expect(page).toContain(
+      "<li><b>1.5M</b><span>Tokens</span><span>1 thread with no recorded tokens left out</span></li>",
+    );
+    // The task has a thread with no recorded cost, so it has no full cost.
+    expect(page).toContain(
+      "<li><b>-</b><span>Average cost per merged task</span><span>0 tasks, 1 with no full cost left out</span></li>",
+    );
+    expect(page).toContain("Engineer $3.00</li>");
+    expect(page).toContain("Reviewer $1.50</li>");
+    expect(page).toContain('data-tip="Nov 23\nEngineer $3.00\nReviewer $1.50"');
+    expect(page).toContain('data-tip="Nov 23\nEngineer 1.2M\nReviewer 300K"');
+    expect(page).toContain('data-tip="Nov 24\nEngineer $0.00\nReviewer $0.00"');
+    expect(page).toContain('<pattern id="hatch-spend"');
+    // The axis prints short dollars, so the narrow drawing's padding holds them.
+    expect(page).toContain('text-anchor="end">$6</text>');
+    expect(page).toContain(
+      'aria-label="Estimated spend per day by role: $3.00 engineer, $1.50 reviewer."',
+    );
+    expect(page).toContain('<details class="fold"><summary>Show by model</summary>');
+    expect(page).toContain(
+      '<tr><th scope="row">opus</th><td class="r">1</td><td class="r">1200000</td><td class="r">3.00</td><td class="r">0</td></tr>',
+    );
+    expect(page).toContain(
+      '<tr><th scope="row">gpt</th><td class="r">2</td><td class="r">300000</td><td class="r">1.50</td><td class="r">1</td></tr>',
+    );
+    expect(page).toMatch(
+      /<th scope="row">Nov 23<\/th>(<td class="r">[^<]*<\/td>){7}<td class="r">3.00<\/td><td class="r">1.50<\/td><td class="r">1200000<\/td><td class="r">300000<\/td>/,
+    );
+  });
+
+  it("shows PR size and review rounds of merged PRs, and a PR with no recorded size as not recorded", async () => {
+    dashboard = await startDashboard();
+    const h = dashboard.h;
+    // Merged with no recorded size, as a PR merged before sizes were kept.
+    shipped(h, "octo/app", 1);
+    h.setClock(NOW - 86_400_000);
+    for (const [issue, rounds, size] of [
+      [2, 1, { additions: 30, deletions: 10, files: 2 }],
+      [3, 3, { additions: 5, deletions: 0, files: 1 }],
+    ] as const) {
+      const id = h.tasks.create({ repo: "octo/app", issueNumber: issue, title: "t" }).id;
+      h.tasks.update(id, { rounds });
+      h.tasks.recordMerge("octo/app", issue, "m", id, false, false, { size });
+    }
+
+    const page = main((await dashboard.get("/analytics?days=7")).html);
+
+    expect(page).toContain("<h2>PR size and review</h2>");
+    expect(page).toContain("<li><b>35</b><span>Lines added</span></li>");
+    expect(page).toContain("<li><b>10</b><span>Lines deleted</span></li>");
+    expect(page).toContain(
+      "<li><b>23 lines</b><span>Average PR size</span><span>median 5 lines, 2 PRs, 1 not recorded</span></li>",
+    );
+    expect(page).toContain(
+      "<li><b>33%</b><span>First-pass approval</span><span>of 3 merged PRs</span></li>",
+    );
+    expect(page).toContain("<li><b>1.3</b><span>Review rounds per PR</span></li>");
+    expect(page).toContain("Added 35</li>");
+    expect(page).toContain("Deleted 10</li>");
+    expect(page).toContain('data-tip="Nov 24\nAdded 35\nDeleted 10"');
+    // The unrecorded PR adds nothing to its day, which reads zero lines, not a size of zero.
+    expect(page).toContain('data-tip="Nov 23\nAdded 0\nDeleted 0"');
+    expect(page).toMatch(
+      /<th scope="row">Nov 24<\/th>(<td class="r">[^<]*<\/td>){11}<td class="r">35<\/td><td class="r">10<\/td><\/tr>/,
+    );
+  });
+
+  it("gives no reading for spend, cost per task, or PR size when nothing was recorded", async () => {
+    dashboard = await startDashboard();
+    shipped(dashboard.h, "octo/app", 1);
+
+    const page = main((await dashboard.get("/analytics?days=7")).html);
+
+    expect(page).toContain("<li><b>-</b><span>Estimated spend</span></li>");
+    expect(page).toContain("<li><b>-</b><span>Tokens</span></li>");
+    expect(page).toContain(
+      "<li><b>-</b><span>Average cost per merged task</span><span>0 tasks, 1 with no full cost left out</span></li>",
+    );
+    expect(page).toContain(
+      "<li><b>-</b><span>Average PR size</span><span>0 PRs, 1 not recorded</span></li>",
+    );
+    expect(page).toContain(
+      "<li><b>0%</b><span>First-pass approval</span><span>of 1 merged PR</span></li>",
     );
   });
 
