@@ -27,6 +27,8 @@ interface DailyCounts {
   /** Lines added and deleted by the PRs merged that day whose size was recorded. */
   added: number;
   deleted: number;
+  /** PRs merged that day whose size was not recorded, which added and deleted leave out. */
+  unsized: number;
 }
 
 /** What the engineer and reviewer threads started in the window used, as far as it was recorded. */
@@ -143,6 +145,7 @@ export function analytics(
       tokens: { engineer: 0, reviewer: 0 },
       added: 0,
       deleted: 0,
+      unsized: 0,
     };
     days.push(counts);
     byDay.set(day, counts);
@@ -205,7 +208,7 @@ export function analytics(
       counts.added += merge.additions;
       counts.deleted += merge.deletions;
       sizes.push(merge.additions + merge.deletions);
-    }
+    } else counts.unsized += 1;
   }
   sizes.sort((a, b) => a - b);
   const entries = new TaskStore(db).reviewEntries([...new Set(merged.map((m) => m.taskId))]);

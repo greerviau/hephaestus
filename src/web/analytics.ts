@@ -127,8 +127,9 @@ function charts(data: Analytics): string {
         day.spend.reviewer.toFixed(2),
         String(day.tokens.engineer),
         String(day.tokens.reviewer),
-        String(day.added),
-        String(day.deleted),
+        // Blank on a day whose merged PRs all lack a recorded size, which zero would misstate.
+        unsizedDay(day) ? "" : String(day.added),
+        unsizedDay(day) ? "" : String(day.deleted),
       ])
       .reverse(),
   );
@@ -258,6 +259,11 @@ function spendSection(data: Analytics): string {
   });
 }
 
+/** Whether every PR merged that day lacks a recorded size, so the day has no line count. */
+function unsizedDay(day: Analytics["days"][number]): boolean {
+  return day.unsized > 0 && day.unsized === day.merges;
+}
+
 function sizeSection(data: Analytics): string {
   const { prSize, reviews } = data;
   const labels = data.days.map((day) => dayLabel(day.day));
@@ -278,6 +284,17 @@ function sizeSection(data: Analytics): string {
   ];
   // Merged PRs whose sizes were all left unrecorded have no line count, which zero would misstate.
   const noSizes = prSize.merged > 0 && prSize.merged === prSize.unrecorded;
+  const unrecorded = (n: number): string => `${count(n, "merged PR")} with no recorded size`;
+  const tips = data.days.map((day) =>
+    day.unsized === 0
+      ? undefined
+      : unsizedDay(day)
+        ? [unrecorded(day.unsized)]
+        : [`Added ${String(day.added)}`, `Deleted ${String(day.deleted)}`, unrecorded(day.unsized)],
+  );
+  const aria = noSizes
+    ? `not recorded for any of the ${count(prSize.merged, "merged PR")}`
+    : `${String(prSize.added)} added, ${String(prSize.deleted)} deleted${prSize.unrecorded === 0 ? "" : `, ${unrecorded(prSize.unrecorded)}`}`;
   const sizeSub = [
     prSize.median === null ? undefined : `median ${lines(prSize.median)}`,
     count(prSize.merged - prSize.unrecorded, "PR"),
@@ -300,11 +317,15 @@ function sizeSection(data: Analytics): string {
         reviews.averageRounds === null ? "-" : reviews.averageRounds.toFixed(1),
         "Review rounds per PR",
       ),
-    ].join("")}</ul><h3>Lines changed per day</h3>${legend(changed)}${columns({
+    ].join("")}</ul><h3>Lines changed per day</h3>${legend(
+      changed,
+      noSizes ? () => "not recorded" : String,
+    )}${columns({
       id: "lines",
       labels,
       series: changed,
-      aria: `Lines added and deleted by merged PRs per day: ${String(prSize.added)} added, ${String(prSize.deleted)} deleted.`,
+      tips,
+      aria: `Lines added and deleted by merged PRs per day: ${aria}.`,
     })}`,
   });
 }

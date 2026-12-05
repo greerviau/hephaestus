@@ -82,6 +82,8 @@ interface ColumnsOptions {
   format?: (value: number) => string;
   /** How the axis prints a gridline's value, short enough for the narrow drawing's padding. */
   tick?: (value: number) => string;
+  /** Rows a label's hover tip shows in place of its readings, for a label they would misstate. */
+  tips?: (readonly string[] | undefined)[];
 }
 
 /** A percentage of the narrow drawing's width, fine enough that 90 bands meet without gaps. */
@@ -117,7 +119,8 @@ export function columns(options: ColumnsOptions): string {
       : `<defs><pattern id="${escapeHtml(id)}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="${hatched.color}"/><rect width="2" height="6" fill="var(--bg)"/></pattern></defs>`;
   const tip = (label: string, index: number): string[] => [
     label,
-    ...options.series.map((series) => `${series.name} ${format(series.values[index] ?? 0)}`),
+    ...(options.tips?.[index] ??
+      options.series.map((series) => `${series.name} ${format(series.values[index] ?? 0)}`)),
   ];
   /** Each column's segments as rectangles, given how to write a band's x and the bar's width. */
   const stacks = (

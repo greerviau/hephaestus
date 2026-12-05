@@ -330,10 +330,12 @@ describe("analytics", () => {
     expect(week.days.find((day) => day.day === "2026-11-20")).toMatchObject({
       added: 40,
       deleted: 10,
+      unsized: 0,
     });
     expect(week.days.find((day) => day.day === "2026-11-22")).toMatchObject({
       added: 1,
       deleted: 1,
+      unsized: 1,
     });
     expect(week.days.find((day) => day.day === "2026-11-23")).toMatchObject({
       added: 0,

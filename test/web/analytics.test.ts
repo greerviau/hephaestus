@@ -128,7 +128,7 @@ describe("Analytics", () => {
       '<tr><th scope="col">Day</th><th scope="col" class="r">Merged</th><th scope="col" class="r">Reverted</th><th scope="col" class="r">Abandoned</th><th scope="col" class="r">Review rounds</th><th scope="col" class="r">At the merge gate</th><th scope="col" class="r">Escalations</th><th scope="col" class="r">Median hours</th><th scope="col" class="r">Engineer spend</th><th scope="col" class="r">Reviewer spend</th><th scope="col" class="r">Engineer tokens</th><th scope="col" class="r">Reviewer tokens</th><th scope="col" class="r">Lines added</th><th scope="col" class="r">Lines deleted</th></tr>',
     );
     expect(page).toContain(
-      '<tr><th scope="row">Nov 23</th><td class="r">1</td><td class="r">0</td><td class="r">0</td><td class="r">1</td><td class="r">1</td><td class="r">0</td><td class="r">4.0</td><td class="r">0.00</td><td class="r">0.00</td><td class="r">0</td><td class="r">0</td><td class="r">0</td><td class="r">0</td></tr>',
+      '<tr><th scope="row">Nov 23</th><td class="r">1</td><td class="r">0</td><td class="r">0</td><td class="r">1</td><td class="r">1</td><td class="r">0</td><td class="r">4.0</td><td class="r">0.00</td><td class="r">0.00</td><td class="r">0</td><td class="r">0</td><td class="r"></td><td class="r"></td></tr>',
     );
     expect(page).toContain('<th scope="row">Nov 25</th><td class="r">0</td>');
     expect(page.match(/<th scope="row">/g)).toHaveLength(7);
@@ -236,8 +236,15 @@ describe("Analytics", () => {
     expect(page).toContain("Added 35</li>");
     expect(page).toContain("Deleted 10</li>");
     expect(page).toContain('data-tip="Nov 24\nAdded 35\nDeleted 10"');
-    // The unrecorded PR adds nothing to its day, which reads zero lines, not a size of zero.
-    expect(page).toContain('data-tip="Nov 23\nAdded 0\nDeleted 0"');
+    // The only PR merged that day has no recorded size, so the day says so instead of zero lines.
+    expect(page).toContain('data-tip="Nov 23\n1 merged PR with no recorded size"');
+    expect(page).not.toContain('data-tip="Nov 23\nAdded 0\nDeleted 0"');
+    expect(page).toMatch(
+      /<th scope="row">Nov 23<\/th>(<td class="r">[^<]*<\/td>){11}<td class="r"><\/td><td class="r"><\/td><\/tr>/,
+    );
+    expect(page).toContain(
+      'aria-label="Lines added and deleted by merged PRs per day: 35 added, 10 deleted, 1 merged PR with no recorded size."',
+    );
     expect(page).toMatch(
       /<th scope="row">Nov 24<\/th>(<td class="r">[^<]*<\/td>){11}<td class="r">35<\/td><td class="r">10<\/td><\/tr>/,
     );
@@ -263,6 +270,39 @@ describe("Analytics", () => {
     // No merged PR has a recorded size, so the line counts are unknown, not zero.
     expect(page).toContain("<li><b>-</b><span>Lines added</span></li>");
     expect(page).toContain("<li><b>-</b><span>Lines deleted</span></li>");
+    expect(page).toContain("Added not recorded</li>");
+    expect(page).toContain("Deleted not recorded</li>");
+    expect(page).not.toContain("Added 0</li>");
+    expect(page).toContain(
+      'aria-label="Lines added and deleted by merged PRs per day: not recorded for any of the 1 merged PR."',
+    );
+    expect(page).toContain('data-tip="Nov 23\n1 merged PR with no recorded size"');
+    expect(page).toMatch(
+      /<th scope="row">Nov 23<\/th>(<td class="r">[^<]*<\/td>){11}<td class="r"><\/td><td class="r"><\/td><\/tr>/,
+    );
+    // A day nothing merged on has no lines to leave out, so it reads zero.
+    expect(page).toContain('data-tip="Nov 24\nAdded 0\nDeleted 0"');
+  });
+
+  it("gives a day's lines and how many of its merged PRs had no recorded size", async () => {
+    dashboard = await startDashboard();
+    const h = dashboard.h;
+    shipped(h, "octo/app", 1);
+    h.setClock(NOW - 2 * 86_400_000);
+    const id = h.tasks.create({ repo: "octo/app", issueNumber: 2, title: "t" }).id;
+    h.tasks.recordMerge("octo/app", 2, "m", id, false, false, {
+      size: { additions: 30, deletions: 10, files: 2 },
+    });
+
+    const page = main((await dashboard.get("/analytics?days=7")).html);
+
+    expect(page).toContain(
+      'data-tip="Nov 23\nAdded 30\nDeleted 10\n1 merged PR with no recorded size"',
+    );
+    expect(page).toMatch(
+      /<th scope="row">Nov 23<\/th>(<td class="r">[^<]*<\/td>){11}<td class="r">30<\/td><td class="r">10<\/td><\/tr>/,
+    );
+    expect(page).toContain("Added 30</li>");
   });
 
   it("charts a period in which threads ran but no task moved", async () => {
