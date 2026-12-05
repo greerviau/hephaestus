@@ -12,6 +12,7 @@ import { installModelPlugin, pluginDigest } from "./plugin.js";
 import { FactoryProfiles, shippedInstructionsChanged } from "./profiles.js";
 
 import { ROLE_NAMES, type RoleName } from "../config/document.js";
+import { LEAD_RUNS } from "../factory/lead-runs.js";
 import { roleToolsDigest } from "../factory/mcp.js";
 import { getMeta, setMeta } from "../meta.js";
 import { createHash } from "node:crypto";
@@ -26,12 +27,6 @@ const MCP_TOKEN_ENV = "HEPHAESTUS_MCP_TOKEN";
 const GATEWAY_TOOLS_KEY = "hermes_gateway_tools";
 /** The chat profile, whose turns run the plugin's channel metadata hook. */
 const CHAT_ROLE: RoleName = "communicator";
-
-/**
- * The most lead runs the factory board's dispatcher starts at once. Each run reads GitHub through
- * Hephaestus, so an admitted batch of issues run all at once trips GitHub's rate limits.
- */
-export const LEAD_RUNS = 3;
 
 /**
  * What the gateway loads only when it starts: the roles' MCP tools, the plugin's hooks, and the

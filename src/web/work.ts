@@ -131,6 +131,8 @@ const EVENT_TITLES: Record<string, string> = {
   "escalated:lead": "Sent for replanning",
   "escalated:owner": NEEDS_DECISION,
   held: "Put on hold on the Hermes board",
+  "lead-run:failed": "Planning run failed",
+  answered: "Your answer",
   admitted: "Admitted",
   deferred: "Deferred by the lead",
   undeferred: "No longer deferred",
@@ -169,6 +171,7 @@ export function isBad(event: TaskEvent): boolean {
     event.kind === "stage:Escalated" ||
     event.kind === "stage:Reverting" ||
     event.kind === "escalated:owner" ||
+    event.kind === "lead-run:failed" ||
     isSentBack(event)
   );
 }

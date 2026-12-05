@@ -14,8 +14,8 @@ import { SecretsFile } from "../../src/config/secrets.js";
 import { ROLE_NAMES } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { recordShippedInstructions } from "../../src/hermes/profiles.js";
+import { LEAD_RUNS } from "../../src/factory/lead-runs.js";
 import {
-  LEAD_RUNS,
   applyShippedInstructions,
   recordGatewayTools,
   syncFactoryHermes,

@@ -735,6 +735,22 @@ const MIGRATIONS: string[] = [
   "ALTER TABLE audit_runs ADD COLUMN summary TEXT;",
   // Nothing reads the flag the queue's migration set, so the column goes.
   "ALTER TABLE tasks DROP COLUMN park_pending;",
+  // Each run of the lead Hephaestus starts for a task that waits on it, and the index its prompt
+  // reads a task's newest events of a few kinds through, however long the task's history. A run is open while
+  // ended_at is NULL. to_owner marks the failed run that sent its task to the owner, so the
+  // failures counted toward the next escalation start after it.
+  `CREATE TABLE lead_runs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     task_id INTEGER NOT NULL REFERENCES tasks (id),
+     started_at TEXT NOT NULL,
+     ended_at TEXT,
+     outcome TEXT,
+     error TEXT,
+     to_owner INTEGER NOT NULL DEFAULT 0
+   );
+   CREATE INDEX IF NOT EXISTS lead_runs_by_outcome ON lead_runs (task_id, outcome, id);
+   CREATE INDEX lead_runs_open ON lead_runs (ended_at);
+   CREATE INDEX task_events_by_task_kind ON task_events (task_id, kind, id);`,
 ];
 
 const depths = new WeakMap<Database, number>();
