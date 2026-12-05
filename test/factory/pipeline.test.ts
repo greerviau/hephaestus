@@ -125,7 +125,7 @@ describe("Pipeline", () => {
     await h.pipeline.queue(id, "Add the flag to the CLI.");
 
     expect(h.t3.launches[0]?.workspace).toMatchObject({ branch: "factory/task-1" });
-    expect(h.t3.launches[0]?.message).toContain("refs/hephaestus/evidence/task-1");
+    expect(h.t3.launches[0]?.message).toContain("refs/hephaestus/evidence/0123abcd-task-1");
     expect(h.tasks.get(id).branch).toBe("factory/task-1");
   });
 

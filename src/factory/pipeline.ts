@@ -33,7 +33,7 @@ import {
   MERGE_CONFLICT_DETAIL,
   UNPARKED_DETAIL,
   taskRef,
-  evidenceRefFor,
+  evidenceRef,
   freshRounds,
   triageFrom,
   blockedReason,
@@ -729,7 +729,6 @@ export class Pipeline {
         restarts: restarted ? restarts + 1 : restarts,
         waiting: null,
         ...NOT_ESCALATED,
-        parkPending: false,
         workerEnv: this.keptWorker(task),
       }),
       { board: "first", before },
@@ -1281,7 +1280,6 @@ export class Pipeline {
         () => ({
           ...unparked,
           brief,
-          parkPending: false,
           workerEnv: this.keptWorker(task),
         }),
         { board: "first" },
@@ -1899,7 +1897,7 @@ export class Pipeline {
               issue,
               base,
               branch,
-              evidenceRefFor({ id: task.id, branch }, this.options.install),
+              evidenceRef(this.options.install, task.id),
               task.issueNumber === null
                 ? []
                 : storedAttachments(this.options.db, task.repo, task.issueNumber),
@@ -3197,13 +3195,12 @@ export class Pipeline {
 
   /**
    * Launches queued tasks in the lead's order while the limits allow. A queued task whose
-   * thread is already recorded runs whatever its place, so it is taken up first, and its board
-   * task parked when an upgrade left it unparked. Then, once a limit, the factory's pause, a
-   * missing worker, or a failed start holds one task back, it holds back every task after it
-   * too, so a later task never starts ahead of an earlier one. A project's own pause holds back
-   * only that project's tasks. The queue is read again before each task, so a
-   * move the lead makes during the pass counts, and a task whose start such a move stopped is
-   * tried again after the task that moved ahead. A task whose launch is already pending is
+   * thread is already recorded runs whatever its place, so it is taken up first. Then, once a
+   * limit, the factory's pause, a missing worker, or a failed start holds one task back, it
+   * holds back every task after it too, so a later task never starts ahead of an earlier one. A
+   * project's own pause holds back only that project's tasks. The queue is read again before
+   * each task, so a move the lead makes during the pass counts, and a task whose start such a
+   * move stopped is tried again after the task that moved ahead. A task whose launch is already pending is
    * replayed wherever it stands, since it holds its slot anyway.
    */
   private async startQueued(): Promise<void> {
@@ -3212,7 +3209,6 @@ export class Pipeline {
         const task = this.tasks.get(id);
         if (task.stage !== "Queued") return;
         try {
-          if (task.parkPending) await this.parkQueued(task);
           // A queued task has never had an implement thread, so one recorded for it is the thread
           // its own launch started before the task learned of it.
           const recorded = this.options.events.implementThreadOf(id);
@@ -3260,22 +3256,6 @@ export class Pipeline {
           blocked ??= `Task ${String(task.id)} is ahead of it in the queue and could not start.`;
         }
       });
-    }
-  }
-
-  /** Parks the board task of a queued task that may still be on the lead's ready list. */
-  private async parkQueued(task: Task): Promise<void> {
-    try {
-      await this.changeStage(
-        task.id,
-        "Queued",
-        "parked on the Hermes board",
-        { parkPending: false },
-        { stays: true, board: "first" },
-      );
-    } catch (error) {
-      // Tried again on the next pass.
-      console.error(`Parking queued task ${String(task.id)} on the Hermes board failed`, error);
     }
   }
 

@@ -104,8 +104,6 @@ export interface Task {
   triageSince: string | null;
   /** Whether the owner was told the task waits too long for the lead, since triageSince. */
   triageAlerted: boolean;
-  /** A queued task whose board task may still be on the lead's ready list, such as one an upgrade queued. */
-  parkPending: boolean;
   /**
    * Whether the task's escalation to the owner asks for their answer, from the lead's escalate
    * tool or a hold on the board, rather than a merge to approve or a failure. Only such a task
@@ -179,6 +177,11 @@ export type RecentEvent = TaskEvent & { title: string; repo: string; issueNumber
  * Every stage change the pipeline may make. Tests walk this table, and
  * {@link TaskStore.transition} refuses any change it does not list.
  */
+/** The kind of the event that moves a task into a stage. */
+function stageKind(stage: Stage): string {
+  return `stage:${stage}`;
+}
+
 export const TRANSITIONS: Record<Stage, readonly Stage[]> = {
   Admitted: ["Queued", "Escalated", "Abandoned"],
   // Implementing only once the implement thread launches; back to Admitted when the lead defers it.
@@ -269,7 +272,6 @@ const FIELDS: { readonly [K in keyof Task]: readonly [column: string, kind: Kind
   deferBlocked: ["defer_blocked", "boolean"],
   triageSince: ["triage_since", "text"],
   triageAlerted: ["triage_alerted", "boolean"],
-  parkPending: ["park_pending", "boolean"],
   issueTitle: ["issue_title", "text"],
   issueBody: ["issue_body", "text"],
   issueAncestors: ["issue_ancestors", "json"],
@@ -781,7 +783,7 @@ export class TaskStore {
         .prepare("UPDATE tasks SET stage = ?, updated_at = ?, version = version + 1 WHERE id = ?")
         .run(to, this.now().toISOString(), id);
       this.update(id, fields);
-      this.event(id, `stage:${to}`, detail);
+      this.event(id, stageKind(to), detail);
       return this.get(id);
     });
   }
@@ -800,8 +802,26 @@ export class TaskStore {
       .all(taskId) as TaskEvent[];
   }
 
-  /** The newest events across all tasks, for the Activity page. */
-  /** The newest task events, of one project's tasks when `repo` is given. */
+  /** Up to `limit` events of any task after event `id`, oldest first, for the chat feed. */
+  eventsAfter(id: number, limit: number): TaskEvent[] {
+    return this.db
+      .prepare(
+        "SELECT id, task_id AS taskId, at, kind, detail FROM task_events WHERE id > ? ORDER BY id LIMIT ?",
+      )
+      .all(id, limit) as TaskEvent[];
+  }
+
+  /** A task's events before event `id` that moved it into one of `stages`, oldest first. */
+  stageEventsBefore(taskId: number, id: number, stages: readonly Stage[]): TaskEvent[] {
+    if (stages.length === 0) return [];
+    return this.db
+      .prepare(
+        `SELECT id, task_id AS taskId, at, kind, detail FROM task_events
+         WHERE task_id = ? AND id < ? AND kind IN (${stages.map(() => "?").join(", ")}) ORDER BY id`,
+      )
+      .all(taskId, id, ...stages.map(stageKind)) as TaskEvent[];
+  }
+
   /**
    * The newest events. `matches` keeps only the events it accepts, and is
    * applied before `limit` so an older match still counts.
@@ -1070,15 +1090,9 @@ export function taskRef(install: string, taskId: number): string {
   return `${installPrefix(install)}-task-${String(taskId)}`;
 }
 
-/**
- * The evidence ref a task's engineer was told to push to. It follows the
- * task's branch, so a task started before branch names carried the install
- * still finds its evidence under its existing branch name.
- */
-export function evidenceRefFor(task: Pick<Task, "id" | "branch">, install: string): string {
-  const named =
-    task.branch === null ? undefined : /^factory\/(.+?)(?:-retry-\d+)?$/.exec(task.branch)?.[1];
-  return `hephaestus/evidence/${named ?? taskRef(install, task.id)}`;
+/** The evidence ref a task's engineer is told to push to. */
+export function evidenceRef(install: string, taskId: number): string {
+  return `hephaestus/evidence/${taskRef(install, taskId)}`;
 }
 
 interface AdvisoryRow {

@@ -11,9 +11,10 @@ import {
   type Task,
   type TaskEvent,
   type TaskStore,
-  evidenceRefFor,
+  evidenceRef,
 } from "./factory/tasks.js";
 import { prUrl, type GitHub } from "./factory/github.js";
+import { trackedIssue } from "./factory/intake.js";
 import type { Stage } from "./hermes/board.js";
 import { getMeta, setMeta } from "./meta.js";
 import { statusReaction } from "./status-reactions.js";
@@ -46,7 +47,7 @@ interface RequestThreadsOptions {
   db: Database;
   /** This install's id, which scopes each task's evidence ref. */
   install: string;
-  tasks: Pick<TaskStore, "get" | "list">;
+  tasks: Pick<TaskStore, "get" | "list" | "lastEventId" | "eventsAfter" | "stageEventsBefore">;
   messaging: Pick<Messaging, "credentials" | "sendTo">;
   github: Pick<GitHub, "evidence">;
   dashboardUrl: () => string;
@@ -294,15 +295,11 @@ export class RequestThreads {
    */
   async follow(repo: string, number: number, thread: Thread): Promise<void> {
     // Only an issue Hephaestus tracks can be followed, so a stray line cannot claim another repo's.
-    const tracked = this.db
-      .prepare("SELECT repo FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?")
-      .get(repo, number) as { repo: string } | undefined;
+    const tracked = trackedIssue(this.db, repo, number);
     if (tracked === undefined) return;
     repo = tracked.repo;
     // Events up to now are covered by the catch-up, once it is sent; until then every one is posted.
-    const newest =
-      (this.db.prepare("SELECT MAX(id) AS id FROM task_events").get() as { id: number | null })
-        .id ?? 0;
+    const newest = this.options.tasks.lastEventId();
     const result = this.db
       .prepare(
         `INSERT INTO chat_threads (repo, number, platform, chat, linked_at) VALUES (?, ?, ?, ?, ?)
@@ -333,19 +330,10 @@ export class RequestThreads {
   /** Posts the milestones of followed tasks that happened since the last pass. */
   async progress(): Promise<void> {
     const last = getMeta(this.db, CURSOR_KEY);
-    const newest =
-      (this.db.prepare("SELECT MAX(id) AS id FROM task_events").get() as { id: number | null })
-        .id ?? 0;
+    const newest = this.options.tasks.lastEventId();
     // On the first pass nothing earlier is posted; threads start from their tracking line.
     if (last === undefined) setMeta(this.db, CURSOR_KEY, String(newest));
-    const events =
-      last === undefined
-        ? []
-        : (this.db
-            .prepare(
-              "SELECT id, task_id AS taskId, at, kind, detail FROM task_events WHERE id > ? ORDER BY id LIMIT 200",
-            )
-            .all(Number(last)) as TaskEvent[]);
+    const events = last === undefined ? [] : this.options.tasks.eventsAfter(Number(last), 200);
     // Each thread's newest stage in this batch, so a backlog swaps its reaction once.
     const statuses = new Map<string, { thread: Thread; stage: Stage }>();
     for (const event of events) {
@@ -407,12 +395,10 @@ export class RequestThreads {
   private prHistory(event: TaskEvent): PrHistory {
     const named = namedPr(event.detail);
     if (named === undefined) return "new";
-    const earlier = this.db
-      .prepare(
-        `SELECT detail FROM task_events WHERE task_id = ? AND id < ?
-         AND kind IN ('stage:Reviewing', 'stage:Merging')`,
-      )
-      .all(event.taskId, event.id) as { detail: string }[];
+    const earlier = this.options.tasks.stageEventsBefore(event.taskId, event.id, [
+      "Reviewing",
+      "Merging",
+    ]);
     const heads = earlier
       .map((row) => namedPr(row.detail))
       .filter((pr) => pr?.number === named.number)
@@ -452,7 +438,7 @@ export class RequestThreads {
     try {
       evidence = await this.options.github.evidence(
         task.repo,
-        evidenceRefFor(task, this.options.install),
+        evidenceRef(this.options.install, task.id),
         getMeta(this.db, key),
       );
     } catch (error) {

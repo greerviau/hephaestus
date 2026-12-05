@@ -333,7 +333,7 @@ const MIGRATIONS: string[] = [
   // whose start was asked for before the queue existed waited as Admitted with a brief, or in
   // Implementing with no thread; both move to the queue, oldest request first. A task with a
   // pending or answered launch keeps its stage, since T3 may have its thread, and a task whose
-  // launch was refused keeps its worker. Their board tasks are parked on the next pass.
+  // launch was refused keeps its worker.
   `ALTER TABLE tasks ADD COLUMN queue_order INTEGER;
    ALTER TABLE tasks ADD COLUMN defer_reason TEXT;
    ALTER TABLE tasks ADD COLUMN defer_after INTEGER;
@@ -733,6 +733,8 @@ const MIGRATIONS: string[] = [
   // The auditor's summary of a run, which says what it read and why it filed what it did. NULL on
   // a run that ended without one.
   "ALTER TABLE audit_runs ADD COLUMN summary TEXT;",
+  // Nothing reads the flag the queue's migration set, so the column goes.
+  "ALTER TABLE tasks DROP COLUMN park_pending;",
 ];
 
 const depths = new WeakMap<Database, number>();
