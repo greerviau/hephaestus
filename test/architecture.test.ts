@@ -104,6 +104,26 @@ function showStatus(source: string): string {
 const SCHEDULE_WORDS =
   /["'`][^"'`\n]*?\b(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)(?:days\b|day at\b)|of each month|Every (?:day|hour|\$\{[^}]*\} hours)\b|Weekdays at|at minute \d)/g;
 
+/**
+ * The MCP tool modules and the project readers they hold, which resolve a repo through
+ * FactoryProjects; intake and the pipeline match a repo to the config on their own.
+ */
+function projectTool(file: string, source: string): boolean {
+  return (
+    file.startsWith("src/factory/") &&
+    file !== "src/factory/projects.ts" &&
+    (/^import \{[^}]*\btool\b[^}]*\} from "\.\/tool\.js"/m.test(source) ||
+      /^export class Project\w+ \{/m.test(source))
+  );
+}
+
+/** A repo matched against the config's projects by hand, or the refusal of one written out. */
+const PROJECT_LOOKUP =
+  /\bprojectKey\(|\bprojectFor\(|\bnew NotAFactoryProjectError\(|is not a factory project\.`|\bprojects\b[^;\n]*\)\s*\.find\(/g;
+
+/** The repo argument's schema, written out instead of imported. */
+const REPO_SCHEMA = /\.describe\(\s*["'`]owner\/repo of a factory project["'`]\s*\)/g;
+
 const RULES: Rule[] = [
   {
     name: "config version picked by scanning list()",
@@ -270,6 +290,20 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "factory project resolved outside FactoryProjects",
+    fix: "Resolve the repo with FactoryProjects.resolve from src/factory/projects.ts.",
+    applies: inSrc,
+    find: (source, file) => (projectTool(file, source) ? matches(source, PROJECT_LOOKUP) : []),
+    baseline: { "src/factory/audit.ts": 1 },
+  },
+  {
+    name: "repo argument schema outside FactoryProjects",
+    fix: "Import the repo schema from src/factory/projects.ts.",
+    applies: (file) => inSrc(file) && file !== "src/factory/projects.ts",
+    find: (source) => matches(source, REPO_SCHEMA),
+    baseline: {},
+  },
+  {
     name: "export with no importer",
     fix: "Remove the export keyword, or delete the code if nothing uses it.",
     applies: inSrc,
@@ -381,6 +415,58 @@ describe("architecture ratchet", () => {
 
     it("ignores files the rule does not cover", () => {
       expect(run({ "src/a.ts": "bad(1);", "test/a.test.ts": "bad(2);" })).toEqual([]);
+    });
+
+    it("catches a project reader that resolves a repo or writes the repo schema on its own", () => {
+      const named = (name: string): Rule => {
+        const found = RULES.find((item) => item.name === name);
+        if (found === undefined) throw new Error(`no rule ${name}`);
+        return found;
+      };
+      const lookup = named("factory project resolved outside FactoryProjects");
+      const schema = named("repo argument schema outside FactoryProjects");
+      const reader = (code: string): Map<string, string> =>
+        new Map([["src/factory/project-code.ts", `export class ProjectCode {\n${code}\n}`]]);
+      const tools = (code: string): Map<string, string> =>
+        new Map([
+          ["src/factory/issue-tools.ts", `import { cut, tool } from "./tool.js";\n${code}`],
+        ]);
+      for (const code of [
+        "const name = projectKey(this.config().projects, repo);",
+        "const project = projectFor(config.projects, repo);",
+        "if (key === undefined) throw new NotAFactoryProjectError(repo);",
+        "throw new Error(`${repo} is not a factory project.`);",
+        "const name = Object.keys(this.projects()).find((each) => each === repo);",
+        "const found = this.projects.names().find((name) => name.toLowerCase() === repo);",
+      ]) {
+        expect([...measure(lookup, reader(code)).keys()], code).toEqual([
+          "src/factory/project-code.ts",
+        ]);
+        expect([...measure(lookup, tools(code)).keys()], code).toEqual([
+          "src/factory/issue-tools.ts",
+        ]);
+      }
+      for (const code of [
+        "const name = this.projects.resolve(repo);",
+        "const repos = this.projects.names();",
+        "task.repo.toLowerCase() === args.repo.toLowerCase()",
+      ])
+        expect(measure(lookup, reader(code)).size, code).toBe(0);
+      // Intake and the pipeline match repos to the config themselves; the rule leaves them alone.
+      expect(
+        measure(lookup, new Map([["src/factory/intake.ts", "projectFor(config.projects, repo);"]]))
+          .size,
+      ).toBe(0);
+
+      const written = 'const repo = z.string().describe("owner/repo of a factory project");';
+      expect([...measure(schema, new Map([["src/factory/mcp.ts", written]])).keys()]).toEqual([
+        "src/factory/mcp.ts",
+      ]);
+      expect(measure(schema, new Map([["src/factory/projects.ts", written]])).size).toBe(0);
+      expect(
+        measure(schema, new Map([["src/factory/mcp.ts", 'import { repo } from "./projects.js";']]))
+          .size,
+      ).toBe(0);
     });
 
     it("catches schedule wording and a schedule field written outside their owner", () => {

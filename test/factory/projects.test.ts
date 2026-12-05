@@ -92,3 +92,61 @@ describe("FactoryProjects", () => {
     );
   });
 });
+
+/** Projects whose one repo answers to an alias the config does not hold. */
+class AliasedProjects extends FactoryProjects {
+  readonly resolved: string[] = [];
+
+  constructor() {
+    super(() => ({}));
+  }
+
+  override names(): string[] {
+    return ["Octo/Real"];
+  }
+
+  override resolve(repo: string): string {
+    this.resolved.push(repo);
+    if (repo !== "alias/repo") throw new NotAFactoryProjectError(repo);
+    return "Octo/Real";
+  }
+}
+
+describe("the project readers", () => {
+  it("resolve each repo through FactoryProjects and read GitHub under the spelling it gives", async () => {
+    const projects = new AliasedProjects();
+    const github = untouched();
+    const issues = new ProjectIssues(github, projects);
+    const pulls = new ProjectPulls(github, projects);
+    const context = new ProjectContext(github, projects);
+    const code = new ProjectCode(github, projects);
+    const reads: [string, () => Promise<unknown>][] = [
+      ["list_issues", () => issues.list("alias/repo", undefined)],
+      ["read_issue", () => issues.read("alias/repo", 1)],
+      ["read_pull_request", () => pulls.read("alias/repo", 1)],
+      ["list_project_files", () => code.list("alias/repo")],
+      ["read_project_file", () => code.read("alias/repo", "README.md")],
+      ["search_project_code", () => code.search("alias/repo", "merge")],
+      ["get_project_context", () => context.summaries("alias/repo")],
+      ["get_project_context for a doc", () => context.doc("alias/repo", "docs/a.md")],
+    ];
+    for (const [name, read] of reads) {
+      const before = github.calls.length;
+      const refused = await read().then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(refused, name).not.toBeInstanceOf(NotAFactoryProjectError);
+      const made = github.calls.slice(before);
+      expect(made.length, name).toBeGreaterThan(0);
+      for (const call of made) expect(call, name).toMatch(/^\w+ \["Octo\/Real"/);
+    }
+    expect(projects.resolved).toEqual(reads.map(() => "alias/repo"));
+  });
+
+  it("list every project FactoryProjects names when no repo is given", async () => {
+    const github = untouched();
+    const summaries = await new ProjectContext(github, new AliasedProjects()).summaries();
+    expect(summaries.map((summary) => summary.repo)).toEqual(["Octo/Real"]);
+  });
+});
