@@ -347,23 +347,22 @@ describe("Lead runs", () => {
     for (const row of reads) expect(row.detail).toMatch(/^SEARCH .*\(task_id=\? AND kind=\?\)$/);
   });
 
-  // Older Node builds, such as Node 22, give no statement VM step counts, so this runs only where they do.
-  it.runIf(STEP_COUNTS)(
-    "does the same query work for a task's history whatever the number of its other events",
-    () => {
-      const steps = (noise: number): number => {
-        const h = harness();
-        const id = admit(h, 5);
-        for (let i = 0; i < 40; i += 1) h.tasks.event(id, "deferred", `reason ${String(i)}`);
-        for (let i = 0; i < noise; i += 1) h.tasks.event(id, "thread:followed", "noise");
-        const statements = watchHistoryReads(h);
-        leadRuns(h, fakeHermes().run).tick();
-        return vmSteps(statements);
-      };
+  // Older Node builds, such as Node 22, give no statement VM step counts. The skip sits in the
+  // test body so a run that selects the test by its line skips it too.
+  it("does the same query work for a task's history whatever the number of its other events", (context) => {
+    if (!STEP_COUNTS) context.skip();
+    const steps = (noise: number): number => {
+      const h = harness();
+      const id = admit(h, 5);
+      for (let i = 0; i < 40; i += 1) h.tasks.event(id, "deferred", `reason ${String(i)}`);
+      for (let i = 0; i < noise; i += 1) h.tasks.event(id, "thread:followed", "noise");
+      const statements = watchHistoryReads(h);
+      leadRuns(h, fakeHermes().run).tick();
+      return vmSteps(statements);
+    };
 
-      expect(steps(10_000)).toBe(steps(10));
-    },
-  );
+    expect(steps(10_000)).toBe(steps(10));
+  });
 });
 
 describe("Lead run lookups", () => {
@@ -389,24 +388,23 @@ describe("Lead run lookups", () => {
     }
   });
 
-  // Older Node builds, such as Node 22, give no statement VM step counts, so this runs only where they do.
-  it.runIf(STEP_COUNTS)(
-    "does the same work to count a task's failures and find its last error whatever its other runs",
-    async () => {
-      const steps = async (other: number): Promise<number> => {
-        const h = harness();
-        withRunHistory(h, other);
-        const statements = watchOutcomeReads(h);
-        const hermes = fakeHermes();
-        leadRuns(h, hermes.run).tick();
-        hermes.calls[0]?.end();
-        await settle();
-        return vmSteps(statements);
-      };
+  // Older Node builds, such as Node 22, give no statement VM step counts. The skip sits in the
+  // test body so a run that selects the test by its line skips it too.
+  it("does the same work to count a task's failures and find its last error whatever its other runs", async (context) => {
+    if (!STEP_COUNTS) context.skip();
+    const steps = async (other: number): Promise<number> => {
+      const h = harness();
+      withRunHistory(h, other);
+      const statements = watchOutcomeReads(h);
+      const hermes = fakeHermes();
+      leadRuns(h, hermes.run).tick();
+      hermes.calls[0]?.end();
+      await settle();
+      return vmSteps(statements);
+    };
 
-      expect(await steps(10_000)).toBe(await steps(10));
-    },
-  );
+    expect(await steps(10_000)).toBe(await steps(10));
+  });
 });
 
 describe("lead_runs table", () => {
