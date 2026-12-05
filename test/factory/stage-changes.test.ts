@@ -1,37 +1,69 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { harness, type Harness } from "./harness.js";
 
-const PIPELINE = join(dirname(fileURLToPath(import.meta.url)), "../../src/factory/pipeline.ts");
-
-/** The pipeline's `changeStage` method, up to the next private method, and the code around it. */
-function split(source: string): { method: string; rest: string } {
-  const start = source.indexOf("  private async changeStage(");
-  if (start < 0) return { method: "", rest: source };
-  const end = source.indexOf("\n  private ", start + 1);
-  return { method: source.slice(start, end), rest: source.slice(0, start) + source.slice(end) };
+/** An admitted task with a task on the Hermes board. */
+function admitted(h: Harness): number {
+  h.github.issues.set(10, {
+    number: 10,
+    title: "Fix it",
+    body: "Body.",
+    author: "owner",
+    state: "OPEN",
+  });
+  const id = h.tasks.create({ repo: "octo/app", issueNumber: 10, title: "Fix it" }).id;
+  h.tasks.update(id, { hermesTaskId: `h${String(id)}` });
+  return id;
 }
 
-function count(text: string, pattern: RegExp): number {
-  return [...text.matchAll(pattern)].length;
+function escalations(h: Harness, id: number): string[] {
+  return h.tasks
+    .notifications()
+    .filter((note) => note.taskId === id && note.kind === "escalation")
+    .map((note) => note.text);
 }
 
 describe("pipeline stage changes", () => {
-  const { method, rest } = split(readFileSync(PIPELINE, "utf8"));
-
-  it("change a task's stage only in changeStage, which moves the board task too", () => {
-    expect(count(method, /\.transition\(/g)).toBe(1);
-    expect(count(method, /\.enqueue\(/g)).toBe(1);
-    expect(count(rest, /\.transition\(/g)).toBe(0);
-    expect(count(rest, /tasks\.enqueue\(/g)).toBe(0);
-    expect(count(rest, /\.mirror\(|mirrorHandBack/g)).toBe(0);
-    expect(count(rest, /\.setStage\(/g)).toBe(0);
+  it("moves the board task when the lead queues a task", async () => {
+    const h = harness();
+    const id = admitted(h);
+    h.pipeline.setPaused(true);
+    await h.pipeline.queue(id, "brief");
+    expect(h.tasks.get(id).stage).toBe("Queued");
+    expect(h.board).toEqual([`h${String(id)} Queued`]);
   });
 
-  it("send the owner's escalation notice only from changeStage, with its text written once", () => {
-    expect(count(method, /"escalation"/g)).toBe(1);
-    expect(count(rest, /"escalation"/g)).toBe(0);
-    expect(count(rest, /needs you: /g)).toBe(1);
+  it("moves the board task when a task is abandoned", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await h.pipeline.abandon(id, "not needed");
+    expect(h.tasks.get(id).stage).toBe("Abandoned");
+    expect(h.board).toEqual([`h${String(id)} Abandoned`]);
+    expect(escalations(h, id)).toEqual([]);
+  });
+
+  it("moves the board task and tells the owner once when a task is escalated to them", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await h.pipeline.escalateToOwner(id, "Which flag name?");
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "owner" });
+    expect(h.board).toEqual([`h${String(id)} Escalated`]);
+    expect(escalations(h, id)).toEqual([
+      `Task ${String(id)} in octo/app needs you: Which flag name?`,
+    ]);
+  });
+
+  it("hands the board task back to the lead, without telling the owner, on an escalation to the lead", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    const thread = h.tasks.get(id).implementThread ?? "";
+    expect(thread).not.toBe("");
+    h.finish(thread, '```hephaestus-result\n{"status": "blocked", "reason": "no access"}\n```');
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
+    expect(h.board.at(-1)).toMatch(
+      new RegExp(`^h${String(id)} hand back: Escalated to the lead: `),
+    );
+    expect(escalations(h, id)).toEqual([]);
   });
 });
