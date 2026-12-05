@@ -265,6 +265,19 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "task_events read outside the store modules",
+    fix: "Read the task events through a TaskStore method in src/factory/tasks.ts, or add one there.",
+    applies: (file) => inSrc(file) && file !== "src/factory/tasks.ts" && file !== "src/store.ts",
+    find: (source) => matches(source, /\b(?:FROM|JOIN)\s+task_events\b/g),
+    // The reports read every task's events in their own joins; doneTasks owns which tasks are done.
+    baseline: {
+      "src/factory/analytics.ts": 2,
+      "src/factory/chart.ts": 1,
+      "src/factory/plot.ts": 1,
+      "src/factory/stats.ts": 2,
+    },
+  },
+  {
     name: "status reaction emoji named outside statusReaction",
     fix: "Take the emoji from statusReaction in src/status-reactions.ts.",
     applies: (file) => inSrc(file) && file !== "src/status-reactions.ts",
