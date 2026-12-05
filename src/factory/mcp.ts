@@ -45,6 +45,7 @@ import {
 } from "./stats.js";
 import { ProjectContext, type ProjectDocsSource } from "./project-context.js";
 import { ProjectCode, type ProjectCodeSource } from "./project-code.js";
+import { FactoryProjects, repo } from "./projects.js";
 import { CODE_TOOLS } from "./chat-code-tools.js";
 import { CHAT_TOOLS } from "./chat-context-tools.js";
 import { MAX_CHAT_FILE_BYTES, readChatFile } from "./chat-files.js";
@@ -165,7 +166,6 @@ const timeWindow = z
   .string()
   .optional()
   .describe("a time window such as 24h, 7d, or 30d; default 7d");
-const repo = z.string().describe("owner/repo of a factory project");
 
 /** The tools for the factory's work, its stats, and its config. */
 const FACTORY_TOOLS = [
@@ -913,6 +913,7 @@ function sameToken(given: string, expected: string): boolean {
 export class FactoryMcp {
   private readonly now: () => Date;
   private readonly changes: ChatChanges;
+  private readonly projects: FactoryProjects;
   private readonly projectContext: ProjectContext | undefined;
   private readonly issues: ProjectIssues;
   private readonly pulls: ProjectPulls;
@@ -960,44 +961,37 @@ export class FactoryMcp {
     this.audits = new AuditRuns({ db: options.db, now: this.now });
     this.scripts = new ScriptProposals({ ...options, now: this.now });
     this.changes = new ChatChanges({ ...options, now: this.now });
-    this.issues = new ProjectIssues(
-      options.issues,
-      () => options.store.deployed()?.document.projects,
-    );
-    this.pulls = new ProjectPulls(
-      options.pulls,
-      () => options.store.deployed()?.document.projects,
-      (repo, number, headSha) => {
-        // A task's revert PR is reviewed under the task too.
-        const task = options.tasks
-          .list()
-          .find(
-            (each) =>
-              each.repo.toLowerCase() === repo.toLowerCase() &&
-              (each.prNumber === number || each.revertPr === number),
-          );
-        if (task === undefined) return undefined;
-        return {
-          task: task.id,
-          stage: task.stage,
-          approvedAtHead: options.tasks.approvedAt(task.id, headSha),
-        };
-      },
-    );
+    this.projects = new FactoryProjects(() => options.store.deployed()?.document.projects);
+    this.issues = new ProjectIssues(options.issues, this.projects);
+    this.pulls = new ProjectPulls(options.pulls, this.projects, (repo, number, headSha) => {
+      // A task's revert PR is reviewed under the task too.
+      const task = options.tasks
+        .list()
+        .find(
+          (each) =>
+            each.repo.toLowerCase() === repo.toLowerCase() &&
+            (each.prNumber === number || each.revertPr === number),
+        );
+      if (task === undefined) return undefined;
+      return {
+        task: task.id,
+        stage: task.stage,
+        approvedAtHead: options.tasks.approvedAt(task.id, headSha),
+      };
+    });
     this.confirmations = new Confirmations(this.now);
     this.reports =
       options.reports ??
       new ScheduledReports({ db: options.db, now: this.now, chartDir: options.chartDir });
-    const projects = (): string[] => Object.keys(options.store.deployed()?.document.projects ?? {});
     // One reader for the server's life, so its short cache outlives each stateless request.
     this.projectContext =
       options.projectDocs === undefined
         ? undefined
-        : new ProjectContext(options.projectDocs, projects, () => this.now().getTime());
+        : new ProjectContext(options.projectDocs, this.projects, () => this.now().getTime());
     this.projectCode =
       options.projectCode === undefined
         ? undefined
-        : new ProjectCode(options.projectCode, projects);
+        : new ProjectCode(options.projectCode, this.projects);
     this.hotspots =
       options.changeHistory === undefined
         ? undefined
@@ -1286,6 +1280,7 @@ export class FactoryMcp {
           services: await readServices(),
           links: await this.workerLinks(),
         }),
+      projects: this.projects,
       projectContext: this.projectContext,
       projectCode: this.projectCode,
       hotspots: this.hotspots,

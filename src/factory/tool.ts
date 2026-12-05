@@ -10,6 +10,7 @@ import type { ChatReaders } from "./chat-context-tools.js";
 import type { ChangeHotspots } from "./hotspots.js";
 import type { Intake } from "./intake.js";
 import type { ProjectIssues } from "./issue-tools.js";
+import type { FactoryProjects } from "./projects.js";
 import type { Pipeline } from "./pipeline.js";
 import type { ProjectPulls } from "./pr-tools.js";
 import type { ProjectCode } from "./project-code.js";
@@ -41,6 +42,7 @@ export interface ToolContext {
   /** Where chart PNGs are written. */
   chartDir: string;
   hostHealth: (window: string | undefined) => Promise<HostHealth>;
+  projects: FactoryProjects;
   /** Undefined when Hephaestus cannot read projects' docs. */
   projectContext: ProjectContext | undefined;
   /** Undefined when Hephaestus cannot read projects' code. */

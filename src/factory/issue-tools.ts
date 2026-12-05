@@ -1,8 +1,8 @@
 import { untrustedNotice, untrustedWrapper } from "./screener.js";
 import { z } from "zod";
-import { projectKey, type ProjectConfig } from "../config/document.js";
 import type { GitHub, IssueDetail, IssueSummary, LinkedIssue } from "./github.js";
-import { NotAFactoryProjectError, type IssueTreeMember } from "./intake.js";
+import type { IssueTreeMember } from "./intake.js";
+import { repo, type FactoryProjects } from "./projects.js";
 import { cut, tool } from "./tool.js";
 
 /** The most issues `list_issues` returns, and how many it returns when no limit is given. */
@@ -18,7 +18,6 @@ const MAX_SUB_ISSUE_TEXT = 2_000;
 /** The most sub-issues one read of a tree's top issue lists, so a large tree fits one read. */
 const MAX_LISTED_SUB_ISSUES = 50;
 
-const repo = z.string().describe("owner/repo of a factory project");
 const issueNumber = z.number().int().positive();
 const labelList = z.array(z.string().trim().min(1)).max(20);
 
@@ -85,12 +84,11 @@ function presentLinks(
 export class ProjectIssues {
   constructor(
     private readonly api: IssueApi | undefined,
-    private readonly projects: () => Record<string, ProjectConfig> | undefined,
+    private readonly projects: FactoryProjects,
   ) {}
 
   private target(repo: string): { api: IssueApi; repo: string } {
-    const key = projectKey(this.projects(), repo);
-    if (key === undefined) throw new NotAFactoryProjectError(repo);
+    const key = this.projects.resolve(repo);
     if (this.api === undefined) throw new Error("GitHub is not available.");
     return { api: this.api, repo: key };
   }

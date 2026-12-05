@@ -3,6 +3,7 @@
  * keeps under docs/, read from GitHub's default branch. The source can only read, so nothing here
  * can change a repo or run its code.
  */
+import type { FactoryProjects } from "./projects.js";
 import { cut } from "./tool.js";
 
 export interface ProjectDocsSource {
@@ -49,13 +50,6 @@ interface ProjectDoc {
   truncated: boolean;
 }
 
-/** The config's own spelling of a factory project, or an error naming a repo that is not one. */
-export function factoryProject(projects: readonly string[], repo: string): string {
-  const found = projects.find((name) => name.toLowerCase() === repo.toLowerCase());
-  if (found === undefined) throw new Error(`${repo} is not a factory project.`);
-  return found;
-}
-
 /** The first line of an error's message, short enough to hand the chat agent. */
 export function reason(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).split("\n")[0] ?? "";
@@ -73,15 +67,10 @@ export class ProjectContext {
 
   constructor(
     private readonly source: ProjectDocsSource,
-    /** The deployed config's project repos. */
-    private readonly projects: () => string[],
+    private readonly projects: FactoryProjects,
     now?: () => number,
   ) {
     this.now = now ?? Date.now;
-  }
-
-  private project(repo: string): string {
-    return factoryProject(this.projects(), repo);
   }
 
   private async read(repo: string): Promise<Cached> {
@@ -105,7 +94,7 @@ export class ProjectContext {
    * cannot be read is listed with the reason, and the others are still given.
    */
   async summaries(repo?: string): Promise<ProjectSummary[]> {
-    const repos = repo === undefined ? this.projects() : [this.project(repo)];
+    const repos = repo === undefined ? this.projects.names() : [this.projects.resolve(repo)];
     const share = Math.min(
       MAX_README_CHARS,
       Math.floor(MAX_TOTAL_CHARS / Math.max(1, repos.length)),
@@ -135,7 +124,7 @@ export class ProjectContext {
 
   /** One doc that the project's docs list names, read from the default branch. */
   async doc(repo: string, path: string): Promise<ProjectDoc> {
-    const name = this.project(repo);
+    const name = this.projects.resolve(repo);
     const { docs } = await this.read(name);
     if (!docs.includes(path)) {
       throw new Error(

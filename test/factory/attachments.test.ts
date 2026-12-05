@@ -26,7 +26,7 @@ import {
   type Attachment,
 } from "../../src/factory/attachments.js";
 import { chatCacheDirs } from "../../src/hermes/cache.js";
-import { NotAFactoryProjectError } from "../../src/factory/intake.js";
+import { NotAFactoryProjectError } from "../../src/factory/projects.js";
 import { harness, type Harness } from "./harness.js";
 
 let dir: string;

@@ -855,6 +855,26 @@ describe("FactoryMcp", () => {
     });
   });
 
+  it("gives the same refusal from every project reader for a repo outside the config", async () => {
+    const { url, mcp } = await start();
+    const c = await client(url, TOKENS.communicator);
+    const calls: [string, Record<string, unknown>][] = [
+      ["list_issues", {}],
+      ["read_pull_request", { pr_number: 1 }],
+      ["list_project_files", {}],
+      ["read_project_file", { path: "README.md" }],
+      ["search_project_code", { query: "merge" }],
+      ["get_project_context", {}],
+    ];
+    for (const [name, args] of calls) {
+      const result = await c.callTool({ name, arguments: { repo: "octo/other", ...args } });
+      expect(result.isError, name).toBe(true);
+      expect(json(result), name).toEqual({ error: "octo/other is not a factory project." });
+    }
+    expect(mcp.calls().map((call) => call.ok)).toEqual(calls.map(() => false));
+    await c.close();
+  });
+
   describe("get_project_context", () => {
     it("gives the communicator every project's README and docs list, which says what a named part is", async () => {
       const { url, mcp } = await start();
