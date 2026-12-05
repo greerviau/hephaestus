@@ -1464,6 +1464,30 @@ describe("Models tab backups", () => {
     expect(STYLESHEET).not.toContain(".row.job .aside select { width: auto");
   });
 
+  it("stacks a backup row's selectors on a phone and puts its Remove on its own line", () => {
+    /** The declarations of selector's rule in the media block that opens with at, or outside any block when at is empty. */
+    const rule = (at: string, selector: string): string => {
+      const block = at === "" ? STYLESHEET : STYLESHEET.slice(STYLESHEET.indexOf(at));
+      const end = at === "" ? block.length : block.indexOf("\n}");
+      const start = block.slice(0, end).indexOf(`${selector} {`);
+      return start === -1 ? "" : block.slice(start, block.indexOf("}", start));
+    };
+    const phone = "@media (max-width: 600px)";
+
+    // A wide screen keeps Remove in the fourth column, on the selectors' line.
+    expect(rule("", ".row[data-provider-row] .aside .link")).toContain("grid-column: 4");
+    expect(rule(phone, ".row[data-provider-row] .aside")).toContain(
+      "grid-template-columns: minmax(0, 1fr)",
+    );
+    // A fourth column on a phone would add implicit columns that squeeze the selectors.
+    const remove = rule(phone, ".row[data-provider-row] .aside .link");
+    expect(remove).toContain("grid-column: 1 / -1");
+    expect(remove).toContain("justify-self: start");
+    expect(rule("@media (max-width: 860px)", ".link, .seg a, .tabs a")).toContain(
+      "min-height: 44px",
+    );
+  });
+
   it("saves a backup for each job, shows it after reload, and removes one set to none", async () => {
     await start();
 

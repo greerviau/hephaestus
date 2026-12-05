@@ -15,6 +15,7 @@ import { PullRequestEvidence } from "./factory/pr-evidence.js";
 import type { ScheduledReports } from "./factory/reports.js";
 import type { Suggestions } from "./factory/suggestions.js";
 import type { Audits } from "./factory/audit.js";
+import type { LeadRuns } from "./factory/lead-runs.js";
 import { USAGE_POLL_MS, type UsageMonitor } from "./factory/usage.js";
 import { hermesRunner } from "./hermes/cli.js";
 import { FactoryModel, spawnLogin } from "./hermes/factory-model.js";
@@ -62,6 +63,7 @@ export interface LoopParts {
   intake: Pick<Intake, "poll">;
   suggestions: Pick<Suggestions, "sweep">;
   audits: Pick<Audits, "tick">;
+  leadRuns: Pick<LeadRuns, "tick">;
   resourceAlerts: Pick<ResourceAlerts, "check">;
   workers: Pick<WorkerManager, "tick">;
   reports: Pick<ScheduledReports, "tick">;
@@ -131,6 +133,13 @@ export function serviceLoops(parts: LoopParts): Loop[] {
       },
     },
     { failure: "Running audits failed", every: 60_000, pass: () => parts.audits.tick() },
+    {
+      failure: "Starting lead runs failed",
+      every: 20_000,
+      pass: () => {
+        parts.leadRuns.tick();
+      },
+    },
     {
       failure: "Checking the host and worker resources failed",
       every: 60_000,
@@ -353,6 +362,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     intake: engine.intake,
     suggestions: engine.suggestions,
     audits: engine.audits,
+    leadRuns: engine.leadRuns,
     resourceAlerts,
     workers,
     reports: engine.reports,
@@ -382,8 +392,9 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
   // and a pass waiting on T3 ends soon after.
   await connection.close();
   await follower;
-  // Passes write to the database until they end.
+  // Passes and lead runs write to the database until they end.
   await passes;
+  await engine.leadRuns.idle();
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
   db.close();

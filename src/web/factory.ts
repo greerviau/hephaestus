@@ -6,7 +6,7 @@ import type { SelfUpdate } from "../self-update.js";
 import type { FactoryModel } from "../hermes/factory-model.js";
 import type { Messaging } from "../messaging.js";
 import type { ConfigStore } from "../config/store.js";
-import type { Analytics } from "../factory/analytics.js";
+import type { Analytics, Bucket } from "../factory/analytics.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { FactoryMcp } from "../factory/mcp.js";
 import type { PullRequestEvidence } from "../factory/pr-evidence.js";
@@ -116,7 +116,12 @@ export interface FactoryPages {
   events: ThreadEvents;
   mcp: Pick<FactoryMcp, "calls" | "evidence">;
   store: ConfigStore;
-  analytics: (options: { repo?: string; days: number; zone: string }) => Analytics;
+  analytics: (options: {
+    repo?: string;
+    days: number | "all";
+    bucket: Bucket;
+    zone: string;
+  }) => Analytics;
   workers?: Pick<WorkerManager, "views">;
   environments: EnvironmentSource;
   /** Deploys versions to every worker in the background; an approval starts one. */
@@ -290,6 +295,18 @@ export function stagePill(task: Task): string {
     default:
       return statusText(task.waiting === null ? "run" : "wait", taskStage(task));
   }
+}
+
+/** The dot between the parts of a row's second line, which a screen reader skips. */
+export const DOT = ' <span aria-hidden="true">&middot;</span> ';
+
+/**
+ * The start of a task row's second line as safe HTML: "task N", the id briefs and deferral
+ * notes use, then the repo. A task with no issue already shows its id in its title.
+ */
+export function taskHead(task: Task): string {
+  const repo = escapeHtml(task.repo);
+  return task.issueNumber === null ? repo : `task ${String(task.id)}${DOT}${repo}`;
 }
 
 export function taskLabel(task: Task): string {

@@ -35,6 +35,7 @@ function parts(): LoopParts {
     intake: { poll: vi.fn(done) },
     suggestions: { sweep: vi.fn(done) },
     audits: { tick: vi.fn(done) },
+    leadRuns: { tick: vi.fn() },
     resourceAlerts: { check: vi.fn() },
     workers: { tick: vi.fn(done) },
     reports: { tick: vi.fn(done) },
