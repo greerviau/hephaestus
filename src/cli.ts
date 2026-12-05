@@ -174,11 +174,6 @@ async function cleanUpWorkers(paths: Paths, config: Config): Promise<string[]> {
   return failed;
 }
 
-/** The local CA's certificate, which the dashboard's HTTPS certificate must come from. */
-function readCa(paths: Paths): string {
-  return readFileSync(tlsFiles(paths.tls).ca, "utf8");
-}
-
 /** Exit code when uninstall succeeded but owner config changed since install. */
 const EXIT_DRIFT = 2;
 /** Exit code when uninstall succeeded but the baseline was unusable, so drift is unknown. */
@@ -214,7 +209,7 @@ async function main(argv: string[]): Promise<number> {
         ...optionalPath("gitPath", findExecutable("git", process.env.PATH)),
         ...optionalPath("ghPath", findExecutable("gh", process.env.PATH)),
         skills,
-        waitForReady: (config) => waitForDashboard({ ...config, ca: readCa(paths) }),
+        waitForReady: (config) => waitForDashboard({ ...config, caFile: tlsFiles(paths.tls).ca }),
       });
       const caFile = tlsFiles(paths.tls).ca;
       console.log(
@@ -376,7 +371,10 @@ async function main(argv: string[]): Promise<number> {
           restart: async () => {
             try {
               new SystemdUserService(unitPath).restart();
-              await waitForDashboard({ ...config, ca: readCa(paths) }, { timeoutMs: 30_000 });
+              await waitForDashboard(
+                { ...config, caFile: tlsFiles(paths.tls).ca },
+                { timeoutMs: 30_000 },
+              );
               return true;
             } catch (error) {
               console.log(`The service did not come back: ${String(error)}`);

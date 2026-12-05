@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { get } from "node:https";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Config } from "./config.js";
@@ -5,17 +6,21 @@ import { INSTANCE_HEADER } from "./server.js";
 
 /**
  * Polls the dashboard on loopback until it answers with this install's
- * instance id over HTTPS with a certificate from this install's CA. Another
+ * instance id over HTTPS with a certificate from the CA in `caFile`. Another
  * server on the same port does not count.
  */
 export async function waitForDashboard(
-  config: Pick<Config, "port" | "instanceId"> & { ca: string },
+  config: Pick<Config, "port" | "instanceId"> & { caFile: string },
   { timeoutMs = 15_000, intervalMs = 250 }: { timeoutMs?: number; intervalMs?: number } = {},
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   const url = `https://127.0.0.1:${String(config.port)}/login`;
   while (Date.now() < deadline) {
-    if ((await instanceAt(url, config.ca, intervalMs * 4)) === config.instanceId) return;
+    // Read on each try: a service starting for the first time writes the CA before it listens.
+    const ca = readCa(config.caFile);
+    if (ca !== undefined && (await instanceAt(url, ca, intervalMs * 4)) === config.instanceId) {
+      return;
+    }
     await sleep(intervalMs);
   }
   throw new Error(
@@ -36,4 +41,12 @@ function instanceAt(url: string, ca: string, timeoutMs: number): Promise<string 
       resolve(undefined);
     });
   });
+}
+
+function readCa(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
 }
