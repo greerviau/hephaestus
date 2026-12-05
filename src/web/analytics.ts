@@ -276,6 +276,8 @@ function sizeSection(data: Analytics): string {
       total: prSize.deleted,
     },
   ];
+  // Merged PRs whose sizes were all left unrecorded have no line count, which zero would misstate.
+  const noSizes = prSize.merged > 0 && prSize.merged === prSize.unrecorded;
   const sizeSub = [
     prSize.median === null ? undefined : `median ${lines(prSize.median)}`,
     count(prSize.merged - prSize.unrecorded, "PR"),
@@ -286,8 +288,8 @@ function sizeSection(data: Analytics): string {
   return section({
     title: "PR size and review",
     body: `<ul class="totals">${[
-      total(String(prSize.added), "Lines added"),
-      total(String(prSize.deleted), "Lines deleted"),
+      total(noSizes ? "-" : String(prSize.added), "Lines added"),
+      total(noSizes ? "-" : String(prSize.deleted), "Lines deleted"),
       total(prSize.average === null ? "-" : lines(prSize.average), "Average PR size", sizeSub),
       total(
         reviews.firstPass === null ? "-" : `${String(Math.round(reviews.firstPass))}%`,

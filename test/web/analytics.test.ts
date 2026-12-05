@@ -253,6 +253,33 @@ describe("Analytics", () => {
     expect(page).toContain(
       "<li><b>0%</b><span>First-pass approval</span><span>of 1 merged PR</span></li>",
     );
+    // No merged PR has a recorded size, so the line counts are unknown, not zero.
+    expect(page).toContain("<li><b>-</b><span>Lines added</span></li>");
+    expect(page).toContain("<li><b>-</b><span>Lines deleted</span></li>");
+  });
+
+  it("charts a period in which threads ran but no task moved", async () => {
+    dashboard = await startDashboard();
+    const h = dashboard.h;
+    h.setClock(NOW - 86_400_000);
+    const id = h.tasks.create({ repo: "octo/app", issueNumber: 1, title: "Work" }).id;
+    h.events.recordThread({
+      environmentId: "w1",
+      threadId: "e1",
+      title: "e1",
+      providerInstanceId: "i",
+      model: "opus",
+      configVersion: 1,
+      taskId: String(id),
+      kind: "implement",
+    });
+    h.events.setUsage("w1", "e1", { inputTokens: 1000, costUsd: 0.5 });
+
+    const page = main((await dashboard.get("/analytics?days=7")).html);
+
+    expect(page).toContain("<h2>Spend and tokens</h2>");
+    expect(page).toContain("<li><b>$0.50</b><span>Estimated spend</span></li>");
+    expect(page).not.toContain("Nothing to chart yet.");
   });
 
   it("offers the period as a segmented control in the page head", async () => {
