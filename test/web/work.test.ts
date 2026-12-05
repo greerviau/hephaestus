@@ -154,7 +154,7 @@ function subLines(html: string, id: number): { first: string; second: string; se
   const text = (part: string): string =>
     part
       .replace(/<[^>]+>/g, "")
-      .replace(/&middot;/g, "·")
+      .replace(/&middot;/g, "\u00b7")
       .replace(/\s+/g, " ")
       .trim();
   const secondHtml = at < 0 ? "" : sub.slice(at + '<span class="line">'.length);
@@ -204,8 +204,8 @@ describe("Work", () => {
     expect(html).toContain('<a href="/work?tab=all">All<span class="n">3</span></a>');
     expect(html).toContain(`href="/work/${String(running)}"`);
     expect(html).toContain("#8 Add a cache");
-    expect(subLines(html, running).first).toBe(`task ${String(running)} · octo/app`);
-    expect(subLines(html, running).second).toMatch(/^Implement on w1, Codex · /);
+    expect(subLines(html, running).first).toBe(`task ${String(running)} \u00b7 octo/app`);
+    expect(subLines(html, running).second).toMatch(/^Implement on w1, Codex \u00b7 /);
     expect(html).not.toContain(`href="/work/${String(escalated)}"`);
     expect(html).not.toContain("Under test");
     expect(html).not.toContain("sent back");
@@ -219,15 +219,15 @@ describe("Work", () => {
     const html = main((await dashboard.get("/work")).html);
 
     const implementing = subLines(html, running);
-    expect(implementing.first).toBe(`task ${String(running)} · octo/app`);
-    expect(implementing.second).toMatch(/^Implement on mark-01, Codex · \S/);
+    expect(implementing.first).toBe(`task ${String(running)} \u00b7 octo/app`);
+    expect(implementing.second).toMatch(/^Implement on mark-01, Codex \u00b7 \S/);
     // The machine name is one unbreakable word in a span that breaks only at spaces.
     expect(implementing.secondHtml).toMatch(
       /^<span class="at-spaces">Implement on <span class="nobr">mark-01,<\/span> Codex<\/span>/,
     );
     const waiting = subLines(html, merging);
-    expect(waiting.first).toBe(`task ${String(merging)} · octo/app`);
-    expect(waiting.second).toMatch(/^checks are running · PR #6 · \S/);
+    expect(waiting.first).toBe(`task ${String(merging)} \u00b7 octo/app`);
+    expect(waiting.second).toMatch(/^checks are running \u00b7 PR #6 \u00b7 \S/);
     // What a phone adds after the activity, the PR and time, breaks only at its spaces too.
     expect(waiting.secondHtml).toContain('<span class="show-m-i at-spaces">');
     expect(row(html, merging)).toContain('<span class="title">#11 Under test</span>');
@@ -586,12 +586,12 @@ describe("Work", () => {
     expect(main(finished)).toMatch(
       /<div class="grid-head"[^>]*><span>Task<\/span><span>Outcome<\/span><span[^>]*>PR<\/span><span[^>]*>Finished<\/span>/,
     );
-    expect(subLines(finished, done).first).toBe(`task ${String(done)} · octo/app`);
+    expect(subLines(finished, done).first).toBe(`task ${String(done)} \u00b7 octo/app`);
     expect(subLines(finished, done).second).toMatch(
-      new RegExp(`^merged as ${MERGE.slice(0, 7)} · `),
+      new RegExp(`^merged as ${MERGE.slice(0, 7)} \u00b7 `),
     );
-    expect(subLines(finished, dropped).first).toBe(`task ${String(dropped)} · octo/app`);
-    expect(subLines(finished, dropped).second).toMatch(/^the design changed · /);
+    expect(subLines(finished, dropped).first).toBe(`task ${String(dropped)} \u00b7 octo/app`);
+    expect(subLines(finished, dropped).second).toMatch(/^the design changed \u00b7 /);
     // A phone has no PR or time column, so the line under the title carries them.
     expect(finished).toMatch(/<span class="show-m-i at-spaces">[^]*?#\d+[^]*?<time /);
 
