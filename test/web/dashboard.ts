@@ -7,7 +7,9 @@ import { ROLE_NAMES } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { analytics } from "../../src/factory/analytics.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
+import { ScheduledReports } from "../../src/factory/reports.js";
 import { Screener } from "../../src/factory/screener.js";
+import { ScriptProposals } from "../../src/factory/script-proposals.js";
 import { Suggestions } from "../../src/factory/suggestions.js";
 import type { HermesRun } from "../../src/hermes/cli.js";
 import { DEFAULT_METRICS } from "../../src/config/metrics.js";
@@ -42,6 +44,8 @@ export const HOST: HostReadings = {
   memory: { totalBytes: 16 * GIB, freeBytes: 4 * GIB, usedBytes: 12 * GIB, usedPercent: 75 },
   disk: { totalBytes: 100 * GIB, freeBytes: 7.6 * GIB, usedPercent: 92.4 },
   uptimeSeconds: 90_000,
+  addresses: ["192.0.2.5"],
+  ioPressure: null,
 };
 
 export const NOW = Date.parse("2026-11-25T12:00:00Z");
@@ -74,6 +78,8 @@ export interface Dashboard {
   screener: Screener;
   suggestions: Suggestions;
   sessions: Database;
+  /** The scheduled reports the Reports tab lists and changes. */
+  reports: ScheduledReports;
   get(path: string): Promise<{ status: number; html: string }>;
   post(path: string, fields?: Record<string, string>): Promise<Response>;
   /** Resolves once every background deploy has ended. */
@@ -144,6 +150,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     hermes: () => screenerHermes,
     now: () => new Date(NOW),
   });
+  const reports = new ScheduledReports({ db: h.db, now: () => new Date(NOW) });
   const sessions = openStore(":memory:");
   const cookie = `${SESSION_COOKIE}=${new Sessions(sessions).create()}`;
   const deploys = deploy === undefined ? undefined : new BackgroundDeploys(deploy);
@@ -156,6 +163,8 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     mcp,
     store,
     suggestions,
+    reports,
+    scripts: new ScriptProposals({ ...h, now: () => new Date(NOW) }),
     analytics: (query) => analytics(h.db, { ...query, now: new Date(NOW) }),
     metrics: {
       settings: () => DEFAULT_METRICS,
@@ -212,6 +221,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     screener,
     suggestions,
     sessions,
+    reports,
     get: async (path) => {
       const response = await fetch(`${base}${path}`, { headers: { cookie } });
       return { status: response.status, html: await response.text() };
@@ -371,4 +381,16 @@ export function setUp(): DashboardOptions {
     hermesModel: "claude-sonnet-5",
     workers: [readyWorker()],
   };
+}
+
+/** The text a reader sees in the html: its tags removed and its entities decoded. */
+export function pageText(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, "")
+    .replaceAll("&#39;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&middot;", "\u00b7")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
 }

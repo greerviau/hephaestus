@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Database } from "./store.js";
-import { DiscordApi, type Fetch } from "./discord.js";
+import { compareIds, DiscordApi, type Fetch } from "./discord.js";
 import { SlackApi, tsOrder } from "./slack.js";
 import {
   CHANGES_REQUESTED_DETAIL,
@@ -11,10 +11,13 @@ import {
   type Task,
   type TaskEvent,
   type TaskStore,
-  evidenceRefFor,
+  evidenceRef,
 } from "./factory/tasks.js";
-import type { GitHub } from "./factory/github.js";
+import { prUrl, type GitHub } from "./factory/github.js";
+import { trackedIssue } from "./factory/intake.js";
+import type { Stage } from "./hermes/board.js";
 import { getMeta, setMeta } from "./meta.js";
+import { statusReaction } from "./status-reactions.js";
 import { utcMinute } from "./time.js";
 import type { Messaging } from "./messaging.js";
 
@@ -40,11 +43,11 @@ function namedPr(detail: string): { number: number; head: string } | undefined {
 /** Whether a PR an event names was put up before: never, at another head, or at this head. */
 type PrHistory = "new" | "updated" | "same";
 
-export interface RequestThreadsOptions {
+interface RequestThreadsOptions {
   db: Database;
   /** This install's id, which scopes each task's evidence ref. */
   install: string;
-  tasks: Pick<TaskStore, "get" | "list">;
+  tasks: Pick<TaskStore, "get" | "list" | "lastEventId" | "eventsAfter" | "stageEventsBefore">;
   messaging: Pick<Messaging, "credentials" | "sendTo">;
   github: Pick<GitHub, "evidence">;
   dashboardUrl: () => string;
@@ -101,7 +104,7 @@ interface ThreadSource {
 function discordSource(options: RequestThreadsOptions): ThreadSource {
   let bot: { token: string; anchor: string; id: string; guild: string } | undefined;
   return {
-    after: (a, b) => BigInt(a) > BigInt(b),
+    after: (a, b) => compareIds(a, b) > 0,
     discover: async () => {
       const credentials = options.messaging.credentials("discord");
       // The status channel is in the bot's server, which holds the threads.
@@ -129,7 +132,7 @@ function discordSource(options: RequestThreadsOptions): ThreadSource {
           seenKey: `thread_seen_${thread.id}`,
           label: `thread ${thread.id}`,
           read: async (seen) =>
-            (await api.messages(thread.id, 50, seen)).map((message) => ({
+            (await api.messages(thread.id, { after: seen }, 50)).map((message) => ({
               cursor: message.id,
               author: message.author.id,
               text: message.content,
@@ -168,7 +171,7 @@ async function* slackThreads(api: SlackApi, channels: string[]): AsyncGenerator<
   for (const channel of channels) {
     let history;
     try {
-      history = await api.history(channel);
+      history = (await api.history(channel, { limit: 100 })).messages;
     } catch (error) {
       failures.push(error);
       continue;
@@ -185,7 +188,7 @@ async function* slackThreads(api: SlackApi, channels: string[]): AsyncGenerator<
           root.latest_reply !== undefined && tsOrder(root.latest_reply) <= tsOrder(seen),
         // Slack may include the thread's first message whatever the bound.
         read: async (seen) =>
-          (await api.replies(channel, root.ts, seen)).map((message) => ({
+          (await api.replies(channel, root.ts, { oldest: seen })).messages.map((message) => ({
             cursor: message.ts,
             author: message.user ?? "",
             text: message.text ?? "",
@@ -292,15 +295,11 @@ export class RequestThreads {
    */
   async follow(repo: string, number: number, thread: Thread): Promise<void> {
     // Only an issue Hephaestus tracks can be followed, so a stray line cannot claim another repo's.
-    const tracked = this.db
-      .prepare("SELECT repo FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?")
-      .get(repo, number) as { repo: string } | undefined;
+    const tracked = trackedIssue(this.db, repo, number);
     if (tracked === undefined) return;
     repo = tracked.repo;
     // Events up to now are covered by the catch-up, once it is sent; until then every one is posted.
-    const newest =
-      (this.db.prepare("SELECT MAX(id) AS id FROM task_events").get() as { id: number | null })
-        .id ?? 0;
+    const newest = this.options.tasks.lastEventId();
     const result = this.db
       .prepare(
         `INSERT INTO chat_threads (repo, number, platform, chat, linked_at) VALUES (?, ?, ?, ?, ?)
@@ -313,6 +312,7 @@ export class RequestThreads {
       .find(
         (item) => item.repo.toLowerCase() === repo.toLowerCase() && item.issueNumber === number,
       );
+    if (task !== undefined) await this.showStatus(thread, task.stage);
     const sent = await this.post(
       thread,
       `Following ${repo}#${String(number)}${task === undefined ? "." : `: ${stageText(task, this.options.dashboardUrl())}`} Progress shows up here.`,
@@ -330,19 +330,12 @@ export class RequestThreads {
   /** Posts the milestones of followed tasks that happened since the last pass. */
   async progress(): Promise<void> {
     const last = getMeta(this.db, CURSOR_KEY);
-    const newest =
-      (this.db.prepare("SELECT MAX(id) AS id FROM task_events").get() as { id: number | null })
-        .id ?? 0;
+    const newest = this.options.tasks.lastEventId();
     // On the first pass nothing earlier is posted; threads start from their tracking line.
     if (last === undefined) setMeta(this.db, CURSOR_KEY, String(newest));
-    const events =
-      last === undefined
-        ? []
-        : (this.db
-            .prepare(
-              "SELECT id, task_id AS taskId, at, kind, detail FROM task_events WHERE id > ? ORDER BY id LIMIT 200",
-            )
-            .all(Number(last)) as TaskEvent[]);
+    const events = last === undefined ? [] : this.options.tasks.eventsAfter(Number(last), 200);
+    // Each thread's newest stage in this batch, so a backlog swaps its reaction once.
+    const statuses = new Map<string, { thread: Thread; stage: Stage }>();
     for (const event of events) {
       const task = this.options.tasks.get(event.taskId);
       const followed =
@@ -353,6 +346,8 @@ export class RequestThreads {
           ? undefined
           : milestone(event, task, this.options.dashboardUrl(), this.prHistory(event));
       if (thread !== undefined && text !== undefined) await this.post(thread, text);
+      const stage = stageOf(event);
+      if (thread !== undefined && stage !== undefined) statuses.set(thread.chat, { thread, stage });
       // Saved before the evidence, so a failure there cannot hold the feed on this event.
       setMeta(this.db, CURSOR_KEY, String(event.id));
       const opened =
@@ -362,18 +357,48 @@ export class RequestThreads {
         await this.postEvidence(thread, task);
       }
     }
+    for (const { thread, stage } of statuses.values()) await this.showStatus(thread, stage);
+  }
+
+  /**
+   * Shows a task's stage as the one status reaction on a Slack thread's first message: the old
+   * one comes off before the new one goes on. A failure is logged and never holds up the task.
+   */
+  private async showStatus(thread: Thread, stage: Stage): Promise<void> {
+    if (thread.platform !== "slack") return;
+    const key = `slack_reaction_${thread.chat}`;
+    const shown = getMeta(this.db, key) || undefined;
+    const wanted = statusReaction(stage);
+    if (wanted === shown) return;
+    const credentials = this.options.messaging.credentials("slack");
+    const split = thread.chat.indexOf(":");
+    if (credentials === undefined || split < 0) return;
+    const channel = thread.chat.slice(0, split);
+    const ts = thread.chat.slice(split + 1);
+    const api = new SlackApi(credentials.token, this.options.fetcher);
+    try {
+      if (shown !== undefined) {
+        await api.unreact(channel, ts, shown);
+        setMeta(this.db, key, "");
+      }
+      if (wanted !== undefined) {
+        await api.react(channel, ts, wanted);
+        setMeta(this.db, key, wanted);
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      console.error(`Setting the status reaction on Slack thread ${ts} failed: ${reason}`);
+    }
   }
 
   /** Whether an earlier event of the task put up the PR this event names, and at which head. */
   private prHistory(event: TaskEvent): PrHistory {
     const named = namedPr(event.detail);
     if (named === undefined) return "new";
-    const earlier = this.db
-      .prepare(
-        `SELECT detail FROM task_events WHERE task_id = ? AND id < ?
-         AND kind IN ('stage:Reviewing', 'stage:Merging')`,
-      )
-      .all(event.taskId, event.id) as { detail: string }[];
+    const earlier = this.options.tasks.stageEventsBefore(event.taskId, event.id, [
+      "Reviewing",
+      "Merging",
+    ]);
     const heads = earlier
       .map((row) => namedPr(row.detail))
       .filter((pr) => pr?.number === named.number)
@@ -413,7 +438,7 @@ export class RequestThreads {
     try {
       evidence = await this.options.github.evidence(
         task.repo,
-        evidenceRefFor(task, this.options.install),
+        evidenceRef(this.options.install, task.id),
         getMeta(this.db, key),
       );
     } catch (error) {
@@ -442,6 +467,12 @@ export class RequestThreads {
       if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
     }
   }
+}
+
+/** The stage an event moves its task to; a new task's `admitted` event puts it in Admitted. */
+function stageOf(event: TaskEvent): Stage | undefined {
+  if (event.kind === "admitted") return "Admitted";
+  return event.kind.startsWith("stage:") ? (event.kind.slice("stage:".length) as Stage) : undefined;
 }
 
 /** A reason as a clause: trimmed, kept short, and without its final stop, which the caller adds. */
@@ -495,7 +526,7 @@ export function milestone(
   history: PrHistory = "new",
 ): string | undefined {
   const pr = (number: number | null): string =>
-    number === null ? "the PR" : `https://github.com/${task.repo}/pull/${String(number)}`;
+    number === null ? "the PR" : prUrl(task.repo, number);
   const detail = event.detail;
   // The PR the event names, which may be older than the task's current one in a backlog.
   const named = namedPr(detail)?.number ?? task.prNumber;

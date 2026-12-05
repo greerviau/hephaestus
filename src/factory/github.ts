@@ -7,6 +7,7 @@ import {
   type CodeEntry,
   type CodeMatch,
 } from "./project-code.js";
+import type { CommitChange } from "./hotspots.js";
 
 export type CheckState = "success" | "pending" | "failure" | "none";
 
@@ -178,6 +179,18 @@ function parseRefusal(error: unknown): { status: number; message: string } | und
   return { status: Number(status), message };
 }
 
+/** GitHub answers a commit list of a repo with no commits with a 409. */
+function isEmptyRepo(error: unknown): boolean {
+  return /HTTP 409/.test(error instanceof Error ? error.message : String(error));
+}
+
+/** How many commits' files one history read fetches at once, so it leaves gh's other slots free. */
+const COMMIT_READS = 2;
+
+/** GitHub lists a commit's files 300 to a page, and no more than 3000 of them. */
+const COMMIT_FILES_PAGE = 300;
+const COMMIT_FILE_PAGES = 10;
+
 /** Whether gh failed because GitHub answered 404. */
 function isNotFound(error: unknown): boolean {
   return /HTTP 404|Not Found/i.test(error instanceof Error ? error.message : String(error));
@@ -253,7 +266,7 @@ const SUB_ISSUES_PER_ISSUE = 100;
 const NAME_PART = /^[A-Za-z0-9_.-]+$/;
 
 /** The most blockers one read gives for each open issue. */
-export const BLOCKERS_READ = 10;
+const BLOCKERS_READ = 10;
 
 /** Open issues one GraphQL page holds, the most GitHub serves. */
 const OPEN_ISSUES_PAGE = 100;
@@ -473,6 +486,7 @@ export interface PullRequest {
   /** Whether the PR comes from another repository. */
   fromFork: boolean;
   mergeSha: string | null;
+  title: string;
   /** GitHub's view of whether the PR merges cleanly; it reads UNKNOWN for a while after the base moves. */
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   /** Every changed file, with the old name of a renamed one. */
@@ -499,6 +513,45 @@ interface RollupEntry {
 
 const PASSING = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
+/** The most check suites ciTimings reads of one commit. */
+const CI_SUITES_PER_COMMIT = 20;
+
+/** The most check runs ciTimings reads of one check suite. */
+const CI_RUNS_PER_SUITE = 50;
+
+/** A check run on a default-branch commit; GitHub's status is upper case, such as COMPLETED. */
+interface CiCheckRun {
+  name: string;
+  commit: string;
+  status: string;
+  conclusion: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+/** A GitHub Actions workflow run; its status is lower case, such as completed. */
+interface CiWorkflowRun {
+  name: string | null;
+  commit: string;
+  event: string;
+  status: string | null;
+  conclusion: string | null;
+  startedAt: string | null;
+  updatedAt: string | null;
+}
+
+/** The CI runs of the default branch's newest commits, newest commit first. */
+export interface CiTimings {
+  branch: string;
+  commits: { sha: string; committedAt: string }[];
+  checkRuns: CiCheckRun[];
+  /** Check runs past the bound of a check suite the read lists. */
+  omittedCheckRuns: number;
+  /** Check suites past the bound of a commit; how many check runs they hold is not read. */
+  omittedCheckSuites: number;
+  workflowRuns: CiWorkflowRun[];
+}
+
 /** Folds GitHub check runs and commit statuses into one state. No checks at all is `none`. */
 export interface CheckSummary {
   state: CheckState;
@@ -514,7 +567,7 @@ function isStatus(entry: RollupEntry): boolean {
 }
 
 /** A check's identity: a check run and a commit status of the same name are different checks. */
-export function checkId(entry: RollupEntry): string {
+function checkId(entry: RollupEntry): string {
   return `${isStatus(entry) ? "status" : "check"}:${entry.name ?? entry.context ?? "check"}`;
 }
 
@@ -547,7 +600,7 @@ export function foldChecks(entries: RollupEntry[]): CheckSummary {
 }
 
 /** A pull request as the chat tools read it, without its files or comments. */
-export interface PullRequestDetail {
+interface PullRequestDetail {
   number: number;
   url: string;
   title: string;
@@ -589,7 +642,7 @@ export interface PullRequestFile {
   patch: string | null;
 }
 
-export interface PullRequestComments {
+interface PullRequestComments {
   reviews: PullRequestReview[];
   /** Comments on lines of the diff. */
   inline: {
@@ -1647,6 +1700,64 @@ export class GitHub {
       }));
   }
 
+  /**
+   * The newest commits on the default branch, at most count, each with the files it changed. The
+   * commit list gives no files, so each commit other than a merge is read on its own, one call per
+   * 300 of its files: at most 10 calls a commit, since GitHub lists no more than 3000 files of one
+   * commit, and a commit whose list fills them all is marked truncated.
+   */
+  async recentChanges(repo: string, count: number): Promise<CommitChange[]> {
+    let listed: string;
+    try {
+      listed = await this.gh(
+        [
+          "api",
+          `repos/${repo}/commits?per_page=${String(count)}`,
+          "--jq",
+          ".[] | {sha, parents: (.parents | length)} | @json",
+        ],
+        INTAKE_READ_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (isEmptyRepo(error)) return [];
+      throw error;
+    }
+    const commits = listed
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as { sha: string; parents: number })
+      .slice(0, count);
+    const changes: CommitChange[] = commits.map((commit) => ({
+      merge: commit.parents > 1,
+      files: [],
+      truncated: false,
+    }));
+    let next = 0;
+    const reader = async (): Promise<void> => {
+      for (let index = next++; index < commits.length; index = next++) {
+        const commit = commits[index];
+        const change = changes[index];
+        if (commit === undefined || change === undefined || change.merge) continue;
+        for (let page = 1; page <= COMMIT_FILE_PAGES; page++) {
+          const files = await this.json<string[]>(
+            [
+              "api",
+              `repos/${repo}/commits/${commit.sha}?per_page=${String(COMMIT_FILES_PAGE)}&page=${String(page)}`,
+              "--jq",
+              "[.files[]?.filename] | @json",
+            ],
+            INTAKE_READ_TIMEOUT_MS,
+          );
+          change.files.push(...files);
+          if (files.length < COMMIT_FILES_PAGE) break;
+          change.truncated = page === COMMIT_FILE_PAGES;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: COMMIT_READS }, reader));
+    return changes;
+  }
+
   /** Repos the gh account owns, collaborates on, or reaches through an organization, for the Projects page's suggestions. */
   async repos(): Promise<string[]> {
     const listed = await this.gh(
@@ -1805,6 +1916,7 @@ export class GitHub {
       mergeCommit: { oid: string } | null;
       mergeable?: PullRequest["mergeable"];
       body?: string;
+      title: string;
     }>([
       "pr",
       "view",
@@ -1812,7 +1924,7 @@ export class GitHub {
       "-R",
       repo,
       "--json",
-      "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergeable,body",
+      "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergeable,body,title",
     ]);
     const listed = await this.pages<string>(`repos/${repo}/pulls/${String(number)}/files`, {
       items: ".[] | .filename, (.previous_filename // empty)",
@@ -1829,6 +1941,7 @@ export class GitHub {
       baseBranch: pr.baseRefName,
       fromFork: pr.isCrossRepository,
       mergeSha: pr.mergeCommit?.oid ?? null,
+      title: pr.title,
       mergeable: pr.mergeable ?? "UNKNOWN",
       files,
       // GitHub lists at most 3000 files for a PR.
@@ -1958,6 +2071,138 @@ export class GitHub {
   }
 
   /**
+   * Whether a GitHub Actions run on the commit has not finished, such as one queued behind a
+   * concurrency group or one whose later jobs have not been created yet.
+   */
+  async workflowsRunning(repo: string, sha: string): Promise<boolean> {
+    const statuses = await this.json<string[]>(
+      [
+        "api",
+        "-X",
+        "GET",
+        `repos/${repo}/actions/runs`,
+        "-f",
+        `head_sha=${sha}`,
+        "-f",
+        `per_page=${String(LIST_PAGE)}`,
+        "--jq",
+        "[.workflow_runs[].status]",
+      ],
+      GH_TIMEOUT_MS,
+    );
+    return statuses.some((status) => status !== "completed");
+  }
+
+  /**
+   * The check runs and GitHub Actions workflow runs of the default branch's newest commits, with their times as GitHub gives them: one GraphQL read for the commits and their
+   * check runs, and one page of the branch's workflow runs.
+   */
+  async ciTimings(repo: string, commits: number): Promise<CiTimings> {
+    const [owner, name] = ownerAndName(repo);
+    const data = await this.graphql<{
+      repository: {
+        defaultBranchRef: {
+          name: string;
+          target: {
+            history?: {
+              nodes: {
+                oid: string;
+                committedDate: string;
+                checkSuites: {
+                  totalCount: number;
+                  nodes: {
+                    checkRuns: {
+                      totalCount: number;
+                      nodes: {
+                        name: string;
+                        status: string;
+                        conclusion: string | null;
+                        startedAt: string | null;
+                        completedAt: string | null;
+                      }[];
+                    } | null;
+                  }[];
+                };
+              }[];
+            };
+          } | null;
+        } | null;
+      } | null;
+    }>(
+      `query($owner: String!, $name: String!, $commits: Int!) {
+        repository(owner: $owner, name: $name) {
+          defaultBranchRef {
+            name
+            target {
+              ... on Commit {
+                history(first: $commits) {
+                  nodes {
+                    oid
+                    committedDate
+                    checkSuites(first: ${String(CI_SUITES_PER_COMMIT)}) {
+                      totalCount
+                      nodes {
+                        checkRuns(first: ${String(CI_RUNS_PER_SUITE)}) {
+                          totalCount
+                          nodes { name status conclusion startedAt completedAt }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }`,
+      { owner, name, commits },
+      GH_TIMEOUT_MS,
+    );
+    const branch = data.repository?.defaultBranchRef;
+    if (branch === null || branch === undefined) {
+      throw new Error(`GitHub gives no default branch for ${repo}.`);
+    }
+    const history = branch.target?.history?.nodes ?? [];
+    let omittedRuns = 0;
+    let omittedSuites = 0;
+    const checkRuns: CiCheckRun[] = history.flatMap((commit) => {
+      const suites = commit.checkSuites.nodes;
+      omittedSuites += commit.checkSuites.totalCount - suites.length;
+      return suites.flatMap((suite) => {
+        const runs = suite.checkRuns?.nodes ?? [];
+        omittedRuns += (suite.checkRuns?.totalCount ?? 0) - runs.length;
+        return runs.map((run) => ({ ...run, commit: commit.oid }));
+      });
+    });
+    const shas = new Set(history.map((commit) => commit.oid));
+    const workflowRuns = (
+      await this.json<CiWorkflowRun[]>(
+        [
+          "api",
+          "-X",
+          "GET",
+          `repos/${repo}/actions/runs`,
+          "-f",
+          `branch=${branch.name}`,
+          "-f",
+          `per_page=${String(LIST_PAGE)}`,
+          "--jq",
+          "[.workflow_runs[] | {name, commit: .head_sha, event, status, conclusion, startedAt: .run_started_at, updatedAt: .updated_at}]",
+        ],
+        GH_TIMEOUT_MS,
+      )
+    ).filter((run) => shas.has(run.commit));
+    return {
+      branch: branch.name,
+      commits: history.map((commit) => ({ sha: commit.oid, committedAt: commit.committedDate })),
+      checkRuns,
+      omittedCheckRuns: omittedRuns,
+      omittedCheckSuites: omittedSuites,
+      workflowRuns,
+    };
+  }
+
+  /**
    * Opens GitHub's revert PR for a merged PR and returns its number. An open revert PR of
    * the merged PR is taken instead, so an earlier call whose reply was lost after GitHub
    * opened one leaves no second one.
@@ -2029,4 +2274,9 @@ export class GitHub {
       .sort((a, b) => a - b);
     return found[0];
   }
+}
+
+/** A PR's page on GitHub. */
+export function prUrl(repo: string, number: number): string {
+  return `https://github.com/${repo}/pull/${String(number)}`;
 }

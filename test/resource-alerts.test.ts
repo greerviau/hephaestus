@@ -49,6 +49,8 @@ function hostWith(use: { disk?: number; memory?: number; load?: number }): HostR
       usedPercent: use.disk ?? 50,
     },
     uptimeSeconds: 1000,
+    addresses: null,
+    ioPressure: null,
   };
 }
 
@@ -192,7 +194,7 @@ describe("ResourceAlerts", () => {
 
     expect(await pass()).toEqual([
       "Hephaestus: Memory on Mac mini is at 95% used, at or above the 90% threshold.\nhttp://dashboard.test/",
-      "Hephaestus: CPU on Mac mini is at 250% (5-minute load per core), at or above the 200% threshold.\nhttp://dashboard.test/",
+      "Hephaestus: Load average on Mac mini is at 250% (5-minute load average per core), at or above the 200% threshold.\nhttp://dashboard.test/",
     ]);
   });
 

@@ -244,12 +244,15 @@ describe.runIf(enabled)("Hermes integration", () => {
           "HEPHAESTUS_MCP_TOKEN=test-token",
         );
       }
-      const screenerSettings = readFileSync(
-        join(factoryRoot, "profiles", "screener", "config.yaml"),
-        "utf8",
-      );
-      expect(screenerSettings).toMatch(/memory_enabled:\s*false/);
-      expect(screenerSettings).toMatch(/user_profile_enabled:\s*false/);
+      // Sync creates the auditor's profile too, and both readers of strangers' text forget each run.
+      for (const reader of ["screener", "auditor"]) {
+        const readerSettings = readFileSync(
+          join(factoryRoot, "profiles", reader, "config.yaml"),
+          "utf8",
+        );
+        expect(readerSettings).toMatch(/memory_enabled:\s*false/);
+        expect(readerSettings).toMatch(/user_profile_enabled:\s*false/);
+      }
       expect(existsSync(join(factoryRoot, "profiles", "communicator", "skills", "triage"))).toBe(
         false,
       );
@@ -292,17 +295,34 @@ describe.runIf(enabled)("Hermes integration", () => {
       const board = new FactoryBoard({ root: factoryRoot, run });
       await board.ensure();
       await board.ensure();
-      const id = await board.createTask({
-        title: "Integration task",
-        body: "Body",
-        idempotencyKey: "integration-1",
-      });
-      expect(
-        await board.createTask({ title: "Again", body: "Body", idempotencyKey: "integration-1" }),
-      ).toBe(id);
-      expect(await board.status(id)).toBe("ready");
-
       await installModelPlugin({ root: factoryRoot, run });
+      const createOne = async (title: string, idempotencyKey: string): Promise<string> => {
+        const [created] = await board.createTasks([{ title, body: "Body", idempotencyKey }]);
+        return created?.id ?? "";
+      };
+      const [first, deferred] = await board.createTasks([
+        { title: "Integration task", body: "Body", idempotencyKey: "integration-1" },
+        {
+          title: "Deferred task",
+          body: "Body",
+          idempotencyKey: "integration-4",
+          park: "Deferred until task 1 is finished: blocked",
+        },
+      ]);
+      const id = first?.id ?? "";
+      expect(first?.status).toBe("ready");
+      expect(await createOne("Again", "integration-1")).toBe(id);
+      expect(await board.status(id)).toBe("ready");
+      expect(deferred?.status).toBe("scheduled");
+      expect(await board.status(deferred?.id ?? "")).toBe("scheduled");
+      expect(await comments(deferred?.id ?? "")).toEqual([
+        "hephaestus: Deferred until task 1 is finished: blocked",
+      ]);
+
+      const parked = await createOne("Parked task", "integration-5");
+      await board.park(parked, "Deferred until a task finishes: later");
+      expect(await board.status(parked)).toBe("scheduled");
+      expect(await comments(parked)).toEqual(["hephaestus: Deferred until a task finishes: later"]);
       await board.setStage(id, "Implementing", "thread-1");
       expect(await board.status(id)).toBe("scheduled");
       await board.handBack(id, "Escalated to the lead: a reason");
@@ -316,11 +336,7 @@ describe.runIf(enabled)("Hermes integration", () => {
       expect(await board.status(id)).toBe("done");
 
       // Blocked again after an unblock, a task goes to triage, and a hand-back still reaches the lead.
-      const looped = await board.createTask({
-        title: "Looped task",
-        body: "Body",
-        idempotencyKey: "integration-3",
-      });
+      const looped = await createOne("Looped task", "integration-3");
       await kanban("block", "--", looped, "first");
       await kanban("unblock", "--", looped);
       await kanban("block", "--", looped, "second");
@@ -334,11 +350,7 @@ describe.runIf(enabled)("Hermes integration", () => {
       await board.setStage(looped, "Done");
       expect(await board.status(looped)).toBe("done");
 
-      const other = await board.createTask({
-        title: "Abandon me",
-        body: "Body",
-        idempotencyKey: "integration-2",
-      });
+      const other = await createOne("Abandon me", "integration-2");
       await board.setStage(other, "Abandoned");
       expect(await board.status(other)).toBe("archived");
       db.close();
@@ -366,7 +378,7 @@ describe.runIf(enabled)("Hermes integration", () => {
         lead: "l-token",
         improver: "i-token",
         screener: "s-token",
-        surveyor: "v-token",
+        auditor: "v-token",
       };
       const mcp = new FactoryMcp({
         db: h.db,

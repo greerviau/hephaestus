@@ -14,7 +14,7 @@ export interface ChatFile {
 }
 
 /** A sent file whose text cannot be given; the message names the file and the reason. */
-export class ChatFileError extends Error {}
+class ChatFileError extends Error {}
 
 /** Document formats that can be all ASCII but are not text a person reads, by how their bytes start. */
 const DOCUMENT_SIGNATURES: readonly (readonly [string, string])[] = [

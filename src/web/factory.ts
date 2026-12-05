@@ -6,13 +6,15 @@ import type { SelfUpdate } from "../self-update.js";
 import type { FactoryModel } from "../hermes/factory-model.js";
 import type { Messaging } from "../messaging.js";
 import type { ConfigStore } from "../config/store.js";
-import type { Analytics } from "../factory/analytics.js";
+import type { Analytics, Bucket } from "../factory/analytics.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { FactoryMcp } from "../factory/mcp.js";
 import type { PullRequestEvidence } from "../factory/pr-evidence.js";
 import type { Intake, TrackedIssue } from "../factory/intake.js";
 import type { Suggestions } from "../factory/suggestions.js";
-import type { DesignSurveys } from "../factory/survey.js";
+import type { Audits } from "../factory/audit.js";
+import type { ScheduledReports } from "../factory/reports.js";
+import type { ScriptProposals } from "../factory/script-proposals.js";
 import { PAST_CHECKS } from "../factory/gate.js";
 import {
   MergeSettledError,
@@ -56,10 +58,19 @@ export interface FactoryPages {
         behind?: number;
         upToDate?: boolean;
         missing?: boolean;
+        /** The branch's commit on origin at the last check that worked. */
+        tip?: string;
+        /** When the last check that worked ended, as ISO 8601. */
+        checkedAt?: string;
         commits?: readonly NewCommit[];
         command: string;
       }
     | undefined;
+  /**
+   * Fetches the update branch and compares it with the running commit, for the Update page's
+   * Check for updates. Rejects with why when the check failed, keeping the last result.
+   */
+  checkForUpdates?: () => Promise<void>;
   /** The branch the update page checks and updates to, and how to change it. */
   updateBranch?: Pick<UpdateBranchSetting, "current" | "save">;
   /** Runs `update` for the update page; absent in tests that leave the page out. */
@@ -81,12 +92,16 @@ export interface FactoryPages {
   >;
   /** The suggestion of each issue that waits on Triage, for Triage and Home; absent where the factory has none. */
   suggestions?: Pick<Suggestions, "enabled" | "state" | "suggestAgain" | "recordQuestion">;
-  /** Where each project's design survey stands; absent where nothing runs surveys. */
-  surveys?: Pick<DesignSurveys, "status">;
+  /** Where each project's audits stand, and Run now; absent where nothing runs audits. */
+  audits?: Pick<Audits, "status" | "recent" | "request">;
+  /** The project scripts proposed for the owner's approval; absent where nothing proposes them. */
+  scripts?: Pick<ScriptProposals, "find" | "waiting" | "evidence" | "issue" | "approve" | "reject">;
   pipeline: Pick<
     Pipeline,
     | "paused"
     | "setPaused"
+    | "pausedProjects"
+    | "setProjectPaused"
     | "approveMerge"
     | "setHoldMerge"
     | "sendToLead"
@@ -101,7 +116,12 @@ export interface FactoryPages {
   events: ThreadEvents;
   mcp: Pick<FactoryMcp, "calls" | "evidence">;
   store: ConfigStore;
-  analytics: (options: { repo?: string; days: number; zone: string }) => Analytics;
+  analytics: (options: {
+    repo?: string;
+    days: number | "all";
+    bucket: Bucket;
+    zone: string;
+  }) => Analytics;
   workers?: Pick<WorkerManager, "views">;
   environments: EnvironmentSource;
   /** Deploys versions to every worker in the background; an approval starts one. */
@@ -119,6 +139,8 @@ export interface FactoryPages {
     | "restart"
     | "setChannels"
   >;
+  /** The scheduled reports, which the Reports tab lists and changes; absent, the tab has none. */
+  reports?: Pick<ScheduledReports, "all" | "get" | "create" | "update" | "delete"> | undefined;
   /** Sets the factory Hermes's provider and model; absent without the factory's Hermes. */
   model?: Pick<
     FactoryModel,
@@ -240,7 +262,7 @@ export function stageName(stage: string, pastChecks = false): string {
 }
 
 /** The stage a task in progress is at, by the name the task page's tracker gives it. */
-export function taskStage(task: Task): string {
+function taskStage(task: Task): string {
   return stageName(task.stage, checksPassedAtGate(task.waiting));
 }
 
@@ -275,12 +297,20 @@ export function stagePill(task: Task): string {
   }
 }
 
-export function taskLabel(task: Task): string {
-  return `${task.issueNumber === null ? `Task ${String(task.id)}` : `#${String(task.issueNumber)}`} ${task.title}`;
+/** The dot between the parts of a row's second line, which a screen reader skips. */
+export const DOT = ' <span aria-hidden="true">&middot;</span> ';
+
+/**
+ * The start of a task row's second line as safe HTML: "task N", the id briefs and deferral
+ * notes use, then the repo. A task with no issue already shows its id in its title.
+ */
+export function taskHead(task: Task): string {
+  const repo = escapeHtml(task.repo);
+  return task.issueNumber === null ? repo : `task ${String(task.id)}${DOT}${repo}`;
 }
 
-export function prUrl(repo: string, number: number): string {
-  return `https://github.com/${repo}/pull/${String(number)}`;
+export function taskLabel(task: Task): string {
+  return `${task.issueNumber === null ? `Task ${String(task.id)}` : `#${String(task.issueNumber)}`} ${task.title}`;
 }
 
 export function issueUrl(repo: string, number: number): string {
@@ -424,7 +454,7 @@ export function handoffFailedText(handoff: HandoffState | undefined): string {
  * to their own pages, because a list page reloads and would drop the text.
  * None while a Send to lead runs, so nothing acts on the task meanwhile.
  */
-export function escalationActions(item: Task, back: string, handoff?: HandoffState): string {
+function escalationActions(item: Task, back: string, handoff?: HandoffState): string {
   if (handoff === "sending") return statusText("run", "Sending to lead");
   const actions = taskActions(item);
   const id = String(item.id);
@@ -501,7 +531,22 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   resumed: {
     kind: "info",
     title: "The factory is running",
-    text: "Tasks start and resume as caps allow.",
+    text: "Tasks start and resume as caps allow. A project paused on its own stays paused.",
+  },
+  "project-paused": {
+    kind: "info",
+    title: "The project is paused",
+    text: "No factory thread starts or resumes for its tasks until you resume it. Running threads finish, and other projects keep running.",
+  },
+  "project-resumed": {
+    kind: "info",
+    title: "The project is running",
+    text: "Its tasks start and resume as caps allow.",
+  },
+  "project-pause-failed": {
+    kind: "err",
+    title: "Nothing was paused or resumed",
+    text: "That repo is not a factory project, or Hephaestus could not record the change.",
   },
   "merge-approved": {
     kind: "info",
@@ -688,6 +733,26 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     title: "Notices dismissed",
     text: "Activity keeps them as a record.",
   },
+  "audit-queued": {
+    kind: "info",
+    title: "Run queued",
+    text: "The audit runs within a minute, or after the run in progress ends. Its schedule stays as it is.",
+  },
+  "audit-already-queued": {
+    kind: "info",
+    title: "Already queued",
+    text: "A run of this audit already waits for its turn, so nothing was added.",
+  },
+  "audit-running": {
+    kind: "info",
+    title: "Already running",
+    text: "A run of this audit is in progress, so nothing was added.",
+  },
+  "audit-unknown": {
+    kind: "err",
+    title: "Nothing was queued",
+    text: "The config in force has no such audit. Save and deploy the audit, then run it.",
+  },
   "action-failed": {
     kind: "err",
     title: "That did not work",
@@ -826,6 +891,23 @@ export function factoryActionRoutes(factory: FactoryPages): Route[] {
           },
           pause ? "paused" : "resumed",
           "action-failed",
+        );
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/factory\/project\/(pause|resume)$/,
+      handle: (context) => {
+        const pause = context.params[0] === "pause";
+        return act(
+          context,
+          "/projects",
+          (fields) => {
+            pipeline.setProjectPaused(text(fields, "repo"), pause);
+            return Promise.resolve();
+          },
+          pause ? "project-paused" : "project-resumed",
+          "project-pause-failed",
         );
       },
     },

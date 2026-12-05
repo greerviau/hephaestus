@@ -184,6 +184,12 @@ describe("worker scripts", () => {
     expect(facts?.resources?.cpu?.cores).toBeGreaterThan(0);
     expect(facts?.resources?.memory?.totalBytes).toBeGreaterThan(0);
     expect(facts?.resources?.disk?.totalBytes).toBeGreaterThan(0);
+    // The probe runs on this machine, so it reads IO pressure only where the kernel offers it.
+    if (existsSync("/proc/pressure/io")) {
+      expect(facts?.resources?.ioPressure).toBeGreaterThanOrEqual(0);
+    } else {
+      expect(facts?.resources?.ioPressure).toBeNull();
+    }
   });
 
   it("deploy.sh installs files that .gitattributes marks export-ignore, and disables nested owner skills", () => {

@@ -9,7 +9,7 @@ export interface EvidenceImage {
 }
 
 /** A link on a PR to evidence that is not an image, such as a log or a CI run. */
-export interface EvidenceLink {
+interface EvidenceLink {
   href: string;
   label: string;
 }
@@ -19,17 +19,17 @@ export interface Evidence {
   links: EvidenceLink[];
 }
 
-export interface EvidenceImageData {
+interface EvidenceImageData {
   contentType: string;
   data: Buffer;
 }
 
-export type Download = (url: string) => Promise<Response>;
+type Download = (url: string) => Promise<Response>;
 
 /** How long a PR's evidence is kept before it is read again. GitHub's signed image addresses last five minutes. */
-export const EVIDENCE_TTL_MS = 60_000;
+const EVIDENCE_TTL_MS = 60_000;
 /** The largest image the dashboard serves. */
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 /** How many PRs' evidence is kept at once. */
 const MAX_CACHED = 50;
@@ -181,7 +181,7 @@ function repoFile(url: URL): { repo: string; ref: string; path: string } | undef
 const defaultDownload: Download = (url) =>
   fetch(url, { redirect: "follow", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
 
-export interface PullRequestEvidenceOptions {
+interface PullRequestEvidenceOptions {
   github: Pick<GitHub, "pullRequestHtml" | "fileAt">;
   download?: Download;
   now?: () => number;

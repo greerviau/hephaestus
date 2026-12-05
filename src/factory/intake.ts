@@ -1,8 +1,12 @@
 import { type Database, transaction } from "../store.js";
 import { ThreadEvents } from "../t3/events.js";
 import { projectFor, projectKey, type FactoryConfig } from "../config/document.js";
+import { NotAFactoryProjectError } from "./projects.js";
 import { resolvePolicy } from "../config/policy.js";
+import { projectAudits, type AuditAdmission } from "../config/audit.js";
+import type { CreatedTask, FactoryBoard } from "../hermes/board.js";
 import {
+  deferralNote,
   sameText,
   type IssueAncestor,
   type IssueText,
@@ -29,7 +33,7 @@ import {
 const LOOKUPS_PER_POLL = 10;
 
 /** Deeper than GitHub nests sub-issues, which is 8 levels, so a walk down a tree always ends. */
-export const MAX_TREE_DEPTH = 10;
+const MAX_TREE_DEPTH = 10;
 
 /** How long a filing whose outcome is unknown is looked for among the open issues. */
 const PENDING_FILING_MS = 7 * 24 * 60 * 60 * 1000;
@@ -38,6 +42,7 @@ interface PendingRow {
   title: string;
   body: string;
   filed_by: string;
+  audit: string | null;
   attachments: string;
   hold_merge: number;
   created_at: string;
@@ -83,7 +88,7 @@ function unstarted(row: Pick<Candidate, "taskId" | "startedAt" | "stage">): bool
   );
 }
 
-export type IssueState = "admitted" | "awaiting-owner" | "rejected";
+type IssueState = "admitted" | "awaiting-owner" | "rejected";
 
 export interface TrackedIssue {
   repo: string;
@@ -92,6 +97,8 @@ export interface TrackedIssue {
   author: string;
   provenance: "factory" | "external";
   filedBy: string | null;
+  /** The name of the audit that filed it, for a finding. */
+  audit: string | null;
   /** The task admission creates holds its PR for the owner's merge approval. */
   holdMerge: boolean;
   state: IssueState;
@@ -110,7 +117,7 @@ export interface TrackedIssue {
 }
 
 /** An issue directly under another: tracked by intake, on its sub-issue list, or both. */
-export type IssueChild = { tracked: TrackedIssue; sub?: SubIssue } | { sub: SubIssue };
+type IssueChild = { tracked: TrackedIssue; sub?: SubIssue } | { sub: SubIssue };
 
 /**
  * Where an issue in a waiting tree stands for Hephaestus: an issue that waits on Triage with it; a
@@ -146,30 +153,39 @@ export interface TreeLeaf extends IssueRef {
   taskId: number | null;
 }
 
-/** What a survey finding's record holds as `filedBy`: the role that files it. */
-export const SURVEY_FILER = "surveyor";
+/** What a finding's record holds as filedBy: the role that files it. */
+const AUDIT_FILER = "auditor";
 
-/** A factory-filed issue the design survey filed, which waits for the owner instead of being admitted. */
-export function isSurveyFinding(issue: Pick<TrackedIssue, "provenance" | "filedBy">): boolean {
-  return issue.provenance === "factory" && issue.filedBy === SURVEY_FILER;
+/** A factory-filed issue an audit filed. */
+export function isAuditFinding(issue: Pick<TrackedIssue, "provenance" | "filedBy">): boolean {
+  return issue.provenance === "factory" && issue.filedBy === AUDIT_FILER;
 }
 
 /**
- * An issue that waits for the owner on Triage: an outside issue or a survey finding. Triage
+ * An issue that waits for the owner on Triage: an outside issue or an audit finding. Triage
  * lists these, and the screener reads them.
  */
 export function waitsOnTriage(issue: TrackedIssue): boolean {
   return (
-    (issue.provenance === "external" || isSurveyFinding(issue)) &&
+    (issue.provenance === "external" || isAuditFinding(issue)) &&
     issue.state === "awaiting-owner" &&
     !issue.closed
   );
 }
 
 /** {@link waitsOnTriage} as SQL over `issues`, under the alias `table` when one is given. */
-export function waitsOnTriageSql(table?: string): string {
+function waitsOnTriageSql(table?: string): string {
   const column = (name: string): string => (table === undefined ? name : `${table}.${name}`);
-  return `(${column("provenance")} = 'external' OR (${column("provenance")} = 'factory' AND ${column("filed_by")} = '${SURVEY_FILER}')) AND ${column("state")} = 'awaiting-owner' AND ${column("closed")} = 0`;
+  return `(${column("provenance")} = 'external' OR (${column("provenance")} = 'factory' AND ${column("filed_by")} = '${AUDIT_FILER}')) AND ${column("state")} = 'awaiting-owner' AND ${column("closed")} = 0`;
+}
+
+/**
+ * The note for a sub-issue's board task when an issue above it has a started task: that task
+ * keeps running, so the lead decides how the sub-issues fit with it.
+ */
+function startedNote(above: IssueRef, taskId: number, under: readonly IssueRef[]): string {
+  const label = (ref: IssueRef): string => `${ref.repo}#${String(ref.number)}`;
+  return `Issue ${label(above)} gained new sub-issues after task ${String(taskId)} started work on it: ${under.map(label).join(", ")}. Task ${String(taskId)} keeps running, and each new sub-issue without sub-issues of its own gets its own task. Decide how this one fits with it.`;
 }
 
 /** A title as filing compares it with open issues: in lower case, with its spacing collapsed. */
@@ -228,11 +244,19 @@ interface TreeNode {
 }
 
 /** What admission does on the Hermes board; absent when the factory Hermes root is not set up. */
-export interface Board {
-  createTask(task: { title: string; body: string; idempotencyKey: string }): Promise<string>;
+type Board = Pick<FactoryBoard, "createTasks" | "park">;
+
+/** An admitted task that needs its board task, and the notes that task carries. */
+interface Boarding {
+  taskId: number;
+  issue: IssueRef & { title: string };
+  /** Added to the board task's body. */
+  note: string | undefined;
+  /** Why the task is deferred; its board task is created parked with this note. */
+  park: string | undefined;
 }
 
-export interface IntakeOptions {
+interface IntakeOptions {
   db: Database;
   tasks: TaskStore;
   github: Pick<
@@ -257,7 +281,7 @@ export interface IntakeOptions {
 }
 
 /** What the owner asks for on GitHub when rejecting an issue. Hephaestus writes nothing unless asked. */
-export interface RejectOptions {
+interface RejectOptions {
   reason?: string;
   /** Posts the reason as a comment on the issue; only a reason with text is posted. */
   comment?: boolean;
@@ -278,12 +302,6 @@ export class RejectedWithoutGitHubError extends Error {
   }
 }
 
-export class NotAFactoryProjectError extends Error {
-  constructor(repo: string) {
-    super(`${repo} is not a factory project.`);
-  }
-}
-
 interface Row {
   repo: string;
   number: number;
@@ -291,6 +309,7 @@ interface Row {
   author: string;
   provenance: "factory" | "external";
   filed_by: string | null;
+  audit: string | null;
   hold_merge: number;
   state: IssueState;
   task_id: number | null;
@@ -311,6 +330,7 @@ function toIssue(row: Row): TrackedIssue {
     author: row.author,
     provenance: row.provenance,
     filedBy: row.filed_by,
+    audit: row.audit,
     holdMerge: row.hold_merge === 1,
     state: row.state,
     taskId: row.task_id,
@@ -324,6 +344,14 @@ function toIssue(row: Row): TrackedIssue {
     blockedBy: JSON.parse(row.blocked_by) as OpenIssue["blockedBy"],
     createdAt: row.created_at,
   };
+}
+
+/** The issue intake tracks under a repo, in any case, and number. */
+export function trackedIssue(db: Database, repo: string, number: number): TrackedIssue | undefined {
+  const row = db
+    .prepare("SELECT * FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?")
+    .get(repo, number) as Row | undefined;
+  return row === undefined ? undefined : toIssue(row);
 }
 
 /**
@@ -351,10 +379,7 @@ export class Intake {
   }
 
   issue(repo: string, number: number): TrackedIssue | undefined {
-    const row = this.db
-      .prepare("SELECT * FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?")
-      .get(repo, number) as Row | undefined;
-    return row === undefined ? undefined : toIssue(row);
+    return trackedIssue(this.db, repo, number);
   }
 
   issues(states?: readonly IssueState[]): TrackedIssue[] {
@@ -402,12 +427,14 @@ export class Intake {
   }
 
   /**
-   * Files a survey finding, which waits for the owner on Triage instead of being admitted. A
-   * retry of a filing whose reply was lost returns the issue that filing created. Otherwise it
-   * refuses a title that an open issue of the project already has, in any case or spacing.
+   * Files a finding of the audit named audit, which waits for the owner on Triage unless the
+   * audit admits its findings when they are filed. A retry of a filing whose reply was lost
+   * returns the issue that filing created. Otherwise it refuses a title that an open issue of the
+   * project already has, in any case or spacing.
    */
   fileFinding(
     repo: string,
+    audit: string,
     title: string,
     body: string,
     /** The run lost the reply of an earlier filing of this title. */
@@ -427,12 +454,7 @@ export class Intake {
       const open = issues.find((issue) => titleKey(issue.title) === key);
       // A poll may already have recorded what the lost filing created.
       const recorded = open === undefined ? undefined : this.issue(repo, open.number);
-      if (
-        retry &&
-        recorded !== undefined &&
-        isSurveyFinding(recorded) &&
-        recorded.title === title
-      ) {
+      if (retry && recorded !== undefined && isAuditFinding(recorded) && recorded.title === title) {
         return recorded;
       }
       if (open !== undefined) {
@@ -440,7 +462,7 @@ export class Intake {
           `Open issue #${String(open.number)} already has this title, so nothing was filed.`,
         );
       }
-      return this.file(SURVEY_FILER, repo, title, body, [], [], false, undefined, issues);
+      return this.file(AUDIT_FILER, repo, title, body, [], [], false, undefined, issues, audit);
     });
   }
 
@@ -455,6 +477,8 @@ export class Intake {
     parent?: number,
     /** The open issues, when the caller has just listed them. */
     listed?: readonly OpenIssue[],
+    /** The audit that files a finding. */
+    audit?: string,
   ): Promise<TrackedIssue & { linked?: boolean }> {
     // The config's spelling, so the same repo under another casing shares its record.
     repo = projectKey(this.options.config()?.projects, repo) ?? repo;
@@ -480,14 +504,15 @@ export class Intake {
     // still found as factory-filed on the next poll.
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO pending_issues (repo, title, body, filed_by, attachments, hold_merge, created_at, parent)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO pending_issues (repo, title, body, filed_by, audit, attachments, hold_merge, created_at, parent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         repo,
         title,
         body,
         role,
+        audit ?? null,
         JSON.stringify(
           stored.map(({ attachment, commit }): PendingAttachment => ({
             path: attachment.path,
@@ -510,6 +535,7 @@ export class Intake {
         author: "hephaestus",
         provenance: "factory",
         filedBy: role,
+        audit: audit ?? null,
         holdMerge,
       });
       // Before admission gives the issue a task, so no engineer starts without them.
@@ -537,36 +563,34 @@ export class Intake {
     return this.options.github.commentOnIssue(repo, number, body);
   }
 
-  /** Records open issues nobody has seen, then admits any open issue an earlier version held at its cap. */
+  /**
+   * Records open issues nobody has seen, settles the trees they form, and tries again the board
+   * tasks that could not be created.
+   */
   poll(): Promise<void> {
     return this.serial(async () => {
       const repos = Object.keys(this.options.config()?.projects ?? {});
       // Projects run side by side, so a slow list or read in one delays nothing in another,
       // and each has its own share of the reads, so none goes without.
       const share = Math.max(1, Math.floor(LOOKUPS_PER_POLL / Math.max(1, repos.length)));
-      // Issue numbers GitHub showed open in this poll, by repo in lower case.
-      const seenOpen = new Map<string, Set<number>>();
       await Promise.all(
         repos.map(async (repo) => {
-          const seen = new Set<number>();
-          seenOpen.set(repo.toLowerCase(), seen);
           try {
-            await this.pollRepo(repo, share, seen);
+            await this.pollRepo(repo, share);
           } catch (error) {
             console.error(`Polling the issues of ${repo} failed`, error);
           }
         }),
       );
-      await this.admitLegacyHeld(seenOpen);
       await this.linkParents();
       await this.settleTrees();
+      await this.retryBoardTasks();
       await this.closeFinishedContainers(await this.readSubIssueLists());
     });
   }
 
-  private async pollRepo(repo: string, reads: number, seenOpen: Set<number>): Promise<void> {
+  private async pollRepo(repo: string, reads: number): Promise<void> {
     const open = await this.options.github.openIssues(repo);
-    for (const issue of open) seenOpen.add(issue.number);
     // Before anything is recorded as external, so a filing whose reply was lost is found as ours.
     const linked = new Set<number>();
     await this.settlePending(repo, open, undefined, linked);
@@ -579,6 +603,7 @@ export class Intake {
         author: issue.author,
         provenance: "external",
         filedBy: null,
+        audit: null,
         holdMerge: false,
       });
     }
@@ -589,7 +614,7 @@ export class Intake {
     );
     this.recordWaitingText(repo, open);
     this.options.tasks.recordGitHubText(repo, open);
-    await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads, seenOpen);
+    await this.reconcile(repo, new Set(open.map((issue) => issue.number)), reads);
   }
 
   /**
@@ -742,6 +767,41 @@ export class Intake {
   }
 
   /**
+   * For each filing, the factory issues `filedBy` filed on its repo with its title and the body
+   * their task keeps, oldest first, so a caller whose filing lost its reply can find the issue a
+   * poll recorded and admitted for it.
+   */
+  filedMatching(
+    filedBy: string,
+    filings: readonly { repo: string; title: string; body: string }[],
+  ): TrackedIssue[][] {
+    if (filings.length === 0) return [];
+    const titles = [...new Set(filings.map((filing) => filing.title))];
+    const rows = this.db
+      .prepare(
+        `SELECT i.repo, i.number, i.title, i.author, i.provenance, i.filed_by, i.hold_merge, i.state,
+           i.task_id, i.closed, i.body, i.parent_repo, i.parent_number, i.container, i.blocked_by,
+           i.created_at, t.issue_body AS kept_body
+         FROM issues i LEFT JOIN tasks t ON t.id = i.task_id
+         WHERE i.filed_by = ? AND i.provenance = 'factory'
+           AND i.title IN (${titles.map(() => "?").join(", ")})`,
+      )
+      .all(filedBy, ...titles) as (Row & { kept_body: string | null })[];
+    rows.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.number - b.number);
+    return filings.map((filing) =>
+      rows
+        .filter(
+          (row) =>
+            same(row.repo, filing.repo) &&
+            row.title === filing.title &&
+            row.kept_body !== null &&
+            sameText(row.kept_body, filing.body),
+        )
+        .map(toIssue),
+    );
+  }
+
+  /**
    * Whether a filing of this title waits to be found on GitHub, as one does whose reply was
    * lost, so GitHub may hold an issue for it.
    */
@@ -803,6 +863,7 @@ export class Intake {
           author: "hephaestus",
           provenance: "factory",
           filedBy: row.filed_by,
+          audit: row.audit,
           holdMerge: row.hold_merge === 1,
         });
         const insert = this.db.prepare(
@@ -844,23 +905,17 @@ export class Intake {
    * whose text is compared, closed ones included: a few per poll, in the order they joined the line, to stay well inside
    * GitHub's rate limit.
    */
-  private async reconcile(
-    repo: string,
-    open: Set<number>,
-    reads: number,
-    seenOpen: Set<number>,
-  ): Promise<void> {
+  private async reconcile(repo: string, open: Set<number>, reads: number): Promise<void> {
     const mark = this.db.prepare(
       "UPDATE issues SET closed = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
     );
     const complete = open.size < OPEN_ISSUES_LIMIT;
-    // held-cap is an earlier version's state; its closed mark is kept so a reopened one is admitted.
     const rows = this.db
       .prepare(
         `SELECT i.number, i.state, i.closed, i.task_id AS taskId, c.started_at AS startedAt, c.stage,
            (c.issue_body IS NOT NULL AND c.stage NOT IN ('Done', 'Abandoned')) AS keeps, i.container
          FROM issues i LEFT JOIN tasks c ON c.id = i.task_id WHERE i.repo = ? COLLATE NOCASE
-         AND i.state IN ('admitted', 'awaiting-owner', 'held-cap') ORDER BY i.read_order`,
+         AND i.state IN ('admitted', 'awaiting-owner') ORDER BY i.read_order`,
       )
       .all(repo) as Candidate[];
     const candidates: Candidate[] = [];
@@ -894,7 +949,6 @@ export class Intake {
       try {
         const issue = found.get(issueKey({ repo, number: candidate.number }));
         const state = issue?.state;
-        if (state === "OPEN") seenOpen.add(candidate.number);
         // The open list leaves this issue out, so its own read keeps its links current.
         if (issue !== undefined) this.recordLinks(repo, [issue]);
         if (issue !== undefined && candidate.keeps === 1) {
@@ -1009,22 +1063,26 @@ export class Intake {
   }
 
   /**
-   * Admits each issue that waits for the owner under an open admitted container issue, until no
-   * more are found, and returns the tasks it created. A sub-issue whose repo is not a factory
-   * project is never admitted, nor one under a closed container issue at any depth, nor one
-   * whose parent's own task may still start, which is abandoned first.
+   * Admits each issue that waits for the owner under an open admitted container issue, and gives
+   * each admitted leaf issue there that has no task yet its task, until no more are found. Then
+   * it defers each new task whose issue open issues with unfinished tasks block, and gives every
+   * new task its board task in one board call, each deferred one already parked. A sub-issue
+   * whose repo is not a factory project is never admitted, nor one under a closed container issue
+   * at any depth, nor one whose parent's own task may still start, which is abandoned first. One
+   * that fails is tried again on the next poll.
    */
-  private async admitUnderContainers(): Promise<Task[]> {
-    const created: Task[] = [];
+  private async admitUnderContainers(): Promise<void> {
+    const created: Omit<Boarding, "park">[] = [];
     // Each issue admitted in this call, so a note can name every new sub-issue of an issue.
     const admitted: TrackedIssue[] = [];
-    for (let level = 0; level <= MAX_TREE_DEPTH; level++) {
+    levels: for (let level = 0; level <= MAX_TREE_DEPTH; level++) {
       const rows = this.db
         .prepare(
           `SELECT c.* FROM issues c JOIN issues p
              ON c.parent_repo = p.repo COLLATE NOCASE AND c.parent_number = p.number
            LEFT JOIN tasks t ON t.id = p.task_id
-           WHERE c.state = 'awaiting-owner' AND c.closed = 0
+           WHERE c.closed = 0
+             AND (c.state = 'awaiting-owner' OR (c.state = 'admitted' AND c.task_id IS NULL AND c.container = 0))
              AND p.state = 'admitted' AND p.container = 1 AND p.closed = 0
              AND NOT (t.id IS NOT NULL AND t.started_at IS NULL AND t.stage NOT IN ('Done', 'Abandoned'))
            ORDER BY c.created_at, c.number`,
@@ -1047,21 +1105,24 @@ export class Intake {
             this.setState(issue.repo, issue.number, "admitted");
             continue;
           }
-          created.push(
-            await this.admit(
-              issue,
-              issue.body === null ? undefined : { title: issue.title, body: issue.body },
-              this.startedAncestorNote(issue, admitted),
-            ),
+          const task = this.taskFor(
+            issue,
+            issue.body === null ? undefined : { title: issue.title, body: issue.body },
           );
+          created.push({ taskId: task.id, issue, note: this.startedAncestorNote(issue, admitted) });
         } catch (error) {
           console.error(`Admitting ${issue.repo}#${String(issue.number)} failed`, error);
-          // Left waiting, so the next poll tries again.
-          return created;
+          break levels;
         }
       }
     }
-    return created;
+    // Read only once every task in the tree exists, so a sub-issue blocked by a later one counts.
+    await this.boardAdmitted(
+      created.map((each) => ({
+        ...each,
+        park: this.options.tasks.deferBlocked(this.options.tasks.get(each.taskId)),
+      })),
+    );
   }
 
   /**
@@ -1467,14 +1528,12 @@ export class Intake {
       const task = this.options.tasks.find(above.taskId);
       if (task === undefined || task.startedAt === null) continue;
       if (task.stage === "Done" || task.stage === "Abandoned") continue;
-      const label = (ref: { repo: string; number: number }): string =>
-        `${ref.repo}#${String(ref.number)}`;
       const under = admitted.filter((each) =>
         this.ancestors(each.repo, each.number).some(
           (other) => same(other.repo, above.repo) && other.number === above.number,
         ),
       );
-      return `Issue ${label(above)} gained new sub-issues after task ${String(task.id)} started work on it: ${under.map(label).join(", ")}. Task ${String(task.id)} keeps running, and each new sub-issue without sub-issues of its own gets its own task. Decide how this one fits with it.`;
+      return startedNote(above, task.id, under);
     }
     return undefined;
   }
@@ -1529,11 +1588,46 @@ export class Intake {
       this.recordLinks(issue.repo, [current]);
       issue.container = current.container;
       if (issue.container) {
-        this.setState(issue.repo, issue.number, "admitted");
+        this.admitTree(issue);
         await this.admitUnderContainers();
         return this.treeTasks(issue);
       }
       return [await this.admit(issue, { title: current.title, body: current.body })];
+    });
+  }
+
+  /**
+   * Marks a container issue and every open issue that waits under it in a factory project,
+   * through open container issues that wait or are admitted, as admitted in one write, so none of
+   * them waits on Triage or heads a tree the screener reads while the leaf issues' tasks are made
+   * one at a time.
+   */
+  private admitTree(top: TrackedIssue): void {
+    const projects = this.options.config()?.projects;
+    const under = new Map<string, TrackedIssue[]>();
+    for (const issue of this.descendants(top.repo, top.number)) {
+      if (issue.parent === null) continue;
+      const key = issueKey(issue.parent);
+      under.set(key, [...(under.get(key) ?? []), issue]);
+    }
+    const marked: TrackedIssue[] = [top];
+    for (const parent of marked) {
+      if (!parent.container) continue;
+      for (const child of under.get(issueKey(parent)) ?? []) {
+        const reached =
+          child.state === "awaiting-owner" || (child.state === "admitted" && child.container);
+        if (reached && !child.closed && projectFor(projects, child.repo) !== undefined) {
+          marked.push(child);
+        }
+      }
+    }
+    const write = this.db.prepare(
+      `UPDATE issues SET state = 'admitted', updated_at = ?
+       WHERE repo = ? COLLATE NOCASE AND number = ? AND state = 'awaiting-owner'`,
+    );
+    const at = this.now().toISOString();
+    transaction(this.db, () => {
+      for (const issue of marked) write.run(at, issue.repo, issue.number);
     });
   }
 
@@ -1602,46 +1696,53 @@ export class Intake {
     ).n;
   }
 
+  /**
+   * The findings of the project's audit named audit the owner has not handled: for an audit
+   * whose findings wait on Triage, those still waiting; for one that admits them, those whose
+   * task is unfinished.
+   */
+  unhandledFindings(repo: string, audit: string, admission: AuditAdmission): number {
+    const sql =
+      admission === "triage"
+        ? `SELECT COUNT(*) AS n FROM issues
+           WHERE repo = ? COLLATE NOCASE AND audit = ? AND ${WAITING_SQL}`
+        : `SELECT COUNT(*) AS n FROM issues i JOIN tasks c ON c.id = i.task_id
+           WHERE i.repo = ? COLLATE NOCASE AND i.audit = ? AND i.provenance = 'factory'
+             AND i.filed_by = '${AUDIT_FILER}' AND c.stage NOT IN ('Done', 'Abandoned')`;
+    return (this.db.prepare(sql).get(repo, audit) as { n: number }).n;
+  }
+
+  /** A finding waits on Triage unless the audit that filed it admits its findings. */
   private async admitFiled(repo: string, number: number, text: IssueText): Promise<void> {
     const issue = this.issue(repo, number);
     if (issue === undefined || issue.provenance !== "factory") return;
-    if (issue.state !== "awaiting-owner" || isSurveyFinding(issue)) return;
+    if (issue.state !== "awaiting-owner") return;
     // The project was removed while GitHub filed the issue; it waits for the owner instead.
-    if (projectFor(this.options.config()?.projects, repo) === undefined) return;
-    await this.admit(issue, text);
-  }
-
-  /**
-   * Admits the issues an earlier version held because their project was at its cap of
-   * factory-filed issues, as filing would now. Only an issue GitHub showed open in this
-   * poll is admitted: the stored mark may be stale when a list or read failed or ran out
-   * of reads, and a task for a closed issue would start work nobody wants. Any other keeps
-   * its old state, which the poll still follows, so it is admitted once seen open. One
-   * whose project is gone waits for the owner, as a filing for a removed project does.
-   */
-  private async admitLegacyHeld(seenOpen: Map<string, Set<number>>): Promise<void> {
-    const rows = this.db
-      .prepare("SELECT * FROM issues WHERE state = 'held-cap' ORDER BY read_order")
-      .all() as Row[];
-    for (const row of rows) {
-      if (projectFor(this.options.config()?.projects, row.repo) === undefined) {
-        this.setState(row.repo, row.number, "awaiting-owner");
-        continue;
-      }
-      if (seenOpen.get(row.repo.toLowerCase())?.has(row.number) !== true) continue;
-      try {
-        await this.admit(toIssue({ ...row, state: "awaiting-owner" }));
-      } catch (error) {
-        console.error(`Admitting ${row.repo}#${String(row.number)} failed`, error);
-      }
+    const project = projectFor(this.options.config()?.projects, repo);
+    if (project === undefined) return;
+    if (
+      isAuditFinding(issue) &&
+      !projectAudits(project).some(
+        (audit) => audit.name === issue.audit && audit.admission === "auto",
+      )
+    ) {
+      return;
     }
+    await this.admit(issue, text);
   }
 
   /**
    * Gives the issue a task that keeps `text` for its engineer, so a later edit on GitHub does not
    * reach the engineer unless the owner accepts it. Without text, the task keeps its next launch's.
    */
-  private async admit(issue: TrackedIssue, text?: IssueText, note?: string): Promise<Task> {
+  private async admit(issue: TrackedIssue, text?: IssueText): Promise<Task> {
+    const task = this.taskFor(issue, text);
+    await this.boardAdmitted([{ taskId: task.id, issue, note: undefined, park: undefined }]);
+    return this.options.tasks.get(task.id);
+  }
+
+  /** Creates the issue's task and marks the issue admitted with it. */
+  private taskFor(issue: TrackedIssue, text?: IssueText): Task {
     const task = this.options.tasks.create({
       repo: issue.repo,
       issueNumber: issue.number,
@@ -1655,21 +1756,125 @@ export class Intake {
         "UPDATE issues SET state = 'admitted', task_id = ?, updated_at = ? WHERE repo = ? COLLATE NOCASE AND number = ?",
       )
       .run(task.id, this.now().toISOString(), issue.repo, issue.number);
+    return task;
+  }
+
+  /** Gives newly admitted tasks their board tasks; each one whose board task failed logs it. */
+  private async boardAdmitted(boarding: readonly Boarding[]): Promise<void> {
+    if (await this.createBoardTasks(boarding)) return;
+    transaction(this.db, () => {
+      for (const { taskId } of boarding) {
+        this.options.tasks.event(taskId, "hermes", "the Hermes task could not be created");
+      }
+    });
+  }
+
+  /**
+   * Gives admitted tasks their tasks on the Hermes board in one board call, each under a key that
+   * makes a repeat of a call whose reply was lost find the same board task. Says whether they have
+   * them now. A deferred task's board task that the key finds still with the lead is parked then.
+   */
+  private async createBoardTasks(boarding: readonly Boarding[]): Promise<boolean> {
     const board = this.options.board?.();
-    if (board !== undefined) {
+    if (board === undefined || boarding.length === 0) return true;
+    let created: CreatedTask[];
+    try {
+      created = await board.createTasks(
+        boarding.map(({ taskId, issue, note, park }) => ({
+          title: `[task ${String(taskId)}] ${issue.title}`,
+          body: `Hephaestus task ${String(taskId)} for https://github.com/${issue.repo}/issues/${String(issue.number)}. Queue it with queue_work and task_id ${String(taskId)}, or defer it with defer_work.${note === undefined ? "" : `\n\n${note}`}`,
+          idempotencyKey: `hephaestus-task-${String(taskId)}`,
+          ...(park === undefined ? {} : { park }),
+        })),
+      );
+    } catch (error) {
+      const ids = boarding.map(({ taskId }) => String(taskId)).join(", ");
+      console.error(`Creating the Hermes tasks for tasks ${ids} failed`, error);
+      return false;
+    }
+    transaction(this.db, () => {
+      boarding.forEach(({ taskId }, index) => {
+        const hermesTaskId = created[index]?.id;
+        if (hermesTaskId !== undefined) this.options.tasks.update(taskId, { hermesTaskId });
+      });
+    });
+    for (const [index, { taskId, park }] of boarding.entries()) {
+      const made = created[index];
+      if (park === undefined || made === undefined || made.status === "scheduled") continue;
       try {
-        const hermesTaskId = await board.createTask({
-          title: `[task ${String(task.id)}] ${issue.title}`,
-          body: `Hephaestus task ${String(task.id)} for https://github.com/${issue.repo}/issues/${String(issue.number)}. Queue it with queue_work and task_id ${String(task.id)}, or defer it with defer_work.${note === undefined ? "" : `\n\n${note}`}`,
-          idempotencyKey: `hephaestus-task-${String(task.id)}`,
-        });
-        this.options.tasks.update(task.id, { hermesTaskId });
+        await board.park(made.id, park);
       } catch (error) {
-        console.error(`Creating the Hermes task for task ${String(task.id)} failed`, error);
-        this.options.tasks.event(task.id, "hermes", "the Hermes task could not be created");
+        console.error(`Parking the Hermes task of deferred task ${String(taskId)} failed`, error);
       }
     }
-    return this.options.tasks.get(task.id);
+    return true;
+  }
+
+  /**
+   * Tries again the board task of each admitted issue's task that is still Admitted without one,
+   * as after a board call that failed. Only the lead queues an Admitted task, from its board task.
+   */
+  private async retryBoardTasks(): Promise<void> {
+    if (this.options.board?.() === undefined) return;
+    const pending = this.db
+      .prepare(
+        `SELECT tasks.id AS taskId, tasks.defer_reason AS deferReason, tasks.defer_after AS deferAfter,
+           issues.repo, issues.number, issues.title FROM tasks JOIN issues
+           ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+             AND issues.task_id = tasks.id
+         WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL`,
+      )
+      .all() as (IssueRef & {
+      taskId: number;
+      title: string;
+      deferReason: string | null;
+      deferAfter: number | null;
+    })[];
+    if (pending.length === 0) return;
+    // The issues above each one, at any depth, whose own task has started and is unfinished. The
+    // CROSS JOIN keeps the walk the outer loop, so SQLite reads tasks by key instead of scanning it.
+    const started = this.db
+      .prepare(
+        `WITH RECURSIVE up (task_id, repo, number, above_task, parent_repo, parent_number, depth) AS (
+           SELECT tasks.id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, 1
+           FROM tasks JOIN issues
+             ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+               AND issues.task_id = tasks.id
+           JOIN issues parent
+             ON parent.repo = issues.parent_repo COLLATE NOCASE AND parent.number = issues.parent_number
+           WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL
+           UNION ALL
+           SELECT up.task_id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, up.depth + 1
+           FROM up JOIN issues parent
+             ON parent.repo = up.parent_repo COLLATE NOCASE AND parent.number = up.parent_number
+           WHERE up.depth < ?
+         )
+         SELECT up.task_id AS taskId, up.depth, up.repo, up.number, t.id AS aboveTask
+         FROM up CROSS JOIN tasks t ON t.id = up.above_task
+         WHERE t.started_at IS NOT NULL AND t.stage NOT IN ('Done', 'Abandoned')`,
+      )
+      .all(MAX_TREE_DEPTH) as (IssueRef & { taskId: number; depth: number; aboveTask: number })[];
+    const closest = new Map<number, (typeof started)[number]>();
+    for (const above of started) {
+      const known = closest.get(above.taskId);
+      if (known === undefined || above.depth < known.depth) closest.set(above.taskId, above);
+    }
+    await this.createBoardTasks(
+      pending.map((issue) => {
+        const above = closest.get(issue.taskId);
+        return {
+          taskId: issue.taskId,
+          issue,
+          note: above === undefined ? undefined : startedNote(above, above.aboveTask, [issue]),
+          park:
+            issue.deferReason === null
+              ? undefined
+              : deferralNote(issue.deferReason, issue.deferAfter),
+        };
+      }),
+    );
   }
 
   private record(
@@ -1681,8 +1886,8 @@ export class Intake {
     const at = this.now().toISOString();
     this.db
       .prepare(
-        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, hold_merge, state, created_at, updated_at, read_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'awaiting-owner', ?, ?, (SELECT COALESCE(MAX(read_order), 0) + 1 FROM issues))
+        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, audit, hold_merge, state, created_at, updated_at, read_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'awaiting-owner', ?, ?, (SELECT COALESCE(MAX(read_order), 0) + 1 FROM issues))
          ON CONFLICT (repo, number) DO NOTHING`,
       )
       .run(
@@ -1692,6 +1897,7 @@ export class Intake {
         issue.author,
         issue.provenance,
         issue.filedBy,
+        issue.audit,
         issue.holdMerge ? 1 : 0,
         at,
         at,

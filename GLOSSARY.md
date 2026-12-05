@@ -18,15 +18,15 @@ A container issue plus every issue under it, at any depth. A sub-issue can be in
 
 ## Factory-filed issue
 
-An issue Hephaestus filed for a role, such as one the communicator files from a chat or one the lead files to split a task, which the lead files as a sub-issue of the task's issue. Intake records it with `provenance = 'factory'` and admits it when it is filed, except a survey finding.
+An issue Hephaestus filed for a role, such as one the communicator files from a chat or one the lead files to split a task, which the lead files as a sub-issue of the task's issue. Intake records it with `provenance = 'factory'` and admits it when it is filed, except a finding of an audit whose findings wait on Triage.
 
 ## Admission
 
-The decision that an issue becomes a task: the owner's for an outside issue or a survey finding, and intake's for any other factory-filed issue or for an issue under an admitted container issue. Admitting creates the task and its board task for the lead, and keeps the issue's title and body with the task. Rejecting changes the issue's state in Hephaestus, and on the Triage page can also post the owner's reason as a comment and close the issue on GitHub when the owner asks.
+The decision that an issue becomes a task: the owner's for an outside issue or a finding of an audit whose findings wait on Triage, and intake's for any other factory-filed issue or for an issue under an admitted container issue. Admitting creates the task and its board task for the lead, and keeps the issue's title and body with the task. Rejecting changes the issue's state in Hephaestus, and on the Triage page can also post the owner's reason as a comment and close the issue on GitHub when the owner asks.
 
 ## Hermes role
 
-One of the factory's agents that runs as a Hermes profile on the Hephaestus host: the communicator, the lead, the improver, the screener, and the surveyor. Each role reaches Hephaestus through its own MCP token and gets only the tools in `ROLE_TOOLS` (`src/factory/mcp.ts`). Text on the Chat pages, on the planning model page, and in chat messages never names a role.
+One of the factory's agents that runs as a Hermes profile on the Hephaestus host: the communicator, the lead, the improver, the screener, and the auditor. Each role reaches Hephaestus through its own MCP token and gets only the tools in `ROLE_TOOLS` (`src/factory/mcp.ts`). Text on the Chat pages, on the planning model page, and in chat messages never names a role.
 
 ## Communicator
 
@@ -38,31 +38,35 @@ The Hermes role that takes each admitted task once. It reads the issue, then que
 
 ## Improver
 
-The Hermes role behind self-improvement. It runs nightly, reads the day's threads, and files config proposals.
+The Hermes role behind self-improvement. It runs nightly, reads the day's threads, and files config proposals and script proposals.
 
 ## Self-improvement
 
-The factory's nightly review of its own threads and the config proposals that come from it, which wait for the owner on the Self-improvement page (`/proposals`). The improver files these proposals, and an update that ships new starter skills files one too. A proposal changes nothing until the owner approves it. The dashboard, chat alerts, and docs call this feature self-improvement, never the nightly review or Proposals.
+The factory's nightly review of its own threads and the config and script proposals that come from it, which wait for the owner on the Settings page's Versions tab (`/settings/versions`). The improver files these proposals, and an update that ships new starter skills files one too. A proposal changes nothing until the owner approves it. The dashboard, chat alerts, and docs call this feature self-improvement, never the nightly review or Proposals.
+
+## Script proposal
+
+A script for one factory project that the improver proposes with `propose_script`, to replace a manual, deterministic process threads of several of the project's tasks repeated. It waits for the owner with the config proposals; approving it files an issue on the project, which intake admits as a task, and rejecting it files nothing. See `src/factory/script-proposals.ts`.
 
 ## Screener
 
 The Hermes role that reads one waiting issue tree at a time, on its top issue, with its project's docs and code, and stores a suggestion for the owner: admit it, reject it, or ask its author for detail. It only reads, and the owner makes every decision. See `src/factory/screener.ts`.
 
-## Surveyor
+## Auditor
 
-The Hermes role behind the design survey. Hephaestus runs it on each project's survey schedule, when the owner has turned the survey on, to read the project's default branch for design drift across modules. It reads the code and the open issues, and its only tool that changes anything is `file_finding`. See `src/factory/survey.ts`.
+The Hermes role behind audits. Hephaestus runs it for one audit at a time, on the audit's schedule, when the owner has turned the audit on, or once when the owner presses Run now, to check the project's default branch against the audit's goal. It reads the code, the open issues, how long recent CI runs took, and the change hotspots, files findings with `file_finding`, and ends each run with `submit_summary`, its summary of what it read and why it filed what it did. See `src/factory/audit.ts`.
 
-## Design survey
+## Audit
 
-A project's scheduled, read-only survey of its default branch, off until the owner turns it on, with a cap on issues filed per run. See `docs/factory.md`.
+A recurring, read-only, goal-based check of one project's default branch, under `projects.<repo>.audits`: a name unique in the project, a goal, an evidence bar each finding must meet, a cron schedule, a cap on issues filed per run, an admission choice, and an on/off switch, off by default. A preset, such as Design drift, is starting text copied into a new audit. See `docs/factory.md`.
 
-## Survey finding
+## Audit finding
 
-An issue the surveyor files with `file_finding`. Intake records it as factory-filed, with `filed_by = 'surveyor'`, and never admits it on filing: it waits for the owner on the Triage page, like an outside issue.
+An issue the auditor files with `file_finding`, with an `## Evidence` section that meets its audit's evidence bar. Intake records it as factory-filed, with `filed_by = 'auditor'` and the name of the audit that filed it, and admits it on filing only when its audit's admission is auto; otherwise it waits for the owner on the Triage page, like an outside issue, labeled with its audit.
 
 ## Suggestion
 
-The screener's latest verdict on an outside issue or a survey finding, or on the issue tree it heads, with its reason, size, urgency, related and duplicate issues, a summary of the work, and a question for the author when the verdict is ask. Hephaestus keeps one per issue.
+The screener's latest verdict on an outside issue or an audit finding, or on the issue tree it heads, with its reason, size, urgency, related and duplicate issues, a summary of the work, and a question for the author when the verdict is ask. Hephaestus keeps one per issue.
 
 ## Coding thread
 

@@ -15,7 +15,7 @@ export const STAGES = [
 ] as const;
 export type Stage = (typeof STAGES)[number];
 
-export type KanbanState = "ready" | "scheduled" | "done" | "archived";
+type KanbanState = "ready" | "scheduled" | "done" | "archived";
 
 /**
  * Where each task stage sits on the board. `running` belongs to a live Hermes
@@ -119,6 +119,14 @@ export interface NewTask {
   idempotencyKey: string;
   /** The lead picks up admitted tasks. */
   assignee?: string;
+  /** A note saying why the task is deferred: the task is created parked, with the note on it. */
+  park?: string;
+}
+
+/** A task {@link FactoryBoard.createTasks} made, or found under its idempotency key. */
+export interface CreatedTask {
+  id: string;
+  status: string;
 }
 
 function parseJson(output: string): unknown {
@@ -148,19 +156,36 @@ export class FactoryBoard {
     await this.hermes.run(["kanban", "boards", "create", `--name=Factory`, "--", this.slug]);
   }
 
-  async createTask(task: NewTask): Promise<string> {
-    const output = await this.kanban(
-      "create",
-      `--body=${task.body}`,
-      `--assignee=${task.assignee ?? "lead"}`,
-      `--idempotency-key=${task.idempotencyKey}`,
-      "--json",
-      "--",
-      task.title,
+  /**
+   * Creates these tasks in one process and one transaction, so no worker claims one before all
+   * are made, and returns them in the same order. A task with a `park` note is created parked as
+   * `scheduled`, so the lead's queue never has it. A task its key finds already on the board is
+   * left as it is unless it is still ready.
+   */
+  async createTasks(tasks: readonly NewTask[]): Promise<CreatedTask[]> {
+    if (tasks.length === 0) return [];
+    const input = JSON.stringify({
+      tasks: tasks.map((task) => ({
+        title: task.title,
+        body: task.body,
+        assignee: task.assignee ?? "lead",
+        idempotency_key: task.idempotencyKey,
+        ...(task.park === undefined ? {} : { park: task.park }),
+      })),
+    });
+    const result = await this.plugin(
+      `Creating ${String(tasks.length)} tasks`,
+      ["create-tasks"],
+      input,
     );
-    const id = taskOf(parseJson(output)).id;
-    if (typeof id !== "string") throw new Error(`hermes kanban create returned no id: ${output}`);
-    return id;
+    const created = Array.isArray(result.tasks) ? (result.tasks as unknown[]) : [];
+    return tasks.map((task, index) => {
+      const { id, status } = (created[index] ?? {}) as { id?: unknown; status?: unknown };
+      if (typeof id !== "string") {
+        throw new Error(`Creating the task ${task.idempotencyKey} returned no id.`);
+      }
+      return { id, status: typeof status === "string" ? status : "unknown" };
+    });
   }
 
   async status(id: string): Promise<string> {
@@ -179,7 +204,7 @@ export class FactoryBoard {
   async outsideBlocks(ids: string[]): Promise<Map<string, BoardHold>> {
     const held = new Map<string, BoardHold>();
     if (ids.length === 0) return held;
-    const result = await this.plugin(`Reading tasks ${ids.join(", ")}`, "show", "--", ...ids);
+    const result = await this.plugin(`Reading tasks ${ids.join(", ")}`, ["show", "--", ...ids]);
     const tasks = (result.tasks ?? {}) as Record<string, unknown>;
     for (const id of ids) {
       const shown = tasks[id] as { status?: unknown; events?: unknown } | null | undefined;
@@ -199,14 +224,13 @@ export class FactoryBoard {
     const target = kanbanStateFor(stage);
     const note = threadId === undefined ? `stage=${stage}` : `stage=${stage} thread=${threadId}`;
     // Most stages map to the state the task is already in; then one process notes the stage.
-    const noted = await this.plugin(
-      `Recording stage ${stage} on task ${id}`,
+    const noted = await this.plugin(`Recording stage ${stage} on task ${id}`, [
       "set-stage",
       `--state=${target}`,
       "--",
       id,
       note,
-    );
+    ]);
     if (noted.recorded === true) return;
     const current = typeof noted.status === "string" ? noted.status : "unknown";
     if (target === "scheduled") {
@@ -249,20 +273,14 @@ export class FactoryBoard {
   }
 
   /**
-   * Parks an admitted task the lead deferred as `scheduled`, which no worker
-   * claims, so the lead is not given it again until Hephaestus hands it back.
+   * Parks a deferred task as `scheduled`, which no worker claims, so the lead is not given it again
+   * until Hephaestus hands it back, and notes why in the same process.
    */
   async park(id: string, note: string): Promise<void> {
-    await this.schedule(id, await this.status(id), "deferred");
-    const reached = await this.status(id);
-    if (reached !== "scheduled") {
-      throw new Error(`Task ${id} is still ${reached}; expected scheduled.`);
-    }
-    try {
-      await this.comment(id, note);
-    } catch (error) {
-      // The task is parked, which is what the deferral needs; the note only tells the lead why.
-      console.error(`Adding the deferral note to task ${id} failed`, error);
+    const result = await this.plugin(`Parking task ${id}`, ["park", "--", id, note]);
+    if (result.status !== "scheduled") {
+      const status = typeof result.status === "string" ? result.status : "unknown";
+      throw new Error(`Task ${id} is still ${status}; expected scheduled.`);
     }
   }
 
@@ -290,16 +308,19 @@ export class FactoryBoard {
    * moves the task the way a drag on Hermes's dashboard does.
    */
   private async moveTask(id: string, to: "ready" | "scheduled" | "blocked"): Promise<void> {
-    await this.plugin(`Moving task ${id} to ${to}`, "move-task", `--to=${to}`, "--", id);
+    await this.plugin(`Moving task ${id} to ${to}`, ["move-task", `--to=${to}`, "--", id]);
   }
 
   /** Runs an action of the Hephaestus plugin on this board and returns its result. */
   private async plugin(
     what: string,
-    action: string,
-    ...args: string[]
+    [action, ...args]: [string, ...string[]],
+    input?: string,
   ): Promise<Record<string, unknown>> {
-    const output = await this.hermes.run(["hephaestus", action, `--board=${this.slug}`, ...args]);
+    const output = await this.hermes.run(
+      ["hephaestus", action, `--board=${this.slug}`, ...args],
+      input === undefined ? undefined : { input },
+    );
     const result = lastJsonLine(output) as Record<string, unknown> | undefined;
     if (result?.ok === true) return result;
     const reason =

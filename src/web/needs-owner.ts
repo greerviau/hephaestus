@@ -1,6 +1,7 @@
 import type { ConfigVersion } from "../config/store.js";
 import type { Environment } from "../t3/adapter.js";
 import type { TrackedIssue } from "../factory/intake.js";
+import type { ScriptProposal } from "../factory/script-proposals.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { WorkerView } from "../workers/manager.js";
 import { read, workerNeedsOwner, type FactoryPages, type Read } from "./factory.js";
@@ -12,11 +13,13 @@ import { waitsOnTriage, treeTops } from "../factory/intake.js";
 type Notification = ReturnType<TaskStore["notifications"]>[number];
 
 /** The reads that what needs the owner comes from, narrowed to a project where they belong to one. */
-export interface OwnerSources {
+interface OwnerSources {
   /** The project's escalated tasks. */
   tasks: Read<Task[]>;
   issues: Read<TrackedIssue[]>;
   proposals: Read<ConfigVersion[]>;
+  /** The project's script proposals that wait for the owner. */
+  scripts: Read<ScriptProposal[]>;
   /** Notifications about no task or about one of the project's tasks. */
   notifications: Read<Notification[]>;
   /** Every worker, not only those whose next step is the owner's. */
@@ -40,17 +43,18 @@ export interface OwnerItems {
   /** The top issue of each waiting issue tree, which Triage lists and Home sums up in one row. */
   outside: TrackedIssue[];
   proposals: ConfigVersion[];
+  scripts: ScriptProposal[];
   machines: MachineProblem[];
   notifications: Notification[];
 }
 
 /**
  * Reads the sources for `project`, or for every project when it is
- * undefined. Proposals and workers belong to the whole factory, so a project
- * leaves them as they are.
+ * undefined. Config proposals and workers belong to the whole factory, so a
+ * project leaves them as they are; a script proposal belongs to its project.
  */
 export function ownerSources(
-  factory: Pick<FactoryPages, "tasks" | "intake" | "store" | "workers">,
+  factory: Pick<FactoryPages, "tasks" | "intake" | "store" | "scripts" | "workers">,
   project: string | undefined,
   environments: readonly Environment[],
   reads: Pick<StoreReads, "read"> = { read },
@@ -64,6 +68,9 @@ export function ownerSources(
       factory.intake.issues(["awaiting-owner"]).filter((issue) => inProject(issue.repo)),
     ),
     proposals: reads.read("proposals", () => factory.store.draftProposals()),
+    scripts: reads.read("script proposals", () =>
+      (factory.scripts?.waiting() ?? []).filter((proposal) => inProject(proposal.repo)),
+    ),
     notifications: reads.read("notifications", () => factory.tasks.notifications(project)),
     workers: reads.read("workers", () => factory.workers?.views() ?? []),
     environments,
@@ -134,6 +141,7 @@ export function ownerItems(sources: OwnerSources, now: number): OwnerItems {
     issues: issues.filter((issue) => !waitsOnTriage(issue)),
     outside: treeTops(issues.filter(waitsOnTriage)),
     proposals: sources.proposals.ok ? sources.proposals.value : [],
+    scripts: sources.scripts.ok ? sources.scripts.value : [],
     machines: machineProblems(
       sources.workers.ok ? sources.workers.value : [],
       sources.environments,
@@ -154,7 +162,7 @@ export function ownerItems(sources: OwnerSources, now: number): OwnerItems {
  */
 export function ownerCounts(items: OwnerItems): ShellCounts {
   const work = items.tasks.length + items.issues.length;
-  const settings = items.proposals.length;
+  const settings = items.proposals.length + items.scripts.length;
   const machines = items.machines.length;
   return {
     home: work + settings + machines,

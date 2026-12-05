@@ -53,7 +53,7 @@ const BEFORE = /(?<![a-z])before(?![a-z])/i;
 const AFTER = /(?<![a-z])after(?![a-z])/i;
 
 /** "before" or "after" when the title says which one it is, and undefined when it does not say or says both. */
-export function shotLabel(title: string): "before" | "after" | undefined {
+function shotLabel(title: string): "before" | "after" | undefined {
   const before = BEFORE.test(title);
   const after = AFTER.test(title);
   if (before === after) return undefined;

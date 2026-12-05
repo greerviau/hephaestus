@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { FactoryProjects } from "../../src/factory/projects.js";
 import {
   MAX_FILE_CHARS,
   ProjectCode,
@@ -55,8 +56,17 @@ const APP = {
   "src/web/page.ts": "export const page = 1;\n",
 };
 
+/** The factory projects of a config that names these repos. */
+function factoryProjects(repos: readonly string[]): FactoryProjects {
+  return new FactoryProjects(() =>
+    Object.fromEntries(
+      repos.map((repo) => [repo, { policy: { preset: "standard" as const, overrides: {} } }]),
+    ),
+  );
+}
+
 function code(src: ProjectCodeSource, projects = ["octo/app"]): ProjectCode {
-  return new ProjectCode(src, () => projects);
+  return new ProjectCode(src, factoryProjects(projects));
 }
 
 describe("ProjectCode", () => {

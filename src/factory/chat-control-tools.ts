@@ -3,9 +3,8 @@ import { z } from "zod";
 import type { Intake } from "./intake.js";
 import { OWNER_ABANDONED } from "./pipeline.js";
 import { TRANSITIONS, TransitionError, type Task } from "./tasks.js";
-import { tool } from "./tool.js";
-
-const repo = z.string().describe("owner/repo of a factory project");
+import { repo } from "./projects.js";
+import { tool, type ToolContext } from "./tool.js";
 
 const CONFIRM = {
   confirmation_id: z
@@ -105,6 +104,55 @@ const taskLabel = (task: Task): string =>
 
 const COMMUNICATOR = ["communicator"] as const;
 
+const PAUSE_REPO =
+  "owner/repo of one factory project to pause or resume alone; leave it out for the whole factory";
+
+/** Pauses or resumes the factory, or one project when `repo` is given, after the confirmation. */
+function pauseAction(
+  {
+    confirmations,
+    pipeline,
+    projects,
+  }: Pick<ToolContext, "confirmations" | "pipeline" | "projects">,
+  args: {
+    repo?: string | undefined;
+    confirmation_id?: string | undefined;
+    confirmation?: string | undefined;
+  },
+  pause: boolean,
+): Promise<unknown> {
+  const name = pause ? "pause_factory" : "resume_factory";
+  const result = () => ({ paused: pipeline.paused(), paused_projects: pipeline.pausedProjects() });
+  if (args.repo === undefined) {
+    return confirmed(
+      confirmations,
+      name,
+      args,
+      pause
+        ? "Pause the factory: no factory thread starts or resumes until it is resumed. Running threads finish."
+        : "Resume the factory: tasks start and resume as caps allow. A project paused on its own stays paused.",
+      () => {
+        pipeline.setPaused(pause);
+        return Promise.resolve(result());
+      },
+    );
+  }
+  // Refused before the person is asked, so an unknown repo changes nothing.
+  const project = projects.resolve(args.repo);
+  return confirmed(
+    confirmations,
+    name,
+    args,
+    pause
+      ? `Pause the project ${project}: no factory thread starts or resumes for its tasks until it is resumed. Running threads finish, and other projects keep running.`
+      : `Resume the project ${project}: its tasks start and resume as caps allow.`,
+    () => {
+      pipeline.setProjectPaused(project, pause);
+      return Promise.resolve(result());
+    },
+  );
+}
+
 /**
  * The tools that control the factory and its work from a chat, as the owner's dashboard buttons
  * do. Each acts only on its second call, after the person confirms. Each runs the dashboard's own
@@ -114,40 +162,20 @@ export const CONTROL_TOOLS = [
   tool({
     name: "pause_factory",
     description:
-      "Pause the factory, only when the owner asks for it: no factory thread starts or resumes until it is resumed, and running threads finish. The first call only describes the action; confirm it with the person, then call again with the confirmation. get_status shows whether the factory is paused.",
-    shape: { ...CONFIRM },
+      "Pause the factory, or with repo only that project, only when the owner asks for it: no factory thread starts or resumes for its tasks until it is resumed, and running threads finish. A paused project's tasks wait while other projects keep running. The first call only describes the action; confirm it with the person, then call again with the confirmation. get_status shows whether the factory and each project are paused.",
+    shape: { repo: repo.optional().describe(PAUSE_REPO), ...CONFIRM },
     roles: COMMUNICATOR,
     readOnly: false,
-    run: (args, { confirmations, pipeline }) =>
-      confirmed(
-        confirmations,
-        "pause_factory",
-        args,
-        "Pause the factory: no factory thread starts or resumes until it is resumed. Running threads finish.",
-        () => {
-          pipeline.setPaused(true);
-          return Promise.resolve({ paused: pipeline.paused() });
-        },
-      ),
+    run: (args, context) => pauseAction(context, args, true),
   }),
   tool({
     name: "resume_factory",
     description:
-      "Resume a paused factory, only when the owner asks for it: tasks start and resume as caps allow. The first call only describes the action; confirm it with the person, then call again with the confirmation.",
-    shape: { ...CONFIRM },
+      "Resume the paused factory, or with repo only that paused project, only when the owner asks for it: tasks start and resume as caps allow. Resuming the factory leaves a project paused on its own paused; resume it by its repo. The first call only describes the action; confirm it with the person, then call again with the confirmation.",
+    shape: { repo: repo.optional().describe(PAUSE_REPO), ...CONFIRM },
     roles: COMMUNICATOR,
     readOnly: false,
-    run: (args, { confirmations, pipeline }) =>
-      confirmed(
-        confirmations,
-        "resume_factory",
-        args,
-        "Resume the factory: tasks start and resume as caps allow.",
-        () => {
-          pipeline.setPaused(false);
-          return Promise.resolve({ paused: pipeline.paused() });
-        },
-      ),
+    run: (args, context) => pauseAction(context, args, false),
   }),
   tool({
     name: "retry_task",

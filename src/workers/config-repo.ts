@@ -6,7 +6,7 @@ import { commandRunner, type CommandRun } from "../exec.js";
 
 const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
-export function isRepoSlug(slug: string): boolean {
+function isRepoSlug(slug: string): boolean {
   return SLUG.test(slug);
 }
 
@@ -50,7 +50,7 @@ function serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export class NotPrivateError extends Error {
+class NotPrivateError extends Error {
   constructor(slug: string) {
     super(`${slug} is not a private repo. Factory config must not be public; name a private repo.`);
   }

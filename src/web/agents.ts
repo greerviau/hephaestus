@@ -80,9 +80,9 @@ const LINES: Record<InstructionSetName, string> = {
   communicator: "Answers you in chat and turns requests into issues.",
   lead: "Queues, defers, and briefs tasks, and handles escalations.",
   improver: "Reads the day's threads each night and proposes config changes.",
-  screener: "Suggests a decision for each outside issue and survey finding. Reads only.",
-  surveyor:
-    "Surveys a project's code on its schedule and files design findings to Triage. Reads only.",
+  screener: "Suggests a decision for each outside issue and audit finding. Reads only.",
+  auditor:
+    "Runs each project's audits on their schedules and files findings to Triage or as tasks, by each audit's admission. Reads only.",
   threads: "Added to every implement and review thread on workers.",
 };
 

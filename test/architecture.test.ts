@@ -1,6 +1,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join, posix, sep } from "node:path";
 import { describe, expect, it } from "vitest";
+import { STAGES } from "../src/hermes/board.js";
+import { statusReaction } from "../src/status-reactions.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const THIS_FILE = "test/architecture.test.ts";
@@ -83,6 +85,63 @@ function importedFrom(file: string, sources: Sources): Set<string> {
   return importedCache.names.get(file) ?? new Set();
 }
 
+/** Every emoji `statusReaction` names, as a quoted literal anywhere else. */
+const STATUS_EMOJI = new RegExp(
+  `["'\`](?:${[...new Set(STAGES.map(statusReaction))]
+    .filter((name): name is string => name !== undefined)
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&"))
+    .join("|")})["'\`]`,
+  "g",
+);
+
+/** The status reaction code in RequestThreads, which alone puts a reaction on a message. */
+function showStatus(source: string): string {
+  const from = source.indexOf("  private async showStatus(");
+  return from < 0 ? "" : source.slice(from, source.indexOf("\n  }\n", from));
+}
+
+/** Schedule wording in a string: day names, "of each month", "Every day", "Weekdays at", and the like. */
+const SCHEDULE_WORDS =
+  /["'`][^"'`\n]*?\b(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)(?:days\b|day at\b)|of each month|Every (?:day|hour|\$\{[^}]*\} hours)\b|Weekdays at|at minute \d)/g;
+
+/**
+ * The MCP tool modules and the project readers they hold, which resolve a repo through
+ * FactoryProjects; intake and the pipeline match a repo to the config on their own.
+ */
+function projectTool(file: string, source: string): boolean {
+  return (
+    file.startsWith("src/factory/") &&
+    file !== "src/factory/projects.ts" &&
+    (/^import \{[^}]*\btool\b[^}]*\} from "\.\/tool\.js"/m.test(source) ||
+      /^export class Project\w+ \{/m.test(source))
+  );
+}
+
+/** A repo matched against the config's projects by hand, or the refusal of one written out. */
+const PROJECT_LOOKUP =
+  /\bprojectKey\(|\bprojectFor\(|\bnew NotAFactoryProjectError\(|is not a factory project\.`|\bprojects\b[^;\n]*\)\s*\.find\(/g;
+
+/** The repo argument's schema, written out instead of imported. */
+const REPO_SCHEMA = /\.describe\(\s*["'`]owner\/repo of a factory project["'`]\s*\)/g;
+
+/** A module that reads a chat platform through its client. */
+function chatModule(file: string, source: string): boolean {
+  return (
+    inSrc(file) &&
+    !["src/slack.ts", "src/discord.ts", "src/messaging.ts"].includes(file) &&
+    /^import [^;]* from "(?:\.\.?\/)+(?:slack|discord)\.js";/m.test(source)
+  );
+}
+
+/** A Slack or Discord channel ID shape written as a regex literal. */
+const CHAT_ID_SHAPE = /\/\^\[[CDGUW]+\][^/\n]*\/|\/\^\\d(?:\+|\{\d+,\d*\})\$\//g;
+
+/** A Discord ID or a Slack timestamp turned into a number to order or time it. */
+const CHAT_ORDER = /\bBigInt\(|\bNumber\(\s*[\w.]*\bts\s*\)|\bts\.split\(/g;
+
+/** A chat endpoint that lists messages, named in a read. */
+const CHAT_READ = /\bconversations\.(?:history|replies)\b|\/messages\?/g;
+
 const RULES: Rule[] = [
   {
     name: "config version picked by scanning list()",
@@ -144,6 +203,57 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "tool text cut outside cut",
+    fix: "Cut the text with cut from src/factory/tool.ts.",
+    applies: (file) => inSrc(file) && file !== "src/factory/tool.ts",
+    find: (source) =>
+      matches(source, /\bfunction cut\(|\[cut: \$\{String\([^)]*\)\} more characters\]/g),
+    baseline: {},
+  },
+  {
+    name: "month names outside MONTHS",
+    fix: "Import MONTHS from src/time.ts.",
+    applies: (file) => inSrc(file) && file !== "src/time.ts",
+    find: (source) => matches(source, /["']Jan["'],\s*["']Feb["']/g),
+    baseline: {},
+  },
+  {
+    name: "list phrase outside sentenceList",
+    fix: "Join the items with sentenceList from src/web/html.ts.",
+    applies: (file) => inSrc(file) && file !== "src/web/html.ts",
+    find: (source) => matches(source, /\.join\(", "\)\}, and \$\{/g),
+    baseline: {},
+  },
+  {
+    name: "schedule put into words outside describeCron",
+    fix: "Put the cron schedule into words with describeCron from src/web/schedule-words.ts.",
+    applies: (file) => inSrc(file) && file !== "src/web/schedule-words.ts",
+    find: (source) => matches(source, SCHEDULE_WORDS),
+    baseline: {},
+  },
+  {
+    name: "audit setting checked outside auditFaults",
+    fix: "Check an audit's settings with auditFaults from src/config/audit.ts, and word its faults where you show them.",
+    applies: (file) => inSrc(file) && file !== "src/config/audit.ts",
+    find: (source) =>
+      /config\/audit\.js/.test(source)
+        ? matches(source, /[<>]=?\s*MAX_AUDIT_\w+|\bMAX_AUDIT_\w+\s*[<>]|\bparseCron\(/g)
+        : [],
+    // The scheduler reads a schedule that validation has already accepted, to find its next run.
+    baseline: { "src/factory/audit.ts": 1 },
+  },
+  {
+    name: "schedule field outside the schedule picker",
+    fix: "Render the schedule with schedulePicker or cronPicker from src/web/schedule-picker.ts.",
+    applies: (file) => inSrc(file) && file !== "src/web/schedule-picker.ts",
+    find: (source) =>
+      matches(
+        source,
+        /data-schedule-words|["'`]\/schedule-words\b|<input[^>]*name="(?:schedule|days)"/g,
+      ),
+    baseline: {},
+  },
+  {
     name: "SELECT *",
     fix: "List the columns the read needs.",
     applies: inSrc,
@@ -151,7 +261,7 @@ const RULES: Rule[] = [
     baseline: {
       "src/config/store.ts": 7,
       "src/factory/chat-changes.ts": 2,
-      "src/factory/intake.ts": 6,
+      "src/factory/intake.ts": 5,
       "src/factory/mcp.ts": 1,
       "src/factory/reports.ts": 3,
       "src/factory/screener.ts": 4,
@@ -173,6 +283,79 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "task_events read outside the store modules",
+    fix: "Read the task events through a TaskStore method in src/factory/tasks.ts, or add one there.",
+    applies: (file) => inSrc(file) && file !== "src/factory/tasks.ts" && file !== "src/store.ts",
+    find: (source) => matches(source, /\b(?:FROM|JOIN)\s+task_events\b/g),
+    // The reports read every task's events in their own joins; doneTasks owns which tasks are done.
+    baseline: {
+      "src/factory/analytics.ts": 2,
+      "src/factory/chart.ts": 1,
+      "src/factory/plot.ts": 1,
+      "src/factory/stats.ts": 2,
+    },
+  },
+  {
+    name: "status reaction emoji named outside statusReaction",
+    fix: "Take the emoji from statusReaction in src/status-reactions.ts.",
+    applies: (file) => inSrc(file) && file !== "src/status-reactions.ts",
+    find: (source) => matches(source, STATUS_EMOJI),
+    baseline: {},
+  },
+  {
+    name: "Slack reaction set outside RequestThreads.showStatus",
+    fix: "Show a task's state through showStatus in src/request-threads.ts, which takes it from statusReaction.",
+    applies: (file) => inSrc(file) && file !== "src/slack.ts",
+    find: (source, file) =>
+      matches(
+        file === "src/request-threads.ts" ? source.replace(showStatus(source), "") : source,
+        /\.(?:un)?react\(/g,
+      ),
+    baseline: {},
+  },
+  {
+    name: "commit history read outside ChangeHotspots",
+    fix: "Read change history through ChangeHotspots in src/factory/hotspots.ts, which keeps its day-long cache.",
+    applies: (file) => inSrc(file) && file !== "src/factory/hotspots.ts",
+    find: (source) => matches(source, /\.recentChanges\b|\{[^}]*\brecentChanges\b[^}]*\}\s*=/g),
+    baseline: {},
+  },
+  {
+    name: "factory project resolved outside FactoryProjects",
+    fix: "Resolve the repo with FactoryProjects.resolve from src/factory/projects.ts.",
+    applies: inSrc,
+    find: (source, file) => (projectTool(file, source) ? matches(source, PROJECT_LOOKUP) : []),
+    baseline: { "src/factory/audit.ts": 1 },
+  },
+  {
+    name: "repo argument schema outside FactoryProjects",
+    fix: "Import the repo schema from src/factory/projects.ts.",
+    applies: (file) => inSrc(file) && file !== "src/factory/projects.ts",
+    find: (source) => matches(source, REPO_SCHEMA),
+    baseline: {},
+  },
+  {
+    name: "chat message read outside its one client method",
+    fix: "Read the messages through SlackApi.history or replies in src/slack.ts, or DiscordApi.messages in src/discord.ts.",
+    applies: inSrc,
+    find: (source) => matches(source, CHAT_READ),
+    baseline: { "src/slack.ts": 2, "src/discord.ts": 1 },
+  },
+  {
+    name: "chat ID or timestamp ordered outside its client",
+    fix: "Order Slack timestamps with tsOrder or tsMillis from src/slack.ts, and Discord IDs with compareIds from src/discord.ts.",
+    applies: (file) => inSrc(file) && file !== "src/slack.ts" && file !== "src/discord.ts",
+    find: (source) => matches(source, CHAT_ORDER),
+    baseline: {},
+  },
+  {
+    name: "chat channel ID shape outside PLATFORMS",
+    fix: "Check the ID against the platform's idShape in PLATFORMS from src/messaging.ts.",
+    applies: inSrc,
+    find: (source, file) => (chatModule(file, source) ? matches(source, CHAT_ID_SHAPE) : []),
+    baseline: {},
+  },
+  {
     name: "export with no importer",
     fix: "Remove the export keyword, or delete the code if nothing uses it.",
     applies: inSrc,
@@ -182,89 +365,7 @@ const RULES: Rule[] = [
         .map((match) => match[1] ?? "")
         .filter((name) => !used.has(name));
     },
-    baseline: {
-      "src/baseline.ts": 2,
-      "src/config/agents.ts": 1,
-      "src/config/backup.ts": 2,
-      "src/config/effort.ts": 1,
-      "src/config/jobs.ts": 1,
-      "src/config/resource-alerts.ts": 1,
-      "src/config/shipped.ts": 1,
-      "src/config/starter-skills.ts": 2,
-      "src/config/store.ts": 4,
-      "src/discord.ts": 2,
-      "src/exec.ts": 3,
-      "src/factory/analytics.ts": 1,
-      "src/factory/attachments.ts": 3,
-      "src/factory/chart-image.ts": 2,
-      "src/factory/chart.ts": 1,
-      "src/factory/chat-changes.ts": 4,
-      "src/factory/chat-files.ts": 1,
-      "src/factory/chat-search.ts": 4,
-      "src/factory/gate.ts": 3,
-      "src/factory/github.ts": 4,
-      "src/factory/intake.ts": 8,
-      "src/factory/issue-tools.ts": 2,
-      "src/factory/limits.ts": 3,
-      "src/factory/mcp.ts": 1,
-      "src/factory/pipeline.ts": 1,
-      "src/factory/plot.ts": 4,
-      "src/factory/pr-evidence.ts": 6,
-      "src/factory/pr-tools.ts": 5,
-      "src/factory/project-code.ts": 3,
-      "src/factory/project-context.ts": 4,
-      "src/factory/reports.ts": 8,
-      "src/factory/research.ts": 3,
-      "src/factory/screener.ts": 2,
-      "src/factory/stats.ts": 5,
-      "src/factory/suggestions.ts": 2,
-      "src/factory/survey.ts": 4,
-      "src/factory/tasks.ts": 1,
-      "src/factory/tool.ts": 1,
-      "src/factory/usage.ts": 8,
-      "src/hermes/board.ts": 2,
-      "src/hermes/factory-model.ts": 2,
-      "src/hermes/model.ts": 1,
-      "src/hermes/profiles.ts": 5,
-      "src/hermes/setup.ts": 2,
-      "src/host-health.ts": 2,
-      "src/install.ts": 2,
-      "src/loops.ts": 1,
-      "src/machine-use.ts": 2,
-      "src/messaging.ts": 4,
-      "src/metrics.ts": 1,
-      "src/request-threads.ts": 1,
-      "src/resource-alerts.ts": 1,
-      "src/self-update.ts": 1,
-      "src/server.ts": 1,
-      "src/slack.ts": 1,
-      "src/store.ts": 1,
-      "src/t3/adapter.ts": 4,
-      "src/t3/auth.ts": 1,
-      "src/t3/events.ts": 4,
-      "src/t3/follower.ts": 1,
-      "src/t3/threads.ts": 1,
-      "src/update-branch.ts": 1,
-      "src/update.ts": 2,
-      "src/version-check.ts": 1,
-      "src/web/admissions.ts": 1,
-      "src/web/assets.ts": 1,
-      "src/web/charts.ts": 2,
-      "src/web/config-page.ts": 2,
-      "src/web/deploys.ts": 1,
-      "src/web/evidence.ts": 1,
-      "src/web/factory.ts": 2,
-      "src/web/handoffs.ts": 2,
-      "src/web/html.ts": 12,
-      "src/web/model.ts": 2,
-      "src/web/needs-owner.ts": 1,
-      "src/web/notice-groups.ts": 2,
-      "src/web/versions.ts": 1,
-      "src/web/work.ts": 1,
-      "src/workers/config-repo.ts": 2,
-      "src/workers/manager.ts": 6,
-      "src/workers/scripts.ts": 3,
-    },
+    baseline: {},
   },
 ];
 
@@ -307,6 +408,19 @@ describe("architecture ratchet", () => {
 
   it.each(RULES.map((rule) => [rule.name, rule] as const))("%s", (_name, rule) => {
     expect(compare(rule, measure(rule, sources))).toEqual([]);
+  });
+
+  it("takes the Slack status reaction from statusReaction alone", () => {
+    const body = showStatus(sources.get("src/request-threads.ts") ?? "");
+    // The emoji it adds is the one statusReaction gives, unchanged.
+    const chosen = /\bconst (\w+) = statusReaction\(\w+\);/.exec(body)?.[1];
+    expect(chosen).toBeDefined();
+    const emoji = [...body.matchAll(/\.react\([^)]*,\s*([^,)]+?)\s*\)/g)].map((call) => call[1]);
+    expect(emoji).toEqual([chosen]);
+    // Nothing reassigns the chosen emoji before it is added.
+    expect(body.match(new RegExp(`\\b${chosen ?? "-"}\\b\\s*(?:=[^=]|\\?\\?=)`, "g"))).toEqual([
+      `${chosen ?? ""} = `,
+    ]);
   });
 
   it("lists baselines only for files that exist and that the rule covers", () => {
@@ -353,6 +467,159 @@ describe("architecture ratchet", () => {
 
     it("ignores files the rule does not cover", () => {
       expect(run({ "src/a.ts": "bad(1);", "test/a.test.ts": "bad(2);" })).toEqual([]);
+    });
+
+    it("catches a project reader that resolves a repo or writes the repo schema on its own", () => {
+      const named = (name: string): Rule => {
+        const found = RULES.find((item) => item.name === name);
+        if (found === undefined) throw new Error(`no rule ${name}`);
+        return found;
+      };
+      const lookup = named("factory project resolved outside FactoryProjects");
+      const schema = named("repo argument schema outside FactoryProjects");
+      const reader = (code: string): Map<string, string> =>
+        new Map([["src/factory/project-code.ts", `export class ProjectCode {\n${code}\n}`]]);
+      const tools = (code: string): Map<string, string> =>
+        new Map([
+          ["src/factory/issue-tools.ts", `import { cut, tool } from "./tool.js";\n${code}`],
+        ]);
+      for (const code of [
+        "const name = projectKey(this.config().projects, repo);",
+        "const project = projectFor(config.projects, repo);",
+        "if (key === undefined) throw new NotAFactoryProjectError(repo);",
+        "throw new Error(`${repo} is not a factory project.`);",
+        "const name = Object.keys(this.projects()).find((each) => each === repo);",
+        "const found = this.projects.names().find((name) => name.toLowerCase() === repo);",
+      ]) {
+        expect([...measure(lookup, reader(code)).keys()], code).toEqual([
+          "src/factory/project-code.ts",
+        ]);
+        expect([...measure(lookup, tools(code)).keys()], code).toEqual([
+          "src/factory/issue-tools.ts",
+        ]);
+      }
+      for (const code of [
+        "const name = this.projects.resolve(repo);",
+        "const repos = this.projects.names();",
+        "task.repo.toLowerCase() === args.repo.toLowerCase()",
+      ])
+        expect(measure(lookup, reader(code)).size, code).toBe(0);
+      // Intake and the pipeline match repos to the config themselves; the rule leaves them alone.
+      expect(
+        measure(lookup, new Map([["src/factory/intake.ts", "projectFor(config.projects, repo);"]]))
+          .size,
+      ).toBe(0);
+
+      const written = 'const repo = z.string().describe("owner/repo of a factory project");';
+      expect([...measure(schema, new Map([["src/factory/mcp.ts", written]])).keys()]).toEqual([
+        "src/factory/mcp.ts",
+      ]);
+      expect(measure(schema, new Map([["src/factory/projects.ts", written]])).size).toBe(0);
+      expect(
+        measure(schema, new Map([["src/factory/mcp.ts", 'import { repo } from "./projects.js";']]))
+          .size,
+      ).toBe(0);
+    });
+
+    it("catches schedule wording and a schedule field written outside their owner", () => {
+      const rule = (name: string): Rule => {
+        const found = RULES.find((item) => item.name === name);
+        if (found === undefined) throw new Error(`no rule ${name}`);
+        return found;
+      };
+      const words = rule("schedule put into words outside describeCron");
+      const field = rule("schedule field outside the schedule picker");
+      const page = (code: string): Map<string, string> => new Map([["src/web/projects.ts", code]]);
+
+      for (const code of [
+        'parts.push("Mondays at 03:00");',
+        "parts.push(`every Monday at ${time}`);",
+        "return `Every day at ${time}.`;",
+        'const said = "1st of each month at 04:00";',
+        "return `Every ${String(step)} hours, at minute 0`;",
+        'return "Weekdays at 09:30";',
+      ])
+        expect([...measure(words, page(code)).keys()], code).toEqual(["src/web/projects.ts"]);
+      for (const code of [
+        "`reads every ${String(minutes)} minutes`",
+        '"every weekday (Monday to Friday)"',
+        "// runs on Mondays",
+      ])
+        expect(measure(words, page(code)).size, code).toBe(0);
+      expect(
+        measure(words, new Map([["src/web/schedule-words.ts", 'const d = "Mondays";']])).size,
+      ).toBe(0);
+
+      const audits = rule("audit setting checked outside auditFaults");
+      const importer = (code: string): Map<string, string> =>
+        new Map([
+          ["src/web/audits.ts", `import { MAX_AUDIT_ISSUES } from "../config/audit.js";\n${code}`],
+        ]);
+      for (const code of [
+        "if (cap > MAX_AUDIT_ISSUES) errors.push(x);",
+        "if (name.length >= MAX_AUDIT_NAME) errors.push(x);",
+        "if (parseCron(schedule) === undefined) errors.push(x);",
+      ])
+        expect([...measure(audits, importer(code)).keys()], code).toEqual(["src/web/audits.ts"]);
+      expect(measure(audits, importer("const max = String(MAX_AUDIT_ISSUES);")).size).toBe(0);
+
+      for (const code of [
+        '`<input type="text" id="schedule" name="schedule" value="${value}">`',
+        'fetch("/schedule-words?cron=" + value)',
+        '`<span data-schedule-words="x">`',
+        '`<input type="checkbox" name="days" value="${day}">`',
+      ])
+        expect([...measure(field, page(code)).keys()], code).toEqual(["src/web/projects.ts"]);
+    });
+
+    it("catches a chat read, ID order, or channel ID shape written outside its owner", () => {
+      const rule = (name: string): Rule => {
+        const found = RULES.find((item) => item.name === name);
+        if (found === undefined) throw new Error(`no rule ${name}`);
+        return found;
+      };
+      const chat = (code: string): Map<string, string> =>
+        new Map([
+          [
+            "src/factory/chat-search.ts",
+            `import { SlackApi } from "../slack.js";\nimport { DiscordApi } from "../discord.js";\n${code}`,
+          ],
+        ]);
+      const reads = rule("chat message read outside its one client method");
+      const order = rule("chat ID or timestamp ordered outside its client");
+      const shape = rule("chat channel ID shape outside PLATFORMS");
+      for (const code of [
+        'return this.get("conversations.history", { channel });',
+        'this.page("conversations.replies", { channel, ts });',
+        "this.get(`/channels/${channel}/messages?limit=100&before=${id}`);",
+      ])
+        expect([...measure(reads, chat(code)).keys()], code).toEqual([
+          "src/factory/chat-search.ts",
+        ]);
+      for (const code of [
+        "list.sort((a, b) => (BigInt(b) > BigInt(a) ? 1 : -1));",
+        "const at = Number(message.ts) * 1000;",
+        'const [seconds] = ts.split(".");',
+      ])
+        expect([...measure(order, chat(code)).keys()], code).toEqual([
+          "src/factory/chat-search.ts",
+        ]);
+      for (const code of [
+        "if (!/^[CDG][A-Z0-9]+$/.test(chat)) throw x;",
+        "if (!/^[CGD][A-Z0-9]{8,}$/.test(chat)) throw x;",
+        "if (!/^\\d+$/.test(chat)) throw x;",
+        "if (!/^\\d{15,22}$/.test(chat)) throw x;",
+      ])
+        expect([...measure(shape, chat(code)).keys()], code).toEqual([
+          "src/factory/chat-search.ts",
+        ]);
+      expect(measure(shape, chat("if (!PLATFORMS.slack.idShape.test(chat)) throw x;")).size).toBe(
+        0,
+      );
+      expect(
+        measure(shape, new Map([["src/web/audits.ts", "const ok = /^\\d+$/.test(text);"]])).size,
+      ).toBe(0);
+      expect(measure(order, chat("const at = tsMillis(message.ts);")).size).toBe(0);
     });
 
     it("counts an export another file imports as used, under any alias or as a type", () => {

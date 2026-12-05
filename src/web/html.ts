@@ -3,6 +3,7 @@ import type { DeployStatus } from "./deploys.js";
 import { LIVE_SCRIPT_PATH } from "./live.js";
 import { PENDING_SCRIPT_TAG } from "./pending.js";
 import { PROJECT_FILTER_SCRIPT_TAG } from "./project-filter.js";
+import { MONTHS } from "../time.js";
 import { THEMES, THEME_PATH, type Theme } from "./theme.js";
 import { TIMES_SCRIPT_TAG } from "./times.js";
 
@@ -17,6 +18,20 @@ const ESCAPES: Record<string, string> = {
 /** Escapes text for use in HTML content and attribute values. */
 export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => ESCAPES[char] ?? char);
+}
+
+/**
+ * The text escaped, in a span that breaks only at its spaces, never inside a
+ * word such as a machine's name, hyphenated or not.
+ */
+export function wrapAtSpaces(text: string): string {
+  const words = text
+    .split(" ")
+    .map((word) =>
+      word.includes("-") ? `<span class="nobr">${escapeHtml(word)}</span>` : escapeHtml(word),
+    )
+    .join(" ");
+  return `<span class="at-spaces">${words}</span>`;
 }
 
 /**
@@ -92,7 +107,7 @@ const NAV = [
 ] as const;
 
 /** A sidebar page, named by its path. */
-export type Section = (typeof NAV)[number][1][number][0];
+type Section = (typeof NAV)[number][1][number][0];
 
 /** Where the project picker posts; `shell.ts` holds the route. */
 export const PROJECT_FILTER_PATH = "/project-filter";
@@ -189,7 +204,7 @@ export interface LayoutOptions {
   wide?: boolean;
 }
 
-function hiddenFields(fields: Record<string, string> | undefined): string {
+export function hiddenFields(fields: Record<string, string> | undefined): string {
   return Object.entries(fields ?? {})
     .map(
       ([name, value]) =>
@@ -449,7 +464,7 @@ export function icon(name: IconName, className?: string): string {
   return `<svg class="ic${className === undefined ? "" : ` ${className}`}" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
 }
 
-export interface PageHead {
+interface PageHead {
   title: string;
   /** Safe HTML shown as the title in place of `title`, such as an issue number linked to GitHub. */
   titleHtml?: string;
@@ -467,7 +482,7 @@ export function pageHead(head: PageHead): string {
   return `<div class="head${scope === "" ? "" : " scoped"}"><div class="l"><h1 id="page-title">${head.titleHtml ?? escapeHtml(head.title)}</h1>${scope}</div>${head.actions === undefined || head.actions === "" ? "" : `<div class="acts">${head.actions}</div>`}${head.lede === undefined ? "" : `<p class="sub">${head.lede}</p>`}</div>`;
 }
 
-export interface SectionOptions {
+interface SectionOptions {
   title: string;
   /** Shown muted after the heading. */
   count?: number | undefined;
@@ -597,7 +612,7 @@ export interface GridColumn {
   className?: string;
 }
 
-export interface GridRow {
+interface GridRow {
   /** Makes the whole row a link. */
   href?: string | undefined;
   /** Safe HTML, one per column. */
@@ -643,7 +658,7 @@ export function gridRowList(
   return `<div class="grid-head" aria-hidden="true"${style}>${head}</div><ul class="rows">${body}</ul>`;
 }
 
-export interface Tab {
+interface Tab {
   href: string;
   /** Escaped. */
   label: string;
@@ -663,7 +678,7 @@ export function tabs(items: readonly Tab[], label = "Views"): string {
     .join("")}</nav>`;
 }
 
-export interface TabSelect {
+interface TabSelect {
   /** The page the form loads, with the choice in `name`. */
   action: string;
   name: string;
@@ -741,7 +756,7 @@ export function menu(items: readonly MenuItem[], label = "More actions"): string
   return `<details class="menu" name="menu"><summary aria-label="${escapeHtml(label)}">${icon("dots")}</summary><div class="pop">${entries}</div></details>`;
 }
 
-export interface DialogOptions {
+interface DialogOptions {
   /** Unique on the page; `dialogButton` opens it by this id. */
   id: string;
   /** Escaped. */
@@ -787,7 +802,7 @@ export function keyValues(pairs: readonly (readonly [label: string, html: string
     .join("")}</dl>`;
 }
 
-export interface FieldNotes {
+interface FieldNotes {
   /** Safe HTML under the control. */
   hint?: string | undefined;
   /** Why the server refused the value. Escaped, and announced. */
@@ -813,7 +828,7 @@ export function field(id: string, label: string, control: string, notes: FieldNo
   return `<div class="field"><label for="${safeId}">${escapeHtml(label)}</label>${control}${notes.error === undefined ? "" : `<p class="err" id="${safeId}-err" role="alert">${icon("x")}${escapeHtml(notes.error)}</p>`}${notes.hint === undefined ? "" : `<span class="hint" id="${safeId}-hint">${notes.hint}</span>`}</div>`;
 }
 
-export interface InputOptions extends FieldNotes {
+interface InputOptions extends FieldNotes {
   /** The control's id, when it must differ from its name. */
   id?: string;
   type?: "text" | "password" | "number" | "url" | "email" | "search";
@@ -848,7 +863,7 @@ export function input(name: string, label: string, options: InputOptions = {}): 
   return field(id, label, `<input ${attributes.join(" ")}${describedBy(id, options)}>`, options);
 }
 
-export interface TextareaOptions extends FieldNotes {
+interface TextareaOptions extends FieldNotes {
   id?: string;
   value?: string | undefined;
   rows?: number;
@@ -882,7 +897,7 @@ export function textarea(name: string, label: string, options: TextareaOptions =
   );
 }
 
-export interface SelectOptions extends FieldNotes {
+interface SelectOptions extends FieldNotes {
   id?: string;
   disabled?: boolean;
 }
@@ -977,7 +992,7 @@ export function saveBar(html: string): string {
   return `<div class="savebar">${html}</div>`;
 }
 
-export interface ButtonOptions {
+interface ButtonOptions {
   /** Hidden form fields. */
   fields?: Record<string, string>;
   /** `link` reads as a text link, for an action inside a line of text. */
@@ -1009,8 +1024,6 @@ export function buttonLink(
 export function externalLink(href: string, label: string): string {
   return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}${icon("ext")}<span class="sr-only"> (opens in a new tab)</span></a>`;
 }
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /**
  * A time as a `time` element. The server writes it in UTC and says so; the

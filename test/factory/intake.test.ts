@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { OPEN_ISSUES_LIMIT, type OpenIssue } from "../../src/factory/github.js";
-import {
-  Intake,
-  NotAFactoryProjectError,
-  RejectedWithoutGitHubError,
-} from "../../src/factory/intake.js";
-import { harness, only } from "./harness.js";
+import { Intake, RejectedWithoutGitHubError } from "../../src/factory/intake.js";
+import { NotAFactoryProjectError } from "../../src/factory/projects.js";
+import { harness, intakeBoard, only } from "./harness.js";
 
 describe("Intake", () => {
   it("admits an issue filed through file_issue and gives it a task", async () => {
@@ -22,123 +19,6 @@ describe("Intake", () => {
     });
   });
 
-  it("admits a held issue stored as closed once GitHub shows it open, and not before", async () => {
-    const h = harness();
-    h.db
-      .prepare(
-        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, closed, created_at, updated_at)
-         VALUES ('octo/app', ?, ?, 'hephaestus', 'factory', 'communicator', 'held-cap', 1, 'x', 'x')`,
-      )
-      .run(50, "reopened");
-    h.db
-      .prepare(
-        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, closed, created_at, updated_at)
-         VALUES ('octo/app', ?, ?, 'hephaestus', 'factory', 'communicator', 'held-cap', 1, 'x', 'x')`,
-      )
-      .run(51, "still closed");
-    h.github.issues.set(50, {
-      number: 50,
-      title: "reopened",
-      body: "",
-      author: "hephaestus",
-      state: "OPEN",
-    });
-    h.github.issues.set(51, {
-      number: 51,
-      title: "still closed",
-      body: "",
-      author: "hephaestus",
-      state: "CLOSED",
-    });
-
-    await h.intake.poll();
-    expect(h.intake.issue("octo/app", 50)?.state).toBe("admitted");
-    expect(h.intake.issue("octo/app", 51)?.taskId).toBeNull();
-    expect(h.tasks.list()).toHaveLength(1);
-
-    // Reopened later, it is admitted on its own, as a filing would have been.
-    h.github.issues.set(51, {
-      number: 51,
-      title: "still closed",
-      body: "",
-      author: "hephaestus",
-      state: "OPEN",
-    });
-    await h.intake.poll();
-    expect(h.intake.issue("octo/app", 51)?.state).toBe("admitted");
-    expect(h.tasks.list()).toHaveLength(2);
-  });
-
-  describe("admits a held issue only once the poll has seen it open", () => {
-    function held(h: ReturnType<typeof harness>, numbers: number[]): void {
-      const insert = h.db.prepare(
-        `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, created_at, updated_at)
-         VALUES ('octo/app', ?, 'held', 'hephaestus', 'factory', 'communicator', 'held-cap', 'x', 'x')`,
-      );
-      for (const number of numbers) {
-        insert.run(number);
-        h.github.issues.set(number, {
-          number,
-          title: "held",
-          body: "",
-          author: "hephaestus",
-          state: "CLOSED",
-        });
-      }
-    }
-
-    /** Fills the open list, so issues missing from it are read one by one. */
-    function fullList(h: ReturnType<typeof harness>): void {
-      for (let number = 1000; number < 1000 + OPEN_ISSUES_LIMIT; number += 1) {
-        h.github.issues.set(number, { number, title: "New", body: "", author: "x", state: "OPEN" });
-      }
-    }
-
-    it("when the open list cannot be read", async () => {
-      const h = harness();
-      held(h, [40]);
-      const list = h.github.openIssues.bind(h.github);
-      h.github.openIssues = () => Promise.reject(new Error("GitHub is down"));
-      await h.intake.poll();
-      expect(h.tasks.list()).toEqual([]);
-
-      const issue = h.github.issues.get(40);
-      if (issue !== undefined) issue.state = "OPEN";
-      h.github.openIssues = list;
-      await h.intake.poll();
-      expect(h.intake.issue("octo/app", 40)?.state).toBe("admitted");
-    });
-
-    it("when a full list leaves it out and reading it fails", async () => {
-      const h = harness();
-      held(h, [40]);
-      fullList(h);
-      h.github.issue = () => Promise.reject(new Error("GitHub is down"));
-      await h.intake.poll();
-      expect(h.intake.issue("octo/app", 40)?.taskId).toBeNull();
-      expect(h.tasks.list()).toEqual([]);
-    });
-
-    it("when a full list leaves it out and the poll has no read left for it", async () => {
-      const h = harness();
-      const numbers = Array.from({ length: 12 }, (_, index) => 40 + index);
-      held(h, numbers);
-      fullList(h);
-      await h.intake.poll();
-      expect(h.tasks.list()).toEqual([]);
-      expect(numbers.map((number) => h.intake.issue("octo/app", number)?.taskId)).toEqual(
-        numbers.map(() => null),
-      );
-
-      // One read later, found open, it is admitted.
-      const last = h.github.issues.get(51);
-      if (last !== undefined) last.state = "OPEN";
-      await h.intake.poll();
-      await h.intake.poll();
-      expect(h.intake.issue("octo/app", 51)?.state).toBe("admitted");
-    });
-  });
-
   it("tells the lead on the board task to queue or defer the task", async () => {
     const h = harness();
     const bodies: string[] = [];
@@ -147,12 +27,10 @@ describe("Intake", () => {
       tasks: h.tasks,
       github: h.github,
       config: () => h.config,
-      board: () => ({
-        createTask: (task) => {
-          bodies.push(task.body);
-          return Promise.resolve("t_1");
-        },
-      }),
+      board: intakeBoard((task) => {
+        bodies.push(task.body);
+        return "t_1";
+      }).board,
     });
     const issue = await intake.fileIssue("communicator", "octo/app", "Add a flag", "Body");
     const id = String(issue.taskId);
@@ -343,49 +221,6 @@ describe("Intake", () => {
     expect(states).toEqual(Array.from({ length: 8 }, () => "admitted"));
     expect(h.intake.awaitingWork("octo/app")).toBe(8);
     expect(h.tasks.list()).toHaveLength(8);
-  });
-
-  it("ignores an openIssueCap that a config still sets", async () => {
-    const h = harness((config) => {
-      config.projects["octo/app"] = {
-        policy: {
-          preset: "standard",
-          overrides: { openIssueCap: 1 } as Record<string, unknown>,
-        },
-      };
-    });
-    for (const title of ["one", "two", "three"]) {
-      expect((await h.intake.fileIssue("communicator", "octo/app", title, "")).state).toBe(
-        "admitted",
-      );
-    }
-  });
-
-  it("admits issues an earlier version held at the cap on its first poll", async () => {
-    const h = harness();
-    const insert = h.db.prepare(
-      `INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, created_at, updated_at)
-       VALUES ('octo/app', ?, ?, 'hephaestus', 'factory', 'communicator', 'held-cap', 'x', 'x')`,
-    );
-    for (const number of [40, 41]) {
-      insert.run(number, `held ${String(number)}`);
-      h.github.issues.set(number, {
-        number,
-        title: `held ${String(number)}`,
-        body: "",
-        author: "hephaestus",
-        state: "OPEN",
-      });
-    }
-    await h.intake.poll();
-    for (const number of [40, 41]) {
-      const issue = h.intake.issue("octo/app", number);
-      expect(issue?.state).toBe("admitted");
-      expect(h.tasks.get(issue?.taskId ?? 0).issueNumber).toBe(number);
-    }
-    // Running it again makes no second task.
-    await h.intake.poll();
-    expect(h.tasks.list()).toHaveLength(2);
   });
 
   it("refuses to admit an issue that was closed meanwhile", async () => {

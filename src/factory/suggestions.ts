@@ -35,7 +35,7 @@ export type SuggestionState =
   | { kind: "ready"; suggestion: Suggestion }
   | { kind: "asked"; suggestion: Suggestion; questionUrl: string; askedAt: string };
 
-export interface SuggestionsOptions {
+interface SuggestionsOptions {
   db: Database;
   intake: Intake;
   github: Pick<GitHub, "readIssue">;
@@ -80,7 +80,7 @@ export function issueTextHash(issue: {
 }
 
 /** Identifies the text of the issues under a tree's top issue and where each sits; null for none. */
-export function treeTextHash(tree: readonly IssueTreeMember[]): string | null {
+function treeTextHash(tree: readonly IssueTreeMember[]): string | null {
   if (tree.length === 0) return null;
   const text = tree.map((member) => [
     issueKey(member),

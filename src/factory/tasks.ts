@@ -104,8 +104,6 @@ export interface Task {
   triageSince: string | null;
   /** Whether the owner was told the task waits too long for the lead, since triageSince. */
   triageAlerted: boolean;
-  /** A queued task whose board task may still be on the lead's ready list, such as one an upgrade queued. */
-  parkPending: boolean;
   /**
    * Whether the task's escalation to the owner asks for their answer, from the lead's escalate
    * tool or a hold on the board, rather than a merge to approve or a failure. Only such a task
@@ -170,7 +168,7 @@ export interface NotFixed {
 }
 
 /** A task's findings left open, with the task they belong to, for a read across tasks. */
-export type OpenNote<T> = T & { repo: string; title: string };
+type OpenNote<T> = T & { repo: string; title: string };
 
 /** An event with the task it belongs to, as the Activity page lists it. */
 export type RecentEvent = TaskEvent & { title: string; repo: string; issueNumber: number | null };
@@ -179,6 +177,11 @@ export type RecentEvent = TaskEvent & { title: string; repo: string; issueNumber
  * Every stage change the pipeline may make. Tests walk this table, and
  * {@link TaskStore.transition} refuses any change it does not list.
  */
+/** The kind of the event that moves a task into a stage. */
+function stageKind(stage: Stage): string {
+  return `stage:${stage}`;
+}
+
 export const TRANSITIONS: Record<Stage, readonly Stage[]> = {
   Admitted: ["Queued", "Escalated", "Abandoned"],
   // Implementing only once the implement thread launches; back to Admitted when the lead defers it.
@@ -269,7 +272,6 @@ const FIELDS: { readonly [K in keyof Task]: readonly [column: string, kind: Kind
   deferBlocked: ["defer_blocked", "boolean"],
   triageSince: ["triage_since", "text"],
   triageAlerted: ["triage_alerted", "boolean"],
-  parkPending: ["park_pending", "boolean"],
   issueTitle: ["issue_title", "text"],
   issueBody: ["issue_body", "text"],
   issueAncestors: ["issue_ancestors", "json"],
@@ -364,6 +366,24 @@ export interface Blocker {
   taskId: number;
   repo: string;
   number: number;
+}
+
+/** Why open issues with unfinished tasks hold a task back. */
+export function blockedReason(
+  task: Pick<Task, "repo" | "issueNumber">,
+  blockers: readonly Blocker[],
+): string {
+  const named = blockers
+    .map((blocker) => `${blocker.repo}#${String(blocker.number)} (task ${String(blocker.taskId)})`)
+    .join(", ");
+  return `On GitHub, ${task.repo}#${String(task.issueNumber ?? 0)} is blocked by ${named}, which ${blockers.length === 1 ? "is" : "are"} not finished.`;
+}
+
+/** The note a deferred task's board task carries, which tells the lead why it waits. */
+export function deferralNote(reason: string, after: number | null): string {
+  return after === null
+    ? `Deferred until a task finishes: ${reason}`
+    : `Deferred until task ${String(after)} is finished: ${reason}`;
 }
 
 /** An issue's title and body. */
@@ -620,6 +640,29 @@ export class TaskStore {
   }
 
   /**
+   * Defers an admitted task while open issues with unfinished tasks block its issue, until the
+   * first of them finishes, and logs it. Returns the note that tells the lead why, or undefined
+   * when nothing blocks it.
+   */
+  deferBlocked(task: Task): string | undefined {
+    const blockers = this.blockers(task);
+    const first = blockers[0];
+    if (first === undefined) return undefined;
+    const reason = blockedReason(task, blockers);
+    const note = deferralNote(reason, first.taskId);
+    transaction(this.db, () => {
+      this.update(task.id, {
+        deferReason: reason,
+        deferAfter: first.taskId,
+        deferMark: this.lastEventId(),
+        deferBlocked: true,
+      });
+      this.event(task.id, "deferred", note);
+    });
+    return note;
+  }
+
+  /**
    * Each loop of blocked-by links through a task's issue, as the tasks on it, the task first and
    * then the task whose issue blocks it, and so on round the loop.
    */
@@ -740,7 +783,7 @@ export class TaskStore {
         .prepare("UPDATE tasks SET stage = ?, updated_at = ?, version = version + 1 WHERE id = ?")
         .run(to, this.now().toISOString(), id);
       this.update(id, fields);
-      this.event(id, `stage:${to}`, detail);
+      this.event(id, stageKind(to), detail);
       return this.get(id);
     });
   }
@@ -759,8 +802,41 @@ export class TaskStore {
       .all(taskId) as TaskEvent[];
   }
 
-  /** The newest events across all tasks, for the Activity page. */
-  /** The newest task events, of one project's tasks when `repo` is given. */
+  /** A task's newest events of the given kinds, at most limit of them, oldest first. */
+  latestEvents(taskId: number, kinds: readonly string[], limit: number): TaskEvent[] {
+    if (kinds.length === 0) return [];
+    // One bounded index range per kind, so the read never walks the task's other events.
+    const each = `SELECT id, taskId, at, kind, detail FROM (SELECT id, task_id AS taskId, at, kind, detail
+         FROM task_events WHERE task_id = ? AND kind = ? ORDER BY id DESC LIMIT ?)`;
+    const rows = this.db
+      .prepare(kinds.map(() => each).join(" UNION ALL "))
+      .all(...kinds.flatMap((kind) => [taskId, kind, limit])) as TaskEvent[];
+    return rows
+      .sort((a, b) => b.id - a.id)
+      .slice(0, limit)
+      .reverse();
+  }
+
+  /** Up to `limit` events of any task after event `id`, oldest first, for the chat feed. */
+  eventsAfter(id: number, limit: number): TaskEvent[] {
+    return this.db
+      .prepare(
+        "SELECT id, task_id AS taskId, at, kind, detail FROM task_events WHERE id > ? ORDER BY id LIMIT ?",
+      )
+      .all(id, limit) as TaskEvent[];
+  }
+
+  /** A task's events before event `id` that moved it into one of `stages`, oldest first. */
+  stageEventsBefore(taskId: number, id: number, stages: readonly Stage[]): TaskEvent[] {
+    if (stages.length === 0) return [];
+    return this.db
+      .prepare(
+        `SELECT id, task_id AS taskId, at, kind, detail FROM task_events
+         WHERE task_id = ? AND id < ? AND kind IN (${stages.map(() => "?").join(", ")}) ORDER BY id`,
+      )
+      .all(taskId, id, ...stages.map(stageKind)) as TaskEvent[];
+  }
+
   /**
    * The newest events. `matches` keeps only the events it accepts, and is
    * applied before `limit` so an older match still counts.
@@ -899,11 +975,13 @@ export class TaskStore {
     revert: boolean,
     /** Merged by someone else; recorded so a revert still counts, never as Hephaestus's merge. */
     foreign = false,
+    /** The PR's title, which the changelog report lists. */
+    title: string | null = null,
   ): void {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO merges (repo, pr_number, merge_sha, task_id, revert, foreign_merge, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO merges (repo, pr_number, merge_sha, task_id, revert, foreign_merge, title, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         repo,
@@ -912,6 +990,7 @@ export class TaskStore {
         taskId,
         revert ? 1 : 0,
         foreign ? 1 : 0,
+        title,
         this.now().toISOString(),
       );
   }
@@ -1026,15 +1105,9 @@ export function taskRef(install: string, taskId: number): string {
   return `${installPrefix(install)}-task-${String(taskId)}`;
 }
 
-/**
- * The evidence ref a task's engineer was told to push to. It follows the
- * task's branch, so a task started before branch names carried the install
- * still finds its evidence under its existing branch name.
- */
-export function evidenceRefFor(task: Pick<Task, "id" | "branch">, install: string): string {
-  const named =
-    task.branch === null ? undefined : /^factory\/(.+?)(?:-retry-\d+)?$/.exec(task.branch)?.[1];
-  return `hephaestus/evidence/${named ?? taskRef(install, task.id)}`;
+/** The evidence ref a task's engineer is told to push to. */
+export function evidenceRef(install: string, taskId: number): string {
+  return `hephaestus/evidence/${taskRef(install, taskId)}`;
 }
 
 interface AdvisoryRow {

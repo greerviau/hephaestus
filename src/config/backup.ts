@@ -4,8 +4,8 @@ import type { ConfigStore, ConfigVersion } from "./store.js";
 import type { Loop } from "../loops.js";
 
 const BACKUP_FILE = /^config-\d{4}-\d{2}-\d{2}\.json$/;
-export const DEFAULT_BACKUPS_KEPT = 14;
-export const BACKUP_HOUR = 3;
+const DEFAULT_BACKUPS_KEPT = 14;
+const BACKUP_HOUR = 3;
 
 interface BackupFile {
   format: "hephaestus-config-backup";

@@ -10,7 +10,7 @@ import {
   type Task,
   type TaskEvent,
 } from "../factory/tasks.js";
-import { treeTops, waitsOnTriage, type TrackedIssue, type TreeLeaf } from "../factory/intake.js";
+import { treeTops, waitsOnTriage, type TreeLeaf } from "../factory/intake.js";
 import {
   DEFAULT_PARK_HOURS,
   VALIDATION_FAILED,
@@ -23,10 +23,12 @@ import {
 import type { Stage } from "../hermes/board.js";
 import type { StoredThread } from "../t3/events.js";
 import {
+  DOT,
   STORE_ERROR,
   asSentence,
   decisionTitle,
   taskActions,
+  taskHead,
   taskLabel,
   failureNotice,
   handoffFailedText,
@@ -39,7 +41,6 @@ import {
   notice,
   ownerTaskOrder,
   ownerTaskRow,
-  prUrl,
   providerName,
   read,
   runningThreads,
@@ -55,6 +56,7 @@ import {
   type NoticeKey,
   type Read,
 } from "./factory.js";
+import { prUrl } from "../factory/github.js";
 import { ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import {
   SEND_WAIT_MS,
@@ -88,6 +90,7 @@ import {
   tabs,
   textarea,
   when,
+  wrapAtSpaces,
   type Crumb,
   type GridColumn,
   type Row,
@@ -104,15 +107,6 @@ const MAX_TITLE = 256;
 const MAX_DETAILS = 10_000;
 /** The longest note for the lead, and the longest reason to abandon. */
 const MAX_NOTE = 2000;
-const DOT = ' <span aria-hidden="true">&middot;</span> ';
-
-/** Factory projects in the config, plus any repo a task or issue names. */
-export function projects(factory: FactoryPages, tasks: Task[], issues: TrackedIssue[]): string[] {
-  const names = new Set(Object.keys(factory.store.current()?.document.projects ?? {}));
-  for (const item of tasks) names.add(item.repo);
-  for (const issue of issues) names.add(issue.repo);
-  return [...names].sort();
-}
 
 function threadStatus(thread: StoredThread): string {
   if (isRunning(thread)) {
@@ -137,6 +131,8 @@ const EVENT_TITLES: Record<string, string> = {
   "escalated:lead": "Sent for replanning",
   "escalated:owner": NEEDS_DECISION,
   held: "Put on hold on the Hermes board",
+  "lead-run:failed": "Planning run failed",
+  answered: "Your answer",
   admitted: "Admitted",
   deferred: "Deferred by the lead",
   undeferred: "No longer deferred",
@@ -175,6 +171,7 @@ export function isBad(event: TaskEvent): boolean {
     event.kind === "stage:Escalated" ||
     event.kind === "stage:Reverting" ||
     event.kind === "escalated:owner" ||
+    event.kind === "lead-run:failed" ||
     isSentBack(event)
   );
 }
@@ -315,15 +312,17 @@ function subline(...parts: string[]): string {
   return parts.filter((part) => part !== "").join(DOT);
 }
 
-/** The task id briefs and deferral notes call "task N"; a task with no issue already shows it in its title. */
-function taskId(item: Task): string {
-  return item.issueNumber === null ? "" : `task ${String(item.id)}`;
-}
-
 /** What a phone adds to a row's second line, since it has no PR or time column. */
 function phoneExtras(item: Task, now: number): string {
   const pr = item.prNumber === null ? "" : `PR #${String(item.prNumber)}`;
-  return `<span class="show-m-i">${DOT}${subline(pr, when(item.updatedAt, now))}</span>`;
+  return `<span class="show-m-i at-spaces">${DOT}${subline(pr, when(item.updatedAt, now))}</span>`;
+}
+
+/** The lines under a row's title: its id and repo, then what it says about the task. */
+function rowSub(item: Task, why: string, now: number): string {
+  const head = taskHead(item);
+  const extras = phoneExtras(item, now);
+  return why === "" ? head + extras : `${head}<span class="line">${why}${extras}</span>`;
 }
 
 interface TaskGrid {
@@ -355,11 +354,7 @@ function taskGrid(items: readonly Task[], grid: TaskGrid, now: number): string {
     items.map((item) => ({
       href: `/work/${String(item.id)}`,
       cells: [
-        rowTitle(
-          taskLabel(item),
-          subline(escapeHtml(taskId(item)), escapeHtml(item.repo), grid.why(item)) +
-            phoneExtras(item, now),
-        ),
+        rowTitle(taskLabel(item), rowSub(item, grid.why(item), now)),
         (grid.pill ?? stagePill)(item),
         item.prNumber === null ? "-" : `#${String(item.prNumber)}`,
         when(item.updatedAt, now),
@@ -445,7 +440,7 @@ function queueGroup(
     const cause = why?.(item) ?? "";
     const href = `/work/${String(item.id)}`;
     const sub =
-      subline(escapeHtml(taskId(item)), escapeHtml(item.repo)) +
+      taskHead(item) +
       (cause === "" ? "" : `<span class="show-m">${phoneCause?.(item) ?? cause}</span>`);
     // A row whose cause links another task cannot be one link itself, so its title is the link.
     const linked = cause.includes("<a ");
@@ -1649,7 +1644,10 @@ export function workRoutes(factory: FactoryPages): Route[] {
                     stage: "Stage",
                     time: "Updated",
                     ...(capacity === undefined ? {} : { taskHead: escapeHtml(capacity) }),
-                    why: (item) => escapeHtml(item.waiting ?? lines.get(item.id) ?? ""),
+                    why: (item) => {
+                      const doing = item.waiting ?? lines.get(item.id) ?? "";
+                      return doing === "" ? "" : wrapAtSpaces(doing);
+                    },
                   },
                   now(),
                 );

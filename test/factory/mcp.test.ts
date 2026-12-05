@@ -232,6 +232,118 @@ describe("FactoryMcp", () => {
     await c.close();
   });
 
+  it("lists the improver the threads of a window with their working minutes, tokens, and cost", async () => {
+    const { h, url } = await start();
+    const task = h.tasks.create({ repo: "octo/app", issueNumber: 7, title: "Fix the chart" });
+    const at = (time: string): void => {
+      h.setClock(Date.parse(`2026-11-${time}Z`));
+    };
+    const launch = (threadId: string, kind: string, time: string): void => {
+      at(time);
+      h.events.recordThread({
+        environmentId: "env-1",
+        threadId,
+        title: threadId,
+        providerInstanceId: "i",
+        model: "m",
+        configVersion: 3,
+        taskId: String(task.id),
+        kind,
+      });
+    };
+    const status = (threadId: string, value: string, time: string): void => {
+      at(time);
+      h.events.setStatus("env-1", threadId, value);
+    };
+    launch("before", "implement", "23T23:59:59.999");
+    status("before", "completed", "24T01:00:00");
+    // The engineer's thread works 10 minutes, sits ended while its review runs, is resumed with
+    // the findings, waits 9 minutes on a question, and ends: 15 minutes of work in 44.
+    launch("first", "implement", "24T00:00:00");
+    status("first", "running", "24T00:00:00");
+    status("first", "completed", "24T00:10:00");
+    launch("review", "review", "24T00:15:00");
+    status("review", "running", "24T00:15:00");
+    status("review", "completed", "24T00:25:00");
+    status("first", "running", "24T00:30:00");
+    status("first", "waiting", "24T00:31:00");
+    status("first", "running", "24T00:40:00");
+    status("first", "completed", "24T00:44:00");
+    launch("review-2", "review", "24T01:00:00");
+    status("review-2", "running", "24T01:00:00");
+    status("review-2", "failed", "24T01:20:00");
+    launch("slow", "implement", "24T06:00:00");
+    status("slow", "running", "24T06:00:00");
+    status("slow", "completed", "24T08:00:00");
+    launch("running", "implement", "25T00:00:00");
+    status("running", "running", "25T00:00:00");
+    launch("after", "implement", "25T00:00:00.001");
+    h.events.setUsage("env-1", "first", {
+      inputTokens: 1000,
+      outputTokens: 200,
+      costUsd: 0.500049,
+    });
+    h.events.setUsage("env-1", "slow", { inputTokens: 90000, outputTokens: 10000, costUsd: 4.25 });
+    h.events.setUsage("env-1", "running", { inputTokens: 300, outputTokens: 0, costUsd: 0.25 });
+    h.events.setUsage("env-1", "after", { costUsd: 9 });
+    const mcpNow = clock.now;
+    clock.now = Date.parse("2026-11-25T00:30:00Z");
+    const c = await client(url, TOKENS.improver);
+
+    try {
+      const listed = json(
+        await c.callTool({
+          name: "list_threads",
+          arguments: { since: "2026-11-24T00:00:00Z", until: "2026-11-25T00:00:00Z" },
+        }),
+      ) as { threads: Record<string, unknown>[]; medians: unknown; tasks: unknown };
+
+      expect(listed.threads.map((thread) => [thread.thread_id, thread.minutes])).toEqual([
+        ["first", 15],
+        ["review", 10],
+        ["review-2", 20],
+        ["slow", 120],
+        ["running", 30],
+      ]);
+      expect(listed.threads[0]).toMatchObject({
+        environment_id: "env-1",
+        title: "first",
+        kind: "implement",
+        task_id: task.id,
+        repo: "octo/app",
+        status: "completed",
+        config_version: 3,
+        tokens: 1200,
+        cost_usd: 0.5,
+      });
+      expect(listed.threads[1]).toMatchObject({ tokens: null, cost_usd: null });
+      expect(listed.medians).toEqual({
+        implement: { threads: 3, minutes: 30, tokens: 1200, cost_usd: 0.5 },
+        review: { threads: 2, minutes: 15, tokens: null, cost_usd: null },
+      });
+      expect(listed.tasks).toEqual([
+        {
+          task_id: task.id,
+          repo: "octo/app",
+          title: "Fix the chart",
+          threads: 5,
+          minutes: 195,
+          tokens: 101500,
+          cost_usd: 5,
+        },
+      ]);
+
+      for (const since of ["yesterday", "Nov 24 2026", "2026-13-45", "2026-11-24T00:00"]) {
+        const bad = await c.callTool({ name: "list_threads", arguments: { since } });
+        expect(bad.isError).toBe(true);
+        expect(JSON.stringify(bad.content)).toContain("not an ISO 8601 time");
+      }
+    } finally {
+      clock.now = mcpNow;
+      await c.close();
+    }
+  });
+
   it("names no tool, description, or parameter after a card", async () => {
     const { url } = await start();
     for (const token of Object.values(TOKENS)) {
@@ -294,9 +406,9 @@ describe("FactoryMcp", () => {
       lines[lines.findIndex((line) => line.includes(`- ${label}:`)) + 1] ?? "";
     expect(resources("on-box")).toContain("memory 75% used");
     expect(resources("off-box")).toBe(
-      "    - Resources: CPU unavailable (the worker is offline); memory unavailable (the worker is offline); disk unavailable (the worker is offline).",
+      "    - Resources: load average unavailable (the worker is offline); memory unavailable (the worker is offline); disk unavailable (the worker is offline).",
     );
-    expect(resources("gone-box")).toContain("CPU unavailable (the worker is offline)");
+    expect(resources("gone-box")).toContain("load average unavailable (the worker is offline)");
     await c.close();
   });
 
@@ -728,19 +840,39 @@ describe("FactoryMcp", () => {
       await c.close();
     });
 
-    it("are offered to the communicator and the lead, and say they only read", async () => {
+    it("are offered to the communicator, the lead, and the improver, and say they only read", async () => {
       const { url } = await start();
       for (const [role, token] of Object.entries(TOKENS)) {
         const c = await client(url, token);
         const { tools } = await c.listTools();
         for (const name of ["list_project_files", "read_project_file", "search_project_code"]) {
           const tool = tools.find((entry) => entry.name === name);
-          expect(tool !== undefined, `${role} ${name}`).toBe(role !== "improver");
-          if (tool !== undefined) expect(tool.description).toMatch(/^Read-only/);
+          expect(tool !== undefined, `${role} ${name}`).toBe(true);
+          expect(tool?.description).toMatch(/^Read-only/);
         }
         await c.close();
       }
     });
+  });
+
+  it("gives the same refusal from every project reader for a repo outside the config", async () => {
+    const { url, mcp } = await start();
+    const c = await client(url, TOKENS.communicator);
+    const calls: [string, Record<string, unknown>][] = [
+      ["list_issues", {}],
+      ["read_pull_request", { pr_number: 1 }],
+      ["list_project_files", {}],
+      ["read_project_file", { path: "README.md" }],
+      ["search_project_code", { query: "merge" }],
+      ["get_project_context", {}],
+    ];
+    for (const [name, args] of calls) {
+      const result = await c.callTool({ name, arguments: { repo: "octo/other", ...args } });
+      expect(result.isError, name).toBe(true);
+      expect(json(result), name).toEqual({ error: "octo/other is not a factory project." });
+    }
+    expect(mcp.calls().map((call) => call.ok)).toEqual(calls.map(() => false));
+    await c.close();
   });
 
   describe("get_project_context", () => {
@@ -1273,6 +1405,57 @@ describe("FactoryMcp", () => {
     expect(
       h.db.prepare("SELECT thread_id, note FROM version_evidence WHERE version_id = 2").all(),
     ).toEqual([{ thread_id: "impl", note: "missed X" }]);
+    await c.close();
+  });
+
+  it("records the improver's script proposal for the owner and files nothing", async () => {
+    const { h, url } = await start();
+    const tasks = [7, 9].map(
+      (issueNumber) => h.tasks.create({ repo: "octo/app", issueNumber, title: "t" }).id,
+    );
+    for (const id of tasks) {
+      h.events.recordThread({
+        environmentId: "w1",
+        threadId: `impl-${String(id)}`,
+        title: "Task",
+        providerInstanceId: "hephaestus-claude",
+        model: "m",
+        configVersion: 1,
+        taskId: String(id),
+        kind: "implement",
+      });
+    }
+    const args = {
+      repo: "octo/app",
+      title: "Add a script that checks doc links",
+      message: "Engineers checked doc links by hand.",
+      purpose: "Checks each relative link.",
+      inputs: "None.",
+      outputs: "The broken links.",
+      path: "scripts/check-links.mjs",
+      saves: "6 minutes a task.",
+      checked: "package.json has no link check.",
+      tasks,
+      evidence: tasks.map((id) => ({ environment_id: "w1", thread_id: `impl-${String(id)}` })),
+    };
+    for (const [role, token] of Object.entries(TOKENS)) {
+      const c = await client(url, token);
+      const names = (await c.listTools()).tools.map((tool) => tool.name);
+      expect(names.includes("propose_script"), role).toBe(role === "improver");
+      await c.close();
+    }
+    const c = await client(url, TOKENS.improver);
+    const once = await c.callTool({
+      name: "propose_script",
+      arguments: { ...args, tasks: tasks.slice(0, 1) },
+    });
+    expect(once.isError).toBe(true);
+    const proposed = json(await c.callTool({ name: "propose_script", arguments: args }));
+    expect(proposed).toMatchObject({ repo: "octo/app", state: "draft" });
+    expect(h.db.prepare("SELECT state, issue_number FROM script_proposals").all()).toEqual([
+      { state: "draft", issue_number: null },
+    ]);
+    expect(h.github.writes).toEqual([]);
     await c.close();
   });
 

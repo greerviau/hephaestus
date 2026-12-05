@@ -19,6 +19,8 @@ const probe: HostProbe = {
   processUptimeSeconds: () => 3_700,
   hostname: () => "anvil",
   osRelease: () => 'NAME="Ubuntu"\nVERSION_ID="26.04"\n',
+  addresses: () => ["127.0.0.1", "2001:db8::9", "fe80::1%eth0", "192.0.2.5", "::1", "169.254.0.9"],
+  ioPressure: () => undefined,
 };
 
 const systemd: ServiceProbe = (unit) =>
@@ -128,6 +130,23 @@ describe("the host's row on Machines", () => {
       { ...probe, uptimeSeconds: failing },
     ]) {
       expect(value(await hostPage(broken), "Uptime")).toBe("Could not be read");
+      await dashboard?.close();
+      dashboard = undefined;
+    }
+  });
+
+  it("shows the host's non-loopback, non-link-local addresses, IPv4 first, beside System", async () => {
+    const row = await hostPage(probe);
+    expect(value(row, "Address")).toBe("192.0.2.5, 2001:db8::9");
+    expect(row.indexOf("<dt>Address</dt>")).toBeLessThan(row.indexOf("<dt>Uptime</dt>"));
+  });
+
+  it("says the addresses could not be read when the host lists none or the read fails", async () => {
+    for (const broken of [
+      { ...probe, addresses: failing },
+      { ...probe, addresses: () => ["127.0.0.1", "::1"] },
+    ]) {
+      expect(value(await hostPage(broken), "Address")).toBe("Could not be read");
       await dashboard?.close();
       dashboard = undefined;
     }

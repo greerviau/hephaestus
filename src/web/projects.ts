@@ -15,17 +15,9 @@ import {
   type PresetName,
 } from "../config/policy.js";
 import type { ConfigVersion } from "../config/store.js";
-import {
-  DEFAULT_SURVEY,
-  MAX_SURVEY_ISSUES,
-  surveySettings,
-  type SurveySettings,
-} from "../config/survey.js";
-import type { SurveyStatus } from "../factory/survey.js";
-import { hostTimeZone } from "../factory/reports.js";
-import { parseCron } from "./schedule-time.js";
+import { auditSavedNotice, auditStatuses, auditsSection } from "./audits.js";
 import type { Task } from "../factory/tasks.js";
-import { ACTIVE_STAGES, read, type FactoryPages, type Read } from "./factory.js";
+import { ACTIVE_STAGES, notice, read, type FactoryPages } from "./factory.js";
 import {
   callout,
   checkbox,
@@ -40,14 +32,17 @@ import {
   lookup,
   menu,
   noticeLine,
+  postButton,
   section,
   selectControl,
+  sentenceList,
   setting,
-  when,
+  statusText,
   type Crumb,
 } from "./html.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
 import { savedNotice, shownVersion, versionSaveBar, type SavedChange } from "./config-page.js";
+import { SUGGEST_SCRIPT_TAG } from "./suggest.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
 
@@ -145,10 +140,6 @@ const CHANGES: Record<string, SavedChange> = {
     title: "T3 title saved",
     effect: "workers that clone the project from then on register it under this title",
   },
-  survey: {
-    title: "Design survey saved",
-    effect: "its schedule applies within a minute",
-  },
   removed: { title: "Project removed", effect: "no new work starts on the repo" },
 };
 
@@ -183,6 +174,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     );
     const change = lookup(CHANGES, url.searchParams.get("change"));
     const parentId = version.value?.id;
+    const paused = store.read("paused projects", () => factory.pipeline.pausedProjects());
     const dialogs: string[] = [];
     const rows = projects.map(([repo, project], index) => {
       const mine = active.ok
@@ -192,7 +184,9 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       dialogs.push(removeDialog(removeId, repo, parentId, mine, saveHold(factory.deploys)));
       return {
         cells: [
-          `<a class="title" href="${escapeHtml(projectPath(repo))}">${escapeHtml(repo)}</a>`,
+          `<a class="title" href="${escapeHtml(projectPath(repo))}">${escapeHtml(repo)}</a>${
+            paused.ok && paused.value.includes(repo) ? ` ${statusText("you", "Paused")}` : ""
+          }`,
           `<span class="chip">${escapeHtml(project.policy.preset)}</span>`,
           escapeHtml(summary(resolvePolicy(project.policy))),
           mine === undefined ? "" : String(mine.length),
@@ -217,7 +211,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       })}${
         repos.length === 0
           ? ""
-          : `<datalist id="repos">${repos.map((repo) => `<option value="${escapeHtml(repo)}"></option>`).join("")}</datalist>`
+          : `<datalist id="repos">${repos.map((repo) => `<option value="${escapeHtml(repo)}"></option>`).join("")}</datalist>${SUGGEST_SCRIPT_TAG}`
       }${policyControls(problem?.policy ?? { preset: "standard", overrides: {} })}${deployChoice(problem?.deploy)}<span class="hint">${escapeHtml(savingHint(parentId))}</span>`,
       action: "/projects/save",
       fields: { mode: "add", parentId: String(parentId ?? "") },
@@ -225,7 +219,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
       hold: saveHold(factory.deploys),
     });
     const waiting = pending();
-    const body = `${savedNotice(url, factory, change)}${notSaved(problem?.errors ?? [])}${
+    const body = `${notice(url)}${savedNotice(url, factory, change)}${notSaved(problem?.errors ?? [])}${
       waiting === undefined
         ? ""
         : waiting.kind === "undeployed"
@@ -268,7 +262,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
   }
 
   function renderEdit(context: RouteContext, problem?: Problem): void {
-    const { params, store } = context;
+    const { params, store, url } = context;
     const repo = problem?.repo ?? params[0] ?? "";
     const version = store.read("config", () => current());
     if (!version.ok) {
@@ -297,7 +291,12 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     const removeId = "remove-project";
     const hold = saveHold(factory.deploys);
     const waiting = pending();
+    const paused = store.read("paused projects", () =>
+      factory.pipeline.pausedProjects().includes(repo),
+    );
+    const pause = pauseProject(repo, paused.ok ? paused.value : undefined);
     const facts = [
+      ...(paused.ok && paused.value ? [statusText("you", "Paused")] : []),
       ...(active.ok ? [escapeHtml(plural(active.value.length, "active task"))] : []),
       ...(waiting?.kind === "newer"
         ? [
@@ -310,11 +309,8 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
         ? undefined
         : `<span class="facts">${facts.map((fact) => `<span>${fact}</span>`).join("")}</span>`;
     const shown = problem?.edit ?? editState(project);
+    const audits = auditsSection(repo, project, auditStatuses(factory, repo, store));
     const custom = Object.keys(shown.policy.overrides).length;
-    const survey =
-      factory.surveys === undefined
-        ? undefined
-        : store.read("survey", () => factory.surveys?.status(repo));
     const form = `<form class="form wide" method="post" action="/projects/save">
 <input type="hidden" name="mode" value="edit">
 <input type="hidden" name="parentId" value="${escapeHtml(String(parentId))}">
@@ -330,22 +326,16 @@ ${section({
     })}${section({
       title: "T3",
       body: titleControls(repo, shown.t3Title),
-    })}${section({
-      title: "Design survey",
-      ...(surveyHead(shown.survey, survey) === ""
-        ? {}
-        : { right: `<span class="r">${surveyHead(shown.survey, survey)}</span>` }),
-      body: surveyControls(shown.survey, survey),
-    })}${section({
+    })}${audits.section}${section({
       title: "Remove project",
       body: `<div class="row"><div class="main"><span class="subline">Stops new work on the repo. The repo itself is not changed.</span></div><div class="aside">${dialogButton(removeId, "Remove project", { variant: "danger" })}</div></div>`,
     })}${versionSaveBar(factory, base, problem?.form)}</form>`;
-    const body = `${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, hold)}${UNCHANGED_SCRIPT_TAG}`;
+    const body = `${store.banner}${notice(url)}${auditSavedNotice(url, factory)}${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${audits.forms}${pause.dialog}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, hold)}${UNCHANGED_SCRIPT_TAG}`;
     const crumbs: Crumb[] = [["Projects", "/projects"], [repo]];
     context.render(repo, body, {
       status: problem === undefined ? 200 : 400,
       ...(lede === undefined ? {} : { lede }),
-      actions: githubButton(repo, "GitHub"),
+      actions: `${pause.button}${githubButton(repo, "GitHub")}`,
       section: "/projects",
       crumbs,
     });
@@ -407,7 +397,7 @@ ${section({
     await publish(context, form, document, base.id, `Add the project ${repo}`, "added", back);
   }
 
-  /** Saves the project page's one form: its policy, skills, T3 title, and design survey. */
+  /** Saves the project page's one form: its policy, skills, and T3 title. */
   async function saveEdit(context: RouteContext, form: URLSearchParams): Promise<void> {
     const repo = form.get("repo") ?? "";
     const parsed = parsePolicy(form);
@@ -443,9 +433,8 @@ ${section({
       );
       return;
     }
-    const errors = [...parsed.errors, ...surveyErrors(typed.survey)];
-    if (errors.length > 0) {
-      await back(errors);
+    if (parsed.errors.length > 0) {
+      await back(parsed.errors);
       return;
     }
     const parts = changedParts(editState(project), typed);
@@ -461,19 +450,11 @@ ${section({
     else next.skills = typed.skills;
     if (typed.t3Title === "") delete next.t3Title;
     else next.t3Title = typed.t3Title;
-    const offByDefault =
-      !typed.survey.enabled &&
-      typed.survey.schedule === DEFAULT_SURVEY.schedule &&
-      typed.survey.maxIssues === DEFAULT_SURVEY.maxIssues;
-    if (offByDefault) delete next.survey;
-    else next.survey = typed.survey;
     document.projects[repo] = next;
     const message =
       parts.length > 1
-        ? `Change the ${listed(parts.map((part) => PARTS[part].noun))} of ${repo}`
-        : only === "survey" && typed.survey.enabled !== editState(project).survey.enabled
-          ? `${typed.survey.enabled ? "Turn on" : "Turn off"} the design survey of ${repo}`
-          : `Change the ${PARTS[only].noun} of ${repo}`;
+        ? `Change the ${sentenceList(parts.map((part) => PARTS[part].noun))} of ${repo}`
+        : `Change the ${PARTS[only].noun} of ${repo}`;
     await publish(
       context,
       form,
@@ -618,17 +599,15 @@ interface EditState {
   policy: Policy;
   skills: string[];
   t3Title: string;
-  survey: SurveySettings;
 }
 
-type Part = "policy" | "skills" | "title" | "survey";
+type Part = "policy" | "skills" | "title";
 
 /** How a save names each part of the form it changed, and the notice it leads to. */
 const PARTS: Record<Part, { noun: string; change: keyof typeof CHANGES }> = {
   policy: { noun: "policy", change: "saved" },
   skills: { noun: "skills", change: "skills" },
   title: { noun: "T3 title", change: "title" },
-  survey: { noun: "design survey", change: "survey" },
 };
 
 function editState(project: FactoryConfig["projects"][string]): EditState {
@@ -636,21 +615,14 @@ function editState(project: FactoryConfig["projects"][string]): EditState {
     policy: project.policy,
     skills: project.skills ?? [],
     t3Title: project.t3Title ?? "",
-    survey: surveySettings(project.survey),
   };
 }
 
 function typedEdit(form: URLSearchParams, policy: Policy): EditState {
-  const maxText = (form.get("maxIssues") ?? "").trim();
   return {
     policy,
     skills: [...new Set(form.getAll("skills"))],
     t3Title: (form.get("t3Title") ?? "").trim(),
-    survey: {
-      enabled: form.get("enabled") === "on",
-      schedule: (form.get("schedule") ?? "").trim(),
-      maxIssues: /^\d+$/.test(maxText) ? Number(maxText) : NaN,
-    },
   };
 }
 
@@ -668,35 +640,41 @@ function changedParts(was: EditState, now: EditState): Part[] {
     policy: !samePolicy,
     skills: !sameSet(was.skills, now.skills),
     title: was.t3Title !== now.t3Title,
-    survey: JSON.stringify(was.survey) !== JSON.stringify(now.survey),
   };
   return (Object.keys(changed) as Part[]).filter((part) => changed[part]);
 }
 
-function surveyErrors(survey: SurveySettings): string[] {
-  const errors: string[] = [];
-  if (parseCron(survey.schedule) === undefined) {
-    errors.push(
-      "Give the schedule as five cron fields (minute, hour, day of month, month, weekday), such as 0 3 * * 1.",
-    );
-  }
-  if (
-    !Number.isInteger(survey.maxIssues) ||
-    survey.maxIssues < 1 ||
-    survey.maxIssues > MAX_SURVEY_ISSUES
-  ) {
-    errors.push(
-      `Give the issues per run as a whole number from 1 to ${String(MAX_SURVEY_ISSUES)}.`,
-    );
-  }
-  return errors;
-}
+const PAUSE_PROJECT_DIALOG = "pause-project";
 
-/** Names as a sentence lists them: "A", "A and B", or "A, B, and C". */
-function listed(names: readonly string[]): string {
-  return names.length < 3
-    ? names.join(" and ")
-    : `${names.slice(0, -1).join(", ")}, and ${names.at(-1) ?? ""}`;
+/**
+ * The project's own Pause or Resume, apart from the factory's. Pause asks first in a dialog,
+ * which sits outside the page's save form. Undefined `paused` turns the control off.
+ */
+function pauseProject(
+  repo: string,
+  paused: boolean | undefined,
+): { button: string; dialog: string } {
+  const back = projectPath(repo);
+  if (paused === undefined) {
+    return { button: '<button type="button" disabled>Pause project</button>', dialog: "" };
+  }
+  if (paused) {
+    return {
+      button: postButton("/factory/project/resume", "Resume project", { fields: { repo, back } }),
+      dialog: "",
+    };
+  }
+  return {
+    button: dialogButton(PAUSE_PROJECT_DIALOG, "Pause project"),
+    dialog: dialog({
+      id: PAUSE_PROJECT_DIALOG,
+      title: "Pause project",
+      body: `<p>No thread starts or resumes for <strong>${escapeHtml(repo)}</strong> until you resume it. Running threads finish, and other projects keep running.</p>`,
+      action: "/factory/project/pause",
+      fields: { repo, back },
+      submit: "Pause project",
+    }),
+  };
 }
 
 /** A link to the repo on GitHub as a button: an icon alone on the list, with `label` on the project page. */
@@ -788,64 +766,6 @@ function skillControls(config: FactoryConfig, loaded: readonly string[]): string
     return `<p class="note">No other skills yet. Add one on <a href="/settings/agents">Agents</a>.</p>${shared}`;
   }
   return `<fieldset class="checks skill-checks"><legend class="sr-only">Skills</legend>${choices}</fieldset>${shared}`;
-}
-
-/** The survey's run state for its section head: the next run, or one under way, and the last. */
-function surveyHead(
-  survey: SurveySettings,
-  status: Read<SurveyStatus | undefined> | undefined,
-): string {
-  if (status === undefined || !status.ok || status.value === undefined) return "";
-  const now = Date.now();
-  const { nextRunAt, running, last } = status.value;
-  const parts: string[] = [];
-  if (running) parts.push("running now");
-  else if (survey.enabled && nextRunAt !== undefined)
-    parts.push(`next run ${when(nextRunAt, now)}`);
-  if (last !== undefined && last.endedAt !== null) {
-    parts.push(
-      last.outcome === "failed"
-        ? "last run failed"
-        : last.filed.length === 0
-          ? "last run filed nothing"
-          : `last run filed ${last.filed.map((number) => `<a href="https://github.com/${escapeHtml(last.repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}`,
-    );
-  }
-  return parts.join(" &middot; ");
-}
-
-/** What the design survey does, why its last run failed when it did, and its three settings. */
-function surveyControls(
-  survey: SurveySettings,
-  status: Read<SurveyStatus | undefined> | undefined,
-): string {
-  const intro = `<p class="note">Reads the default branch for design drift no single PR shows, such as one concept spread over several modules, and files each finding as an issue that waits on <a href="/triage">Triage</a>. It changes no code.</p>`;
-  const last = status?.ok === true ? status.value?.last : undefined;
-  const failed =
-    last?.outcome === "failed" && last.endedAt !== null
-      ? `<p class="note">Last run ${when(last.endedAt, Date.now())} failed: ${escapeHtml(last.error ?? "")}${
-          last.filed.length === 0
-            ? ""
-            : ` It filed ${last.filed.map((number) => `<a href="https://github.com/${escapeHtml(last.repo)}/issues/${String(number)}">#${String(number)}</a>`).join(", ")}.`
-        }</p>`
-      : "";
-  const zone = hostTimeZone();
-  return `${intro}${failed}${setting(
-    "survey-enabled",
-    "Run the design survey",
-    "",
-    checkbox("enabled", "On", { value: "on", checked: survey.enabled }),
-  )}${setting(
-    "schedule",
-    "Schedule",
-    `Five cron fields, in the host's time zone (${escapeHtml(zone)}). ${escapeHtml(DEFAULT_SURVEY.schedule)} runs every Monday at 03:00.`,
-    `<input type="text" id="schedule" name="schedule" class="w-240" value="${escapeHtml(survey.schedule)}" placeholder="${escapeHtml(DEFAULT_SURVEY.schedule)}" maxlength="100" autocomplete="off" required>`,
-  )}${setting(
-    "maxIssues",
-    "Most issues per run",
-    `From 1 to ${String(MAX_SURVEY_ISSUES)}.`,
-    `<input type="number" id="maxIssues" name="maxIssues" class="w-72" min="1" max="${String(MAX_SURVEY_ISSUES)}" inputmode="numeric" value="${Number.isNaN(survey.maxIssues) ? "" : String(survey.maxIssues)}" required>`,
-  )}`;
 }
 
 /** The project's factory clone's name in T3; blank leaves the default. */

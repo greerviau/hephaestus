@@ -115,7 +115,7 @@ export type PlanningState =
   | { state: "set"; model: string; provider: string; signedIn: boolean | undefined };
 
 /** Reads the model in use and whether its provider is signed in. A custom endpoint has no sign-in. */
-export async function planningState(model: Model | undefined): Promise<PlanningState> {
+async function planningState(model: Model | undefined): Promise<PlanningState> {
   if (model === undefined) return { state: "absent" };
   if (!model.ready()) return { state: "not-ready" };
   let catalog: ModelCatalog;
@@ -170,7 +170,7 @@ export function cachedPlanningState(
 }
 
 /** Drops the remembered answer, for a change that makes it wrong. */
-export function forgetPlanningState(model: Model | undefined): void {
+function forgetPlanningState(model: Model | undefined): void {
   if (model !== undefined) remembered.delete(model);
 }
 

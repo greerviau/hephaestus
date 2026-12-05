@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import type { SQLInputValue } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 
 type BindValues =
   SQLInputValue[] | [named: Record<string, SQLInputValue>, ...anonymous: SQLInputValue[]];
@@ -8,7 +9,7 @@ type BindValues =
  * A prepared statement. Rows come back untyped for each caller to name, and counts are numbers
  * because the store never turns on node:sqlite's BigInt reads.
  */
-export interface Statement {
+interface Statement {
   run(...parameters: BindValues): { changes: number; lastInsertRowid: number };
   get(...parameters: BindValues): unknown;
   all(...parameters: BindValues): unknown[];
@@ -332,7 +333,7 @@ const MIGRATIONS: string[] = [
   // whose start was asked for before the queue existed waited as Admitted with a brief, or in
   // Implementing with no thread; both move to the queue, oldest request first. A task with a
   // pending or answered launch keeps its stage, since T3 may have its thread, and a task whose
-  // launch was refused keeps its worker. Their board tasks are parked on the next pass.
+  // launch was refused keeps its worker.
   `ALTER TABLE tasks ADD COLUMN queue_order INTEGER;
    ALTER TABLE tasks ADD COLUMN defer_reason TEXT;
    ALTER TABLE tasks ADD COLUMN defer_after INTEGER;
@@ -390,9 +391,9 @@ const MIGRATIONS: string[] = [
   // model ran at its own default.
   `ALTER TABLE factory_threads ADD COLUMN effort TEXT;
    ALTER TABLE factory_launches ADD COLUMN effort TEXT;`,
-  // Stats and chart reports the chat agent posts on a schedule. `request` and `schedule` are
-  // JSON; `next_run_at` is saved before a run posts, so a restart never repeats a run, though a
-  // run cut off while posting is lost.
+  // Reports the chat agent or the dashboard schedules. `request` and `schedule` are JSON;
+  // `next_run_at` is saved before a run posts, so a restart never repeats a run, though a run cut
+  // off while posting is lost.
   `CREATE TABLE scheduled_reports (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      platform TEXT NOT NULL,
@@ -645,6 +646,111 @@ const MIGRATIONS: string[] = [
    );`,
   // Whether GitHub's rate limit stopped one of a screener run's reads, which says why it failed.
   "ALTER TABLE screener_runs ADD COLUMN rate_limited INTEGER NOT NULL DEFAULT 0;",
+  // A thread's working time summed over its runs, and when its status last changed, which starts
+  // the span the next status change adds. work_ms is NULL for a thread recorded before either.
+  `ALTER TABLE factory_threads ADD COLUMN work_ms INTEGER;
+   ALTER TABLE factory_threads ADD COLUMN status_at TEXT;`,
+  // The share of time all non-idle tasks were stalled on IO at once; the load average counts IO
+  // waits that CPU use does not.
+  "ALTER TABLE metric_samples ADD COLUMN io_pressure REAL;",
+  // The merged PR's title, for the changelog report; NULL for a revert or a merge recorded before.
+  // The indexes serve the changelog's merges in a time range and the reverts of a task's merge.
+  `ALTER TABLE merges ADD COLUMN title TEXT;
+   CREATE INDEX merges_by_at ON merges (at);
+   CREATE INDEX merges_by_task ON merges (task_id, at);`,
+  // Audits replace the design survey, and its runs are not kept. Each audit run covers one audit of
+  // one project, and each audit has its own next run. A run is open while ended_at is NULL, and the
+  // MCP server answers the auditor only about an open run's project. A finding keeps the name of
+  // the audit that filed it, and so does a filing that waits to be found on GitHub.
+  `DROP TABLE survey_runs;
+   DROP TABLE survey_schedules;
+   CREATE TABLE audit_runs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     repo TEXT NOT NULL COLLATE NOCASE,
+     audit TEXT NOT NULL,
+     max_issues INTEGER NOT NULL,
+     calls INTEGER NOT NULL DEFAULT 0,
+     filed TEXT NOT NULL DEFAULT '[]',
+     held TEXT NOT NULL DEFAULT '[]',
+     started_at TEXT NOT NULL,
+     ended_at TEXT,
+     duration_ms INTEGER,
+     outcome TEXT,
+     error TEXT
+   );
+   CREATE INDEX audit_runs_open ON audit_runs (ended_at);
+   CREATE INDEX audit_runs_ended ON audit_runs (repo, audit, id) WHERE ended_at IS NOT NULL;
+   CREATE TABLE audit_schedules (
+     repo TEXT NOT NULL COLLATE NOCASE,
+     audit TEXT NOT NULL,
+     schedule TEXT NOT NULL,
+     next_run_at TEXT NOT NULL,
+     PRIMARY KEY (repo, audit)
+   );
+   ALTER TABLE issues ADD COLUMN audit TEXT;
+   ALTER TABLE pending_issues ADD COLUMN audit TEXT;`,
+  // A project script the improver suggests, which waits for the owner. Approving it files an
+  // issue on the project, whose number the row keeps. filing_at marks an approval that started
+  // filing, and the issues index finds its issue by title when the filing lost its reply.
+  `CREATE TABLE script_proposals (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     repo TEXT NOT NULL COLLATE NOCASE,
+     title TEXT NOT NULL,
+     message TEXT NOT NULL,
+     purpose TEXT NOT NULL,
+     inputs TEXT NOT NULL,
+     outputs TEXT NOT NULL,
+     path TEXT NOT NULL,
+     saves TEXT NOT NULL,
+     checked TEXT NOT NULL,
+     tasks TEXT NOT NULL,
+     state TEXT NOT NULL DEFAULT 'draft',
+     issue_number INTEGER,
+     filing_at TEXT,
+     created_at TEXT NOT NULL,
+     decided_at TEXT
+   );
+   CREATE INDEX script_proposals_by_state ON script_proposals (state, id);
+   CREATE INDEX script_proposals_by_issue ON script_proposals (issue_number);
+   CREATE TABLE script_evidence (
+     proposal_id INTEGER NOT NULL REFERENCES script_proposals (id),
+     environment_id TEXT NOT NULL,
+     thread_id TEXT NOT NULL,
+     note TEXT NOT NULL DEFAULT ''
+   );
+   CREATE INDEX script_evidence_by_proposal ON script_evidence (proposal_id);
+   CREATE INDEX issues_by_filed_title ON issues (filed_by, title);`,
+  // An audit the owner asked to run now, waiting for its turn. A run asked for this way leaves the
+  // audit's schedule alone, so it is kept apart from audit_schedules, whose rows only on audits have.
+  `CREATE TABLE audit_requests (
+     repo TEXT NOT NULL COLLATE NOCASE,
+     audit TEXT NOT NULL,
+     requested_at TEXT NOT NULL,
+     PRIMARY KEY (repo, audit)
+   );`,
+  // Each audit run counts the findings of its audit the owner has not handled.
+  "CREATE INDEX issues_by_audit ON issues (repo COLLATE NOCASE, audit) WHERE audit IS NOT NULL;",
+  // The auditor's summary of a run, which says what it read and why it filed what it did. NULL on
+  // a run that ended without one.
+  "ALTER TABLE audit_runs ADD COLUMN summary TEXT;",
+  // Nothing reads the flag the queue's migration set, so the column goes.
+  "ALTER TABLE tasks DROP COLUMN park_pending;",
+  // Each run of the lead Hephaestus starts for a task that waits on it, and the index its prompt
+  // reads a task's newest events of a few kinds through, however long the task's history. A run is open while
+  // ended_at is NULL. to_owner marks the failed run that sent its task to the owner, so the
+  // failures counted toward the next escalation start after it.
+  `CREATE TABLE lead_runs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     task_id INTEGER NOT NULL REFERENCES tasks (id),
+     started_at TEXT NOT NULL,
+     ended_at TEXT,
+     outcome TEXT,
+     error TEXT,
+     to_owner INTEGER NOT NULL DEFAULT 0
+   );
+   CREATE INDEX IF NOT EXISTS lead_runs_by_outcome ON lead_runs (task_id, outcome, id);
+   CREATE INDEX lead_runs_open ON lead_runs (ended_at);
+   CREATE INDEX task_events_by_task_kind ON task_events (task_id, kind, id);`,
 ];
 
 const depths = new WeakMap<Database, number>();
@@ -687,12 +793,182 @@ export function userVersion(db: Database): number {
   return row.user_version;
 }
 
+/** One WAL checkpoint the worker ran, with its start and end in ms since the epoch. */
+export interface Checkpoint {
+  started: number;
+  finished: number;
+  /** Whether another connection kept SQLite from finishing it. */
+  busy: boolean;
+  /** Frames in the WAL, and how many of them are now in the database file. */
+  log: number;
+  checkpointed: number;
+}
+
+/** How often the service checkpoints the WAL. */
+export const CHECKPOINT_INTERVAL_MS = 5_000;
+
+/** The longest close waits for the worker to close its connection. */
+const STOP_WAIT_MS = 10_000;
+
+type CheckpointReply = { id: number; checkpoint: Checkpoint } | { id: number; failure: string };
+
+/**
+ * The worker's code. Node runs it from its source text, so the same code works from dist and
+ * from the TypeScript sources, and it may use only require and its own locals.
+ */
+function checkpointWorker(require: NodeJS.Require): void {
+  const threads = require("node:worker_threads") as typeof import("node:worker_threads");
+  const parentPort = threads.parentPort;
+  const { path, closed } = threads.workerData as { path: string; closed: Int32Array };
+  const signalClosed = (): void => {
+    Atomics.store(closed, 0, 1);
+    Atomics.notify(closed, 0);
+  };
+  const emitWarning = process.emitWarning.bind(process);
+  process.emitWarning = () => undefined;
+  const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
+  process.emitWarning = emitWarning;
+  let db: InstanceType<typeof DatabaseSync>;
+  try {
+    db = new DatabaseSync(path);
+  } catch (error) {
+    signalClosed();
+    throw error;
+  }
+  const now = (): number => performance.timeOrigin + performance.now();
+  parentPort?.on("message", (message: { id: number; hold?: Int32Array } | "stop") => {
+    if (message === "stop") {
+      try {
+        db.close();
+      } finally {
+        signalClosed();
+        parentPort.close();
+      }
+      return;
+    }
+    const { id, hold } = message;
+    if (hold !== undefined) {
+      Atomics.store(hold, 1, 1);
+      Atomics.notify(hold, 1);
+      Atomics.wait(hold, 0, 1);
+    }
+    const started = now();
+    try {
+      // PASSIVE never waits on the main connection's readers or writers, so it cannot stall them.
+      const row = db.prepare("PRAGMA wal_checkpoint(PASSIVE)").get() as {
+        busy: number;
+        log: number;
+        checkpointed: number;
+      };
+      parentPort.postMessage({
+        id,
+        checkpoint: {
+          started,
+          finished: now(),
+          busy: row.busy !== 0,
+          log: row.log,
+          checkpointed: row.checkpointed,
+        },
+      });
+    } catch (error) {
+      parentPort.postMessage({
+        id,
+        failure: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+}
+
+/**
+ * A worker thread with its own connection to a WAL database, which checkpoints it on request so
+ * the fsyncs a checkpoint makes never block the main thread.
+ */
+class Checkpoints {
+  private readonly worker: Worker;
+  private readonly closed = new Int32Array(new SharedArrayBuffer(4));
+  private readonly pending = new Map<
+    number,
+    { resolve: (checkpoint: Checkpoint) => void; reject: (error: Error) => void }
+  >();
+  private nextId = 0;
+
+  constructor(path: string, onStop: (error: Error) => void) {
+    this.worker = new Worker(`(${checkpointWorker.toString()})(require)`, {
+      eval: true,
+      // The parent's flags, such as --input-type=module, would stop the worker's source from
+      // running as a script.
+      execArgv: [],
+      workerData: { path, closed: this.closed },
+    });
+    this.worker.on("message", (reply: CheckpointReply) => {
+      const waiting = this.pending.get(reply.id);
+      this.pending.delete(reply.id);
+      // The worker keeps the process alive only while a checkpoint waits, so a command that opened
+      // the store still exits.
+      if (this.pending.size === 0) this.worker.unref();
+      if ("checkpoint" in reply) waiting?.resolve(reply.checkpoint);
+      else waiting?.reject(new Error(reply.failure));
+    });
+    this.worker.on("error", (error) => {
+      Atomics.store(this.closed, 0, 1);
+      for (const waiting of this.pending.values()) waiting.reject(error);
+      this.pending.clear();
+      onStop(error);
+    });
+  }
+
+  run(hold: Int32Array | undefined): Promise<Checkpoint> {
+    const id = (this.nextId += 1);
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.worker.ref();
+      this.worker.postMessage(hold === undefined ? { id } : { id, hold });
+    });
+  }
+
+  /** Stops the worker and waits until its connection is closed. */
+  stop(): void {
+    if (Atomics.load(this.closed, 0) === 1) return;
+    this.worker.postMessage("stop");
+    Atomics.wait(this.closed, 0, 0, STOP_WAIT_MS);
+  }
+}
+
+/** The file path of each store with a database file, and its checkpoint worker once one runs. */
+const files = new WeakMap<Database, { path: string; worker?: Checkpoints; stopped?: boolean }>();
+
+/**
+ * Checkpoints a store's WAL on a worker thread, which starts on the first call, and resolves with
+ * the result. Resolves with undefined for a store in memory, and for one whose worker stopped,
+ * since that store has gone back to SQLite's own checkpoints. A test passes hold, an Int32Array of
+ * two, with its first value 1 to hold the worker in its checkpoint pass, before the checkpoint
+ * statement, until it sets that value to 0. The worker sets the second value to 1 once it waits.
+ */
+export async function checkpoint(db: Database, hold?: Int32Array): Promise<Checkpoint | undefined> {
+  const file = files.get(db);
+  if (file === undefined || file.stopped === true) return undefined;
+  file.worker ??= new Checkpoints(file.path, (error) => {
+    file.stopped = true;
+    // Without the worker, the store must checkpoint on the main thread or the WAL grows forever.
+    try {
+      db.exec("PRAGMA wal_autocheckpoint = 1000");
+    } catch {
+      // The store closed while the worker stopped, so nothing is left to checkpoint.
+    }
+    console.error("The state database's checkpoint worker stopped", error);
+  });
+  return file.worker.run(hold);
+}
+
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
 export function openStore(path: string): Database {
   const db = new sqlite.DatabaseSync(path) as unknown as Database;
   // Writers from other processes, such as a CLI command beside the service, wait for the lock.
   db.exec("PRAGMA busy_timeout = 5000");
   db.exec("PRAGMA journal_mode = WAL");
+  // In WAL mode a commit then makes no fsync except when it restarts a fully checkpointed WAL.
+  // An OS crash can lose the last commits, but nothing can corrupt the database.
+  db.exec("PRAGMA synchronous = NORMAL");
   const applied = userVersion(db);
   for (const [index, sql] of MIGRATIONS.entries()) {
     if (index < applied) continue;
@@ -700,6 +976,17 @@ export function openStore(path: string): Database {
       db.exec(sql);
       db.exec(`PRAGMA user_version = ${String(index + 1)}`);
     });
+  }
+  if (path !== ":memory:" && path !== "") {
+    // Checkpoints run on a worker thread, through checkpoint, so no commit here waits on one.
+    db.exec("PRAGMA wal_autocheckpoint = 0");
+    const file: { path: string; worker?: Checkpoints } = { path };
+    files.set(db, file);
+    const close = db.close.bind(db);
+    db.close = () => {
+      file.worker?.stop();
+      close();
+    };
   }
   return db;
 }

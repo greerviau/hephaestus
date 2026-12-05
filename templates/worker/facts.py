@@ -1,7 +1,7 @@
-# Prints one FACTS line about this machine: its OS, CPU architecture, toolchains, and its CPU load,
-# memory, and disk use.
+# Prints one FACTS line about this machine: its OS, CPU architecture, toolchains, IP addresses, and
+# its load average, IO pressure, memory, and disk use.
 # Each fact is read on its own, so one that fails is left unreported and the rest still print.
-import json, os, platform, re, shutil, subprocess
+import json, os, platform, re, shutil, socket, subprocess
 
 FAILED = object()
 
@@ -91,6 +91,34 @@ def disk():
     usage = shutil.disk_usage(os.path.expanduser("~"))
     return {"total": usage.total, "free": usage.free}
 
+def io_pressure():
+    # Only Linux with pressure stall information has this file; elsewhere the read fails and the
+    # reading is left out.
+    with open("/proc/pressure/io") as f:
+        for line in f:
+            if line.startswith("full "):
+                return float(re.search(r"\bavg60=([\d.]+)", line).group(1))
+    raise OSError("no full line")
+
+def addresses():
+    # The standard library cannot list interfaces, so each OS's own tool is read. Loopback and
+    # link-local addresses are left in, since Hephaestus drops them.
+    system = platform.system()
+    if system == "Windows" or system.upper().startswith(("MSYS", "MINGW", "CYGWIN")):
+        # ipconfig's labels follow the display language, so PowerShell lists the bare addresses,
+        # and without it the resolver gives those of the machine's own name.
+        listed = output("powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "Get-NetIPAddress | ForEach-Object IPAddress", limit=None)
+        if listed is not None:
+            return listed.split()
+        return [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None)]
+    text = (output("ip", "-o", "addr", "show", limit=None) if system == "Linux" else None) \
+        or output("ifconfig", limit=None)
+    if text is None:
+        raise OSError("no interface listing")
+    # ip and ifconfig write "inet 10.0.0.5/24" or "inet6 fd00::5 prefixlen".
+    return re.findall(r"\binet6?\s+(?:addr:\s*)?([0-9A-Fa-f:.]+)", text)
+
 system = guard(platform.system)
 facts = {
     "system": system,
@@ -107,12 +135,14 @@ facts = {
         "python": guard(python),
         "git": guard(lambda: output("git", "--version")),
     }),
-    # Windows has no load average, so its CPU load is left unreported.
+    "addresses": guard(addresses),
+    # Windows has no load average, so its load is left unreported.
     "resources": known({
         "load": guard(lambda: list(os.getloadavg())),
         "cpus": guard(os.cpu_count),
         "memory": guard(memory),
         "disk": guard(disk),
+        "io_pressure": guard(io_pressure),
     }),
 }
 facts = {k: (None if v is FAILED else v) for k, v in facts.items()}

@@ -596,6 +596,38 @@ function openNode(number: number, fields: Record<string, unknown> = {}): Record<
   };
 }
 
+describe("GitHub.pullRequest", () => {
+  it("reads the PR's title from gh pr view and keeps it as GitHub gives it", async () => {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push([...args]);
+      if (args[0] === "pr") {
+        return Promise.resolve(
+          JSON.stringify({
+            number: 5,
+            url: "u",
+            state: "OPEN",
+            headRefOid: "h",
+            headRefName: "b",
+            baseRefName: "main",
+            isCrossRepository: false,
+            mergeCommit: null,
+            mergeable: "MERGEABLE",
+            body: "",
+            title: "feat(app):  add 'search' - with \"quotes\"",
+          }),
+        );
+      }
+      return Promise.resolve("");
+    };
+    const pr = await new GitHub("gh", exec).pullRequest("octo/app", 5);
+    expect(pr.title).toBe("feat(app):  add 'search' - with \"quotes\"");
+    const view = calls.find((args) => args[0] === "pr" && args[1] === "view");
+    const fields = view?.[view.indexOf("--json") + 1]?.split(",");
+    expect(fields).toContain("title");
+  });
+});
+
 describe("GitHub.openIssues", () => {
   it("reads open issues with their links through GraphQL, 100 a page", async () => {
     const calls: string[][] = [];
@@ -1073,6 +1105,123 @@ function prView(fields: Record<string, unknown> = {}): string {
     ...fields,
   });
 }
+
+describe("GitHub.workflowsRunning", () => {
+  /** A gh that lists the given run statuses for commit `m` and none for any other. */
+  function runs(statuses: string[]): CommandRun {
+    return (_file, args) => {
+      const own = args.includes("repos/octo/app/actions/runs") && args.includes("head_sha=m");
+      return Promise.resolve(`${JSON.stringify(own ? statuses : [])}\n`);
+    };
+  }
+
+  it("says whether a GitHub Actions run on the commit has not finished", async () => {
+    expect(
+      await new GitHub("gh", runs(["completed", "queued"])).workflowsRunning("octo/app", "m"),
+    ).toBe(true);
+    expect(
+      await new GitHub("gh", runs(["completed", "completed"])).workflowsRunning("octo/app", "m"),
+    ).toBe(false);
+    expect(await new GitHub("gh", runs(["pending"])).workflowsRunning("octo/app", "other")).toBe(
+      false,
+    );
+  });
+});
+
+describe("GitHub.ciTimings", () => {
+  it("reads the default branch's newest commits with their check runs, and that branch's workflow runs on them", async () => {
+    const calls: string[][] = [];
+    const run: CommandRun = (_file, args) => {
+      calls.push([...args]);
+      if (args[1] === "graphql") {
+        const suite = (names: string[], total: number) => ({
+          checkRuns: {
+            totalCount: total,
+            nodes: names.map((name) => ({
+              name,
+              status: "COMPLETED",
+              conclusion: "SUCCESS",
+              startedAt: "2026-11-01T10:00:00Z",
+              completedAt: "2026-11-01T10:05:00Z",
+            })),
+          },
+        });
+        return Promise.resolve(
+          JSON.stringify({
+            data: {
+              repository: {
+                defaultBranchRef: {
+                  name: "trunk",
+                  target: {
+                    history: {
+                      nodes: [
+                        {
+                          oid: "c2",
+                          committedDate: "2026-11-02T10:00:00Z",
+                          checkSuites: { totalCount: 1, nodes: [suite(["test", "lint"], 3)] },
+                        },
+                        {
+                          oid: "c1",
+                          committedDate: "2026-11-01T10:00:00Z",
+                          checkSuites: { totalCount: 2, nodes: [suite(["test"], 1)] },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          }),
+        );
+      }
+      const workflow = (commit: string) => ({
+        name: "CI",
+        commit,
+        event: "push",
+        status: "completed",
+        conclusion: "success",
+        startedAt: "2026-11-01T10:00:00Z",
+        updatedAt: "2026-11-01T10:06:00Z",
+      });
+      return Promise.resolve(JSON.stringify([workflow("c1"), workflow("old")]));
+    };
+    const timings = await new GitHub("gh", run).ciTimings("octo/app", 10);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual(expect.arrayContaining(["owner=octo", "name=app", "commits=10"]));
+    const query = calls[0]?.find((arg) => arg.startsWith("query=")) ?? "";
+    expect(query).toContain("checkSuites(first: 20)");
+    expect(query).toContain("checkRuns(first: 50)");
+    expect(calls[1]).toEqual(
+      expect.arrayContaining(["GET", "repos/octo/app/actions/runs", "branch=trunk"]),
+    );
+    expect(timings.branch).toBe("trunk");
+    expect(timings.commits).toEqual([
+      { sha: "c2", committedAt: "2026-11-02T10:00:00Z" },
+      { sha: "c1", committedAt: "2026-11-01T10:00:00Z" },
+    ]);
+    expect(timings.checkRuns.map((each) => [each.name, each.commit])).toEqual([
+      ["test", "c2"],
+      ["lint", "c2"],
+      ["test", "c1"],
+    ]);
+    // c2's one suite lists 2 of its 3 runs; c1 lists 1 of its 2 suites, whose runs are not read.
+    expect(timings.omittedCheckRuns).toBe(1);
+    expect(timings.omittedCheckSuites).toBe(1);
+    expect(timings.workflowRuns.map((each) => each.commit)).toEqual(["c1"]);
+  });
+
+  it("fails when GitHub gives no default branch, and reads no workflow runs", async () => {
+    const calls: string[][] = [];
+    const run: CommandRun = (_file, args) => {
+      calls.push([...args]);
+      return Promise.resolve(JSON.stringify({ data: { repository: { defaultBranchRef: null } } }));
+    };
+    await expect(new GitHub("gh", run).ciTimings("octo/app", 10)).rejects.toThrow(
+      "GitHub gives no default branch for octo/app.",
+    );
+    expect(calls).toHaveLength(1);
+  });
+});
 
 describe("GitHub merges it did not make", () => {
   /** A gh whose merge reply is lost after the PR merged as `mergeCommit`, by `mergedBy`. */

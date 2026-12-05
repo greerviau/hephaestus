@@ -30,6 +30,24 @@ describe("columns", () => {
     expect(svg.match(/<g class="hit"/g)).toHaveLength(4);
   });
 
+  it("spaces longer labels further apart so they do not collide", () => {
+    const labels = Array.from(
+      { length: 13 },
+      (_, index) => `M${String(index).padStart(2, "0")} 2026`,
+    );
+    const svg = columns({
+      id: "c",
+      labels,
+      series: [{ name: "Merged", values: labels.map(() => 1), color: "red" }],
+      aria: "a",
+    });
+    const wide = svg.slice(0, svg.indexOf('<svg class="narrow"'));
+
+    // Every other label of thirteen fits in the wide drawing's 828px plot.
+    expect(wide.match(/<text [^>]*text-anchor="(?:middle|end)">M\d\d 2026/g)).toHaveLength(7);
+    expect(wide).toContain(">M12 2026</text>");
+  });
+
   it("draws no hover targets when there are no days", () => {
     const svg = columns({ id: "c", labels: [], series: [], aria: "a" });
 

@@ -1,12 +1,16 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { ConfigStore } from "../src/config/store.js";
 import { TaskStore, totalRounds } from "../src/factory/tasks.js";
+import { WAITING_SQL } from "../src/factory/intake.js";
+import { readSamples } from "../src/metrics.js";
 import { type Database, openStore, transaction, userVersion } from "../src/store.js";
+import { pragma, writeMegabytes } from "./store-writes.js";
 
 /**
  * Puts a current database back into the shape it had before "card" became "task", so a test can
@@ -31,8 +35,91 @@ function backToCardSchema(db: Database): void {
     CREATE INDEX card_events_by_card ON card_events (card_id, id);`);
 }
 
+/** Puts a current database back into the shape it had before lead runs were recorded. */
+function backToBeforeLeadRuns(db: Database): void {
+  db.exec("DROP TABLE lead_runs; DROP INDEX task_events_by_task_kind;");
+}
+
+/** Puts a current database back into the shape it had before the park flag was dropped. */
+function backToParkFlag(db: Database): void {
+  backToBeforeLeadRuns(db);
+  db.exec("ALTER TABLE tasks ADD COLUMN park_pending INTEGER NOT NULL DEFAULT 0;");
+}
+
+/** Puts a current database back into the shape it had before audit runs kept a summary. */
+function backToBeforeRunSummaries(db: Database): void {
+  backToParkFlag(db);
+  db.exec("ALTER TABLE audit_runs DROP COLUMN summary;");
+}
+
+/** Puts a current database back into the shape it had before audits could be run now. */
+function backToBeforeAuditRequests(db: Database): void {
+  backToBeforeRunSummaries(db);
+  db.exec(`DROP INDEX issues_by_audit;
+    DROP TABLE audit_requests;`);
+}
+
+/** Puts a current database back into the shape it had before script proposals. */
+function backToBeforeScriptProposals(db: Database): void {
+  backToBeforeAuditRequests(db);
+  db.exec(`DROP INDEX issues_by_filed_title;
+    DROP TABLE script_evidence;
+    DROP TABLE script_proposals;`);
+}
+
+/** Puts a current database back into the shape it had before audits replaced the design survey. */
+function backToBeforeAudits(db: Database): void {
+  backToBeforeScriptProposals(db);
+  db.exec(`DROP TABLE audit_runs;
+    DROP TABLE audit_schedules;
+    ALTER TABLE issues DROP COLUMN audit;
+    ALTER TABLE pending_issues DROP COLUMN audit;
+    CREATE TABLE survey_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      repo TEXT NOT NULL COLLATE NOCASE,
+      max_issues INTEGER NOT NULL,
+      calls INTEGER NOT NULL DEFAULT 0,
+      filed TEXT NOT NULL DEFAULT '[]',
+      held TEXT NOT NULL DEFAULT '[]',
+      started_at TEXT NOT NULL,
+      ended_at TEXT,
+      duration_ms INTEGER,
+      outcome TEXT,
+      error TEXT
+    );
+    CREATE INDEX survey_runs_open ON survey_runs (ended_at);
+    CREATE INDEX survey_runs_by_repo ON survey_runs (repo, id);
+    CREATE TABLE survey_schedules (
+      repo TEXT PRIMARY KEY COLLATE NOCASE,
+      schedule TEXT NOT NULL,
+      next_run_at TEXT NOT NULL
+    );`);
+}
+
+/** Puts a current database back into the shape it had before merges kept their PR's title. */
+function backToBeforeMergeTitles(db: Database): void {
+  backToBeforeAudits(db);
+  db.exec(`DROP INDEX merges_by_at;
+    DROP INDEX merges_by_task;
+    ALTER TABLE merges DROP COLUMN title;`);
+}
+
+/** Puts a current database back into the shape it had before samples kept IO pressure. */
+function backToBeforeIoPressure(db: Database): void {
+  backToBeforeMergeTitles(db);
+  db.exec("ALTER TABLE metric_samples DROP COLUMN io_pressure;");
+}
+
+/** Puts a current database back into the shape it had before threads kept their working time. */
+function backToBeforeWorkTime(db: Database): void {
+  backToBeforeIoPressure(db);
+  db.exec(`ALTER TABLE factory_threads DROP COLUMN work_ms;
+    ALTER TABLE factory_threads DROP COLUMN status_at;`);
+}
+
 /** Puts a current database back into the shape it had before screener runs kept rate limits. */
 function backToBeforeScreenerRateLimits(db: Database): void {
+  backToBeforeWorkTime(db);
   db.exec("ALTER TABLE screener_runs DROP COLUMN rate_limited;");
 }
 
@@ -308,7 +395,7 @@ describe("store migrations", () => {
       INSERT INTO card_events (card_id, at, kind, detail)
       VALUES (1, 'x', 'stage:Implementing', ''), (1, 'x', 'stage:Reverting', ''),
              (2, 'x', 'stage:Reverting', ''), (2, 'x', 'stage:Implementing', '');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 48)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 58)}`);
     db.close();
 
     db = openStore(path);
@@ -346,7 +433,7 @@ describe("store migrations", () => {
         VALUES ('env', 't1', 'Rename', 'p', 'm', 1, '8', 'implement', 'running', 'x', 'x');
       INSERT INTO factory_launches (client_request_id, environment_id, title, provider_instance_id, model, config_version, card_id, kind, status, created_at, updated_at)
         VALUES ('hephaestus-implement-8-0', 'env', 'Rename', 'p', 'm', 1, '8', 'implement', 'pending', 'x', 'x');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 35)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 45)}`);
     db.close();
 
     db = openStore(path);
@@ -391,7 +478,7 @@ describe("store migrations", () => {
         VALUES (4, 'octo/app', 7, 'Crash', 'Merging', 'x', 'x');
       INSERT INTO review_results (task_id, head_sha, reviewer, author, verdict, thread_id, at)
         VALUES (4, 'abc', 'codex', 'claude', 'approve', 't2', 'x');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 4)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 14)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -408,7 +495,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeScheduledReports(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 26)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 36)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -425,7 +512,7 @@ describe("store migrations", () => {
     db.exec(`INSERT INTO factory_threads (environment_id, thread_id, title, provider_instance_id, model,
         config_version, task_id, kind, status, created_at, updated_at)
       VALUES ('w1', 't1', 'Implement', 'hephaestus-claude', 'm', 1, '1', 'implement', 'completed', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 27)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 37)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -443,7 +530,7 @@ describe("store migrations", () => {
     backToBeforeIssueBody(db);
     db.exec(`INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Crash', 'stranger', 'external', 'awaiting-owner', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 22)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 32)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -459,7 +546,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeResearchRequests(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 23)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 33)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -475,7 +562,7 @@ describe("store migrations", () => {
     backToBeforeRestarts(db);
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, rounds, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Implementing', 2, 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 24)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 34)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -492,7 +579,7 @@ describe("store migrations", () => {
     backToBeforeIssueText(db);
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Queued', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 25)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 35)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -513,7 +600,7 @@ describe("store migrations", () => {
     db.exec(
       "INSERT INTO worker_projects (environment_id, repo, project_id) VALUES ('w1', 'octo/app', 'p1')",
     );
-    db.exec(`PRAGMA user_version = ${String(latest - 28)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 38)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -530,7 +617,7 @@ describe("store migrations", () => {
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforePendingIssues(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 30)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 40)}`);
     db.close();
     db = openStore(path);
     expect(userVersion(db)).toBe(latest);
@@ -557,7 +644,7 @@ describe("store migrations", () => {
              (3, 'x', 'stage:Escalated', 'to the owner: strict policy'),
              (4, 'x', 'stage:Escalated', 'to the owner: PR #5 comes from another repository'),
              (5, 'x', 'escalated:owner', 'Which format?');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 29)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 39)}`);
     db.close();
 
     db = openStore(path);
@@ -593,25 +680,20 @@ describe("store migrations", () => {
       VALUES ('hephaestus-implement-3-0', 'w1', 'Task 3', 'p', 'm', 1, '3', 'pending', 'x', 'x'),
              ('hephaestus-implement-7-0', 'w1', 'Task 7', 'p', 'm', 1, '7', 'launched', 'x', 'x'),
              ('hephaestus-implement-8-0', 'w1', 'Task 8', 'p', 'm', 1, '8', 'failed', 'x', 'x');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 32)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 42)}`);
     db.close();
 
     db = openStore(path);
     expect(
-      db
-        .prepare(
-          "SELECT id, stage, queue_order, worker_env, waiting, park_pending FROM tasks ORDER BY id",
-        )
-        .all(),
+      db.prepare("SELECT id, stage, queue_order, worker_env, waiting FROM tasks ORDER BY id").all(),
     ).toEqual([
-      { id: 1, stage: "Queued", queue_order: 2, worker_env: null, waiting: null, park_pending: 1 },
+      { id: 1, stage: "Queued", queue_order: 2, worker_env: null, waiting: null },
       {
         id: 2,
         stage: "Implementing",
         queue_order: null,
         worker_env: "w1",
         waiting: null,
-        park_pending: 0,
       },
       {
         id: 3,
@@ -619,16 +701,14 @@ describe("store migrations", () => {
         queue_order: null,
         worker_env: "w1",
         waiting: null,
-        park_pending: 0,
       },
-      { id: 4, stage: "Queued", queue_order: 1, worker_env: null, waiting: null, park_pending: 1 },
+      { id: 4, stage: "Queued", queue_order: 1, worker_env: null, waiting: null },
       {
         id: 5,
         stage: "Admitted",
         queue_order: null,
         worker_env: null,
         waiting: null,
-        park_pending: 0,
       },
       {
         id: 6,
@@ -636,7 +716,6 @@ describe("store migrations", () => {
         queue_order: null,
         worker_env: "w1",
         waiting: null,
-        park_pending: 0,
       },
       {
         id: 7,
@@ -644,10 +723,9 @@ describe("store migrations", () => {
         queue_order: null,
         worker_env: "w1",
         waiting: null,
-        park_pending: 0,
       },
       // A refused launch pins the task to its worker.
-      { id: 8, stage: "Queued", queue_order: 3, worker_env: "w1", waiting: null, park_pending: 1 },
+      { id: 8, stage: "Queued", queue_order: 3, worker_env: "w1", waiting: null },
     ]);
     expect(
       db
@@ -665,7 +743,7 @@ describe("store migrations", () => {
     backToBeforeWorkerFacts(db);
     db.exec(`INSERT INTO workers (environment_id, label, enabled, deployed_version, created_at, updated_at)
       VALUES ('w1', 'worker-1', 1, 3, 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 16)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 26)}`);
     db.close();
 
     db = openStore(path);
@@ -680,13 +758,156 @@ describe("store migrations", () => {
     db.close();
   });
 
+  it("drops the park flag from tasks, keeping each task", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    let db = openStore(path);
+    const latest = userVersion(db);
+    backToParkFlag(db);
+    db.exec(`PRAGMA user_version = ${String(latest - 2)}`);
+    db.exec(`INSERT INTO tasks (id, repo, title, stage, park_pending, created_at, updated_at)
+      VALUES (1, 'octo/app', 'queued', 'Queued', 1, 'x', 'x')`);
+    db.close();
+
+    db = openStore(path);
+    expect(userVersion(db)).toBe(latest);
+    const columns = db.prepare("SELECT name FROM pragma_table_info('tasks')").all();
+    expect(columns).not.toContainEqual({ name: "park_pending" });
+    expect(db.prepare("SELECT id, stage FROM tasks").all()).toEqual([{ id: 1, stage: "Queued" }]);
+    db.close();
+  });
+
+  it("keeps the audit runs recorded before summaries, which read with none", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    let db = openStore(path);
+    const latest = userVersion(db);
+    backToBeforeRunSummaries(db);
+    db.exec(`PRAGMA user_version = ${String(latest - 3)}`);
+    db.exec(`INSERT INTO audit_runs (repo, audit, max_issues, started_at, ended_at, outcome)
+      VALUES ('octo/app', 'Design drift', 3, 'x', 'y', 'finished')`);
+    db.close();
+
+    db = openStore(path);
+    expect(userVersion(db)).toBe(latest);
+    expect(db.prepare("SELECT audit, outcome, summary FROM audit_runs").all()).toEqual([
+      { audit: "Design drift", outcome: "finished", summary: null },
+    ]);
+    db.close();
+  });
+
+  it("adds the table of audits queued to run now to an installed database", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    let db = openStore(path);
+    const latest = userVersion(db);
+    backToBeforeAuditRequests(db);
+    db.exec(`PRAGMA user_version = ${String(latest - 5)}`);
+    db.close();
+    db = openStore(path);
+    expect(userVersion(db)).toBe(latest);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM audit_requests").get()).toEqual({ n: 0 });
+    db.close();
+  });
+
+  it("adds the tables of script proposals to an installed database", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    let db = openStore(path);
+    const latest = userVersion(db);
+    backToBeforeScriptProposals(db);
+    db.exec(`PRAGMA user_version = ${String(latest - 6)}`);
+    db.close();
+
+    db = openStore(path);
+    expect(userVersion(db)).toBe(latest);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM script_proposals").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM script_evidence").get()).toEqual({ n: 0 });
+    db.close();
+  });
+
+  it("drops the design survey's tables and their rows, and adds the audit tables", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    let db = openStore(path);
+    const latest = userVersion(db);
+    backToBeforeAudits(db);
+    db.exec(`PRAGMA user_version = ${String(latest - 7)}`);
+    db.exec(`INSERT INTO survey_runs (repo, max_issues, started_at) VALUES ('octo/app', 3, 'x');
+      INSERT INTO survey_schedules (repo, schedule, next_run_at) VALUES ('octo/app', '0 3 * * 1', 'x');
+      INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, created_at, updated_at)
+        VALUES ('octo/app', 7, 'Drift', 'hephaestus', 'factory', 'surveyor', 'awaiting-owner', 'x', 'x');`);
+    db.close();
+
+    db = openStore(path);
+    expect(userVersion(db)).toBe(latest);
+    const tables = (
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]
+    ).map((row) => row.name);
+    expect(tables).toEqual(expect.arrayContaining(["audit_runs", "audit_schedules"]));
+    expect(tables.filter((name) => name.startsWith("survey_"))).toEqual([]);
+    expect(db.prepare("SELECT audit FROM audit_runs").all()).toEqual([]);
+    expect(db.prepare("SELECT filed_by, audit FROM issues").all()).toEqual([
+      { filed_by: "surveyor", audit: null },
+    ]);
+    db.close();
+  });
+
+  it("keeps the merges recorded before PR titles, which read with none", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    let db = openStore(path);
+    const latest = userVersion(db);
+    backToBeforeMergeTitles(db);
+    db.exec(`PRAGMA user_version = ${String(latest - 8)}`);
+    db.exec(
+      "INSERT INTO merges (repo, pr_number, merge_sha, task_id, revert, at) VALUES ('octo/app', 5, 'abc', 1, 0, 'x')",
+    );
+    db.close();
+
+    db = openStore(path);
+    expect(userVersion(db)).toBe(latest);
+    expect(db.prepare("SELECT pr_number, title FROM merges").all()).toEqual([
+      { pr_number: 5, title: null },
+    ]);
+    db.close();
+  });
+
+  it("keeps the samples stored before IO pressure, which read with none", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    let db = openStore(path);
+    const latest = userVersion(db);
+    backToBeforeIoPressure(db);
+    db.exec(`PRAGMA user_version = ${String(latest - 9)}`);
+    db.exec(
+      "INSERT INTO metric_samples (source, at, cpu_load, memory_percent, disk_percent) VALUES ('host', '2026-11-25T12:00:00.000Z', 1.5, 40, 60)",
+    );
+    db.close();
+
+    db = openStore(path);
+    expect(userVersion(db)).toBe(latest);
+    expect(
+      readSamples(db, "host", new Date("2026-11-25T00:00:00Z"), new Date("2026-11-26T00:00:00Z")),
+    ).toEqual([
+      {
+        at: "2026-11-25T12:00:00.000Z",
+        cpuLoad: 1.5,
+        memoryPercent: 40,
+        diskPercent: 60,
+        ioPressure: null,
+      },
+    ]);
+    db.close();
+  });
+
   it("adds the table of resource samples to an installed database", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
     const latest = userVersion(db);
     backToBeforeMetricSamples(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 13)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 23)}`);
     db.close();
 
     db = openStore(path);
@@ -705,7 +926,7 @@ describe("store migrations", () => {
       VALUES (4, 'octo/app', 'Before holds', 'Merging', 'a', 'b');
       INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Before holds', 'hephaestus', 'factory', 'awaiting-owner', 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 15)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 25)}`);
     db.close();
 
     db = openStore(path);
@@ -742,7 +963,7 @@ describe("store migrations", () => {
       INSERT INTO worker_tasks (id, environment_id, kind, client_request_id, thread_id, status,
         detail, created_seq, done_seq, created_at, updated_at)
       VALUES (7, 'w1', 'deploy', 'r7', 't7', 'succeeded', '{"instances":"wrote"}', 3, 4, 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 17)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 27)}`);
     db.close();
 
     db = openStore(path);
@@ -778,7 +999,7 @@ describe("store migrations", () => {
     backToUntitledVersions(db);
     db.exec(`INSERT INTO config_versions (state, author, message, created_at, document)
       VALUES ('draft', 'improver', 'Tighten the review skill. It missed two failing tests.', 'x', '{}');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 31)}`);
+    db.exec(`PRAGMA user_version = ${String(latest - 41)}`);
     db.close();
 
     db = openStore(path);
@@ -874,7 +1095,66 @@ describe("transaction", () => {
   });
 });
 
+const storeModule = fileURLToPath(new URL("../src/store.ts", import.meta.url));
+
+/** Runs an ES module in a new Node process, which a stray worker thread would keep from exiting. */
+function runModule(source: string): SpawnSyncReturns<string> {
+  return spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--input-type=module", "-e", source],
+    { encoding: "utf8", timeout: 20_000 },
+  );
+}
+
 describe("openStore", () => {
+  it("commits without an fsync and leaves checkpoints off the main connection", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const db = openStore(join(dir, "state.db"));
+    expect(pragma(db, "synchronous")).toBe(1);
+    expect(pragma(db, "wal_autocheckpoint")).toBe(0);
+    db.close();
+    const memory = openStore(":memory:");
+    expect(pragma(memory, "synchronous")).toBe(1);
+    memory.close();
+  });
+
+  it("runs no checkpoint on the main connection however much it writes", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    const db = openStore(path);
+    const before = statSync(path).size;
+    writeMegabytes(db, 8);
+    expect(statSync(path).size).toBe(before);
+    expect(statSync(`${path}-wal`).size).toBeGreaterThan(8_000_000);
+    db.close();
+  });
+
+  it("lets a command exit after a migration fails, with the store never closed", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    const existing = new DatabaseSync(path);
+    existing.exec("CREATE TABLE meta (key TEXT)");
+    existing.close();
+    const run = runModule(
+      `import { openStore } from ${JSON.stringify(storeModule)};
+       try { openStore(${JSON.stringify(path)}); } catch { console.log("migration failed"); }`,
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe("migration failed\n");
+  });
+
+  it("lets a command exit after a checkpoint, with the store never closed", () => {
+    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+    const path = join(dir, "state.db");
+    const run = runModule(
+      `import { checkpoint, openStore } from ${JSON.stringify(storeModule)};
+       const result = await checkpoint(openStore(${JSON.stringify(path)}));
+       console.log(result === undefined ? "none" : "checkpointed");`,
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe("checkpointed\n");
+  });
+
   it("prints no warning that SQLite is experimental", () => {
     const store = fileURLToPath(new URL("../src/store.ts", import.meta.url));
     const run = spawnSync(
@@ -912,6 +1192,29 @@ describe("schema indexes", () => {
   }
 
   it.each([
+    [
+      "the script proposals that wait for the owner",
+      "SELECT id FROM script_proposals WHERE state = 'draft' ORDER BY id DESC",
+      "script_proposals",
+    ],
+    [
+      "the filed script proposals that hold one of some issues",
+      `SELECT repo, issue_number AS number FROM script_proposals
+       WHERE issue_number IN (?, ?) AND state = 'filed'`,
+      "script_proposals",
+    ],
+    [
+      "the factory issues a filer filed under some titles, with their tasks' text",
+      `SELECT i.repo, i.number, t.issue_body AS kept_body
+       FROM issues i LEFT JOIN tasks t ON t.id = i.task_id
+       WHERE i.filed_by = ? AND i.provenance = 'factory' AND i.title IN (?, ?)`,
+      "i",
+    ],
+    [
+      "a script proposal's evidence",
+      "SELECT environment_id, thread_id, note FROM script_evidence WHERE proposal_id = ? ORDER BY rowid",
+      "script_evidence",
+    ],
     [
       "an issue by repo, in any case, and number",
       "SELECT blocked_by FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?",
@@ -966,19 +1269,81 @@ describe("schema indexes", () => {
       "worker_tasks",
     ],
     [
-      "the open survey runs",
-      "SELECT id FROM survey_runs WHERE ended_at IS NULL ORDER BY id DESC",
-      "survey_runs",
+      "a worker's latest task of a kind before another task",
+      "SELECT id FROM worker_tasks WHERE environment_id = ? AND kind = ? AND id < ? ORDER BY id DESC LIMIT 1",
+      "worker_tasks",
     ],
     [
-      "a project's latest ended survey run",
-      "SELECT id FROM survey_runs WHERE repo = ? AND ended_at IS NOT NULL ORDER BY id DESC LIMIT 1",
-      "survey_runs",
+      "the open audit runs",
+      "SELECT id FROM audit_runs WHERE ended_at IS NULL ORDER BY id DESC",
+      "audit_runs",
     ],
     [
-      "a project's open survey run",
-      "SELECT 1 FROM survey_runs WHERE ended_at IS NULL AND repo = ?",
-      "survey_runs",
+      "a task's failed lead runs since its last decided one",
+      `SELECT to_owner AS toOwner FROM lead_runs
+         WHERE task_id = ? AND outcome = 'failed' AND id > COALESCE(
+           (SELECT MAX(id) FROM lead_runs WHERE task_id = ? AND outcome = 'decided'), 0)
+         ORDER BY id DESC LIMIT ?`,
+      "lead_runs",
+    ],
+    [
+      "a task's newest events of some kinds",
+      `SELECT id, taskId, at, kind, detail FROM (SELECT id, task_id AS taskId, at, kind, detail
+         FROM task_events WHERE task_id = ? AND kind = ? ORDER BY id DESC LIMIT ?)
+       UNION ALL SELECT id, taskId, at, kind, detail FROM (SELECT id, task_id AS taskId, at, kind, detail
+         FROM task_events WHERE task_id = ? AND kind = ? ORDER BY id DESC LIMIT ?)`,
+      "task_events",
+    ],
+    [
+      "a task's last failed lead run",
+      `SELECT error FROM lead_runs WHERE task_id = ? AND outcome = 'failed'
+         ORDER BY id DESC LIMIT 1`,
+      "lead_runs",
+    ],
+    [
+      "the open lead runs",
+      "UPDATE lead_runs SET ended_at = ?, outcome = 'stopped', error = ? WHERE ended_at IS NULL",
+      "lead_runs",
+    ],
+    [
+      "the latest ended run of each named audit of a project",
+      `SELECT id FROM audit_runs WHERE id IN (
+         SELECT (SELECT r.id FROM audit_runs r
+                 WHERE r.repo = ? AND r.audit = n.value AND r.ended_at IS NOT NULL
+                 ORDER BY r.id DESC LIMIT 1)
+         FROM json_each(?) n)`,
+      "audit_runs",
+    ],
+    [
+      "an audit's last ended runs, newest first",
+      `SELECT id, summary FROM audit_runs
+         WHERE repo = ? AND audit = ? AND ended_at IS NOT NULL ORDER BY id DESC LIMIT ?`,
+      "audit_runs",
+    ],
+    [
+      "a project's open audit run",
+      "SELECT audit FROM audit_runs WHERE ended_at IS NULL AND repo = ?",
+      "audit_runs",
+    ],
+    [
+      "a project's audit schedules",
+      "SELECT repo, audit, schedule, next_run_at FROM audit_schedules WHERE repo = ? COLLATE NOCASE",
+      "audit_schedules",
+    ],
+    [
+      "one audit's schedule",
+      "DELETE FROM audit_schedules WHERE repo = ? AND audit = ?",
+      "audit_schedules",
+    ],
+    [
+      "a project's audits queued to run now",
+      "SELECT audit FROM audit_requests WHERE repo = ? COLLATE NOCASE",
+      "audit_requests",
+    ],
+    [
+      "one audit queued to run now",
+      "DELETE FROM audit_requests WHERE repo = ? AND audit = ?",
+      "audit_requests",
     ],
     [
       "a task's advisory review findings",
@@ -1022,6 +1387,17 @@ describe("schema indexes", () => {
       "factory_launches",
     ],
     [
+      "the task events after an event",
+      "SELECT id, task_id AS taskId, at, kind, detail FROM task_events WHERE id > ? ORDER BY id LIMIT ?",
+      "task_events",
+    ],
+    [
+      "a task's moves into some stages before an event",
+      `SELECT id, task_id AS taskId, at, kind, detail FROM task_events
+       WHERE task_id = ? AND id < ? AND kind IN (?, ?) ORDER BY id`,
+      "task_events",
+    ],
+    [
       "the task events of one kind since a time",
       "SELECT task_id, at FROM task_events WHERE kind = 'stage:Done' AND at >= ?",
       "task_events",
@@ -1051,6 +1427,94 @@ describe("schema indexes", () => {
       `SELECT source, at, cpu_load, memory_percent, disk_percent FROM metric_samples
        WHERE source IN (?, ?) AND at >= ? AND at <= ? ORDER BY source, at`,
       "metric_samples",
+    ],
+    [
+      "the merges in a time range, with whether each was reverted",
+      `SELECT m.repo, m.pr_number AS prNumber, COALESCE(m.title, c.title) AS title,
+         c.issue_number AS issueNumber, m.at AS mergedAt,
+         EXISTS (SELECT 1 FROM merges r WHERE r.task_id = m.task_id AND r.revert = 1 AND r.at >= m.at
+           AND NOT EXISTS (SELECT 1 FROM merges n WHERE n.task_id = m.task_id AND n.revert = 0
+             AND n.at > m.at AND n.at <= r.at)) AS reverted
+       FROM merges m JOIN tasks c ON c.id = m.task_id
+       WHERE m.revert = 0 AND m.at >= @since AND m.at <= @until AND (@repo IS NULL OR m.repo = @repo)
+       ORDER BY m.at`,
+      // SQLite names the table by its alias in the plan.
+      "m",
+    ],
+    [
+      "the Admitted tasks of admitted issues without a board task",
+      `SELECT tasks.id AS taskId, issues.repo, issues.number, issues.title FROM tasks JOIN issues
+         ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+           AND issues.task_id = tasks.id
+       WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL`,
+      "tasks",
+    ],
+    [
+      "the issue of each Admitted task without a board task",
+      `SELECT tasks.id AS taskId, issues.repo, issues.number, issues.title FROM tasks JOIN issues
+         ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+           AND issues.task_id = tasks.id
+       WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL`,
+      "issues",
+    ],
+    [
+      "the Admitted tasks without a board task whose issues have parents",
+      `WITH RECURSIVE up (task_id, repo, number, above_task, parent_repo, parent_number, depth) AS (
+           SELECT tasks.id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, 1
+           FROM tasks JOIN issues
+             ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+               AND issues.task_id = tasks.id
+           JOIN issues parent
+             ON parent.repo = issues.parent_repo COLLATE NOCASE AND parent.number = issues.parent_number
+           WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL
+           UNION ALL
+           SELECT up.task_id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, up.depth + 1
+           FROM up JOIN issues parent
+             ON parent.repo = up.parent_repo COLLATE NOCASE AND parent.number = up.parent_number
+           WHERE up.depth < 10
+         )
+         SELECT up.task_id AS taskId, up.depth, up.repo, up.number, t.id AS aboveTask
+         FROM up CROSS JOIN tasks t ON t.id = up.above_task
+         WHERE t.started_at IS NOT NULL AND t.stage NOT IN ('Done', 'Abandoned')`,
+      "tasks",
+    ],
+    [
+      "the issues above each Admitted task without a board task",
+      `WITH RECURSIVE up (task_id, repo, number, above_task, parent_repo, parent_number, depth) AS (
+           SELECT tasks.id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, 1
+           FROM tasks JOIN issues
+             ON issues.repo = tasks.repo COLLATE NOCASE AND issues.number = tasks.issue_number
+               AND issues.task_id = tasks.id
+           JOIN issues parent
+             ON parent.repo = issues.parent_repo COLLATE NOCASE AND parent.number = issues.parent_number
+           WHERE tasks.stage = 'Admitted' AND tasks.hermes_task_id IS NULL
+           UNION ALL
+           SELECT up.task_id, parent.repo, parent.number, parent.task_id, parent.parent_repo,
+             parent.parent_number, up.depth + 1
+           FROM up JOIN issues parent
+             ON parent.repo = up.parent_repo COLLATE NOCASE AND parent.number = up.parent_number
+           WHERE up.depth < 10
+         )
+         SELECT up.task_id AS taskId, up.depth, up.repo, up.number, t.id AS aboveTask
+         FROM up CROSS JOIN tasks t ON t.id = up.above_task
+         WHERE t.started_at IS NOT NULL AND t.stage NOT IN ('Done', 'Abandoned')`,
+      "issues",
+    ],
+    [
+      "an audit's findings waiting on Triage",
+      `SELECT COUNT(*) AS n FROM issues
+       WHERE repo = ? COLLATE NOCASE AND audit = ? AND ${WAITING_SQL}`,
+      "issues",
+    ],
+    [
+      "an audit's findings with unfinished tasks",
+      `SELECT COUNT(*) AS n FROM issues i JOIN tasks c ON c.id = i.task_id
+       WHERE i.repo = ? COLLATE NOCASE AND i.audit = ? AND i.provenance = 'factory'
+         AND i.filed_by = 'auditor' AND c.stage NOT IN ('Done', 'Abandoned')`,
+      "i",
     ],
   ])("looks up %s through an index", (_name, sql, table) => {
     const details = plan(sql);

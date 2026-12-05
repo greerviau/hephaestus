@@ -16,7 +16,7 @@ import { redirect, type PageOptions, type Route, type RouteContext } from "./htt
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
 
-export type ConfigTab = "factory" | "models" | "agents" | "chat" | "versions" | "json";
+type ConfigTab = "factory" | "models" | "agents" | "chat" | "reports" | "versions" | "json";
 
 /** The forms first, then the versions they save, then the whole config. */
 const TABS: readonly (readonly [ConfigTab, string, string])[] = [
@@ -24,6 +24,7 @@ const TABS: readonly (readonly [ConfigTab, string, string])[] = [
   ["models", "/settings/models", "Models"],
   ["agents", "/settings/agents", "Agents"],
   ["chat", "/settings/chat", "Chat"],
+  ["reports", "/settings/reports", "Reports"],
   ["versions", "/settings/versions", "Versions"],
   ["json", "/settings/json", "JSON"],
 ];
@@ -86,7 +87,11 @@ export function configTab(
 ): void {
   const here = TABS.find(([name]) => name === tab)?.[1] ?? "/settings";
   // The same count as the sidebar's Settings badge: the proposals that wait for the owner.
-  const waiting = context.store.value("proposals", () => factory.store.draftProposals().length, 0);
+  const waiting = context.store.value(
+    "proposals",
+    () => factory.store.draftProposals().length + (factory.scripts?.waiting().length ?? 0),
+    0,
+  );
   context.render(
     "Settings",
     `${tabs(
@@ -305,7 +310,7 @@ export function baseOf(factory: FactoryPages, form: URLSearchParams): ConfigVers
   return base !== undefined && String(base.id) === (form.get("parentId") ?? "") ? base : undefined;
 }
 
-export interface Save {
+interface Save {
   document: FactoryConfig;
   message: string;
   base: ConfigVersion;

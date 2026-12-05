@@ -3,7 +3,7 @@ import type { SecretsFile } from "../config/secrets.js";
 import { exec } from "../exec.js";
 import type { Credential } from "./connection.js";
 
-export interface T3Token {
+interface T3Token {
   accessToken: string;
   /** Milliseconds since the epoch. */
   expiresAt: number;

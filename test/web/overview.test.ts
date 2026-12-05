@@ -3,6 +3,7 @@ import type { WorkerView } from "../../src/workers/manager.js";
 import { MERGE, SHA, implementResult, pr, reviewResult } from "../factory/harness.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { MAX_FORM_BYTES } from "../../src/web/http.js";
+import { STYLESHEET } from "../../src/web/style.js";
 import { sampleConfig } from "../config/fixtures.js";
 import {
   atOneThreadLimit,
@@ -190,6 +191,68 @@ describe("Home", () => {
     expect(html).toContain('<a href="/work">Open work</a>');
   });
 
+  it("puts a progress row's project on one line and its activity, wrapping only at spaces, on the next", async () => {
+    dashboard = await startDashboard({
+      ...setUp(),
+      workers: [{ ...readyWorker(), label: "mark-01" }],
+    });
+    const running = runningTask(dashboard.h);
+
+    const { html } = await dashboard.get("/");
+
+    expect(html).toContain(
+      `<a class="row" href="/work/${String(running)}"><div class="main"><span class="title">#8 Add a cache</span><span class="subline">task ${String(running)} <span aria-hidden="true">&middot;</span> octo/app<span class="line"><span class="at-spaces">Implement on <span class="nobr">mark-01,</span> Codex</span></span></span></div>`,
+    );
+  });
+
+  it("heads a progress row's second line with its task id and repo, as the Work page does", async () => {
+    dashboard = await startDashboard({
+      ...setUp(),
+      workers: [{ ...readyWorker(), label: "mark-01" }],
+    });
+    const running = runningTask(dashboard.h);
+    const head = `task ${String(running)} <span aria-hidden="true">&middot;</span> octo/app`;
+
+    const home = (await dashboard.get("/")).html;
+    const work = (await dashboard.get("/work?tab=active")).html;
+
+    expect(work).toContain(`<span class="subline">${head}`);
+    expect(home).toContain(
+      `<a class="row" href="/work/${String(running)}"><div class="main"><span class="title">#8 Add a cache</span><span class="subline">${head}<span class="line"><span class="at-spaces">Implement on <span class="nobr">mark-01,</span> Codex</span></span></span></div>`,
+    );
+    const progress = home.slice(
+      home.indexOf("<h2>In progress"),
+      home.indexOf("<h2>Recently finished"),
+    );
+    expect(progress.split("octo/app")).toHaveLength(2);
+    expect(progress).toContain(">Implementing<");
+  });
+
+  it("wraps a progress row's activity at spaces only, never inside a machine name", () => {
+    // The subline breaks anywhere and browsers break after a hyphen; both must be off here.
+    expect(STYLESHEET).toContain(".row .subline .line { display: block; }");
+    expect(STYLESHEET).toContain(".at-spaces { overflow-wrap: normal; }");
+    expect(STYLESHEET).toContain(".at-spaces .nobr { white-space: nowrap; }");
+  });
+
+  it("shows why a task went back to the lead on its progress row's second line", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    const id = h.tasks.create({ repo: "octo/other", issueNumber: 3, title: "With the lead" }).id;
+    h.tasks.transition(id, "Queued", "the lead queued the work");
+    h.tasks.transition(id, "Implementing", "work started");
+    h.tasks.transition(id, "Escalated", "needs the lead", {
+      escalatedTo: "lead",
+      reason: "Stuck on a <flaky> test",
+    });
+
+    const { html } = await dashboard.get("/");
+
+    expect(html).toContain(
+      `<span class="subline">task ${String(id)} <span aria-hidden="true">&middot;</span> octo/other<span class="line">Stuck on a &lt;flaky&gt; test</span></span>`,
+    );
+  });
+
   it("leaves queued and admitted tasks out of In progress and out of its counts", async () => {
     dashboard = await startDashboard(setUp());
     const { h } = dashboard;
@@ -358,10 +421,11 @@ describe("Home", () => {
     expect(mine).toContain('<span class="count">1<span class="sr-only"> wait</span></span>');
   });
 
-  it("counts a design survey finding in Home's Triage row", async () => {
+  it("counts an audit finding in Home's Triage row", async () => {
     dashboard = await startDashboard(setUp());
     await dashboard.h.intake.fileFinding(
       "octo/app",
+      "Design drift",
       "Branch name built twice",
       "## Problem\n\nTwo modules build it.\n\n## Acceptance criteria\n\n1. One module builds it.",
     );
@@ -679,6 +743,76 @@ describe("Home", () => {
     const unknown = (await dashboard.get("/")).html;
     expect(unknown).not.toMatch(SIGNED_IN);
     expect(unknown).not.toContain("usage limit reached");
+  });
+
+  it("groups workers that reached a usage limit with the same message into one notice", async () => {
+    const limited = (environmentId: string, label: string): WorkerView => ({
+      ...readyWorker(),
+      environmentId,
+      label,
+      codex: "limited",
+      ready: false,
+      ownerStep: false,
+    });
+    const codexText =
+      "Codex reached the provider&#39;s usage limit, so the sign-in check could not run. Hephaestus checks again on its own.";
+    const boxes = (html: string): string[] =>
+      [...html.matchAll(/<div class="box-title">.*?<span>([^<]*)<\/span>/g)]
+        .map((match) => match[1] ?? "")
+        .filter((title) => /usage limit reached/i.test(title));
+
+    const claudeOnThree = {
+      ...limited("w3", "worker three"),
+      codex: "signed-in",
+      claude: "limited",
+    } as const;
+    dashboard = await startDashboard({
+      ...setUp(),
+      workers: [
+        limited("w1", "worker one"),
+        claudeOnThree,
+        { ...limited("w4", "worker four"), enabled: false },
+        limited("w2", "worker two"),
+      ],
+    });
+    const grouped = (await dashboard.get("/")).html;
+    expect(boxes(grouped)).toEqual([
+      "Usage limit reached: worker one, worker two",
+      "worker three: usage limit reached",
+    ]);
+    expect(grouped.split(codexText).length - 1).toBe(1);
+    expect(grouped).toContain(
+      "Claude reached the provider&#39;s usage limit, so the sign-in check could not run.",
+    );
+    await dashboard.close();
+
+    // The setup checklist groups them the same way.
+    dashboard = await startDashboard({
+      workers: [limited("w1", "worker one"), limited("w2", "worker two")],
+    });
+    const setup = (await dashboard.get("/")).html;
+    expect(setup).toContain("<h2>Set up the factory</h2>");
+    expect(boxes(setup)).toEqual(["Usage limit reached: worker one, worker two"]);
+    await dashboard.close();
+
+    // A worker whose limit cleared leaves the group, and the last one leaves no notice.
+    dashboard = await startDashboard({
+      ...setUp(),
+      workers: [
+        limited("w1", "worker one"),
+        { ...readyWorker(), environmentId: "w2", label: "worker two" },
+      ],
+    });
+    const one = (await dashboard.get("/")).html;
+    expect(boxes(one)).toEqual(["worker one: usage limit reached"]);
+    expect(one).toContain(codexText);
+    await dashboard.close();
+
+    dashboard = await startDashboard({
+      ...setUp(),
+      workers: [readyWorker(), { ...readyWorker(), environmentId: "w2", label: "worker two" }],
+    });
+    expect(boxes((await dashboard.get("/")).html)).toEqual([]);
   });
 
   it.each([

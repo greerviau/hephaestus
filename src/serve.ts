@@ -14,7 +14,8 @@ import type { Pipeline } from "./factory/pipeline.js";
 import { PullRequestEvidence } from "./factory/pr-evidence.js";
 import type { ScheduledReports } from "./factory/reports.js";
 import type { Suggestions } from "./factory/suggestions.js";
-import type { DesignSurveys } from "./factory/survey.js";
+import type { Audits } from "./factory/audit.js";
+import type { LeadRuns } from "./factory/lead-runs.js";
 import { USAGE_POLL_MS, type UsageMonitor } from "./factory/usage.js";
 import { hermesRunner } from "./hermes/cli.js";
 import { FactoryModel, spawnLogin } from "./hermes/factory-model.js";
@@ -33,7 +34,7 @@ import { SelfUpdate } from "./self-update.js";
 import { createDashboardServer } from "./server.js";
 import { SystemdUserService, runCommand } from "./service.js";
 import { CONFIG_REPO_KEY, factoryEngine, t3Client, workerManager } from "./services.js";
-import { openStore } from "./store.js";
+import { CHECKPOINT_INTERVAL_MS, checkpoint, openStore } from "./store.js";
 import { ThreadEvents } from "./t3/events.js";
 import { ThreadFollower } from "./t3/follower.js";
 import { cachedEnvironments } from "./t3/origin.js";
@@ -60,7 +61,8 @@ export interface LoopParts {
   pipeline: Pick<Pipeline, "tick">;
   intake: Pick<Intake, "poll">;
   suggestions: Pick<Suggestions, "sweep">;
-  surveys: Pick<DesignSurveys, "tick">;
+  audits: Pick<Audits, "tick">;
+  leadRuns: Pick<LeadRuns, "tick">;
   resourceAlerts: Pick<ResourceAlerts, "check">;
   workers: Pick<WorkerManager, "tick">;
   reports: Pick<ScheduledReports, "tick">;
@@ -68,6 +70,7 @@ export interface LoopParts {
   messaging?: Pick<Messaging, "sendAlerts"> | undefined;
   requests?: Pick<RequestThreads, "tick"> | undefined;
   backups: { store: ConfigStore; dir: string };
+  checkpoint: () => Promise<unknown>;
 }
 
 /** Every loop the service runs. */
@@ -127,7 +130,14 @@ export function serviceLoops(parts: LoopParts): Loop[] {
         await parts.suggestions.sweep();
       },
     },
-    { failure: "Running design surveys failed", every: 60_000, pass: () => parts.surveys.tick() },
+    { failure: "Running audits failed", every: 60_000, pass: () => parts.audits.tick() },
+    {
+      failure: "Starting lead runs failed",
+      every: 20_000,
+      pass: () => {
+        parts.leadRuns.tick();
+      },
+    },
     {
       failure: "Checking the host and worker resources failed",
       every: 60_000,
@@ -154,6 +164,11 @@ export function serviceLoops(parts: LoopParts): Loop[] {
           },
         ]),
     backupLoop(parts.backups.store, parts.backups.dir),
+    {
+      failure: "Checkpointing the state database failed",
+      every: CHECKPOINT_INTERVAL_MS,
+      pass: parts.checkpoint,
+    },
   ];
 }
 
@@ -215,21 +230,11 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
           tasks: engine.tasks,
           dashboardUrl: () => dashboardUrl(config.host, config.port),
           extraAlerts: () => [
-            ...proposalAlerts(store.draftProposals()),
+            ...proposalAlerts(store.draftProposals(), engine.scripts.waiting()),
             ...workerAlerts(workers.views()),
           ],
         });
   chat.messaging = messaging;
-  try {
-    // A Discord bot saved with a request channel answered there without a mention.
-    if (messaging?.upgrade() === true) {
-      messaging.restart().catch((error: unknown) => {
-        console.error("Restarting the gateway after the chat upgrade failed", error);
-      });
-    }
-  } catch (error) {
-    console.error("Upgrading the chat settings failed", error);
-  }
   const factoryModel =
     messaging === undefined || hermesPath === undefined
       ? undefined
@@ -279,13 +284,15 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     pipeline: engine.pipeline,
     intake: engine.intake,
     suggestions: engine.suggestions,
-    surveys: engine.surveys,
+    audits: engine.audits,
+    leadRuns: engine.leadRuns,
     resourceAlerts,
     workers,
     reports: engine.reports,
     messaging,
     requests,
     backups: { store, dir: paths.backups },
+    checkpoint: () => checkpoint(db),
   })) {
     loops.start(loop);
   }
@@ -300,6 +307,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     }),
     updating: () => updateLocked(paths.updateLock),
     updateBranch,
+    checkForUpdates: () => versionCheck.check(),
     version: () => {
       const state = versionCheck.state();
       return state === undefined ? undefined : { ...state, command: updateCommand };
@@ -307,9 +315,11 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     tasks: engine.tasks,
     intake: engine.intake,
     suggestions: engine.suggestions,
-    surveys: engine.surveys,
+    audits: engine.audits,
+    scripts: engine.scripts,
     pipeline: engine.pipeline,
     usage: engine.usage,
+    reports: engine.reports,
     events,
     mcp: engine.mcp,
     store,
@@ -365,8 +375,9 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
   // and a pass waiting on T3 ends soon after.
   await connection.close();
   await follower;
-  // Passes write to the database until they end.
+  // Passes and lead runs write to the database until they end.
   await passes;
+  await engine.leadRuns.idle();
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
   db.close();

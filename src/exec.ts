@@ -10,7 +10,7 @@ import {
 const KILL_AFTER_MS = 10_000;
 const MAX_BUFFER = 64 * 1024 * 1024;
 
-export interface ExecOptions {
+interface ExecOptions {
   cwd?: string | undefined;
   /** Variables added to Hephaestus's own environment. */
   env?: NodeJS.ProcessEnv | undefined;
@@ -24,7 +24,7 @@ export interface ExecOptions {
   maxBuffer?: number;
 }
 
-export interface ExecResult {
+interface ExecResult {
   stdout: string;
   stderr: string;
 }
@@ -125,7 +125,7 @@ export function start(
   return child;
 }
 
-export interface SyncResult {
+interface SyncResult {
   status: number;
   stdout: string;
   stderr: string;

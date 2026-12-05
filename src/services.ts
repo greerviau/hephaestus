@@ -7,11 +7,13 @@ import { SecretsFile } from "./config/secrets.js";
 import type { ConfigStore, ConfigVersion } from "./config/store.js";
 import { GitHub } from "./factory/github.js";
 import { Intake } from "./factory/intake.js";
+import { LeadRuns } from "./factory/lead-runs.js";
 import { FactoryMcp } from "./factory/mcp.js";
 import { Pipeline } from "./factory/pipeline.js";
 import { ScheduledReports } from "./factory/reports.js";
 import { Screener } from "./factory/screener.js";
-import { DesignSurveys, SurveyRuns } from "./factory/survey.js";
+import { AuditRuns, Audits } from "./factory/audit.js";
+import { ScriptProposals } from "./factory/script-proposals.js";
 import { Suggestions } from "./factory/suggestions.js";
 import { TaskStore } from "./factory/tasks.js";
 import { UsageMonitor, claudeReader, codexReader } from "./factory/usage.js";
@@ -79,7 +81,9 @@ export function factoryEngine(
   reports: ScheduledReports;
   usage: UsageMonitor;
   suggestions: Suggestions;
-  surveys: DesignSurveys;
+  audits: Audits;
+  leadRuns: LeadRuns;
+  scripts: ScriptProposals;
 } {
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
   const github = new GitHub(ghPath);
@@ -144,6 +148,7 @@ export function factoryEngine(
     issues: github,
     pulls: github,
     projectCode: github,
+    changeHistory: github,
     reports,
     chatTokens: (platform) => chat.messaging?.credentials(platform)?.token,
   });
@@ -159,20 +164,48 @@ export function factoryEngine(
         ? hermesRunner(hermesPath, paths.hermes)
         : undefined,
   });
-  const surveys = new DesignSurveys({
+  const audits = new Audits({
     db,
-    runs: new SurveyRuns({ db }),
+    runs: new AuditRuns({ db }),
+    intake,
     config: () => deployed()?.document,
-    // A deploy, or the sync after an update that added the role, creates the surveyor's profile.
+    // A deploy, or the sync after an update that added the role, creates the auditor's profile.
     hermes: () =>
-      hermesPath !== undefined && existsSync(join(paths.hermes, "profiles", "surveyor"))
+      hermesPath !== undefined && existsSync(join(paths.hermes, "profiles", "auditor"))
         ? hermesRunner(hermesPath, paths.hermes)
         : undefined,
   });
+  const leadRuns = new LeadRuns({
+    db,
+    tasks,
+    // The Hermes board's dispatcher runs the lead while the board exists, so Hephaestus starts
+    // lead runs only once there is none.
+    hermes: () =>
+      hermesPath !== undefined &&
+      board() === undefined &&
+      existsSync(join(paths.hermes, "profiles", "lead"))
+        ? hermesRunner(hermesPath, paths.hermes)
+        : undefined,
+    pipeline,
+  });
   // Runs still open belong to a Hephaestus that stopped during them.
   suggestions.recover();
-  surveys.recover();
-  return { intake, pipeline, tasks, mcp, github, reports, usage, suggestions, surveys };
+  audits.recover();
+  leadRuns.recover();
+  const scripts = new ScriptProposals({ db, tasks, events, intake });
+  return {
+    intake,
+    pipeline,
+    tasks,
+    mcp,
+    github,
+    reports,
+    usage,
+    suggestions,
+    audits,
+    leadRuns,
+    scripts,
+  };
 }
 
 /** The worker manager the service and uninstall share. */

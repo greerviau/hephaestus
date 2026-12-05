@@ -5,7 +5,8 @@ Hephaestus installs this plugin in the factory's own Hermes home and runs
 calls the same Hermes code that Hermes's own dashboard uses, so every
 provider Hermes supports works here too. A kanban task moves through Hermes's
 kanban DB code, the way a drag on the dashboard's board moves it, and many
-tasks are read, or a stage noted, in one process instead of one each.
+tasks are read or created, or a stage noted or a task parked with its note, in
+one process instead of one each.
 
 Every action prints JSON lines on stdout. A refusal is `{"refused": ...}`, a
 refusal after some scopes were written is `{"partial": ...}`, a warning that
@@ -262,33 +263,38 @@ MOVES_FROM = {
 }
 
 
+def _move(conn, board, task_id, to):
+    """Moves a task inside the caller's write transaction from the statuses MOVES_FROM allows,
+    and returns the status it ends in; a task in any other status stays where it is."""
+    from hermes_cli import kanban_db
+
+    row = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        raise Refused(f"Task {task_id} is not on board {board}.")
+    status = row[0]
+    if status not in MOVES_FROM[to]:
+        return status
+    target = to
+    # Hermes never readies a task with an unfinished parent; in todo it readies it once the parent is done.
+    if target == "ready" and not kanban_db._parents_satisfied(conn, task_id):
+        target = "todo"
+    conn.execute("UPDATE tasks SET status = ? WHERE id = ? AND status = ?", (target, task_id, status))
+    kanban_db._append_event(
+        conn, task_id, "status", {"status": target, "requested_status": to, "by": "hephaestus"},
+    )
+    return target
+
+
 def _move_task(args):
     """Moves a kanban task the way a drag on Hermes's dashboard does, from the
     statuses MOVES_FROM allows; a task in any other status stays where it is."""
-    from hermes_cli import kanban_db, kanban_db_connect
+    from hermes_cli import kanban_db_connect
 
     conn = kanban_db_connect.connect(board=args.board)
     try:
         # The read and the write share a transaction, so a task archived meanwhile is never reopened.
         with kanban_db_connect.write_txn(conn):
-            row = conn.execute("SELECT status FROM tasks WHERE id = ?", (args.task,)).fetchone()
-            if row is None:
-                raise Refused(f"Task {args.task} is not on board {args.board}.")
-            status = row[0]
-            if status in MOVES_FROM[args.to]:
-                target = args.to
-                # Hermes never readies a task with an unfinished parent; in todo it readies it once the parent is done.
-                if target == "ready" and not kanban_db._parents_satisfied(conn, args.task):
-                    target = "todo"
-                conn.execute(
-                    "UPDATE tasks SET status = ? WHERE id = ? AND status = ?",
-                    (target, args.task, status),
-                )
-                kanban_db._append_event(
-                    conn, args.task, "status",
-                    {"status": target, "requested_status": args.to, "by": "hephaestus"},
-                )
-                status = target
+            status = _move(conn, args.board, args.task, args.to)
         _emit({"ok": True, "status": status})
     finally:
         conn.close()
@@ -338,6 +344,67 @@ def _set_stage(args):
         conn.close()
 
 
+def _create_tasks(args):
+    """Creates the tasks read from stdin as JSON, `{"tasks": [...]}`, in one transaction, so no
+    worker claims one before all are made. A task with a `park` note is created parked as
+    `scheduled`, which no worker claims, with the note as a comment. A task whose idempotency key
+    names one already on the board is that task, left as it is unless it is still ready."""
+    from hermes_cli import kanban_db, kanban_db_connect
+
+    specs = _stdin_json().get("tasks") or []
+    conn = kanban_db_connect.connect(board=args.board)
+    try:
+        created = []
+        with kanban_db_connect.write_txn(conn):
+            for spec in specs:
+                task_id = kanban_db.create_task(
+                    conn,
+                    title=spec["title"],
+                    body=spec.get("body"),
+                    assignee=spec.get("assignee"),
+                    created_by="hephaestus",
+                    idempotency_key=spec.get("idempotency_key"),
+                    board=args.board,
+                )
+                status = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()[0]
+                note = spec.get("park")
+                if note and status in ("todo", "ready"):
+                    conn.execute("UPDATE tasks SET status = 'scheduled' WHERE id = ?", (task_id,))
+                    kanban_db._append_event(conn, task_id, "scheduled", {"reason": "deferred"})
+                    kanban_db.add_comment(conn, task_id, "hephaestus", note)
+                    status = "scheduled"
+                created.append({"id": task_id, "status": status})
+        _emit({"ok": True, "tasks": created})
+    finally:
+        conn.close()
+
+
+def _park(args):
+    """Parks a task as `scheduled`, which no worker claims, and adds the note saying why once it is
+    there; a task Hermes put in triage moves the way a drag on Hermes's dashboard moves it."""
+    from hermes_cli import kanban_db, kanban_db_connect
+
+    conn = kanban_db_connect.connect(board=args.board)
+    try:
+        task = kanban_db.get_task(conn, args.task)
+        if task is None:
+            raise Refused(f"Task {args.task} is not on board {args.board}.")
+        if task.status == "triage":
+            with kanban_db_connect.write_txn(conn):
+                _move(conn, args.board, args.task, "scheduled")
+        elif task.status != "scheduled":
+            # Hermes's own schedule also ends a running worker's run.
+            kanban_db.schedule_task(conn, args.task, reason="deferred")
+        # The read and the note share a transaction, so a task that moved meanwhile gets no note.
+        with kanban_db_connect.write_txn(conn):
+            status = conn.execute("SELECT status FROM tasks WHERE id = ?", (args.task,)).fetchone()[0]
+            if status == "scheduled":
+                kanban_db.add_comment(conn, args.task, "hephaestus", args.note)
+        _emit({"ok": True, "status": status})
+    finally:
+        conn.close()
+
+
 ACTIONS = {
     "catalog": _catalog,
     "add-key": _add_key,
@@ -346,6 +413,8 @@ ACTIONS = {
     "move-task": _move_task,
     "show": _show,
     "set-stage": _set_stage,
+    "create-tasks": _create_tasks,
+    "park": _park,
 }
 
 
@@ -381,6 +450,14 @@ def _setup(parser):
     set_stage.add_argument("--state", required=True)
     set_stage.add_argument("task")
     set_stage.add_argument("note")
+    create_tasks = actions.add_parser(
+        "create-tasks", help="Create the kanban tasks read from stdin as JSON in one transaction, some parked",
+    )
+    create_tasks.add_argument("--board", required=True)
+    park = actions.add_parser("park", help="Park a kanban task as scheduled and note why")
+    park.add_argument("--board", required=True)
+    park.add_argument("task")
+    park.add_argument("note")
 
 
 def _neutral(text, args):

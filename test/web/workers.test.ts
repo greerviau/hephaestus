@@ -405,8 +405,10 @@ describe("worker setup", () => {
   it("shows a worker's OS, architecture, and tools, and says when it has not reported them", async () => {
     const { base, cookie } = await start(source, true);
     await post(base, cookie, "/machines/w1/enable");
-    expect(await page(base, cookie)).toMatch(
-      /<dt>System<\/dt><dd><span class="muted">Not reported<\/span>/,
+    const unreported = await page(base, cookie);
+    expect(unreported).toMatch(/<dt>System<\/dt><dd><span class="muted">Not reported<\/span>/);
+    expect(unreported).toContain(
+      '<dt>Address</dt><dd><span class="muted">Not reported</span></dd>',
     );
 
     const facts: WorkerFacts = {
@@ -431,11 +433,33 @@ describe("worker setup", () => {
     expect(html).toContain(
       '<dt>Tools</dt><dd>Xcode 16.1, Docker, Node.js 22.11.0, git 2.39.5 <span class="muted">(no MSVC)</span> <span class="muted">(not reported: Python)</span></dd>',
     );
+    // An older report has no addresses, which the row says instead of breaking.
+    expect(html).toContain('<dt>Address</dt><dd><span class="muted">Not reported</span></dd>');
     // The report carried no readings, so the row says it has none instead of the report's time.
     expect(html).toContain('<dt>Readings</dt><dd><span class="muted">not reported yet</span></dd>');
   });
 
-  it("shows a worker's CPU, memory, and disk with when each was reported", async () => {
+  it("shows the addresses a worker reported next to System", async () => {
+    const { base, cookie } = await start(source, true);
+    await post(base, cookie, "/machines/w1/enable");
+    const facts: WorkerFacts = {
+      at: "2026-11-24T09:30:00.000Z",
+      os: { name: "Ubuntu", version: "24.04" },
+      arch: "x86_64",
+      tools: {},
+      addresses: ["192.0.2.20", "198.51.100.7", "2001:db8::5"],
+    };
+    (db as Database)
+      .prepare("UPDATE workers SET facts = ? WHERE environment_id = 'w1'")
+      .run(JSON.stringify(facts));
+    const html = await page(base, cookie);
+
+    expect(html).toMatch(
+      /<dt>System<\/dt><dd>[^<]*<\/dd><dt>Address<\/dt><dd>192\.0\.2\.20, 198\.51\.100\.7, 2001:db8::5<\/dd>/,
+    );
+  });
+
+  it("shows a worker's load average, memory, and disk with when each was reported", async () => {
     const { base, cookie } = await start(source, true);
     await post(base, cookie, "/machines/w1/enable");
     const at = new Date(NOW - 10 * 60 * 1000).toISOString();
@@ -459,14 +483,14 @@ describe("worker setup", () => {
     expect(html).toContain('style="width:9%"></span></span>9%</span>');
     expect(html).toContain('style="width:75%"></span></span>75%</span>');
     expect(html).toContain('<span class="cell"><span class="muted">-</span></span>');
-    expect(html).toContain("<dt>CPU</dt><dd>load 0.50, 0.75, 1.00 (1, 5, 15 min)</dd>");
+    expect(html).toContain("<dt>Load</dt><dd>load 0.50, 0.75, 1.00 (1, 5, 15 min)</dd>");
     expect(html).toContain("<dt>Free</dt><dd>4.0 GiB memory</dd>");
     expect(html).toMatch(
       /<dt>Readings<\/dt><dd><span class="muted"><time[^>]*>23:50 UTC<\/time>, about every 30 minutes/,
     );
   });
 
-  it("shows no CPU, memory, or disk value for a worker that has not reported, is offline, or stopped reporting", async () => {
+  it("shows no load average, memory, or disk value for a worker that has not reported, is offline, or stopped reporting", async () => {
     const { base, cookie } = await start(source, true);
     await post(base, cookie, "/machines/w1/enable");
     await post(base, cookie, "/machines/w2/enable");
@@ -498,7 +522,7 @@ describe("worker setup", () => {
     expect(html).not.toContain("88%");
     expect(html).toMatch(/<span class="span3 muted">no report since <time/);
     expect(html).toMatch(/<span class="span3 muted">since <time[^>]*>[^<]*<\/time>, no readings/);
-    expect(html).toContain('<dt>CPU</dt><dd><span class="muted">No report since <time');
+    expect(html).toContain('<dt>Load</dt><dd><span class="muted">No report since <time');
     expect(html).not.toContain("The worker is offline");
   });
 

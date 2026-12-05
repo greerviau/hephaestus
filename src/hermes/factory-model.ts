@@ -16,7 +16,7 @@ export interface ProviderRow {
 }
 
 /** A provider Hermes's dashboard signs in through OAuth. */
-export interface OAuthRow {
+interface OAuthRow {
   id: string;
   name: string;
   /** `device_code` signs in from the dashboard; `external` needs a command on the host. */
@@ -59,7 +59,7 @@ export class ModelWarning extends ModelError {}
 /** Hermes refused while saving, after the model was written to some of the factory. */
 export class ModelPartial extends ModelError {}
 
-export interface FactoryModelOptions {
+interface FactoryModelOptions {
   /** Whether a deploy has installed the Hephaestus plugin and created the role profiles. */
   ready: () => boolean;
   /** Runs `hermes` against the factory root. */

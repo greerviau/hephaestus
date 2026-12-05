@@ -102,13 +102,10 @@ export const PLATFORMS: Record<PlatformName, Platform> = {
     request: "none",
     noun: "channel",
     ignoreKey: "DISCORD_IGNORED_CHANNELS",
-    // The bot answers in a channel only when mentioned, in a new thread per mention. The
-    // free-response keys are removed, since a bot saved with a request channel had them.
+    // The bot answers in a channel only when mentioned, in a new thread per mention.
     channelSettings: (_request, connected) => ({
       DISCORD_REQUIRE_MENTION: connected ? "true" : undefined,
       DISCORD_AUTO_THREAD: connected ? "true" : undefined,
-      DISCORD_FREE_RESPONSE_CHANNELS: undefined,
-      DISCORD_FREE_RESPONSE_AUTO_THREAD: undefined,
     }),
   },
   slack: {
@@ -182,7 +179,7 @@ export interface ChannelInput {
 }
 
 /** A connected bot's token and the channels it reads and posts to. */
-export interface BotCredentials {
+interface BotCredentials {
   token: string;
   request: string | undefined;
   status: string | undefined;
@@ -192,7 +189,7 @@ export interface BotCredentials {
 }
 
 /** What kind of post a message is, which picks its channel. */
-export type PostKind = "status" | "alerts";
+type PostKind = "status" | "alerts";
 
 /** Channels the bot reads besides the request channel, at most. */
 const MAX_READS = 50;
@@ -209,7 +206,7 @@ const ALERT_ATTEMPTS = 3;
  * Text from outside, such as an escalation's reason, cannot attach a file:
  * Hermes reads `MEDIA:<path>` in a message as an attachment.
  */
-export function neutralize(text: string): string {
+function neutralize(text: string): string {
   return text.replace(/MEDIA:/gi, "MEDIA :");
 }
 
@@ -233,16 +230,29 @@ export interface ExtraAlert {
   path?: string;
 }
 
-/** A chat alert for each proposal that waits for the owner, linked to the page that approves it. */
-export function proposalAlerts(proposals: readonly { id: number }[]): ExtraAlert[] {
-  return proposals.map((version) => ({
-    key: `proposal-${String(version.id)}`,
-    text: `Config version ${String(version.id)} is proposed and waits for your approval in Settings, on the Versions tab.`,
-    path: `settings/versions/${String(version.id)}`,
-  }));
+/**
+ * A chat alert for each proposal that waits for the owner, config versions then project scripts,
+ * each linked to the page that approves it.
+ */
+export function proposalAlerts(
+  versions: readonly { id: number }[],
+  scripts: readonly { id: number; repo: string; title: string }[] = [],
+): ExtraAlert[] {
+  return [
+    ...versions.map((version) => ({
+      key: `proposal-${String(version.id)}`,
+      text: `Config version ${String(version.id)} is proposed and waits for your approval in Settings, on the Versions tab.`,
+      path: `settings/versions/${String(version.id)}`,
+    })),
+    ...scripts.map((proposal) => ({
+      key: `script-${String(proposal.id)}`,
+      text: `A script for ${proposal.repo} is proposed and waits for your approval in Settings, on the Versions tab: ${proposal.title}`,
+      path: `settings/scripts/${String(proposal.id)}`,
+    })),
+  ];
 }
 
-export interface MessagingOptions {
+interface MessagingOptions {
   /** The factory Hermes root, whose profiles hold the chat's credentials. */
   root: string;
   run: HermesRun;
@@ -329,15 +339,8 @@ export class Messaging {
       const platform = PLATFORMS[name];
       const token = env.get(platform.token);
       const users = idList(env.get(platform.users) ?? "");
-      // A bot saved before the request channel had a key of its own used Hermes's home channel.
-      const saved = env.has(platform.requestKey)
-        ? setting(env, platform.requestKey)
-        : setting(env, platform.home);
-      const request = platform.request === "none" ? undefined : saved;
-      // On Discord, Hermes's home channel is where a bot saved with a request channel posted.
-      const status =
-        setting(env, platform.statusKey) ??
-        (platform.request === "none" ? setting(env, platform.home) : undefined);
+      const request = platform.request === "none" ? undefined : setting(env, platform.requestKey);
+      const status = setting(env, platform.statusKey);
       const alerts = setting(env, platform.alertsKey);
       const gate = env.get(platform.readGate);
       const ignored =
@@ -345,11 +348,7 @@ export class Messaging {
       const readAll =
         !ignored.includes("*") &&
         (gate === undefined || gate.trim() === "" || idList(gate).includes("*"));
-      // A Discord request channel saved before is not read on its own.
-      const own = new Set([
-        platform.request === "none" ? setting(env, platform.requestKey) : request,
-        ...(name === "telegram" ? users : []),
-      ]);
+      const own = new Set([request, ...(name === "telegram" ? users : [])]);
       return {
         platform: name,
         label: platform.label,
@@ -499,8 +498,7 @@ export class Messaging {
     // Hermes reads an empty list as every channel, so no channel at all is said by ignoring each one.
     const nowhere = !readAll && gate.length === 0;
     return {
-      // Written even when empty, so an empty request channel is not read as one saved before it had a key.
-      [platform.requestKey]: platform.request === "none" ? undefined : (request ?? ""),
+      [platform.requestKey]: request,
       [platform.statusKey]: status,
       [platform.alertsKey]: alerts,
       [platform.home]: status ?? request,
@@ -510,37 +508,6 @@ export class Messaging {
         : { [platform.ignoreKey]: nowhere ? "*" : undefined }),
       ...platform.channelSettings(request, true),
     };
-  }
-
-  /**
-   * Rewrites the channel settings of a Discord bot saved with a request
-   * channel, so no channel answers without a mention and the request channel
-   * is no longer read on its own. The read list, or reading every channel,
-   * stays as it was, and posts still go where they went. True when the .env
-   * changed; the gateway must restart for it to take effect.
-   */
-  upgrade(): boolean {
-    const env = this.readEnv();
-    const platform = PLATFORMS.discord;
-    const legacy = [platform.requestKey, "DISCORD_FREE_RESPONSE_CHANNELS"].some((key) =>
-      env.has(key),
-    );
-    const state = this.states().find((entry) => entry.platform === "discord");
-    if (!legacy || state?.connected !== true) return false;
-    this.writeEnv(
-      this.channelEnv(
-        "discord",
-        {
-          request: undefined,
-          status: state.status,
-          alerts: state.alerts,
-          reads: state.reads,
-          readAll: state.readAll,
-        },
-        state.users,
-      ),
-    );
-    return true;
   }
 
   async disconnect(name: PlatformName): Promise<void> {

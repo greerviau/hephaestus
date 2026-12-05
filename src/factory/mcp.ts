@@ -36,9 +36,16 @@ import type { Intake } from "./intake.js";
 import { ISSUE_TOOLS, ProjectIssues, type IssueApi } from "./issue-tools.js";
 import { PR_TOOLS, ProjectPulls, type PrApi } from "./pr-tools.js";
 import { DEFAULT_PARK_HOURS, MAX_PARK_HOURS, type Pipeline } from "./pipeline.js";
-import { factoryStats, formatFactoryStats, formatUsageStats, usageStats } from "./stats.js";
+import {
+  factoryStats,
+  formatFactoryStats,
+  formatUsageStats,
+  threadCosts,
+  usageStats,
+} from "./stats.js";
 import { ProjectContext, type ProjectDocsSource } from "./project-context.js";
 import { ProjectCode, type ProjectCodeSource } from "./project-code.js";
+import { FactoryProjects, repo } from "./projects.js";
 import { CODE_TOOLS } from "./chat-code-tools.js";
 import { CHAT_TOOLS } from "./chat-context-tools.js";
 import { MAX_CHAT_FILE_BYTES, readChatFile } from "./chat-files.js";
@@ -55,13 +62,15 @@ import {
 } from "./research.js";
 import { researchSettings } from "../config/research.js";
 import { SCREENER_TOOLS, Screener } from "./screener.js";
-import { SURVEY_TOOLS, SurveyRuns } from "./survey.js";
+import { AUDIT_TOOLS, AuditRuns } from "./audit.js";
+import { ChangeHotspots, type ChangeHistorySource } from "./hotspots.js";
+import { SCRIPT_TOOLS, ScriptProposals } from "./script-proposals.js";
 import { tool, type AnyTool, type ToolContext } from "./tool.js";
 
 /** How long the health report waits for T3 to say which workers are online. */
 const LINKS_WAIT_MS = 5_000;
 
-export interface FactoryMcpOptions {
+interface FactoryMcpOptions {
   db: Database;
   tasks: TaskStore;
   intake: Intake;
@@ -89,6 +98,8 @@ export interface FactoryMcpOptions {
   pulls?: PrApi;
   /** Reads each project's code from GitHub; without it, the code tools are unavailable. */
   projectCode?: ProjectCodeSource;
+  /** Reads each project's commit history from GitHub; without it, the change hotspots are unavailable. */
+  changeHistory?: ChangeHistorySource;
   /** The connected chat bot's token on a platform, for searching a chat's earlier messages. */
   chatTokens?: (platform: SearchPlatform) => string | undefined;
   /** Reaches Slack and Discord; defaults to the global fetch. Tests supply their own. */
@@ -155,7 +166,6 @@ const timeWindow = z
   .string()
   .optional()
   .describe("a time window such as 24h, 7d, or 30d; default 7d");
-const repo = z.string().describe("owner/repo of a factory project");
 
 /** The tools for the factory's work, its stats, and its config. */
 const FACTORY_TOOLS = [
@@ -380,7 +390,7 @@ const FACTORY_TOOLS = [
   tool({
     name: "get_status",
     description:
-      "One task's stage, PR, and threads, or with no task_id a summary of every factory project and of each worker's machine: its OS, CPU architecture, toolchains, and the owner's labels.",
+      "One task's stage, PR, and threads, or with no task_id a summary of every factory project and of each worker's machine: its OS, CPU architecture, toolchains, and the owner's labels. paused says whether the whole factory is paused, paused_projects names the projects paused on their own, and each project's paused says whether its tasks are held by either pause.",
     shape: { task_id: z.number().int().optional() },
     roles: ["communicator", "lead", "improver"],
     readOnly: true,
@@ -389,8 +399,11 @@ const FACTORY_TOOLS = [
         return { ...summary(tasks.get(task_id)), events: tasks.events(task_id).slice(-20) };
       }
       const config = store.deployed()?.document;
+      const paused = pipeline.paused();
+      const pausedProjects = pipeline.pausedProjects();
       const projects = Object.keys(config?.projects ?? {}).map((repo) => ({
         repo,
+        paused: paused || pausedProjects.includes(repo),
         open_factory_issues_awaiting_work: intake.awaitingWork(repo),
         held_issues: intake.issues(["awaiting-owner"]).filter((issue) => issue.repo === repo)
           .length,
@@ -413,7 +426,7 @@ const FACTORY_TOOLS = [
         .map((worker) =>
           factsSummary(worker.environmentId, worker.label, worker.facts, worker.ownerLabels),
         );
-      return { paused: pipeline.paused(), projects, workers };
+      return { paused, paused_projects: pausedProjects, projects, workers };
     },
   }),
   tool({
@@ -433,11 +446,24 @@ const FACTORY_TOOLS = [
   tool({
     name: "list_threads",
     description:
-      "Factory threads (implement and review) started since a time, with their task and status.",
-    shape: { since: z.string().describe("ISO 8601 time") },
+      "Factory threads (implement and review) started in a window, oldest first, with their title, task, status, config version, minutes spent working (summed over the thread's runs, without the time it sat ended or waiting between them), tokens, and cost; the medians of each kind; and each task's threads, minutes, tokens, and cost summed over the window. A value is null when it was not recorded; T3 reports no token counts or cost, so those are null unless something else recorded them.",
+    shape: {
+      since: z
+        .string()
+        .describe("ISO 8601 date, or date and time with Z or an offset, the window starts at"),
+      until: z
+        .string()
+        .optional()
+        .describe(
+          "ISO 8601 date, or date and time with Z or an offset, the window ends at; now when left out",
+        ),
+    },
     roles: ["improver"],
     readOnly: true,
-    run: ({ since }, { events }) => events.codingThreadsSince(since),
+    run: ({ since, until }, { db, now }) => {
+      const at = now();
+      return threadCosts(db, { since, until: until ?? at.toISOString() }, at);
+    },
   }),
   tool({
     name: "list_open_findings",
@@ -686,7 +712,7 @@ const FACTORY_TOOLS = [
   tool({
     name: "get_host_health",
     description:
-      "Read-only host health: CPU, memory, disk, uptime, the state of Hephaestus's services and workers, each worker's last reported CPU load, memory, and disk use, and recent errors.",
+      "Read-only host health: CPU, memory, disk, uptime, the state of Hephaestus's services and workers, each worker's last reported load average, memory, and disk use, and recent errors.",
     shape: {
       window: z
         .string()
@@ -716,7 +742,7 @@ const FACTORY_TOOLS = [
           "a path from the project's docs list, such as docs/architecture.md, to read that doc",
         ),
     },
-    roles: ["communicator", "lead", "screener", "surveyor"],
+    roles: ["communicator", "lead", "screener", "auditor"],
     readOnly: true,
     run: async ({ repo, doc }, { projectContext }) => {
       if (projectContext === undefined) throw new Error("Project context is not available.");
@@ -827,7 +853,8 @@ export const TOOLS = [
   ...REPORT_TOOLS,
   ...RESEARCH_TOOLS,
   ...SCREENER_TOOLS,
-  ...SURVEY_TOOLS,
+  ...AUDIT_TOOLS,
+  ...SCRIPT_TOOLS,
 ];
 
 type Tool = (typeof TOOLS)[number]["name"];
@@ -844,7 +871,7 @@ export const ROLE_TOOLS: Record<RoleName, readonly Tool[]> = {
   lead: toolsOf("lead"),
   improver: toolsOf("improver"),
   screener: toolsOf("screener"),
-  surveyor: toolsOf("surveyor"),
+  auditor: toolsOf("auditor"),
 };
 
 /** The tools a role changes things with: its tools that do more than read. */
@@ -886,16 +913,19 @@ function sameToken(given: string, expected: string): boolean {
 export class FactoryMcp {
   private readonly now: () => Date;
   private readonly changes: ChatChanges;
+  private readonly projects: FactoryProjects;
   private readonly projectContext: ProjectContext | undefined;
   private readonly issues: ProjectIssues;
   private readonly pulls: ProjectPulls;
   private readonly confirmations: Confirmations;
   private readonly projectCode: ProjectCode | undefined;
+  private readonly hotspots: ChangeHotspots | undefined;
   private readonly chatSearch: ChatSearch;
   private readonly reports: ScheduledReports;
   private readonly research: WebResearch;
   private readonly screener: Screener;
-  private readonly survey: SurveyRuns;
+  private readonly audits: AuditRuns;
+  private readonly scripts: ScriptProposals;
 
   /** Whether T3 reaches each linked machine, or undefined when T3 is not given or does not answer in time. */
   private async workerLinks(): Promise<Map<string, boolean> | undefined> {
@@ -928,46 +958,44 @@ export class FactoryMcp {
       intake: options.intake,
       now: this.now,
     });
-    this.survey = new SurveyRuns({ db: options.db, now: this.now });
+    this.audits = new AuditRuns({ db: options.db, now: this.now });
+    this.scripts = new ScriptProposals({ ...options, now: this.now });
     this.changes = new ChatChanges({ ...options, now: this.now });
-    this.issues = new ProjectIssues(
-      options.issues,
-      () => options.store.deployed()?.document.projects,
-    );
-    this.pulls = new ProjectPulls(
-      options.pulls,
-      () => options.store.deployed()?.document.projects,
-      (repo, number, headSha) => {
-        // A task's revert PR is reviewed under the task too.
-        const task = options.tasks
-          .list()
-          .find(
-            (each) =>
-              each.repo.toLowerCase() === repo.toLowerCase() &&
-              (each.prNumber === number || each.revertPr === number),
-          );
-        if (task === undefined) return undefined;
-        return {
-          task: task.id,
-          stage: task.stage,
-          approvedAtHead: options.tasks.approvedAt(task.id, headSha),
-        };
-      },
-    );
+    this.projects = new FactoryProjects(() => options.store.deployed()?.document.projects);
+    this.issues = new ProjectIssues(options.issues, this.projects);
+    this.pulls = new ProjectPulls(options.pulls, this.projects, (repo, number, headSha) => {
+      // A task's revert PR is reviewed under the task too.
+      const task = options.tasks
+        .list()
+        .find(
+          (each) =>
+            each.repo.toLowerCase() === repo.toLowerCase() &&
+            (each.prNumber === number || each.revertPr === number),
+        );
+      if (task === undefined) return undefined;
+      return {
+        task: task.id,
+        stage: task.stage,
+        approvedAtHead: options.tasks.approvedAt(task.id, headSha),
+      };
+    });
     this.confirmations = new Confirmations(this.now);
     this.reports =
       options.reports ??
       new ScheduledReports({ db: options.db, now: this.now, chartDir: options.chartDir });
-    const projects = (): string[] => Object.keys(options.store.deployed()?.document.projects ?? {});
     // One reader for the server's life, so its short cache outlives each stateless request.
     this.projectContext =
       options.projectDocs === undefined
         ? undefined
-        : new ProjectContext(options.projectDocs, projects, () => this.now().getTime());
+        : new ProjectContext(options.projectDocs, this.projects, () => this.now().getTime());
     this.projectCode =
       options.projectCode === undefined
         ? undefined
-        : new ProjectCode(options.projectCode, projects);
+        : new ProjectCode(options.projectCode, this.projects);
+    this.hotspots =
+      options.changeHistory === undefined
+        ? undefined
+        : new ChangeHotspots(options.changeHistory, this.now);
     const deployedConfig = () => options.store.deployed()?.document;
     this.research = new WebResearch({
       db: options.db,
@@ -1075,7 +1103,7 @@ export class FactoryMcp {
         kanbanTasks.set(call.id, kanbanTask);
       }
       if (role === "screener") this.screener.charge();
-      if (role === "surveyor") this.survey.charge();
+      if (role === "auditor") this.audits.charge();
       const name = typeof call.params?.name === "string" ? call.params.name : "";
       if (!(ROLE_TOOLS[role] as readonly string[]).includes(name)) {
         this.record(role, name, call.params?.arguments ?? {}, false, {
@@ -1199,12 +1227,12 @@ export class FactoryMcp {
         const kanbanTask = kanbanTasks.get(extra.requestId);
         const recorded = kanbanTask === undefined ? args : { ...args, kanban_task: kanbanTask };
         try {
-          // The screener and the surveyor are answered only within their open run; see their scope.
+          // The screener and the auditor are answered only within their open run; see their scope.
           const scoped =
             role === "screener"
               ? this.screener.scope(args)
-              : role === "surveyor"
-                ? this.survey.scope(args)
+              : role === "auditor"
+                ? this.audits.scope(args, each.name)
                 : args;
           const result = await each.run(scoped, context);
           this.record(role, each.name, recorded, true, result);
@@ -1252,8 +1280,10 @@ export class FactoryMcp {
           services: await readServices(),
           links: await this.workerLinks(),
         }),
+      projects: this.projects,
       projectContext: this.projectContext,
       projectCode: this.projectCode,
+      hotspots: this.hotspots,
       changes: this.changes,
       issues: this.issues,
       pulls: this.pulls,
@@ -1267,7 +1297,8 @@ export class FactoryMcp {
       reports: this.reports,
       research: this.research,
       screener: this.screener,
-      survey: this.survey,
+      audits: this.audits,
+      scripts: this.scripts,
     };
   }
 }

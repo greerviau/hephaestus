@@ -203,7 +203,7 @@ function niceStep(span: number, whole: boolean): number {
 }
 
 /** A number as a short label: three significant digits, with K or M for large values. */
-export function formatValue(value: number): string {
+function formatValue(value: number): string {
   const size = Math.abs(value);
   if (size === 0) return "0";
   if (size >= 1e6) return `${String(Number((value / 1e6).toPrecision(3)))}M`;
@@ -403,7 +403,7 @@ export function renderPlot(figure: PlotFigure): Buffer {
   return canvas.png();
 }
 
-export interface ChartSpec {
+interface ChartSpec {
   title: string;
   caption: string;
   bars: readonly ChartBar[];

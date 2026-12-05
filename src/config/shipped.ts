@@ -11,7 +11,7 @@ const ROLES = fileURLToPath(new URL("../../templates/roles/", import.meta.url));
  * instructions held up to the build that stopped install copying them into config version 1. A
  * persona's copy of that text is left out of what a role gets. No build copies them now, so the list is fixed.
  */
-export const SHIPPED_PARAGRAPHS: readonly string[] = [
+const SHIPPED_PARAGRAPHS: readonly string[] = [
   "fb8678e399d3894fc3aeb90563f4b04bdd9401baeeb8f26df565c2ca7bf8356f",
   "d5b902be9920f65010cf0fe756a9a8a74d186c8597e6a2489513fb5c8abe8ef3",
   "ebfd5ecf32533b96908f2ffa22e2d3163f1a29d7b779553c1580e1820c0335a0",
@@ -103,13 +103,20 @@ export const OWNER_SCOPE =
   "Moving duplicated logic the change needs into the module that owns it, and updating that owner's callers, is part of the work, like a test harness the change needs.";
 
 /**
+ * The one cleanup outside the task's needs that is part of the work, stated word for word by the
+ * implement and review messages and the shipped test-first and review-pr skills.
+ */
+export const TOUCHED_FILE_CLEANUP =
+  'Deleting uncalled code, commented-out blocks, and "just in case" branches in each file the change touches is part of the work too: git history is the backup.';
+
+/**
  * What an implement thread is told about existing code, so a change extends the module that owns
  * a concept instead of adding another copy of its logic.
  */
 export const OWNER_RULES = `# Existing owners
 
 - Before you add logic, search the repository for the module that already owns each concept the change touches, such as a key format, a query, a client, or a parser. Extend that owner instead of writing another copy beside it.
-- ${OWNER_SCOPE} Cleanup the change does not need goes in the PR body, not in the code.
+- ${OWNER_SCOPE} ${TOUCHED_FILE_CLEANUP} Other cleanup the change does not need goes in the PR body, not in the code.
 - Name each owner you extended in the PR body.`;
 
 /** What an implement thread is told about performance, for the code paths that run most often. */
@@ -123,7 +130,7 @@ These rules hold for code that runs on a schedule and code that runs on every re
 - Add an index for each new query that looks rows up by a key.`;
 
 /** What a review thread holds a PR's scope to: the rule {@link OWNER_RULES} gives the engineer. */
-export const SCOPE_CHECK = `Ask for changes for a change the issue did not ask for and the change does not need. ${OWNER_SCOPE}`;
+export const SCOPE_CHECK = `Ask for changes for a change the issue did not ask for and the change does not need. ${OWNER_SCOPE} ${TOUCHED_FILE_CLEANUP}`;
 
 /**
  * The design defects a review blocks on, each with the evidence it needs. {@link DESIGN_CHECK}

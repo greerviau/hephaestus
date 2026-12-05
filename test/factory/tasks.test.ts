@@ -53,6 +53,59 @@ describe("the stage diagram", () => {
   });
 });
 
+describe("the chat feed's event reads", () => {
+  it("reads the newest event id, or 0 with no events", () => {
+    const store = new TaskStore(openStore(":memory:"));
+    expect(store.lastEventId()).toBe(0);
+    const id = store.create({ repo: "octo/app", issueNumber: 1, title: "t" }).id;
+    store.event(id, "note", "x");
+    expect(store.lastEventId()).toBe(store.events(id).at(-1)?.id);
+  });
+
+  it("reads events of every task after an id, oldest first, up to a limit", () => {
+    const store = new TaskStore(openStore(":memory:"));
+    const first = store.create({ repo: "octo/app", issueNumber: 1, title: "a" }).id;
+    const second = store.create({ repo: "octo/app", issueNumber: 2, title: "b" }).id;
+    const start = store.lastEventId();
+    store.event(first, "note", "one");
+    store.event(second, "note", "two");
+    store.event(first, "note", "three");
+    const after = store.eventsAfter(start, 200);
+    expect(after.map((event) => [event.taskId, event.detail])).toEqual([
+      [first, "one"],
+      [second, "two"],
+      [first, "three"],
+    ]);
+    expect(after[0]).toMatchObject({ kind: "note", at: expect.any(String) as string });
+    expect(store.eventsAfter(start, 2).map((event) => event.detail)).toEqual(["one", "two"]);
+    expect(store.eventsAfter(after[0]?.id ?? 0, 200).map((event) => event.detail)).toEqual([
+      "two",
+      "three",
+    ]);
+    expect(store.eventsAfter(store.lastEventId(), 200)).toEqual([]);
+  });
+
+  it("reads a task's earlier moves into some stages, and no other task's or kind's", () => {
+    const store = new TaskStore(openStore(":memory:"));
+    const id = taskIn(store, "Reviewing");
+    const other = taskIn(store, "Reviewing");
+    store.event(id, "note", "Reviewing");
+    store.transition(id, "Implementing", "sent back");
+    store.transition(id, "Reviewing", "again");
+    const last = store.lastEventId();
+    store.transition(id, "Merging", "later");
+    const earlier = store.stageEventsBefore(id, last, ["Reviewing", "Merging"]);
+    expect(earlier.map((event) => [event.taskId, event.kind, event.detail])).toEqual([
+      [id, "stage:Reviewing", "setup"],
+    ]);
+    expect(
+      store.stageEventsBefore(id, last + 100, ["Reviewing", "Merging"]).map((e) => e.detail),
+    ).toEqual(["setup", "again", "later"]);
+    expect(store.stageEventsBefore(other, last, ["Merging"])).toEqual([]);
+    expect(store.stageEventsBefore(id, last, [])).toEqual([]);
+  });
+});
+
 describe("reviews", () => {
   it("counts an approval on the exact head commit, whichever provider gave it", () => {
     const store = new TaskStore(openStore(":memory:"));

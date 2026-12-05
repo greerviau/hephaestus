@@ -1,12 +1,12 @@
 import { untrustedNotice, untrustedWrapper } from "./screener.js";
 import { z } from "zod";
-import { projectKey, type ProjectConfig } from "../config/document.js";
 import type { GitHub, IssueDetail, IssueSummary, LinkedIssue } from "./github.js";
-import { NotAFactoryProjectError, type IssueTreeMember } from "./intake.js";
-import { tool } from "./tool.js";
+import type { IssueTreeMember } from "./intake.js";
+import { repo, type FactoryProjects } from "./projects.js";
+import { cut, tool } from "./tool.js";
 
 /** The most issues `list_issues` returns, and how many it returns when no limit is given. */
-export const MAX_LISTED_ISSUES = 100;
+const MAX_LISTED_ISSUES = 100;
 const DEFAULT_LISTED_ISSUES = 30;
 
 /** An issue's body or a comment's text longer than this is cut, so one long issue cannot fill the chat agent's context. */
@@ -16,9 +16,8 @@ export const MAX_ISSUE_TEXT = 8_000;
 const MAX_SUB_ISSUE_TEXT = 2_000;
 
 /** The most sub-issues one read of a tree's top issue lists, so a large tree fits one read. */
-export const MAX_LISTED_SUB_ISSUES = 50;
+const MAX_LISTED_SUB_ISSUES = 50;
 
-const repo = z.string().describe("owner/repo of a factory project");
 const issueNumber = z.number().int().positive();
 const labelList = z.array(z.string().trim().min(1)).max(20);
 
@@ -26,11 +25,6 @@ export type IssueApi = Pick<
   GitHub,
   "listIssues" | "readIssue" | "editIssue" | "setIssueState" | "labelIssue"
 >;
-
-function cut(text: string, limit = MAX_ISSUE_TEXT): string {
-  if (text.length <= limit) return text;
-  return `${text.slice(0, limit)}\n[cut: ${String(text.length - limit)} more characters]`;
-}
 
 function present(issue: IssueSummary): Record<string, unknown> {
   return {
@@ -50,12 +44,12 @@ function presentDetail(issue: IssueDetail): Record<string, unknown> {
   return {
     ...present(issue),
     state_reason: issue.stateReason,
-    body: cut(issue.body),
+    body: cut(issue.body, MAX_ISSUE_TEXT),
     comments: issue.comments.map((comment) => ({
       author: comment.author,
       created_at: comment.createdAt,
       url: comment.url,
-      body: cut(comment.body),
+      body: cut(comment.body, MAX_ISSUE_TEXT),
     })),
     ...(issue.commentCount > shown
       ? { comments_note: `The first ${String(shown)} of ${String(issue.commentCount)} comments.` }
@@ -90,12 +84,11 @@ function presentLinks(
 export class ProjectIssues {
   constructor(
     private readonly api: IssueApi | undefined,
-    private readonly projects: () => Record<string, ProjectConfig> | undefined,
+    private readonly projects: FactoryProjects,
   ) {}
 
   private target(repo: string): { api: IssueApi; repo: string } {
-    const key = projectKey(this.projects(), repo);
-    if (key === undefined) throw new NotAFactoryProjectError(repo);
+    const key = this.projects.resolve(repo);
     if (this.api === undefined) throw new Error("GitHub is not available.");
     return { api: this.api, repo: key };
   }
@@ -167,12 +160,12 @@ export class ProjectIssues {
       notice: untrustedNotice(tag),
       ...presentDetail(issue),
       title: wrap(issue.title),
-      body: wrap(cut(issue.body)),
+      body: wrap(cut(issue.body, MAX_ISSUE_TEXT)),
       comments: issue.comments.map((comment) => ({
         author: comment.author,
         created_at: comment.createdAt,
         url: comment.url,
-        body: wrap(cut(comment.body)),
+        body: wrap(cut(comment.body, MAX_ISSUE_TEXT)),
       })),
       ...presentLinks(issue, wrap),
       ...(tree.length === 0
@@ -286,7 +279,7 @@ export const ISSUE_TOOLS = [
           `how many issues to return, 1 to ${String(MAX_LISTED_ISSUES)}; default ${String(DEFAULT_LISTED_ISSUES)}`,
         ),
     },
-    roles: ["communicator", "lead", "surveyor"],
+    roles: ["communicator", "lead", "auditor"],
     readOnly: true,
     run: ({ repo, search, labels, limit }, { issues }) => issues.list(repo, search, labels, limit),
   }),
@@ -294,14 +287,14 @@ export const ISSUE_TOOLS = [
     name: "read_issue",
     description: `Read one issue of a factory project: its title, body, state, labels, up to 100 comments, oldest first, its parent issue, and its sub-issues, each with its number, title, and state. It reads only. ${ISSUES_ONLY}`,
     shape: { repo, issue_number: issueNumber },
-    roles: ["communicator", "lead", "screener", "surveyor"],
+    roles: ["communicator", "lead", "screener", "auditor"],
     readOnly: true,
-    // The screener and the surveyor read strangers' issues, so their text comes marked as written
+    // The screener and the auditor read strangers' issues, so their text comes marked as written
     // outside the factory.
     run: ({ repo, issue_number }, { role, issues, screener }) =>
       role === "screener"
         ? issues.readUntrusted(repo, issue_number, screener.treeOf(repo, issue_number))
-        : role === "surveyor"
+        : role === "auditor"
           ? issues.readUntrusted(repo, issue_number)
           : issues.read(repo, issue_number),
   }),

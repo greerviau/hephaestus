@@ -14,7 +14,7 @@ export const MAX_ATTACHMENTS = 10;
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg"]);
 
 /** A file the request carried that cannot be attached; the message names it. */
-export class AttachmentError extends Error {}
+class AttachmentError extends Error {}
 
 /** Git's identity for a file's bytes: the blob id GitHub shows, so stored content can be compared without downloading it. */
 export function blobSha(data: Buffer): string {
@@ -107,7 +107,7 @@ export class CacheFileError extends Error {
 }
 
 /** A chat cache folder by the name it was given and by where it really is. */
-export interface CacheFolder {
+interface CacheFolder {
   named: string;
   real: string;
 }
@@ -246,7 +246,7 @@ function permalink(repo: string, stored: StoredAttachment): string {
 }
 
 /** The text an issue body gains: a stable link to each attachment, and a preview of each image. */
-export function attachmentsSection(repo: string, stored: readonly StoredAttachment[]): string {
+function attachmentsSection(repo: string, stored: readonly StoredAttachment[]): string {
   const lines = [
     "## Attachments",
     "",

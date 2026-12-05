@@ -1,4 +1,5 @@
 import type { Provider } from "../factory/tasks.js";
+import { countdown } from "../time.js";
 import {
   remainingPercent,
   reserveName,
@@ -8,8 +9,8 @@ import {
   type WindowKind,
 } from "../factory/usage.js";
 import type { FactoryPages } from "./factory.js";
-import { callout, escapeHtml, icon, section, statusText, when } from "./html.js";
-import { groupWorkerNotices, nameList } from "./notice-groups.js";
+import { callout, escapeHtml, icon, section, sentenceList, statusText, when } from "./html.js";
+import { groupWorkerNotices } from "./notice-groups.js";
 
 const PROVIDER_NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
 
@@ -32,7 +33,7 @@ function workerHoldSubjects(holds: UsageHold[]): string[] {
   return workerHoldGroups(holds, 0).map(({ first, workers }) =>
     workers.length === 1
       ? first.subject
-      : `${PROVIDER_NAMES[first.provider]} on ${nameList(workers)}`,
+      : `${PROVIDER_NAMES[first.provider]} on ${sentenceList(workers)}`,
   );
 }
 
@@ -61,7 +62,7 @@ function workerHoldGroups(holds: UsageHold[], now: number) {
 function workerHoldCallouts(holds: UsageHold[], now: number): string[] {
   return workerHoldGroups(holds, now).map(({ first, workers, shared, perWorker }) => {
     if (workers.length === 1) return holdCallout(first, now);
-    const subject = `${PROVIDER_NAMES[first.provider]} on ${nameList(workers)}`;
+    const subject = `${PROVIDER_NAMES[first.provider]} on ${sentenceList(workers)}`;
     const reserve = `less than ${reserveName(first, first.provider, "their")}`;
     const used =
       shared.used === undefined
@@ -97,6 +98,18 @@ interface AccountRow {
   workers: string[];
   read: UsageRead | undefined;
   reserves: Record<WindowKind, number> | undefined;
+}
+
+/**
+ * When a window resets, as the time left from `now`, with the exact time as its
+ * title, which the times script puts in the viewer's zone.
+ */
+function resetsIn(iso: string, now: number): string {
+  const at = Date.parse(iso);
+  if (Number.isNaN(at)) return `resets ${escapeHtml(iso)}`;
+  const exact = new Date(at).toISOString();
+  const label = at <= now ? "resetting" : `resets in ${countdown(at - now)}`;
+  return `<time datetime="${exact}" data-local="title" title="${exact.slice(0, 10)} ${exact.slice(11, 19)} UTC">${label}</time>`;
 }
 
 const KIND_ORDER: Record<WindowKind, number> = { "five-hour": 0, weekly: 1 };
@@ -149,7 +162,7 @@ function accountCells(
       const window = read.windows.find((candidate) => candidate.name === column.name);
       if (window === undefined) return '<td class="muted">-</td>';
       const waits = held.has(`${row.subject}\n${window.name}`);
-      const resets = window.resetsAt === null ? "" : `resets ${when(window.resetsAt, now)}`;
+      const resets = window.resetsAt === null ? "" : resetsIn(window.resetsAt, now);
       const sub = waits
         ? `<span class="subline t-you">new threads wait${resets === "" ? "" : `; ${resets}`}</span>`
         : resets === ""

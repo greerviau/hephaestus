@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ROLE_NAMES } from "../src/config/document.js";
 import { TaskStore } from "../src/factory/tasks.js";
 import { Messaging, MessagingError, RestartError, proposalAlerts } from "../src/messaging.js";
 import { type Database, openStore } from "../src/store.js";
@@ -225,105 +226,24 @@ describe("Messaging", () => {
     expect(restarts).toBe(2);
   });
 
-  it("reads a bot connected before channel settings existed as it was saved", () => {
+  it("reads the request and status channels only from Hephaestus's own keys", () => {
     writeFileSync(
       join(root, "profiles", "communicator", ".env"),
-      `DISCORD_BOT_TOKEN=${DISCORD_TOKEN}\nDISCORD_ALLOWED_USERS=${USER}\nDISCORD_HOME_CHANNEL=${CHANNEL}\nDISCORD_FREE_RESPONSE_CHANNELS=${CHANNEL}\n`,
+      `DISCORD_BOT_TOKEN=${DISCORD_TOKEN}\nDISCORD_ALLOWED_USERS=${USER}\nDISCORD_HOME_CHANNEL=${CHANNEL}\nTELEGRAM_BOT_TOKEN=123456789:${"A".repeat(35)}\nTELEGRAM_ALLOWED_USERS=987654321\nTELEGRAM_HOME_CHANNEL=-1009999\n`,
     );
-    expect(messaging.states().find((state) => state.platform === "discord")).toMatchObject({
+    const states = messaging.states();
+    expect(states.find((state) => state.platform === "discord")).toMatchObject({
       connected: true,
       request: undefined,
-      // Hermes reads every channel when it has no list.
-      readAll: true,
-      // Its home channel is where Hermes posted, so status keeps going there.
-      status: CHANNEL,
-      alerts: undefined,
-      home: CHANNEL,
+      status: undefined,
+      home: undefined,
     });
-  });
-
-  it("loads a Discord bot saved with a request channel, drops it, and keeps its read list", () => {
-    writeFileSync(
-      join(root, "profiles", "communicator", ".env"),
-      [
-        "HEPHAESTUS_MCP_TOKEN=keep-me",
-        `DISCORD_BOT_TOKEN=${DISCORD_TOKEN}`,
-        `DISCORD_ALLOWED_USERS=${USER}`,
-        `HEPHAESTUS_DISCORD_REQUEST_CHANNEL=${CHANNEL}`,
-        "HEPHAESTUS_DISCORD_STATUS_CHANNEL=",
-        `DISCORD_HOME_CHANNEL=${CHANNEL}`,
-        `DISCORD_ALLOWED_CHANNELS=${CHANNEL},${OTHER}`,
-        `DISCORD_FREE_RESPONSE_CHANNELS=${CHANNEL}`,
-        "DISCORD_AUTO_THREAD=true",
-        "DISCORD_FREE_RESPONSE_AUTO_THREAD=true",
-        "",
-      ].join("\n"),
-    );
-    const before = messaging.states().find((state) => state.platform === "discord");
-    expect(before).toMatchObject({ request: undefined, readAll: false, reads: [OTHER] });
-
-    expect(messaging.upgrade()).toBe(true);
-    // The request channel is no longer read on its own, and no channel answers without a mention.
-    expect(env()).toContain(`DISCORD_ALLOWED_CHANNELS=${OTHER}\n`);
-    expect(env()).toContain("DISCORD_REQUIRE_MENTION=true\n");
-    expect(env()).not.toContain("FREE_RESPONSE");
-    expect(env()).not.toContain("REQUEST_CHANNEL");
-    expect(env()).toContain("HEPHAESTUS_MCP_TOKEN=keep-me");
-    expect(env()).toContain(`DISCORD_BOT_TOKEN=${DISCORD_TOKEN}`);
-    // Posts still go where they went.
-    expect(env()).toContain(`DISCORD_HOME_CHANNEL=${CHANNEL}\n`);
-    expect(messaging.states().find((state) => state.platform === "discord")).toMatchObject({
-      readAll: false,
-      reads: [OTHER],
-      status: CHANNEL,
-      home: CHANNEL,
+    expect(states.find((state) => state.platform === "telegram")).toMatchObject({
+      connected: true,
+      request: undefined,
+      status: undefined,
+      home: "987654321",
     });
-    // Once upgraded, nothing is left to change.
-    expect(messaging.upgrade()).toBe(false);
-  });
-
-  it("upgrades a Discord bot that read only its request channel to read no channel", () => {
-    writeFileSync(
-      join(root, "profiles", "communicator", ".env"),
-      `DISCORD_BOT_TOKEN=${DISCORD_TOKEN}\nDISCORD_ALLOWED_USERS=${USER}\nHEPHAESTUS_DISCORD_REQUEST_CHANNEL=${CHANNEL}\nHEPHAESTUS_DISCORD_STATUS_CHANNEL=${OTHER}\nDISCORD_HOME_CHANNEL=${OTHER}\nDISCORD_ALLOWED_CHANNELS=${CHANNEL}\nDISCORD_FREE_RESPONSE_CHANNELS=${CHANNEL}\n`,
-    );
-    expect(messaging.upgrade()).toBe(true);
-    expect(env()).not.toContain("DISCORD_ALLOWED_CHANNELS");
-    expect(env()).toContain("DISCORD_IGNORED_CHANNELS=*\n");
-    expect(env()).not.toContain(CHANNEL);
-    expect(messaging.states().find((state) => state.platform === "discord")).toMatchObject({
-      readAll: false,
-      reads: [],
-      status: OTHER,
-    });
-  });
-
-  it("upgrades a Discord bot that read every channel to keep reading them all, only when mentioned", () => {
-    writeFileSync(
-      join(root, "profiles", "communicator", ".env"),
-      `DISCORD_BOT_TOKEN=${DISCORD_TOKEN}\nDISCORD_ALLOWED_USERS=${USER}\nHEPHAESTUS_DISCORD_REQUEST_CHANNEL=${CHANNEL}\nDISCORD_HOME_CHANNEL=${CHANNEL}\nDISCORD_FREE_RESPONSE_CHANNELS=${CHANNEL}\n`,
-    );
-    expect(messaging.upgrade()).toBe(true);
-    expect(env()).not.toContain("DISCORD_ALLOWED_CHANNELS");
-    expect(env()).not.toContain("DISCORD_IGNORED_CHANNELS");
-    expect(env()).not.toContain("FREE_RESPONSE");
-    expect(env()).toContain("DISCORD_REQUIRE_MENTION=true\n");
-    expect(messaging.states().find((state) => state.platform === "discord")).toMatchObject({
-      readAll: true,
-    });
-  });
-
-  it("upgrades nothing when no Discord bot has a request channel", async () => {
-    expect(messaging.upgrade()).toBe(false);
-    await messaging.connect("slack", {
-      token: `xoxb-${"1".repeat(24)}`,
-      appToken: `xapp-${"1".repeat(24)}`,
-      users: "U0123ABCDE",
-      home: "C0123ABCDEF",
-    });
-    const before = env();
-    expect(messaging.upgrade()).toBe(false);
-    expect(env()).toBe(before);
   });
 
   it("keeps Telegram groups to the chats it is given, and leaves the direct chat open", async () => {
@@ -752,7 +672,7 @@ describe("alert links", () => {
       tasks,
       dashboardUrl: () => "http://192.168.1.5:7700/",
       extraAlerts: () => [
-        ...proposalAlerts([{ id: 29 }]),
+        ...proposalAlerts([{ id: 29 }], [{ id: 3, repo: "octo/app", title: "Add a link check" }]),
         ...workerAlerts([
           {
             environmentId: "env-1",
@@ -773,6 +693,7 @@ describe("alert links", () => {
 
     expect(calls.map((call) => call.input)).toEqual([
       "Hephaestus: Config version 29 is proposed and waits for your approval in Settings, on the Versions tab.\nhttp://192.168.1.5:7700/settings/versions/29",
+      "Hephaestus: A script for octo/app is proposed and waits for your approval in Settings, on the Versions tab: Add a link check\nhttp://192.168.1.5:7700/settings/scripts/3",
       "Hephaestus: worker-1: Sign in Codex.\nhttp://192.168.1.5:7700/machines?open=env-1",
       "Hephaestus: Something general\nhttp://192.168.1.5:7700/",
     ]);
@@ -796,6 +717,21 @@ describe("proposalAlerts", () => {
       },
     ]);
     expect(alerts[0]?.text).not.toMatch(/communicator|lead|improver|screener/i);
+  });
+
+  it("asks for approval of each waiting script proposal on its page, after the config versions, without naming a role", () => {
+    const alerts = proposalAlerts(
+      [{ id: 4 }],
+      [{ id: 2, repo: "octo/app", title: "Add a script that checks doc links" }],
+    );
+
+    expect(alerts.map((alert) => alert.key)).toEqual(["proposal-4", "script-2"]);
+    expect(alerts[1]).toEqual({
+      key: "script-2",
+      text: "A script for octo/app is proposed and waits for your approval in Settings, on the Versions tab: Add a script that checks doc links",
+      path: "settings/scripts/2",
+    });
+    expect(alerts[1]?.text).not.toMatch(new RegExp(`\\b(${ROLE_NAMES.join("|")})\\b`, "i"));
   });
 });
 

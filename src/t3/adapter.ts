@@ -16,9 +16,9 @@ export interface Environments {
   environments: Environment[];
 }
 
-export type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 
-export type Workspace =
+type Workspace =
   | { type: "root" }
   | { type: "worktree"; baseRef: string; branch?: string }
   | { type: "existing_worktree"; worktreePath: string };
@@ -64,7 +64,7 @@ export interface ThreadState {
   snoozedUntil: string | null;
 }
 
-export interface RunWait {
+interface RunWait {
   status: string;
   timedOut: boolean;
 }
@@ -104,7 +104,7 @@ function threadStatus(thread: RawThread): string {
 }
 
 /** Stored for an item whose text could not be read to the end; not final, so it is read again. */
-export const TEXT_INCOMPLETE = "text-incomplete";
+const TEXT_INCOMPLETE = "text-incomplete";
 
 /** Typed calls to the T3 tools Hephaestus uses. */
 export class T3Adapter {

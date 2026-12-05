@@ -389,6 +389,87 @@ describe("rolePrompt", () => {
     expect(improver).toContain("cite each task that shows it by number");
   });
 
+  it("give the improver the whole factory as its goal, with evidence for each area and for a settings change", () => {
+    const improver = collapse(shippedInstructions("improver"));
+    expect(improver).toContain(
+      "Your goal is to improve the factory as a whole, not only to prevent failures.",
+    );
+    expect(improver).toContain(
+      "- Reliability: failed and escalated tasks, reverts, and review findings, from `list_tasks`, `get_status`, and `list_open_findings`.",
+    );
+    expect(improver).toContain(
+      "- Development workflow: how many review rounds a task needed and how its threads went, from the threads `get_status` and `list_threads` give for each task",
+    );
+    expect(improver).toContain(
+      "- Time: each thread's working minutes, each task's minutes summed over the window, and the median of each kind of thread, from `list_threads`.",
+    );
+    expect(improver).toContain(
+      "- Token cost: each thread's tokens and cost, each task's sums, and the medians, from `list_threads`.",
+    );
+    expect(improver).toContain(
+      "The friction signals below are how to read the workflow, time, and cost evidence",
+    );
+    expect(improver).toContain(
+      "You may propose a change to a setting, such as a limit or a role's model, when the evidence shows it affects time or cost. Such a proposal cites that evidence",
+    );
+    expect(improver.indexOf("Your goal is to improve the factory")).toBeLessThan(
+      improver.indexOf("Each night, read the record"),
+    );
+  });
+
+  it("keep the improver's proposal rules", () => {
+    const improver = collapse(shippedInstructions("improver"));
+    expect(improver).toContain("Keep the message under 150 words. Keep each proposal small.");
+    expect(improver).toContain("A proposal changes nothing until the owner approves it.");
+    expect(improver).toContain("Keep each one small and separate");
+  });
+
+  it("tell the improver to look for friction in Done work, name its signals, and cite its cost", () => {
+    const improver = collapse(shippedInstructions("improver"));
+    expect(improver).toContain(
+      "Each night, look also for friction in tasks that reached Done, not only in failed ones: work that was hard, took long, or used many tokens.",
+    );
+    expect(improver).toContain(
+      "`list_threads` gives each thread's working minutes, which leave out the time it sat ended or waiting between runs, its tokens, and its cost",
+    );
+    expect(improver).toContain(
+      "Tokens and cost are null when nothing recorded them; then judge by minutes, and never estimate them.",
+    );
+    expect(improver).toContain("far above the median in time, tokens, or cost");
+    expect(improver).toContain(
+      "the same command failing again and again, or the same step retried",
+    );
+    expect(improver).toContain(
+      "the same files read or the same facts worked out again across tasks",
+    );
+    expect(improver).toContain(
+      "with `propose_version` and under the same rules as any other proposal below",
+    );
+    expect(improver).toContain(
+      "A friction proposal cites the tasks and threads that show it by number, and says what the friction cost in minutes or tokens.",
+    );
+  });
+
+  it("tell the improver to propose a project script for a process repeated across tasks", () => {
+    const improver = collapse(shippedInstructions("improver"));
+    expect(improver).toContain(
+      "When threads of several tasks repeat such a process, propose a script for that project with `propose_script`, never for a process that happened once.",
+    );
+    expect(improver).toContain(
+      "Read the project's existing scripts first, its `package.json` scripts and its `scripts` folder, with `list_project_files` and `read_project_file`, and propose none that one of them already covers.",
+    );
+    expect(improver).toContain("Propose one script per call.");
+    expect(improver).toContain(
+      "Each names the project, what the script does, its inputs and outputs, where it would live, and the minutes or tokens it would save, and cites the tasks and threads that show the repeated work by number.",
+    );
+    expect(improver).toContain(
+      "it changes nothing until the owner approves it; approving files an issue on the project for the script.",
+    );
+    expect(improver.indexOf("A friction proposal cites")).toBeLessThan(
+      improver.indexOf("propose_script"),
+    );
+  });
+
   it("tell the lead to read the issue, docs, and code through its read tools before it queues", () => {
     const lead = collapse(shippedInstructions("lead"));
     expect(lead).toContain("read its issue with `read_issue`");

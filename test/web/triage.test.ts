@@ -67,18 +67,23 @@ const FINDING =
   "## Problem\n\nTwo modules build the branch name.\n\n## Acceptance criteria\n\n1. One module builds it.";
 
 describe("Triage", () => {
-  it("lists a design survey finding that waits for the owner, from the design survey", async () => {
+  it("lists an audit finding that waits for the owner, labeled with its audit", async () => {
     dashboard = await startDashboard();
     const { h } = dashboard;
     await outside(h, 42, 5, { author: "stranger" });
-    const finding = await h.intake.fileFinding("octo/app", "Branch name built twice", FINDING);
+    const finding = await h.intake.fileFinding(
+      "octo/app",
+      "Design drift",
+      "Branch name built twice",
+      FINDING,
+    );
 
     const { html } = await dashboard.get(`/triage?issue=${key(finding.number)}`);
 
     expect(listed(html)).toEqual([42, finding.number]);
     const row = html.slice(html.indexOf(`#${String(finding.number)}<`));
-    expect(row.slice(0, row.indexOf("</a>"))).toContain("<span>Design survey</span>");
-    expect(detail(html)).toContain("<span>found by the design survey</span>");
+    expect(row.slice(0, row.indexOf("</a>"))).toContain("<span>Design drift audit</span>");
+    expect(detail(html)).toContain("<span>found by the Design drift audit</span>");
   });
 
   it("lists only outside issues that wait for the owner, oldest first, with the first one open", async () => {
@@ -111,7 +116,9 @@ describe("Triage", () => {
     expect(listed(html)).toEqual([42, 43]);
     const pane = detail(html);
     expect(pane).toContain("#42</span>Crash on &lt;empty&gt; input");
-    expect(pane).toContain("Steps:\n1. Type &lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(pane).toContain(
+      '<div class="issue-body"><p>Steps:</p><ol><li>Type &lt;script&gt;alert(1)&lt;/script&gt;</li></ol></div>',
+    );
     expect(pane).toContain("<span>stranger</span>");
     expect(pane).toContain('href="https://github.com/octo/app/issues/42"');
     expect(html).not.toContain("<script>alert(1)");
@@ -128,6 +135,21 @@ describe("Triage", () => {
     expect(listed(html)).toEqual([43, 42]);
     expect(html).toContain('<option value="new" selected>Newest first</option>');
     expect(html).toContain(`href="/triage?sort=new&amp;issue=${key(42)}"`);
+  });
+
+  it("shows the issue's Markdown formatted, without its raw marks", async () => {
+    dashboard = await startDashboard();
+    await outside(dashboard.h, 42, 5, {
+      body: "## Problem\n\n- Top\n  - Nested `factory_threads`\n\n**Admit** it.",
+    });
+
+    const pane = detail((await dashboard.get("/triage")).html);
+
+    expect(pane).toContain(
+      '<div class="issue-body"><h5>Problem</h5><ul><li>Top<ul><li>Nested <code>factory_threads</code></li></ul></li></ul><p><strong>Admit</strong> it.</p></div>',
+    );
+    expect(pane).not.toContain("## Problem");
+    expect(pane).not.toContain("`");
   });
 
   it("opens the issue a row links to, with a way back to the list on a phone", async () => {
@@ -152,7 +174,7 @@ describe("Triage", () => {
     const { html } = await dashboard.get("/triage");
 
     expect(html).toContain(
-      "Issues opened on GitHub outside Hephaestus, and the findings of a project's design survey, land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
+      "Issues opened on GitHub outside Hephaestus, and the findings of a project's audits, land here for you to admit or reject. Hephaestus checks each project for new issues every two minutes.",
     );
     expect(html).not.toContain('class="tri');
   });
@@ -801,7 +823,9 @@ describe("Triage layout", () => {
     expect(STYLESHEET).toContain(
       ".tri { display: grid; grid-template-columns: 480px minmax(0, 1fr);",
     );
-    expect(STYLESHEET).toContain(".issue-body { white-space: pre-wrap; overflow-wrap: anywhere;");
+    expect(STYLESHEET).toContain(
+      ".issue-body { display: grid; gap: 12px; overflow-wrap: anywhere;",
+    );
     expect(STYLESHEET).toContain(".pick .t { color: var(--ink); font-weight: 500;");
     expect(phone).toContain(".tri-list, .tri-detail { min-width: 0; }");
   });
@@ -821,13 +845,18 @@ describe("Triage panes", () => {
     expect(pane).not.toContain("Opened by");
   });
 
-  it("says a design survey finding was found by the design survey", async () => {
+  it("says an audit finding was found by its audit", async () => {
     dashboard = await startDashboard();
-    const finding = await dashboard.h.intake.fileFinding("octo/app", "Branch built twice", FINDING);
+    const finding = await dashboard.h.intake.fileFinding(
+      "octo/app",
+      "Test cleanup",
+      "Branch built twice",
+      FINDING,
+    );
 
     const pane = detail((await dashboard.get(`/triage?issue=${key(finding.number)}`)).html);
 
-    expect(pane).toContain("<span>found by the design survey</span>");
+    expect(pane).toContain("<span>found by the Test cleanup audit</span>");
   });
 
   it("shows the key hints once, on their own line under the action bar", async () => {

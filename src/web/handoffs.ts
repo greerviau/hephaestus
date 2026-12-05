@@ -5,7 +5,7 @@ import type { Task } from "../factory/tasks.js";
 export type HandoffState = "sending" | "failed";
 
 /** How Send to lead ended: delivered, or refused or failed with the error. */
-export type HandoffResult = { ok: true } | { ok: false; error: unknown };
+type HandoffResult = { ok: true } | { ok: false; error: unknown };
 
 /** How long the Send to lead request waits for the handoff before it answers and lets it finish in the background. */
 export const SEND_WAIT_MS = 500;
@@ -23,7 +23,7 @@ export const SENDING_RELOAD_SECONDS = 2;
  * the version of the task it failed on, so the page can say so without anyone
  * awaiting it.
  */
-export class BackgroundHandoffs {
+class BackgroundHandoffs {
   private readonly failures = new Map<number, number>();
   private readonly running = new Map<number, Promise<HandoffResult>>();
 

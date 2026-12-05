@@ -96,14 +96,14 @@ describe("Project page", () => {
       "<h2>Merge policy",
       "<h2>Skills",
       "<h2>T3<",
-      "<h2>Design survey",
+      "<h2>Audits",
       "<h2>Remove project",
     ].map((marker) => html.indexOf(marker));
     expect(order.every((at) => at > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(html.indexOf('class="savebar sticky"')).toBeGreaterThan(order[4] ?? 0);
     expect(html).toContain(
-      '<div class="acts"><a class="btn" href="https://github.com/octo/app" target="_blank" rel="noopener noreferrer">GitHub',
+      '<div class="acts"><button type="button" popovertarget="pause-project">Pause project</button><a class="btn" href="https://github.com/octo/app" target="_blank" rel="noopener noreferrer">GitHub',
     );
   });
 
@@ -140,43 +140,23 @@ describe("Project page", () => {
       '<label for="s-allowNoChecks">Allow merging with no checks</label> <span class="chip">custom</span><span class="hint">Otherwise a PR with no checks waits for you. Preset: off.</span>',
     );
   });
+});
 
-  it("says the survey's run state in its head and names the host's zone in the schedule hint", async () => {
-    dashboard = await startDashboard({
-      github,
-      deploy: markDeployed,
-      surveys: {
-        status: () => ({
-          nextRunAt: "2026-12-07T03:00:00.000Z",
-          running: false,
-          last: {
-            id: 1,
-            repo: "octo/app",
-            maxIssues: 3,
-            calls: 12,
-            filed: [],
-            held: [],
-            startedAt: "2026-11-30T03:00:00.000Z",
-            endedAt: "2026-11-30T03:10:00.000Z",
-            durationMs: 600_000,
-            outcome: "finished",
-            error: null,
-          },
-        }),
-      },
-    });
-    await submit({ enabled: "on", deploy: "on" });
-    await current().deploysSettled();
+describe("The schedule words route", () => {
+  it("answers the words for a schedule the owner types", async () => {
+    dashboard = await startDashboard({ github });
+    const words = async (cron: string): Promise<string> =>
+      (await current().get(`/schedule-words?cron=${encodeURIComponent(cron)}`)).html;
 
-    const { html } = await current().get("/projects/octo/app");
-
-    expect(html).toMatch(
-      /<h2>Design survey<\/h2><span class="r">next run <time[^>]*>[^<]*<\/time> &middot; last run filed nothing<\/span>/,
+    expect(await words("0 4 1 * *")).toBe("1st of each month at 04:00");
+    expect(await words("0 */6 * * *")).toBe("Every 6 hours, at minute 0");
+    expect(await words("0 4 1-7 * 1")).toMatch(
+      /^Custom schedule <code>0 4 1-7 \* 1<\/code>, next run <time datetime=/,
     );
-    expect(html).toContain("Five cron fields, in the host's time zone (");
-    expect(html).toContain(
-      'files each finding as an issue that waits on <a href="/triage">Triage</a>. It changes no code.</p>',
+    expect(await words("<b>")).toBe(
+      '<span class="err">Not a cron schedule: give five fields, minute, hour, day of month, month, and weekday.</span>',
     );
+    expect(await words("")).toContain('<span class="err">');
   });
 });
 
@@ -220,5 +200,54 @@ describe("Saving the project page", () => {
     expect(html).toContain("The form now shows the project as it is in force");
     expect(html).toContain('name="t3Title" class="w-240" value="App"');
     expect(html).toContain('<input type="radio" name="preset" value="standard" checked>');
+  });
+});
+
+describe("Pausing a project from its page", () => {
+  it("pauses and resumes the project alone, and the pages show it paused", async () => {
+    dashboard = await startDashboard({ github });
+    const page = await current().get("/projects/octo/app");
+    expect(page.html).toContain('popovertarget="pause-project"');
+    expect(page.html).toContain('action="/factory/project/pause"');
+    expect(page.html).toContain('<span class="facts"><span>0 active tasks</span>');
+
+    const paused = await current().post("/factory/project/pause", {
+      repo: "octo/app",
+      back: "/projects/octo/app",
+    });
+    expect(paused.status).toBe(303);
+    expect(paused.headers.get("location")).toBe("/projects/octo/app?notice=project-paused");
+    expect(current().h.pipeline.pausedProjects()).toEqual(["octo/app"]);
+    expect(current().h.pipeline.paused()).toBe(false);
+
+    const shown = await current().get("/projects/octo/app?notice=project-paused");
+    expect(shown.html).toContain("The project is paused");
+    expect(shown.html).toMatch(
+      /<span class="facts"><span><span class="st t-you">.*?Paused<\/span><\/span>/,
+    );
+    expect(shown.html).toContain('action="/factory/project/resume"');
+    expect(shown.html).toContain("Resume project");
+    const list = (await current().get("/projects")).html;
+    expect(list.slice(list.indexOf('<div class="projects">'))).toContain('<span class="st t-you">');
+
+    const resumed = await current().post("/factory/project/resume", {
+      repo: "octo/app",
+      back: "/projects/octo/app",
+    });
+    expect(resumed.headers.get("location")).toBe("/projects/octo/app?notice=project-resumed");
+    expect(current().h.pipeline.pausedProjects()).toEqual([]);
+  });
+
+  it("changes nothing for a repo that is not a factory project", async () => {
+    dashboard = await startDashboard({ github });
+    const refused = await current().post("/factory/project/pause", {
+      repo: "octo/elsewhere",
+      back: "/projects",
+    });
+    expect(refused.headers.get("location")).toBe("/projects?notice=project-pause-failed");
+    expect(current().h.pipeline.pausedProjects()).toEqual([]);
+    expect(current().h.pipeline.paused()).toBe(false);
+    const { html } = await current().get("/projects?notice=project-pause-failed");
+    expect(html).toContain("That repo is not a factory project");
   });
 });

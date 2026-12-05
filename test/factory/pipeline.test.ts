@@ -17,6 +17,7 @@ import {
   DELETION_RULES,
   DESIGN_FINDINGS,
   OWNER_SCOPE,
+  TOUCHED_FILE_CLEANUP,
 } from "../../src/config/shipped.js";
 import { starterSkills } from "../../src/config/starter-skills.js";
 import { CHECKS_POLL_MS, RATE_LIMIT_NOTE } from "../../src/factory/pipeline.js";
@@ -124,7 +125,7 @@ describe("Pipeline", () => {
     await h.pipeline.queue(id, "Add the flag to the CLI.");
 
     expect(h.t3.launches[0]?.workspace).toMatchObject({ branch: "factory/task-1" });
-    expect(h.t3.launches[0]?.message).toContain("refs/hephaestus/evidence/task-1");
+    expect(h.t3.launches[0]?.message).toContain("refs/hephaestus/evidence/0123abcd-task-1");
     expect(h.tasks.get(id).branch).toBe("factory/task-1");
   });
 
@@ -319,8 +320,9 @@ describe("Pipeline", () => {
     expect(message).toContain("Extend that owner instead of writing another copy beside it.");
     expect(message).toContain("Name each owner you extended in the PR body.");
     expect(message).toContain(OWNER_SCOPE);
+    expect(message).toContain(TOUCHED_FILE_CLEANUP);
     // Consolidation stays limited to what the change needs.
-    expect(message).toContain("Cleanup the change does not need goes in the PR body");
+    expect(message).toContain("Other cleanup the change does not need goes in the PR body");
     expect(message.indexOf("# Existing owners")).toBeLessThan(
       message.indexOf("1. Make the change"),
     );
@@ -349,6 +351,7 @@ describe("Pipeline", () => {
     await h.pipeline.tick();
     const review = h.t3.launches[1]?.message ?? "";
     expect(review).toContain(OWNER_SCOPE);
+    expect(review).toContain(TOUCHED_FILE_CLEANUP);
     expect(review).toContain(
       "Ask for changes for a change the issue did not ask for and the change does not need.",
     );
@@ -395,11 +398,13 @@ describe("Pipeline", () => {
     expect(skill).not.toContain("a design check from step 8 do not block on their own");
   });
 
-  it("has the shipped test-first and review-pr skills state the same owner rule as the messages", () => {
+  it("has the shipped test-first and review-pr skills state the same owner and cleanup rules as the messages", () => {
     const skills = new Map(starterSkills().map((skill) => [skill.name, skill.files["SKILL.md"]]));
     const flat = (text: string | undefined): string => (text ?? "").replace(/\s+/g, " ");
     expect(flat(skills.get("test-first"))).toContain(OWNER_SCOPE);
     expect(flat(skills.get("review-pr"))).toContain(OWNER_SCOPE);
+    expect(flat(skills.get("test-first"))).toContain(TOUCHED_FILE_CLEANUP);
+    expect(flat(skills.get("review-pr"))).toContain(TOUCHED_FILE_CLEANUP);
   });
 
   it("has the reviewer block on stale or history-style docs and let wordy comments pass", async () => {
@@ -1722,6 +1727,11 @@ describe("Pipeline", () => {
     expect(h.db.prepare("SELECT at FROM merges WHERE pr_number = 9").get()).toEqual({
       at: "2026-11-25T13:00:00.000Z",
     });
+    // The changelog report lists a merge by its PR's title.
+    expect(h.db.prepare("SELECT pr_number, title FROM merges ORDER BY pr_number").all()).toEqual([
+      { pr_number: 5, title: "feat(app): do the thing" },
+      { pr_number: 9, title: null },
+    ]);
   });
 
   it("counts its own revert merge as its own when the record of it was lost", async () => {
@@ -1944,6 +1954,121 @@ describe("Pipeline", () => {
     h.setClock(Date.parse("2026-11-25T12:02:00Z"));
     await h.pipeline.tick();
     expect(h.tasks.get(id).waiting).toBe("checks are running on the merge commit: check");
+  });
+
+  it("stops waiting for a PR-only check that never appears on the merge commit", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:titer"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("success", ["check:ci"]));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Validating",
+      waiting: "checks are running on the merge commit: titer",
+    });
+
+    h.setClock(Date.parse("2026-11-25T12:11:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Done", expectedChecks: ["check:ci"] });
+  });
+
+  it("keeps waiting past the grace for a check whose workflow run has not finished", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:e2e"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    // e2e's run waits on a concurrency group, so only ci has registered.
+    h.github.commits.set(MERGE, checks("success", ["check:ci"]));
+    h.github.runningWorkflows.add(MERGE);
+    h.setClock(Date.parse("2026-11-25T12:11:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Validating",
+      waiting: "checks are running on the merge commit: e2e",
+      expectedChecks: ["check:ci", "check:e2e"],
+    });
+
+    h.github.runningWorkflows.delete(MERGE);
+    h.github.commits.set(MERGE, checks("failure", ["check:ci", "check:e2e"], ["check:e2e"]));
+    h.setClock(Date.parse("2026-11-25T12:14:00Z"));
+    await h.pipeline.tick();
+    expect(h.github.reverted).toEqual([5]);
+  });
+
+  it("finishes a task left overdue on a PR-only check", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:titer"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("success", ["check:ci"]));
+    h.tasks.update(id, { waiting: "overdue: titer" });
+    h.setClock(Date.parse("2026-11-25T14:00:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Done", expectedChecks: ["check:ci"] });
+  });
+
+  it("drops a PR-only check from the expected checks while the others still run", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:titer"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, {
+      state: "pending",
+      failed: [],
+      names: ["check:ci"],
+      finished: [],
+    });
+    h.setClock(Date.parse("2026-11-25T12:11:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Validating",
+      waiting: "checks are running on the merge commit: ci",
+      expectedChecks: ["check:ci"],
+    });
+  });
+
+  it("keeps waiting past the grace for a required check, a started check, or a commit with no checks", async () => {
+    const required = harness((config) => {
+      config.projects["octo/app"] = {
+        policy: { preset: "standard", overrides: { requiredChecks: ["e2e"] } },
+      };
+    });
+    const started = harness();
+    const empty = harness();
+    const ids = [];
+    for (const h of [required, started, empty]) {
+      const id = admitted(h);
+      await toReview(h, id);
+      h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:e2e"] }));
+      h.finish("t2", reviewResult("approve", SHA));
+      await h.pipeline.tick();
+      ids.push(id);
+    }
+    required.github.commits.set(MERGE, checks("success", ["check:ci"]));
+    started.github.commits.set(MERGE, {
+      state: "pending",
+      failed: [],
+      names: ["check:ci", "check:e2e"],
+      finished: ["check:ci"],
+    });
+    empty.github.commits.set(MERGE, checks("none"));
+    for (const [i, h] of [required, started, empty].entries()) {
+      h.setClock(Date.parse("2026-11-25T12:11:00Z"));
+      await h.pipeline.tick();
+      const task = h.tasks.get(ids[i] ?? -1);
+      expect(task.stage).toBe("Validating");
+      expect(task.waiting).toMatch(/e2e/);
+      expect(h.github.ghReads).not.toContain(`runs:${MERGE}`);
+    }
   });
 
   it("merges a repo without CI only when the policy allows no checks", async () => {

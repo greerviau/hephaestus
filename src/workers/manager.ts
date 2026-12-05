@@ -39,6 +39,14 @@ import {
 
 export const FACTORY_CLAUDE = "hephaestus-claude";
 export const FACTORY_CODEX = "hephaestus-codex";
+/** Why a setup thread that is not a worker's first deploy or first sign-in did not start. */
+const NO_SETUP_INSTANCE =
+  "neither Factory Claude nor Factory Codex on this worker is signed in to run it, and Hephaestus runs your own T3 instance only for a worker's first deploy and first sign-in";
+/** Each provider's factory instance on a worker, which runs every factory thread and every setup thread after first setup. */
+export const FACTORY_INSTANCES: Record<Provider, string> = {
+  claude: FACTORY_CLAUDE,
+  codex: FACTORY_CODEX,
+};
 
 /**
  * The model a test turn on a provider's factory instance runs: the one a coding job on that
@@ -48,7 +56,7 @@ function testModel(config: FactoryConfig, provider: Provider): ModelChoice {
   return modelFor(config.factory, "implement", provider);
 }
 
-export type TaskKind =
+type TaskKind =
   | "deploy"
   | "claude-sign-in"
   | "codex-sign-in"
@@ -57,7 +65,7 @@ export type TaskKind =
   | "usage"
   | "cleanup"
   | "worktrees";
-export type TaskStatus = "running" | "succeeded" | "failed";
+type TaskStatus = "running" | "succeeded" | "failed";
 
 export interface WorkerTask {
   id: number;
@@ -77,7 +85,7 @@ export interface WorkerTask {
   updatedAt: string;
 }
 
-export interface Worker {
+interface Worker {
   environmentId: string;
   label: string;
   enabled: boolean;
@@ -94,7 +102,7 @@ export interface Worker {
 
 export type Provider = "claude" | "codex";
 
-export interface InstanceCheck {
+interface InstanceCheck {
   exists: boolean;
   enabled: boolean;
   /** False when T3 said the instance is not signed in. */
@@ -138,7 +146,7 @@ export interface WorkerView extends Worker {
 }
 
 /** The version every worker should run, and the commit its tag points at. */
-export interface DesiredDeploy {
+interface DesiredDeploy {
   version: number;
   sha: string;
   tag: string;
@@ -225,7 +233,7 @@ export interface InstanceReport {
   constraints: string[];
 }
 
-export interface WorkerManagerOptions {
+interface WorkerManagerOptions {
   db: Database;
   store: ConfigStore;
   t3: T3Adapter;
@@ -396,6 +404,20 @@ export class WorkerManager {
     return row === undefined ? undefined : toTask(row);
   }
 
+  /** The latest task of a kind that was created before task `before`. */
+  private latestTaskBefore(
+    environmentId: string,
+    kind: TaskKind,
+    before: number,
+  ): WorkerTask | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT ${TASK_COLUMNS} FROM worker_tasks WHERE environment_id = ? AND kind = ? AND id < ? ORDER BY id DESC LIMIT 1`,
+      )
+      .get(environmentId, kind, before) as TaskRow | undefined;
+    return row === undefined ? undefined : toTask(row);
+  }
+
   runningTasks(): WorkerTask[] {
     return (
       this.db
@@ -537,10 +559,16 @@ export class WorkerManager {
   }
 
   /** The latest task of each kind on a worker. */
-  private latestTasks(environmentId: string): Partial<Record<TaskKind, WorkerTask>> {
+  private latestTasks(
+    environmentId: string,
+    before?: number,
+  ): Partial<Record<TaskKind, WorkerTask>> {
     const tasks: Partial<Record<TaskKind, WorkerTask>> = {};
     for (const kind of Object.keys(KIND_TITLES) as TaskKind[]) {
-      const task = this.latestTask(environmentId, kind);
+      const task =
+        before === undefined
+          ? this.latestTask(environmentId, kind)
+          : this.latestTaskBefore(environmentId, kind, before);
       if (task !== undefined) tasks[kind] = task;
     }
     return tasks;
@@ -911,13 +939,11 @@ export class WorkerManager {
               providerInstanceId: FACTORY_CODEX,
               ...launchModel(testModel(config, "codex"), "codex"),
             }
-          : {
-              providerInstanceId: config.factory.setup.instanceId,
-              ...launchModel(
-                config.factory.setup,
-                providerOfInstance(config.factory.setup.instanceId),
-              ),
-            };
+          : this.setupChoice(environmentId, kind, config, id);
+    if (choice === undefined) {
+      this.update(id, { status: "failed", detail: { reason: NO_SETUP_INSTANCE } });
+      return;
+    }
     try {
       const threadId = await this.options.threads.launch(
         {
@@ -948,6 +974,102 @@ export class WorkerManager {
         console.error(`Starting ${kind} on ${environmentId} got no reply from T3`, error);
       }
     }
+  }
+
+  /**
+   * Where a setup thread runs: the worker's factory instance of `setupProvider`, on the
+   * Housekeeping model when Housekeeping names that provider, or else the model its test turn
+   * runs. With no factory instance to run on, only a bootstrap thread runs on the owner's
+   * Housekeeping instance, and any other is undefined, so it fails instead.
+   */
+  private setupChoice(
+    environmentId: string,
+    kind: TaskKind,
+    config: FactoryConfig,
+    taskId: number,
+  ):
+    | {
+        providerInstanceId: string;
+        model: string;
+        options?: { id: string; value: string | boolean }[];
+      }
+    | undefined {
+    const housekeeping = config.factory.setup;
+    const own = providerOfInstance(housekeeping.instanceId);
+    const worker = this.worker(environmentId);
+    const provider =
+      worker === undefined ? undefined : this.setupProvider(worker, kind, own, taskId);
+    if (provider === undefined) {
+      return this.bootstrap(environmentId, kind)
+        ? { providerInstanceId: housekeeping.instanceId, ...launchModel(housekeeping, own) }
+        : undefined;
+    }
+    const choice = provider === own ? housekeeping : testModel(config, provider);
+    return { providerInstanceId: FACTORY_INSTANCES[provider], ...launchModel(choice, provider) };
+  }
+
+  /**
+   * Whether a setup thread is one of the two a worker runs before it has a factory instance that
+   * can run anything: the first deploy, which writes the factory instances, and a sign-in before
+   * either factory provider was ever signed in there. Only these may use the owner's instance.
+   */
+  private bootstrap(environmentId: string, kind: TaskKind): boolean {
+    if (kind === "deploy")
+      return this.latestTask(environmentId, "deploy", "succeeded") === undefined;
+    if (kind !== "claude-sign-in" && kind !== "codex-sign-in") return false;
+    return PROVIDERS.every((provider) => !this.everSignedIn(environmentId, provider));
+  }
+
+  /** Whether a provider's factory instance was ever signed in on the worker. */
+  private everSignedIn(environmentId: string, provider: Provider): boolean {
+    return (
+      this.latestTask(environmentId, `${provider}-sign-in`, "succeeded") !== undefined ||
+      this.latestTask(environmentId, `test-${provider}`, "succeeded") !== undefined
+    );
+  }
+
+  /**
+   * The factory provider a setup thread on the worker runs on, among those ever signed in there:
+   * a passed test turn first, then one with no known fault, then one whose last test turn failed
+   * but that T3 has reported present, signed in, and working since, then one on its usage limit.
+   * A fault T3 reports after the last passed test rules a provider out. A sign-in thread prefers
+   * the other provider, since it rewrites its own provider's login, and a cleanup prefers Claude,
+   * since it signs Codex out. Ties go to Housekeeping's provider. The states leave out the task
+   * being launched, so every setup kind sees the same ones. Undefined when no provider qualifies.
+   */
+  private setupProvider(
+    worker: Worker,
+    kind: TaskKind,
+    preferred: Provider | undefined,
+    taskId: number,
+  ): Provider | undefined {
+    const id = worker.environmentId;
+    const tasks = this.latestTasks(id, taskId);
+    const states = this.instanceStates(worker, tasks);
+    const rank = (provider: Provider): number | undefined => {
+      const state = states[provider];
+      if (state !== "signed-in" && !this.everSignedIn(id, provider)) return undefined;
+      const check = worker.instances[provider];
+      const newer = check !== undefined && check.seq > (tasks[`test-${provider}`]?.doneSeq ?? 0);
+      const fault = check !== undefined && (isBroken(check) || !check.authenticated);
+      if (fault && (state !== "signed-in" || newer)) return undefined;
+      if (state === "signed-out" && !newer) return undefined;
+      const base =
+        state === "signed-in" ? 0 : state === "signed-out" ? 2 : state === "limited" ? 3 : 1;
+      const avoid =
+        kind === `${provider}-sign-in` || (kind === "cleanup" && provider === "codex") ? 4 : 0;
+      return base + avoid;
+    };
+    let best: { provider: Provider; rank: number } | undefined;
+    for (const provider of preferred === undefined
+      ? PROVIDERS
+      : [preferred, ...PROVIDERS.filter((each) => each !== preferred)]) {
+      const value = rank(provider);
+      if (value !== undefined && (best === undefined || value < best.rank)) {
+        best = { provider, rank: value };
+      }
+    }
+    return best?.provider;
   }
 
   /**
@@ -987,8 +1109,7 @@ export class WorkerManager {
       (provider) =>
         states[provider] === "signed-in" ||
         states[provider] === "limited" ||
-        this.latestTask(environmentId, `${provider}-sign-in`, "succeeded") !== undefined ||
-        this.latestTask(environmentId, `test-${provider}`, "succeeded") !== undefined,
+        this.everSignedIn(environmentId, provider),
     );
   }
 

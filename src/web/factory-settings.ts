@@ -1,4 +1,5 @@
-import { nextRun, parseCron, wallClock, type Cron, type CronField } from "./schedule-time.js";
+import { nextRun, parseCron, wallClock } from "./schedule-time.js";
+import { describeCron, hhmm } from "./schedule-words.js";
 import {
   ROLE_NAMES,
   type BackupModelChoice,
@@ -28,7 +29,6 @@ import {
   modelSelect,
   placeholderOption,
   section,
-  sentenceList,
   setting,
   when,
 } from "./html.js";
@@ -305,7 +305,7 @@ export function factoryFields(options: {
   const suggestions = setting(
     "f-suggestions",
     "Suggestions on Triage",
-    "Read each outside issue and survey finding, and suggest admitting, rejecting, or asking.",
+    "Read each outside issue and audit finding, and suggest admitting, rejecting, or asking.",
     `<label class="check"><input type="checkbox" id="f-suggestions" name="suggestions" value="1"${
       (submitted === undefined ? factory.suggestions : submitted.get("suggestions") === "1")
         ? " checked"
@@ -462,10 +462,6 @@ function dailyClock(schedule: string): { hour: number; minute: number } | undefi
   return { hour, minute };
 }
 
-function hhmm(hour: number, minute: number): string {
-  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-}
-
 /** The time of day, as HH:MM, of a schedule that runs once a day at a fixed minute; else undefined. */
 function dailyTime(schedule: string): string | undefined {
   const clock = dailyClock(schedule);
@@ -474,16 +470,6 @@ function dailyTime(schedule: string): string | undefined {
 
 const CUSTOM_HINT =
   "Replaces the time of day when filled in. Five cron fields (minute, hour, day of month, month, weekday), such as 30 2 * * *, or a form such as every 2h.";
-
-const DAY_NAMES = [
-  "Sundays",
-  "Mondays",
-  "Tuesdays",
-  "Wednesdays",
-  "Thursdays",
-  "Fridays",
-  "Saturdays",
-];
 
 /** Whether the viewer's clock reads the same as the host's, so schedules need no second time. */
 function sameClock(zones: Zones): boolean {
@@ -495,36 +481,9 @@ function clockIn(ms: number, timeZone: string): string {
   return new Date(wallClock(ms, timeZone)).toISOString().slice(11, 16);
 }
 
-/** One value of a cron field, or undefined when it holds more or every value. */
-function single(field: CronField): number | undefined {
-  return !field.all && !field.last && field.values.length === 1 ? field.values[0] : undefined;
-}
-
 /**
- * A cron schedule in words, read in the host's zone, such as "Mondays at 03:00". Undefined for
- * a schedule these words do not cover, such as one that runs more than once a day.
- */
-function cronWords(cron: Cron): string | undefined {
-  const [minuteField, hourField, dom, month, weekday] = cron.fields;
-  const minute = single(minuteField);
-  const hour = single(hourField);
-  if (minute === undefined || hour === undefined || !month.all || cron.nth.size > 0) {
-    return undefined;
-  }
-  const at = `at ${hhmm(hour, minute)}`;
-  if (dom.all && weekday.all) return `Every day ${at}`;
-  if (dom.all && !weekday.last) {
-    const days = [...new Set(weekday.values.map((day) => day % 7))].sort((x, y) => x - y);
-    return `${sentenceList(days.map((day) => DAY_NAMES[day] ?? ""))} ${at}`;
-  }
-  const day = single(dom);
-  if (day !== undefined && weekday.all) return `Day ${String(day)} of each month ${at}`;
-  return undefined;
-}
-
-/**
- * When a job runs, as safe HTML: a daily time, or a custom schedule in words with its expression,
- * read in the host's zone. When the viewer's clock differs, a daily time adds the viewer's, and a
+ * When a job runs, as safe HTML: a daily time, or a custom schedule in words, read in the host's
+ * zone. Only the custom field shows the expression. When the viewer's clock differs, a daily time adds the viewer's, and a
  * custom one gives its next run in the viewer's zone. A job that is off gives no next run.
  */
 export function scheduleSummary(job: CronJob, zones: Zones): string {
@@ -532,21 +491,17 @@ export function scheduleSummary(job: CronJob, zones: Zones): string {
   const cron = parseCron(job.schedule);
   const at = cron === undefined ? undefined : nextRun(cron, zones.host, zones.now);
   const yours = (ms: number): string => `${clockIn(ms, zones.viewer)} your time`;
-  const clock = dailyClock(job.schedule);
-  if (clock !== undefined) {
-    const time = hhmm(clock.hour, clock.minute);
+  // An every form counts from when Hermes starts it, so it has no time of day or next run.
+  const described = describeCron(job.schedule, zones.host, zones.now);
+  if (dailyClock(job.schedule) !== undefined && described !== undefined && "words" in described) {
     return at === undefined || sameClock(zones)
-      ? `Every day at ${time}.`
-      : `Every day at ${time}, ${yours(at)}.`;
+      ? `${described.words}.`
+      : `${described.words}, ${yours(at)}.`;
   }
-  const expression = `<code>${escapeHtml(job.schedule)}</code>`;
-  // An every form counts from when Hermes starts it, so it has no time of day.
-  if (cron === undefined) return `A custom schedule (${expression}).`;
-  const words = cronWords(cron);
   const said =
-    words === undefined
-      ? `A custom schedule (${expression}).`
-      : `${words}, a custom schedule (${expression}).`;
+    described === undefined || !("words" in described)
+      ? "A custom schedule."
+      : `${described.words}, a custom schedule.`;
   return on && at !== undefined
     ? `${said} Next run ${when(new Date(at).toISOString(), zones.now)}.`
     : said;
@@ -624,7 +579,7 @@ function applyJob(role: string, job: CronJob, form: URLSearchParams, errors: str
 /**
  * The coding jobs, each a model setting that exists today. Implement and Review each run on the
  * factory instance of the provider chosen for them, and both may choose the same one. Their form
- * keys are the config slots that hold their choices. Housekeeping runs on one of the owner's
+ * keys are the config slots that hold their choices. Housekeeping names one of the owner's
  * instances, whose provider its id names, and the save picks that instance from the provider
  * chosen, so every row shows the same controls.
  */
@@ -634,7 +589,7 @@ const JOBS = [
   {
     key: "setup",
     job: "Housekeeping",
-    does: "Deploys config to workers and signs them in. Runs on one of your T3 provider instances.",
+    does: "Deploys config to workers and signs them in, on each worker's Claude or Codex, with this model on its provider. Runs on your own T3 instance only for a worker's first deploy and first sign-in.",
   },
 ] as const;
 
@@ -921,9 +876,8 @@ export function applyCodingModels(
         chosen === savedProvider &&
         chosen !== key &&
         isDeepStrictEqual(choice, savedChoice);
-      // A row left on its slot's provider stays unwritten, so a two-provider config saved before
-      // jobs could choose their provider reads back the same, and the job keeps following the
-      // one provider a worker has signed in. A provider the owner picks, or the config already
+      // A row left on its slot's provider stays unwritten, so the job keeps following the one
+      // provider a worker has signed in. A provider the owner picks, or the config already
       // names, is written, so the job runs on it whatever the workers sign in.
       const named = config.factory.models[key].provider === chosen;
       const changed = chosen !== savedProvider;

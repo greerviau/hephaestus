@@ -6,10 +6,15 @@ import { machinesUse, type MachineUse } from "./machine-use.js";
 /** One sample of a machine's resource use. A null reading is one that could not be taken. */
 export interface MetricSample {
   at: string;
-  /** The 1-minute load average. */
+  /** The 1-minute load average, which counts processes waiting on disk as well as on the CPU. */
   cpuLoad: number | null;
   memoryPercent: number | null;
   diskPercent: number | null;
+  /**
+   * The percent of the last minute in which all non-idle tasks were stalled on IO at the same
+   * time; null where Linux PSI is missing.
+   */
+  ioPressure: number | null;
 }
 
 /** The source the host's samples are stored under. */
@@ -23,8 +28,15 @@ export function workerSource(environmentId: string): string {
 /** Stores a sample; a second sample for the same source and time is ignored. */
 export function recordSample(db: Database, source: string, sample: MetricSample): void {
   db.prepare(
-    "INSERT OR IGNORE INTO metric_samples (source, at, cpu_load, memory_percent, disk_percent) VALUES (?, ?, ?, ?, ?)",
-  ).run(source, sample.at, sample.cpuLoad, sample.memoryPercent, sample.diskPercent);
+    "INSERT OR IGNORE INTO metric_samples (source, at, cpu_load, memory_percent, disk_percent, io_pressure) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run(
+    source,
+    sample.at,
+    sample.cpuLoad,
+    sample.memoryPercent,
+    sample.diskPercent,
+    sample.ioPressure,
+  );
 }
 
 /** A source's samples taken from `since` up to and including `until`, oldest first. */
@@ -36,7 +48,8 @@ export function readSamples(
 ): MetricSample[] {
   return db
     .prepare(
-      `SELECT at, cpu_load AS cpuLoad, memory_percent AS memoryPercent, disk_percent AS diskPercent
+      `SELECT at, cpu_load AS cpuLoad, memory_percent AS memoryPercent, disk_percent AS diskPercent,
+         io_pressure AS ioPressure
        FROM metric_samples WHERE source = ? AND at >= ? AND at <= ? ORDER BY at`,
     )
     .all(source, since.toISOString(), until.toISOString()) as MetricSample[];
@@ -53,7 +66,8 @@ export function readSamplesFor(
   if (sources.length === 0) return bySource;
   const rows = db
     .prepare(
-      `SELECT source, at, cpu_load AS cpuLoad, memory_percent AS memoryPercent, disk_percent AS diskPercent
+      `SELECT source, at, cpu_load AS cpuLoad, memory_percent AS memoryPercent, disk_percent AS diskPercent,
+         io_pressure AS ioPressure
        FROM metric_samples WHERE source IN (${sources.map(() => "?").join(", ")}) AND at >= ? AND at <= ?
        ORDER BY source, at`,
     )
@@ -65,7 +79,7 @@ export function readSamplesFor(
 }
 
 /** Deletes every sample taken before `before`, and returns how many it deleted. */
-export function pruneSamples(db: Database, before: Date): number {
+function pruneSamples(db: Database, before: Date): number {
   return db.prepare("DELETE FROM metric_samples WHERE at < ?").run(before.toISOString()).changes;
 }
 
@@ -136,6 +150,7 @@ export class MetricsSampler {
       cpuLoad: use.load?.oneMinute ?? null,
       memoryPercent: use.memoryPercent,
       diskPercent: use.diskPercent,
+      ioPressure: use.ioPressure,
     });
     this.last = now.toISOString();
     transaction(this.db, () => {
@@ -156,6 +171,7 @@ export interface MetricPoint {
   cpuLoad: number | null;
   memoryPercent: number | null;
   diskPercent: number | null;
+  ioPressure: number | null;
 }
 
 /**
@@ -194,11 +210,12 @@ export function bucketSamples(
     cpuLoad: [0, 0],
     memoryPercent: [0, 0],
     diskPercent: [0, 0],
+    ioPressure: [0, 0],
   }));
   for (const sample of samples) {
     const sum = sums[spanOf(edges, Date.parse(sample.at))];
     if (sum === undefined) continue;
-    for (const key of ["cpuLoad", "memoryPercent", "diskPercent"] as const) {
+    for (const key of ["cpuLoad", "memoryPercent", "diskPercent", "ioPressure"] as const) {
       const value = sample[key];
       if (value === null) continue;
       sum[key][0] = (sum[key][0] ?? 0) + value;
@@ -211,5 +228,6 @@ export function bucketSamples(
     cpuLoad: mean(sum.cpuLoad),
     memoryPercent: mean(sum.memoryPercent),
     diskPercent: mean(sum.diskPercent),
+    ioPressure: mean(sum.ioPressure),
   }));
 }

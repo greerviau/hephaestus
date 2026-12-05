@@ -13,7 +13,7 @@ const SKILLS = fileURLToPath(new URL("../../templates/skills/", import.meta.url)
 /** The starter skills each build offered an install, by name, as {@link skillDigest} names them. */
 const OFFERED_KEY = "starter_skills_offered";
 /** Who a version that brings starter skills to an existing install is from. */
-export const STARTER_AUTHOR = "hephaestus";
+const STARTER_AUTHOR = "hephaestus";
 
 /**
  * The skills Hephaestus ships as a starting point, and the jobs that load each. Unlike the
@@ -29,7 +29,7 @@ const LOADED_BY: Record<string, readonly InstructionSetName[]> = {
   "write-brief": ["lead"],
 };
 
-export interface StarterSkill {
+interface StarterSkill {
   name: string;
   files: Record<string, string>;
   loadedBy: readonly InstructionSetName[];

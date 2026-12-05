@@ -23,7 +23,7 @@ interface MachinePercents {
 const METRIC_NAMES: Record<ResourceMetric, string> = {
   diskPercent: "Disk",
   memoryPercent: "Memory",
-  cpuPercent: "CPU",
+  cpuPercent: "Load average",
 };
 
 function percents(use: MachineUse): Record<ResourceMetric, number | undefined> {
@@ -36,11 +36,11 @@ function percents(use: MachineUse): Record<ResourceMetric, number | undefined> {
 
 function valueText(metric: ResourceMetric, value: number): string {
   return metric === "cpuPercent"
-    ? `${String(value)}% (5-minute load per core)`
+    ? `${String(value)}% (5-minute load average per core)`
     : `${String(value)}% used`;
 }
 
-export interface ResourceAlertsOptions {
+interface ResourceAlertsOptions {
   db: Database;
   tasks: Pick<TaskStore, "notify">;
   /** The deployed config's thresholds. */
@@ -51,7 +51,7 @@ export interface ResourceAlertsOptions {
 }
 
 /**
- * Tells the owner when the host's or a worker's disk, memory, or CPU reaches its threshold,
+ * Tells the owner when the host's or a worker's disk, memory, or load average reaches its threshold,
  * and again when it falls back under it. Each notice is a notification, so it shows in Needs
  * you and goes to the chat's alerts while they are on. What has crossed is kept in the state
  * database, so a restart neither repeats an alert nor misses a recovery.

@@ -11,6 +11,7 @@ import {
   runningThreads,
   stagePill,
   t3Error,
+  taskHead,
   taskLabel,
   underWay,
   type FactoryPages,
@@ -28,9 +29,12 @@ import {
   when,
   type Row,
   type Shell,
+  wrapAtSpaces,
 } from "./html.js";
 import type { Route } from "./http.js";
 import { diffBlocks } from "./version-diff.js";
+import { groupWorkerNotices } from "./notice-groups.js";
+import { scriptRow } from "./script-pages.js";
 import { ownerItems, ownerSources, type MachineProblem, type OwnerItems } from "./needs-owner.js";
 import { ADMITTING_RELOAD_SECONDS, admissionsFor } from "./admissions.js";
 import { SENDING_RELOAD_SECONDS, handoffsFor } from "./handoffs.js";
@@ -45,25 +49,53 @@ const PHONE_FINISHED_ROWS = 3;
 
 const DOT = " &middot; ";
 
+/**
+ * The line under a progress row's task id and project: what its threads are doing, or why
+ * it went back to the lead. A reason may hold a long link, so it wraps anywhere.
+ */
+function activityLine(doing: readonly string[], reason: string | null): string {
+  const text =
+    doing.length > 0
+      ? doing.map(wrapAtSpaces).join(DOT)
+      : reason === null
+        ? ""
+        : escapeHtml(reason);
+  return text === "" ? "" : `<span class="line">${text}</span>`;
+}
+
 function group(label: string, rows: readonly Row[]): string {
   return rows.length === 0 ? "" : `<div class="ghead">${escapeHtml(label)}</div>${rowList(rows)}`;
 }
 
 /**
- * What Home says about a worker whose sign-in check stopped on the provider's
- * usage limit, which is neither a missing sign-in nor the owner's to fix.
+ * What Home says about workers whose sign-in check stopped on the provider's
+ * usage limit, which is neither a missing sign-in nor the owner's to fix. Workers
+ * with the same message share one box.
  */
-function limitNotice(view: WorkerView): string {
-  if (!view.enabled) return "";
-  const names = [
-    ...(view.claude === "limited" ? ["Claude"] : []),
-    ...(view.codex === "limited" ? ["Codex"] : []),
-  ];
-  if (names.length === 0) return "";
-  const text = names.some((name) => view.blocker?.startsWith(`${name} reached`) === true)
-    ? (view.blocker ?? "")
-    : `${names.join(" and ")} reached the provider's usage limit, so the sign-in check could not run. Hephaestus checks again on its own.`;
-  return callout("info", `${view.label}: usage limit reached`, escapeHtml(text));
+function limitNotices(views: readonly WorkerView[]): string {
+  const notices = views.flatMap((view) => {
+    if (!view.enabled) return [];
+    const names = [
+      ...(view.claude === "limited" ? ["Claude"] : []),
+      ...(view.codex === "limited" ? ["Codex"] : []),
+    ];
+    if (names.length === 0) return [];
+    const text = names.some((name) => view.blocker?.startsWith(`${name} reached`) === true)
+      ? (view.blocker ?? "")
+      : `${names.join(" and ")} reached the provider's usage limit, so the sign-in check could not run. Hephaestus checks again on its own.`;
+    return [{ key: `limit:${text}`, worker: view.label, details: { text } }];
+  });
+  return groupWorkerNotices(notices)
+    .map(({ workers, shared }) =>
+      callout(
+        "info",
+        workers.length === 1
+          ? `${workers[0] ?? ""}: usage limit reached`
+          : `Usage limit reached: ${workers.join(", ")}`,
+        escapeHtml(shared.text ?? ""),
+      ),
+    )
+    .join("");
 }
 
 /** One row per machine that needs the owner. Signing in cannot reach an offline worker, so the row offers only Open. */
@@ -164,11 +196,10 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
 
         // Until setup is done, the steps are the whole page: nothing else can run yet.
         if (setup !== undefined) {
-          render(
-            "Home",
-            [notice(url), store.banner, ...setupWorkers.map(limitNotice), setup].join(""),
-            { section: "/", refreshSeconds: RELOAD_SECONDS },
-          );
+          render("Home", [notice(url), store.banner, limitNotices(setupWorkers), setup].join(""), {
+            section: "/",
+            refreshSeconds: RELOAD_SECONDS,
+          });
           return;
         }
 
@@ -185,7 +216,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         const { shell } = context;
         const project = shell?.project;
         const sources = ownerSources(factory, project, snapshot, store);
-        const { issues, proposals, notifications, workers } = sources;
+        const { issues, proposals, scripts, notifications, workers } = sources;
         const owner = ownerItems(sources, now());
         const tasks = store.read("tasks", () =>
           factory.tasks.list().filter((item) => project === undefined || item.repo === project),
@@ -232,6 +263,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
             aside: buttonLink(href, "Review"),
           };
         });
+        configRows.push(...owner.scripts.map((proposal) => scriptRow(proposal, now())));
         const machines = machineRows(owner.machines);
         const needsCount = taskRows.length + issueRows.length + configRows.length + machines.length;
 
@@ -243,7 +275,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         // With any source unread, an empty list or an exact count would be a claim the page cannot make.
         const incomplete =
           t3.state !== "ok" ||
-          [tasks, sources.tasks, issues, proposals, notifications, workers].some(
+          [tasks, sources.tasks, issues, proposals, scripts, notifications, workers].some(
             (part) => !part.ok,
           );
         const boxes = [
@@ -251,7 +283,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
           isPaused && url.searchParams.get("notice") === "paused" ? "" : notice(url),
           store.banner,
           t3.state === "error" ? t3Error(t3.reason) : "",
-          ...views.map(limitNotice),
+          limitNotices(views),
           isPaused
             ? callout(
                 "warn",
@@ -319,12 +351,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
                     title: taskLabel(item),
                     href: `/work/${String(item.id)}`,
                     wholeRow: true,
-                    sub: [
-                      item.repo,
-                      ...(doing.length > 0 ? doing : fallback === null ? [] : [fallback]),
-                    ]
-                      .map(escapeHtml)
-                      .join(DOT),
+                    sub: `${taskHead(item)}${activityLine(doing, fallback)}`,
                     aside: stagePill(item),
                   };
                 }),

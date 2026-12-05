@@ -3,6 +3,9 @@
  * keeps under docs/, read from GitHub's default branch. The source can only read, so nothing here
  * can change a repo or run its code.
  */
+import type { FactoryProjects } from "./projects.js";
+import { cut } from "./tool.js";
+
 export interface ProjectDocsSource {
   /** The README on the default branch, or undefined when the repo has none. */
   readme(repo: string): Promise<string | undefined>;
@@ -13,11 +16,11 @@ export interface ProjectDocsSource {
 }
 
 /** The most README text one project gives, so a long README cannot crowd out the conversation. */
-export const MAX_README_CHARS = 16_000;
+const MAX_README_CHARS = 16_000;
 /** The most text one doc gives. */
 export const MAX_DOC_CHARS = 24_000;
 /** The most docs listed for one project. */
-export const MAX_DOCS_LISTED = 50;
+const MAX_DOCS_LISTED = 50;
 /** The most README text all projects give together; each project gets an equal share. */
 export const MAX_TOTAL_CHARS = 48_000;
 /**
@@ -29,7 +32,7 @@ export const CONTEXT_TTL_MS = 10 * 60_000;
 /** Docs the chat agent can read: Markdown and plain text, which carry the project's own words. */
 const DOC_FILE = /\.(md|markdown|mdx|txt|rst)$/i;
 
-export interface ProjectSummary {
+interface ProjectSummary {
   repo: string;
   /** The README's text, cut to fit; null when the repo has none or it could not be read. */
   readme: string | null;
@@ -40,26 +43,11 @@ export interface ProjectSummary {
   error?: string;
 }
 
-export interface ProjectDoc {
+interface ProjectDoc {
   repo: string;
   path: string;
   text: string;
   truncated: boolean;
-}
-
-function cut(text: string, limit: number): { text: string; truncated: boolean } {
-  if (text.length <= limit) return { text, truncated: false };
-  return {
-    text: `${text.slice(0, limit)}\n[cut: the rest is longer than ${String(limit)} characters]`,
-    truncated: true,
-  };
-}
-
-/** The config's own spelling of a factory project, or an error naming a repo that is not one. */
-export function factoryProject(projects: readonly string[], repo: string): string {
-  const found = projects.find((name) => name.toLowerCase() === repo.toLowerCase());
-  if (found === undefined) throw new Error(`${repo} is not a factory project.`);
-  return found;
 }
 
 /** The first line of an error's message, short enough to hand the chat agent. */
@@ -79,15 +67,10 @@ export class ProjectContext {
 
   constructor(
     private readonly source: ProjectDocsSource,
-    /** The deployed config's project repos. */
-    private readonly projects: () => string[],
+    private readonly projects: FactoryProjects,
     now?: () => number,
   ) {
     this.now = now ?? Date.now;
-  }
-
-  private project(repo: string): string {
-    return factoryProject(this.projects(), repo);
   }
 
   private async read(repo: string): Promise<Cached> {
@@ -111,7 +94,7 @@ export class ProjectContext {
    * cannot be read is listed with the reason, and the others are still given.
    */
   async summaries(repo?: string): Promise<ProjectSummary[]> {
-    const repos = repo === undefined ? this.projects() : [this.project(repo)];
+    const repos = repo === undefined ? this.projects.names() : [this.projects.resolve(repo)];
     const share = Math.min(
       MAX_README_CHARS,
       Math.floor(MAX_TOTAL_CHARS / Math.max(1, repos.length)),
@@ -120,11 +103,10 @@ export class ProjectContext {
       repos.map(async (name): Promise<ProjectSummary> => {
         try {
           const { readme, docs } = await this.read(name);
-          const text = readme === undefined ? undefined : cut(readme, share);
           return {
             repo: name,
-            readme: text?.text ?? null,
-            readme_truncated: text?.truncated ?? false,
+            readme: readme === undefined ? null : cut(readme, share),
+            readme_truncated: readme !== undefined && readme.length > share,
             docs,
           };
         } catch (error) {
@@ -142,7 +124,7 @@ export class ProjectContext {
 
   /** One doc that the project's docs list names, read from the default branch. */
   async doc(repo: string, path: string): Promise<ProjectDoc> {
-    const name = this.project(repo);
+    const name = this.projects.resolve(repo);
     const { docs } = await this.read(name);
     if (!docs.includes(path)) {
       throw new Error(
@@ -151,6 +133,11 @@ export class ProjectContext {
     }
     const text = await this.source.file(name, path);
     if (text === undefined) throw new Error(`${path} no longer exists in ${name}.`);
-    return { repo: name, path, ...cut(text, MAX_DOC_CHARS) };
+    return {
+      repo: name,
+      path,
+      text: cut(text, MAX_DOC_CHARS),
+      truncated: text.length > MAX_DOC_CHARS,
+    };
   }
 }

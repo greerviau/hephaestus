@@ -1,11 +1,12 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigStore } from "../src/config/store.js";
 import { LoopRunner } from "../src/loops.js";
 import { type LoopParts, serviceLoops } from "../src/serve.js";
-import { openStore } from "../src/store.js";
+import { type Checkpoint, checkpoint, openStore } from "../src/store.js";
+import { writeMegabytes } from "./store-writes.js";
 
 let dir: string;
 let loops: LoopRunner;
@@ -33,11 +34,13 @@ function parts(): LoopParts {
     pipeline: { tick: vi.fn(done) },
     intake: { poll: vi.fn(done) },
     suggestions: { sweep: vi.fn(done) },
-    surveys: { tick: vi.fn(done) },
+    audits: { tick: vi.fn(done) },
+    leadRuns: { tick: vi.fn() },
     resourceAlerts: { check: vi.fn() },
     workers: { tick: vi.fn(done) },
     reports: { tick: vi.fn(done) },
     backups: { store: new ConfigStore(openStore(":memory:")), dir },
+    checkpoint: vi.fn(done),
   };
 }
 
@@ -106,10 +109,10 @@ describe("serviceLoops", () => {
     error.mockRestore();
   });
 
-  it("starts no survey pass while a survey runs, and checks for due surveys every minute", async () => {
+  it("starts no audit pass while an audit runs, and checks for due audits every minute", async () => {
     const slow = hold();
     const tick = vi.fn(slow.pass);
-    start({ ...parts(), surveys: { tick } });
+    start({ ...parts(), audits: { tick } });
 
     await vi.advanceTimersByTimeAsync(60_000);
     expect(tick).toHaveBeenCalledTimes(1);
@@ -131,6 +134,27 @@ describe("serviceLoops", () => {
     slow.finish();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(tick).toHaveBeenCalledTimes(2);
+  });
+
+  it("checkpoints the state database on its worker every 5 seconds", async () => {
+    const path = join(dir, "state.db");
+    const db = openStore(path);
+    writeMegabytes(db, 8);
+    const before = statSync(path).size;
+    const pass = vi.fn(() => checkpoint(db));
+    start({ ...parts(), checkpoint: pass });
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(pass).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pass).toHaveBeenCalledTimes(1);
+    const result = (await pass.mock.results[0]?.value) as Checkpoint | undefined;
+
+    expect(result?.log).toBeGreaterThan(2000);
+    expect(result?.checkpointed).toBe(result?.log);
+    expect(statSync(path).size).toBeGreaterThan(before + 8_000_000);
+    await loops.stop();
+    db.close();
   });
 
   it("runs the startup passes at once and the rest after their interval", () => {

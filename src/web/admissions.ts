@@ -17,7 +17,7 @@ export const ADMITTING_RELOAD_SECONDS = 2;
  * it. A failure is logged and kept until the owner admits again, so the page
  * can say so without anyone awaiting it.
  */
-export class BackgroundAdmissions {
+class BackgroundAdmissions {
   private readonly states = new Map<string, AdmissionState>();
   private readonly running = new Map<string, Promise<boolean>>();
 

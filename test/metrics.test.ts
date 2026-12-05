@@ -25,6 +25,8 @@ const HOST: HostReadings = {
   memory: { totalBytes: 16 * GIB, freeBytes: 4 * GIB, usedBytes: 12 * GIB, usedPercent: 75 },
   disk: { totalBytes: 100 * GIB, freeBytes: 40 * GIB, usedPercent: 60 },
   uptimeSeconds: 90_000,
+  addresses: ["192.0.2.5"],
+  ioPressure: 12.5,
 };
 
 function setup(settings: MetricsSettings = DEFAULT_METRICS, host: HostReadings = HOST) {
@@ -64,13 +66,14 @@ function addWorker(db: ReturnType<typeof openStore>, at: string, disk: unknown =
         cpu: { load: { oneMinute: 2, fiveMinutes: 1.5, fifteenMinutes: 1 }, cores: 4 },
         memory: { totalBytes: 8 * GIB, availableBytes: 2 * GIB },
         disk,
+        ioPressure: 35.25,
       },
     }),
   );
 }
 
 describe("MetricsSampler", () => {
-  it("samples the host's CPU load, memory, and disk at the configured interval", () => {
+  it("samples the host's load average, memory, disk, and IO pressure at the configured interval", () => {
     const { db, sampler, hostTimes, at } = setup({ intervalMinutes: 10, retentionDays: 30 });
     for (let minute = 0; minute <= 25; minute += 1) {
       at(START + minute * MINUTE);
@@ -82,7 +85,13 @@ describe("MetricsSampler", () => {
       "2026-11-25T12:20:00.000Z",
     ]);
     expect(readSamples(db, HOST_SOURCE, new Date(START), new Date(START))).toEqual([
-      { at: "2026-11-25T12:00:00.000Z", cpuLoad: 0.5, memoryPercent: 75, diskPercent: 60 },
+      {
+        at: "2026-11-25T12:00:00.000Z",
+        cpuLoad: 0.5,
+        memoryPercent: 75,
+        diskPercent: 60,
+        ioPressure: 12.5,
+      },
     ]);
   });
 
@@ -128,11 +137,22 @@ describe("MetricsSampler", () => {
   });
 
   it("stores a reading the host could not take as null", () => {
-    const { db, sampler, at } = setup(DEFAULT_METRICS, { ...HOST, disk: null, load: null });
+    const { db, sampler, at } = setup(DEFAULT_METRICS, {
+      ...HOST,
+      disk: null,
+      load: null,
+      ioPressure: null,
+    });
     at(START);
     sampler.tick();
     expect(readSamples(db, HOST_SOURCE, new Date(START), new Date(START))).toEqual([
-      { at: "2026-11-25T12:00:00.000Z", cpuLoad: null, memoryPercent: 75, diskPercent: null },
+      {
+        at: "2026-11-25T12:00:00.000Z",
+        cpuLoad: null,
+        memoryPercent: 75,
+        diskPercent: null,
+        ioPressure: null,
+      },
     ]);
   });
 
@@ -143,15 +163,23 @@ describe("MetricsSampler", () => {
       cpuLoad: 1,
       memoryPercent: 1,
       diskPercent: 1,
+      ioPressure: null,
     });
     recordSample(db, workerSource("w1"), {
       at: new Date(START - 2 * 86_400_000 - MINUTE).toISOString(),
       cpuLoad: 1,
       memoryPercent: 1,
       diskPercent: 1,
+      ioPressure: null,
     });
     const kept = new Date(START - 86_400_000).toISOString();
-    recordSample(db, HOST_SOURCE, { at: kept, cpuLoad: 1, memoryPercent: 1, diskPercent: 1 });
+    recordSample(db, HOST_SOURCE, {
+      at: kept,
+      cpuLoad: 1,
+      memoryPercent: 1,
+      diskPercent: 1,
+      ioPressure: null,
+    });
     at(START);
     sampler.tick();
     const all = db.prepare("SELECT source, at FROM metric_samples ORDER BY at").all();
@@ -179,8 +207,47 @@ describe("MetricsSampler", () => {
         new Date(START + 86_400_000),
       ),
     ).toEqual([
-      { at: "2026-11-25T11:50:00.000Z", cpuLoad: 2, memoryPercent: 75, diskPercent: null },
-      { at: "2026-11-25T12:20:00.000Z", cpuLoad: 2, memoryPercent: 75, diskPercent: 25 },
+      {
+        at: "2026-11-25T11:50:00.000Z",
+        cpuLoad: 2,
+        memoryPercent: 75,
+        diskPercent: null,
+        ioPressure: 35.25,
+      },
+      {
+        at: "2026-11-25T12:20:00.000Z",
+        cpuLoad: 2,
+        memoryPercent: 75,
+        diskPercent: 25,
+        ioPressure: 35.25,
+      },
+    ]);
+  });
+
+  it("stores a worker's report that holds only IO pressure", () => {
+    const { db, sampler, at } = setup();
+    db.prepare(
+      `INSERT INTO workers (environment_id, label, enabled, facts, created_at, updated_at)
+       VALUES ('w1', 'worker one', 1, ?, 'x', 'x')`,
+    ).run(
+      JSON.stringify({
+        at: "2026-11-25T11:50:00.000Z",
+        os: { name: "Ubuntu", version: "24.04" },
+        arch: "x86_64",
+        tools: {},
+        resources: { cpu: null, memory: null, disk: null, ioPressure: 35.25 },
+      }),
+    );
+    at(START);
+    sampler.tick();
+    expect(readSamples(db, workerSource("w1"), new Date(0), new Date(START))).toEqual([
+      {
+        at: "2026-11-25T11:50:00.000Z",
+        cpuLoad: null,
+        memoryPercent: null,
+        diskPercent: null,
+        ioPressure: 35.25,
+      },
     ]);
   });
 
@@ -196,7 +263,13 @@ describe("MetricsSampler", () => {
 describe("readSamples", () => {
   it("returns one source's samples inside the window, oldest first", () => {
     const db = openStore(":memory:");
-    const sample = (at: string) => ({ at, cpuLoad: 1, memoryPercent: 2, diskPercent: 3 });
+    const sample = (at: string) => ({
+      at,
+      cpuLoad: 1,
+      memoryPercent: 2,
+      diskPercent: 3,
+      ioPressure: null,
+    });
     recordSample(db, HOST_SOURCE, sample("2026-11-25T12:00:00.000Z"));
     recordSample(db, HOST_SOURCE, sample("2026-11-24T12:00:00.000Z"));
     recordSample(db, HOST_SOURCE, sample("2026-11-20T12:00:00.000Z"));
@@ -214,9 +287,27 @@ describe("bucketSamples", () => {
     const hour = 3_600_000;
     const points = bucketSamples(
       [
-        { at: "2026-11-25T10:10:00.000Z", cpuLoad: 1, memoryPercent: 40, diskPercent: null },
-        { at: "2026-11-25T10:40:00.000Z", cpuLoad: 3, memoryPercent: 60, diskPercent: null },
-        { at: "2026-11-25T12:00:00.000Z", cpuLoad: 2, memoryPercent: 50, diskPercent: 10 },
+        {
+          at: "2026-11-25T10:10:00.000Z",
+          cpuLoad: 1,
+          memoryPercent: 40,
+          diskPercent: null,
+          ioPressure: null,
+        },
+        {
+          at: "2026-11-25T10:40:00.000Z",
+          cpuLoad: 3,
+          memoryPercent: 60,
+          diskPercent: null,
+          ioPressure: null,
+        },
+        {
+          at: "2026-11-25T12:00:00.000Z",
+          cpuLoad: 2,
+          memoryPercent: 50,
+          diskPercent: 10,
+          ioPressure: null,
+        },
       ],
       fixedEdges(new Date("2026-11-25T09:30:00Z"), new Date("2026-11-25T12:00:00Z"), hour),
     );
@@ -245,6 +336,7 @@ describe("several machines' samples", () => {
       cpuLoad: cpu,
       memoryPercent: 50,
       diskPercent: 60,
+      ioPressure: null,
     });
     recordSample(db, "worker:b", sample(10, 2));
     recordSample(db, HOST_SOURCE, sample(20, 1));
@@ -270,7 +362,15 @@ describe("points in the viewer's zone", () => {
     const since = new Date("2026-11-20T00:00:00Z");
     const until = new Date("2026-11-22T00:00:00Z");
     const points = bucketSamples(
-      [{ at: "2026-11-20T20:00:00.000Z", cpuLoad: 1, memoryPercent: null, diskPercent: null }],
+      [
+        {
+          at: "2026-11-20T20:00:00.000Z",
+          cpuLoad: 1,
+          memoryPercent: null,
+          diskPercent: null,
+          ioPressure: null,
+        },
+      ],
       fixedEdges(since, until, 86_400_000, 5.5 * 3_600_000),
     );
 

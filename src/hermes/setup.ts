@@ -12,6 +12,7 @@ import { installModelPlugin, pluginDigest } from "./plugin.js";
 import { FactoryProfiles, shippedInstructionsChanged } from "./profiles.js";
 
 import { ROLE_NAMES, type RoleName } from "../config/document.js";
+import { LEAD_RUNS } from "../factory/lead-runs.js";
 import { roleToolsDigest } from "../factory/mcp.js";
 import { getMeta, setMeta } from "../meta.js";
 import { createHash } from "node:crypto";
@@ -28,12 +29,6 @@ const GATEWAY_TOOLS_KEY = "hermes_gateway_tools";
 const CHAT_ROLE: RoleName = "communicator";
 
 /**
- * The most lead runs the factory board's dispatcher starts at once. Each run reads GitHub through
- * Hephaestus, so an admitted batch of issues run all at once trips GitHub's rate limits.
- */
-export const LEAD_RUNS = 3;
-
-/**
  * What the gateway loads only when it starts: the roles' MCP tools, the plugin's hooks, and the
  * board dispatcher's settings.
  */
@@ -44,7 +39,7 @@ function gatewayLoads(): string {
 }
 
 /** Whether this build offers the roles MCP tools, a plugin, or dispatcher settings the running factory gateway has not loaded. */
-export function gatewayToolsChanged(db: Database): boolean {
+function gatewayToolsChanged(db: Database): boolean {
   return getMeta(db, GATEWAY_TOOLS_KEY) !== gatewayLoads();
 }
 
@@ -53,7 +48,7 @@ export function recordGatewayTools(db: Database): void {
   setMeta(db, GATEWAY_TOOLS_KEY, gatewayLoads());
 }
 
-export interface SyncOptions {
+interface SyncOptions {
   paths: Paths;
   store: ConfigStore;
   db: Database;

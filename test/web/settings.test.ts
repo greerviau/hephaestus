@@ -32,7 +32,8 @@ async function start(options: DashboardOptions = {}, withDeploy = false): Promis
 }
 
 afterEach(async () => {
-  await dashboard.close();
+  // The scheduleSummary tests start no dashboard, so one run alone has none to close.
+  await (dashboard as Dashboard | undefined)?.close();
 });
 
 const TABS = [
@@ -350,7 +351,7 @@ describe("Factory tab", () => {
     const html = await bad.text();
     expect(bad.status).toBe(400);
     expect(html).toContain("Host disk used (%): give a whole number from 0 to 100.");
-    expect(html).toContain("Host CPU load (%): give a whole number from 0 to 1000.");
+    expect(html).toContain("Host load average (%): give a whole number from 0 to 1000.");
     expect(html).toContain("Worker memory used (%): give a whole number from 0 to 100.");
     expect(dashboard.store.list()).toHaveLength(1);
   });
@@ -826,45 +827,42 @@ describe("scheduleSummary", () => {
     );
   });
 
-  it("says a weekly schedule in words with its expression, and its next run while it is on", () => {
+  it("says a weekly schedule in words without its expression, and its next run while it is on", () => {
     const summary = scheduleSummary(daily("0 9 * * 1"), zones("America/New_York", NOVEMBER));
     expect(summary).toMatch(
-      /^Mondays at 09:00, a custom schedule \(<code>0 9 \* \* 1<\/code>\)\. Next run <time datetime="2026-11-30T14:00:00.000Z"/,
+      /^Mondays at 09:00, a custom schedule\. Next run <time datetime="2026-11-30T14:00:00.000Z"/,
     );
     expect(
       scheduleSummary({ ...daily("0 9 * * MON,THU"), enabled: false }, zones("UTC", NOVEMBER)),
-    ).toBe("Mondays and Thursdays at 09:00, a custom schedule (<code>0 9 * * MON,THU</code>).");
+    ).toBe("Mondays and Thursdays at 09:00, a custom schedule.");
   });
 
-  it("says a monthly schedule in words, and gives a schedule it has no words for as its expression", () => {
+  it("says a monthly schedule in words, and a schedule it has no words for as a custom schedule", () => {
     const off = (schedule: string) => ({ ...daily(schedule), enabled: false });
     expect(scheduleSummary(off("15 4 1 * *"), zones("UTC", NOVEMBER))).toBe(
-      "Day 1 of each month at 04:15, a custom schedule (<code>15 4 1 * *</code>).",
+      "1st of each month at 04:15, a custom schedule.",
     );
     expect(scheduleSummary(off("0 */6 * * *"), zones("UTC", NOVEMBER))).toBe(
-      "A custom schedule (<code>0 */6 * * *</code>).",
+      "Every 6 hours, at minute 0, a custom schedule.",
     );
+    expect(scheduleSummary(off("0 4 1-7 * 1"), zones("UTC", NOVEMBER))).toBe("A custom schedule.");
   });
 
-  it("gives an every form as its expression, with no time of day", () => {
+  it("gives an every form as a custom schedule, with no time of day", () => {
     expect(scheduleSummary(daily("every 12h"), zones("Asia/Kolkata", NOVEMBER))).toBe(
-      "A custom schedule (<code>every 12h</code>).",
+      "A custom schedule.",
     );
   });
 
   it.each(["constructor", "__proto__", "0 9 * * FUNDAY"])(
-    "gives a schedule it cannot read, %s, as its expression with no next run",
+    "gives a schedule it cannot read, %s, as a custom schedule with no next run",
     (schedule) => {
-      expect(scheduleSummary(daily(schedule), zones("UTC", NOVEMBER))).toBe(
-        `A custom schedule (<code>${schedule}</code>).`,
-      );
+      expect(scheduleSummary(daily(schedule), zones("UTC", NOVEMBER))).toBe("A custom schedule.");
     },
   );
 
-  it("escapes the expression", () => {
-    expect(scheduleSummary(daily("every <2h>"), zones("UTC", NOVEMBER))).toBe(
-      "A custom schedule (<code>every &lt;2h&gt;</code>).",
-    );
+  it("never shows the expression, which only the custom field holds", () => {
+    expect(scheduleSummary(daily("every <2h>"), zones("UTC", NOVEMBER))).toBe("A custom schedule.");
   });
 });
 
@@ -905,7 +903,8 @@ describe("Factory tab schedules", () => {
   it("shows any other schedule in words, with the custom field and a time of day under Edit", async () => {
     const row = await onHostZone("UTC", () => nightlyRow({ schedule: "every 12h" }));
 
-    expect(row).toContain("A custom schedule (<code>every 12h</code>).");
+    expect(row).toContain("A custom schedule.");
+    expect(row.split("every 12h")).toHaveLength(2);
     expect(row).toContain('<details class="fold inline"><summary>Edit</summary>');
     expect(row).toContain('name="cron.improver.nightly.custom" value="every 12h"');
     expect(row).toContain('name="cron.improver.nightly.time" value=""');
@@ -1035,6 +1034,10 @@ describe("Models tab", () => {
     expect(selected(html, "Implement model")).toBe("claude-sonnet-5-5");
     expect(selected(html, "Review model")).toBe("gpt-6.2-sol");
     expect(selected(html, "Housekeeping model")).toBe("claude-sonnet-5-5");
+    // Setup threads run on the workers' factory instances; the owner's only bootstraps a worker.
+    expect(html).toContain(
+      "Deploys config to workers and signs them in, on each worker's Claude or Codex, with this model on its provider. Runs on your own T3 instance only for a worker's first deploy and first sign-in.",
+    );
     expect(html).not.toMatch(/<input [^>]*name="(claude|codex|setup)\.model"/);
     expect(html).toContain("<summary>Provider options</summary>");
     expect(html).not.toContain('name="limits.threads"');
@@ -1047,7 +1050,7 @@ describe("Models tab", () => {
 
     expect(html).not.toContain("Plan, brief, and chat");
     expect(html).toContain(
-      '<span class="title">Chat, task planning, self-improvement, issue screening, and design surveys</span>',
+      '<span class="title">Chat, task planning, self-improvement, issue screening, and audits</span>',
     );
     expect(html).toContain('<a href="/settings/agents">Agents</a>');
   });
@@ -1459,6 +1462,30 @@ describe("Models tab backups", () => {
     expect(select).toContain("width: 100%");
     expect(select).toContain("text-overflow: ellipsis");
     expect(STYLESHEET).not.toContain(".row.job .aside select { width: auto");
+  });
+
+  it("stacks a backup row's selectors on a phone and puts its Remove on its own line", () => {
+    /** The declarations of selector's rule in the media block that opens with at, or outside any block when at is empty. */
+    const rule = (at: string, selector: string): string => {
+      const block = at === "" ? STYLESHEET : STYLESHEET.slice(STYLESHEET.indexOf(at));
+      const end = at === "" ? block.length : block.indexOf("\n}");
+      const start = block.slice(0, end).indexOf(`${selector} {`);
+      return start === -1 ? "" : block.slice(start, block.indexOf("}", start));
+    };
+    const phone = "@media (max-width: 600px)";
+
+    // A wide screen keeps Remove in the fourth column, on the selectors' line.
+    expect(rule("", ".row[data-provider-row] .aside .link")).toContain("grid-column: 4");
+    expect(rule(phone, ".row[data-provider-row] .aside")).toContain(
+      "grid-template-columns: minmax(0, 1fr)",
+    );
+    // A fourth column on a phone would add implicit columns that squeeze the selectors.
+    const remove = rule(phone, ".row[data-provider-row] .aside .link");
+    expect(remove).toContain("grid-column: 1 / -1");
+    expect(remove).toContain("justify-self: start");
+    expect(rule("@media (max-width: 860px)", ".link, .seg a, .tabs a")).toContain(
+      "min-height: 44px",
+    );
   });
 
   it("saves a backup for each job, shows it after reload, and removes one set to none", async () => {

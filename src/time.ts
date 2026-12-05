@@ -3,6 +3,24 @@ export function utcMinute(ms: number): string {
   return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
+/**
+ * A span of time as its two largest whole units, "1d 7h", "2h 14m", or "42m",
+ * leaving out a last unit of zero. Under a minute, or below zero, it is "<1m".
+ */
+export function countdown(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "<1m";
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const [big, small] =
+    days > 0
+      ? [`${String(days)}d`, hours === 0 ? "" : `${String(hours)}h`]
+      : hours > 0
+        ? [`${String(hours)}h`, minutes % 60 === 0 ? "" : `${String(minutes % 60)}m`]
+        : [`${String(minutes)}m`, ""];
+  return small === "" ? big : `${big} ${small}`;
+}
+
 const formats = new Map<string, Intl.DateTimeFormat>();
 
 /** A formatter for the YYYY-MM-DD day in `zone`; throws for a zone the runtime does not know. */
@@ -51,7 +69,20 @@ function clockParts(ms: number, zone: string): Record<string, number> {
   return parts;
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
 
 const nameFormats = new Map<string, Intl.DateTimeFormat>();
 

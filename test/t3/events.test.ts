@@ -155,6 +155,43 @@ describe("ThreadEvents.setStatusIf", () => {
     expect(events.thread("worker-1", "thread-1")?.status).toBe("running");
   });
 
+  it("adds the time a thread worked between the statuses T3 reports, not the time it waited or sat ended", () => {
+    let clock = Date.parse("2026-11-24T00:00:00Z");
+    const db = openStore(":memory:");
+    const events = new ThreadEvents(db, () => new Date(clock));
+    const at = (minute: number): void => {
+      clock = Date.parse("2026-11-24T00:00:00Z") + minute * 60_000;
+    };
+    const window = { since: "2026-11-24T00:00:00.000Z", until: "2026-11-25T00:00:00.000Z" };
+    const workMs = (threadId: string): number | null | undefined =>
+      events.threadUse(window, null).find((row) => row.threadId === threadId)?.workMs;
+    events.recordThread({ ...thread, kind: "implement" });
+    events.recordThread({ ...thread, threadId: "unmeasured", kind: "implement" });
+    db.prepare("UPDATE factory_threads SET work_ms = NULL WHERE thread_id = 'unmeasured'").run();
+
+    const steps: [number, string, string][] = [
+      [1, "starting", "running"],
+      [11, "running", "waiting"],
+      [20, "waiting", "running"],
+      [25, "running", "completed"],
+      [60, "completed", "running"],
+      [62, "running", "failed"],
+    ];
+    for (const [minute, from, to] of steps) {
+      at(minute);
+      expect(events.setStatusIf("worker-1", "thread-1", from, to)).toBe(true);
+      expect(events.setStatusIf("worker-1", "unmeasured", from, to)).toBe(true);
+    }
+    at(90);
+
+    expect(workMs("thread-1")).toBe(18 * 60_000);
+    expect(workMs("unmeasured")).toBeNull();
+    at(95);
+    expect(events.setStatusIf("worker-1", "thread-1", "failed", "running")).toBe(true);
+    at(100);
+    expect(workMs("thread-1")).toBe(23 * 60_000);
+  });
+
   it("moves a refused launch to the worker of its retry, and keeps an unanswered one where it was", () => {
     const events = new ThreadEvents(openStore(":memory:"));
     const launch = (environmentId: string) => ({

@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -139,12 +140,12 @@ describe("FactoryProfiles.sync", () => {
     }
   });
 
-  it("turns memory off for the screener and the surveyor only, so no run's text reaches another", async () => {
+  it("turns memory off for the screener and the auditor only, so no run's text reaches another", async () => {
     await profiles.sync(sampleConfig(), 1, mcp);
 
     const memory = (role: string): string[] =>
       hermes.lines().filter((line) => line.startsWith(`-p ${role} config set memory.`));
-    for (const role of ["screener", "surveyor"]) {
+    for (const role of ["screener", "auditor"]) {
       expect(memory(role)).toEqual([
         `-p ${role} config set memory.memory_enabled false`,
         `-p ${role} config set memory.user_profile_enabled false`,
@@ -302,37 +303,17 @@ describe("FactoryProfiles.sync", () => {
     }
   });
 
-  it("removes the skill folders an earlier sync installed in a profile", async () => {
-    mkdirSync(join(root, "profiles", "communicator", "skills", "triage"), { recursive: true });
-    mkdirSync(join(root, "profiles", "communicator", "skills", "owned-by-hermes"), {
-      recursive: true,
-    });
-    db.prepare("INSERT INTO hermes_skills (role, name) VALUES ('communicator', 'triage')").run();
-
-    await profiles.sync(sampleConfig(), 2, mcp);
-
-    expect(existsSync(join(root, "profiles", "communicator", "skills", "triage"))).toBe(false);
-    expect(existsSync(join(root, "profiles", "communicator", "skills", "owned-by-hermes"))).toBe(
-      true,
-    );
-    expect(db.prepare("SELECT COUNT(*) AS n FROM hermes_skills").get()).toEqual({ n: 0 });
-  });
-
-  it("refuses to delete a skill through a symlink that leaves the factory root", async () => {
-    db.prepare("INSERT INTO hermes_skills (role, name) VALUES ('communicator', 'triage')").run();
-    mkdirSync(join(root, "profiles", "communicator"), { recursive: true });
+  it("refuses to write a profile through a symlink that leaves the factory root", async () => {
+    mkdirSync(join(root, "profiles"), { recursive: true });
     const outside = mkdtempSync(join(tmpdir(), "hephaestus-outside-"));
     try {
-      mkdirSync(join(outside, "triage"));
-      rmSync(join(root, "profiles", "communicator", "skills"), { recursive: true, force: true });
-      symlinkSync(outside, join(root, "profiles", "communicator", "skills"));
-      const config = sampleConfig();
-      config.roles.communicator.skills = [];
+      rmSync(join(root, "profiles", "communicator"), { recursive: true, force: true });
+      symlinkSync(outside, join(root, "profiles", "communicator"));
 
-      await expect(profiles.sync(config, 2, mcp)).rejects.toThrow(
+      await expect(profiles.sync(sampleConfig(), 2, mcp)).rejects.toThrow(
         /outside the factory root|symlink/,
       );
-      expect(existsSync(join(outside, "triage"))).toBe(true);
+      expect(readdirSync(outside)).toEqual([]);
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
@@ -363,8 +344,8 @@ describe("FactoryProfiles.sync", () => {
       "-p improver config set model.provider anthropic",
       "-p screener config set model.default claude-sonnet-5",
       "-p screener config set model.provider anthropic",
-      "-p surveyor config set model.default claude-sonnet-5",
-      "-p surveyor config set model.provider anthropic",
+      "-p auditor config set model.default claude-sonnet-5",
+      "-p auditor config set model.provider anthropic",
     ]);
   });
 

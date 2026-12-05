@@ -37,10 +37,6 @@ export const ALLOWED_SCANS = new Map<string, string>([
     "A chart of stage changes over a time range; LIKE cannot use the kind index.",
   ],
   [
-    "SELECT SUBSTR(m.at, 1, 10) AS day FROM tasks c JOIN merges m ON m.repo = c.repo AND m.pr_number = c.pr_number WHERE (@repo IS NULL OR c.repo = @repo) AND m.at >= @since AND m.at <= @until",
-    "A chart of merges over a time range across all tasks.",
-  ],
-  [
     "SELECT e.id, e.task_id AS taskId, e.at, e.kind, e.detail, c.title, c.repo, c.issue_number AS issueNumber FROM task_events e JOIN tasks c ON c.id = e.task_id WHERE @repo IS NULL OR c.repo = @repo ORDER BY e.id DESC LIMIT @limit",
     "The Activity page reads events newest first and stops at the limit.",
   ],
@@ -53,16 +49,12 @@ export const ALLOWED_SCANS = new Map<string, string>([
     "The threads of unfinished tasks: NOT IN over the finished stages, which no index can serve.",
   ],
   [
-    "SELECT m.at, c.repo, c.id FROM tasks c JOIN merges m ON m.repo = c.repo AND m.pr_number = c.pr_number WHERE (@repo IS NULL OR c.repo = @repo) AND m.at >= @since AND m.at <= @until ORDER BY m.at",
-    "A plot of merges over a time range across all tasks.",
-  ],
-  [
     "SELECT stage, COUNT(*) AS n FROM tasks WHERE (@repo IS NULL OR repo = @repo) GROUP BY stage ORDER BY stage",
     "Stats count the tasks in every stage.",
   ],
   [
-    "SELECT t.created_at AS createdAt, t.kind, t.model, c.id AS taskId, c.repo, c.title, t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost FROM factory_threads t LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*' WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until AND (@repo IS NULL OR c.repo = @repo) ORDER BY t.created_at",
-    "Stats and plots of thread usage over a time range.",
+    "SELECT t.environment_id AS environmentId, t.thread_id AS threadId, t.title AS threadTitle, t.created_at AS createdAt, t.status, CASE WHEN work_ms IS NOT NULL AND status NOT IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back', 'unavailable', 'waiting') THEN work_ms + CAST(ROUND((julianday(@at) - julianday(status_at)) * 86400000) AS INTEGER) ELSE work_ms END AS workMs, t.config_version AS configVersion, t.kind, t.model, c.id AS taskId, c.repo, c.title, t.input_tokens AS input, t.output_tokens AS output, t.cost_usd AS cost FROM factory_threads t LEFT JOIN tasks c ON CAST(t.task_id AS INTEGER) = c.id AND t.task_id GLOB '[0-9]*' WHERE t.kind IN ('implement', 'review') AND t.created_at >= @since AND t.created_at <= @until AND (@repo IS NULL OR c.repo = @repo) ORDER BY t.created_at",
+    "Stats, plots, and the improver's thread list of thread usage over a time range.",
   ],
   [
     "SELECT text FROM ( SELECT title AS text FROM tasks UNION ALL SELECT issue_title FROM tasks UNION ALL SELECT issue_body FROM tasks UNION ALL SELECT github_title FROM tasks UNION ALL SELECT github_body FROM tasks UNION ALL SELECT title FROM issues UNION ALL SELECT title FROM pending_issues UNION ALL SELECT body FROM pending_issues ) WHERE text IS NOT NULL",

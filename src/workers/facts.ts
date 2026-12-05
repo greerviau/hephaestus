@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 /** The toolchains every worker reports, with the names the Machines page shows. */
 export const TOOLS = {
   xcode: "Xcode",
@@ -23,6 +25,8 @@ export interface WorkerFacts {
   tools: Partial<Record<ToolName, ToolFact>>;
   /** Missing from facts reported before workers reported their resource use. */
   resources?: ResourceFacts;
+  /** The addresses machineAddresses keeps; missing when the worker did not report them. */
+  addresses?: string[];
 }
 
 const MAX_LABEL = 40;
@@ -46,6 +50,46 @@ function text(value: unknown): string | null {
 /** The first dotted version number in a tool's output, such as 27.3.1 in "Docker version 27.3.1, build ce12230". */
 function versionIn(output: string): string | null {
   return /\d+(?:\.\d+)+/.exec(output)?.[0] ?? /\d+/.exec(output)?.[0] ?? null;
+}
+
+/** An IPv6 address in its shortest lowercase form, so one address written two ways compares equal. */
+function canonicalIpv6(address: string): string {
+  return new URL(`http://[${address}]/`).hostname.slice(1, -1);
+}
+
+/**
+ * 127.0.0.0/8, ::1, 169.254.0.0/16, and fe80::/10, which no other machine can reach, also as
+ * IPv4-mapped IPv6 addresses. An IPv6 address must be canonical.
+ */
+function localOnly(address: string, family: number): boolean {
+  if (family === 4) return address.startsWith("127.") || address.startsWith("169.254.");
+  return (
+    address === "::1" ||
+    /^fe[89ab][0-9a-f]:/.test(address) ||
+    /^::ffff:(7f[0-9a-f]{2}|a9fe):/.test(address)
+  );
+}
+
+/**
+ * The IP addresses a machine lists that another machine could reach it on, IPv4 first, each
+ * once, with IPv6 addresses in canonical form and without a zone such as %eth0.
+ */
+export function machineAddresses(listed: readonly unknown[]): string[] {
+  const kept: { address: string; family: number }[] = [];
+  for (const value of listed) {
+    if (typeof value !== "string") continue;
+    const written = value.trim().replace(/%.*$/, "");
+    const family = isIP(written);
+    if (family === 0) continue;
+    const address = family === 6 ? canonicalIpv6(written) : written;
+    if (localOnly(address, family)) continue;
+    if (kept.some((each) => each.address === address)) continue;
+    kept.push({ address, family });
+  }
+  return [
+    ...kept.filter((each) => each.family === 4),
+    ...kept.filter((each) => each.family === 6),
+  ].map((each) => each.address);
 }
 
 function osRelease(contents: string): Record<string, string> {
@@ -122,6 +166,7 @@ export function parseFacts(output: string, at: string): WorkerFacts | undefined 
     arch: archOf(fields.machine),
     tools,
     resources: resourcesOf(fields.resources),
+    ...(Array.isArray(fields.addresses) ? { addresses: machineAddresses(fields.addresses) } : {}),
   };
 }
 
@@ -171,6 +216,12 @@ interface ResourceFacts {
   memory: { totalBytes: number; availableBytes: number } | null;
   /** The disk that holds the worker's home folder, where its project clones live. */
   disk: { totalBytes: number; freeBytes: number } | null;
+  /**
+   * The percent of the last minute in which all non-idle tasks were stalled on IO at the same
+   * time, null where the machine has no Linux pressure stall information. Absent from facts whose
+   * report has no IO pressure field.
+   */
+  ioPressure?: number | null;
 }
 
 function count(value: unknown): number | undefined {
@@ -186,6 +237,11 @@ function cpuOf(load: unknown, cores: unknown): ResourceFacts["cpu"] {
     load: { oneMinute: one, fiveMinutes: five, fifteenMinutes: fifteen },
     cores: cpus !== undefined && Number.isInteger(cpus) && cpus > 0 ? cpus : null,
   };
+}
+
+function percentOf(value: unknown): number | null {
+  const share = count(value);
+  return share === undefined || share > 100 ? null : share;
 }
 
 /** A total and the part of it still free, or null when they do not fit together. */
@@ -210,6 +266,7 @@ function resourcesOf(value: unknown): ResourceFacts {
     cpu: cpuOf(fields.load, fields.cpus),
     memory: memory === null ? null : { totalBytes: memory.total, availableBytes: memory.free },
     disk: disk === null ? null : { totalBytes: disk.total, freeBytes: disk.free },
+    ioPressure: percentOf(fields.io_pressure),
   };
 }
 
@@ -244,6 +301,8 @@ export interface ResourceReadings {
   cpu: Reading<CpuReading>;
   memory: Reading<MemoryReading>;
   disk: Reading<DiskReading>;
+  /** The percent of the last minute in which all non-idle tasks were stalled on IO at the same time. */
+  ioPressure: Reading<number>;
 }
 
 /** The share of `total` not `free`, in percent to one decimal; 0 for a total of nothing. */
@@ -288,6 +347,7 @@ export function resourceReadings(
     disk: reading(
       disk === null ? null : { ...disk, usedPercent: usedPercent(disk.freeBytes, disk.totalBytes) },
     ),
+    ioPressure: reading(resources?.ioPressure ?? null),
   };
 }
 
@@ -300,7 +360,7 @@ function cpuText(cpu: CpuReading): string {
   const { load } = cpu;
   const cores =
     cpu.cores === null ? "" : ` on ${String(cpu.cores)} ${cpu.cores === 1 ? "core" : "cores"}`;
-  return `load ${load.oneMinute.toFixed(2)} (1 min), ${load.fiveMinutes.toFixed(2)} (5 min), ${load.fifteenMinutes.toFixed(2)} (15 min)${cores}`;
+  return `${load.oneMinute.toFixed(2)} (1 min), ${load.fiveMinutes.toFixed(2)} (5 min), ${load.fifteenMinutes.toFixed(2)} (15 min)${cores}`;
 }
 
 function memoryText(memory: MemoryReading): string {
@@ -323,14 +383,14 @@ export function unavailableText(
   return `the worker could not read it in its report at ${time(lastReportAt)}`;
 }
 
-/** The worker's CPU, memory, and disk use for a chat, each with when it was reported. */
+/** The worker's load average, memory, and disk use for a chat, each with when it was reported. */
 export function resourcesText(readings: ResourceReadings): string {
   const part = <T>(name: string, reading: Reading<T>, text: (value: T) => string): string =>
     reading.available
       ? `${name} ${text(reading.value)} (reported ${reading.at})`
       : `${name} unavailable (${unavailableText(reading.reason, reading.lastReportAt)})`;
   return [
-    part("CPU", readings.cpu, cpuText),
+    part("load average", readings.cpu, cpuText),
     part("memory", readings.memory, memoryText),
     part("disk", readings.disk, diskText),
   ].join("; ");
