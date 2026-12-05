@@ -44,7 +44,7 @@ function sectionOf(html: string, title: string): string {
   return html.slice(start, html.indexOf("</section>", start));
 }
 
-/** The text of each top-level span in `html`, which is a grid row's or its head's cells. */
+/** The text of each top-level span in the html, which is a grid row's or its head's cells. */
 function cellsOf(html: string): string[] {
   const cells: string[] = [];
   let depth = 0;

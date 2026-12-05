@@ -383,13 +383,13 @@ export function setUp(): DashboardOptions {
   };
 }
 
-/** The text a reader sees in `html`: its tags removed and its entities decoded. */
+/** The text a reader sees in the html: its tags removed and its entities decoded. */
 export function pageText(html: string): string {
   return html
     .replace(/<[^>]*>/g, "")
     .replaceAll("&#39;", "'")
     .replaceAll("&quot;", '"')
-    .replaceAll("&middot;", "·")
+    .replaceAll("&middot;", "\u00b7")
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")
     .replaceAll("&amp;", "&");

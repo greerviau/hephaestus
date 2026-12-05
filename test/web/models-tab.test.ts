@@ -43,7 +43,7 @@ function attributes(element: string): Map<string, string> {
   );
 }
 
-/** Each button in `html`: its attributes and the label it shows. */
+/** Each button in the html: its attributes and the label it shows. */
 function buttonsOf(html: string): { attributes: Map<string, string>; label: string }[] {
   return [...html.matchAll(/<button\b[^>]*>(.*?)<\/button>/g)].map((match) => ({
     attributes: attributes(match[0]),
