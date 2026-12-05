@@ -310,7 +310,7 @@ describe("analytics", () => {
     const now = new Date("2026-11-25T12:00:00Z");
     const week = analytics(db, { days: 7, now });
     expect(week.totals).toMatchObject({ merges: 4, reverts: 1 });
-    expect(week.taskCost).toEqual({ average: 4.5, median: 4, count: 2, unpriced: 2 });
+    expect(week.taskCost).toEqual({ average: 4.5, median: 4.5, count: 2, unpriced: 2 });
     expect(week.prSize).toEqual({
       merged: 4,
       unrecorded: 1,
@@ -335,6 +335,31 @@ describe("analytics", () => {
 
     const lib = analytics(db, { repo: "octo/lib", days: 7, now });
     expect(lib.prSize).toMatchObject({ merged: 0, average: null });
+  });
+
+  it("takes the mean of the two middle values as the median of an even number of merged PRs", () => {
+    const clock = Date.parse("2026-11-22T10:00:00Z");
+    const db = openStore(":memory:");
+    const tasks = new TaskStore(db, () => new Date(clock));
+    const events = (at: string): ThreadEvents => new ThreadEvents(db, () => new Date(at));
+    for (const [issue, cost, additions] of [
+      [1, 4, 10],
+      [2, 6, 30],
+    ] as const) {
+      const id = tasks.create({ repo: "octo/app", issueNumber: issue, title: "t" }).id;
+      thread(events, "2026-11-21T10:00:00Z", `t${String(issue)}`, {
+        taskId: id,
+        usage: { costUsd: cost },
+      });
+      tasks.recordMerge("octo/app", issue, "m", id, false, false, {
+        size: { additions, deletions: 0, files: 1 },
+      });
+    }
+
+    const data = analytics(db, { days: 7, now: new Date("2026-11-25T12:00:00Z") });
+
+    expect(data.taskCost.median).toBe(5);
+    expect(data.prSize.median).toBe(20);
   });
 
   it("gives no reading for spend, cost per task, PR size, or review rounds in an empty period", () => {

@@ -244,7 +244,6 @@ interface UsageStats {
   byTask: (UsageGroup & { taskId: number; repo: string; title: string })[];
 }
 
-/** The role each kind of coding thread plays, as reports name it. */
 export const ROLE_LABELS: Record<string, string> = { implement: "engineer", review: "reviewer" };
 
 function emptyGroup(): UsageGroup {

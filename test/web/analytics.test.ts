@@ -220,7 +220,7 @@ describe("Analytics", () => {
     expect(page).toContain("<li><b>35</b><span>Lines added</span></li>");
     expect(page).toContain("<li><b>10</b><span>Lines deleted</span></li>");
     expect(page).toContain(
-      "<li><b>23 lines</b><span>Average PR size</span><span>median 5 lines, 2 PRs, 1 not recorded</span></li>",
+      "<li><b>23 lines</b><span>Average PR size</span><span>median 23 lines, 2 PRs, 1 not recorded</span></li>",
     );
     expect(page).toContain(
       "<li><b>33%</b><span>First-pass approval</span><span>of 3 merged PRs</span></li>",

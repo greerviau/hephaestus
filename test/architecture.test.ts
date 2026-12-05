@@ -139,6 +139,10 @@ const CHAT_ID_SHAPE = /\/\^\[[CDGUW]+\][^/\n]*\/|\/\^\\d(?:\+|\{\d+,\d*\})\$\//g
 /** A Discord ID or a Slack timestamp turned into a number to order or time it. */
 const CHAT_ORDER = /\bBigInt\(|\bNumber\(\s*[\w.]*\bts\s*\)|\bts\.split\(/g;
 
+/** A coding thread's kind mapped to its role's name, as a key or a comparison. */
+const THREAD_ROLE =
+  /\b(?:implement|review)["']?\s*:\s*["'](?:engineer|reviewer)["']|["'](?:implement|review)["']\s*\)?\s*\?\s*["'](?:engineer|reviewer)["']/g;
+
 /** A chat endpoint that lists messages, named in a read. */
 const CHAT_READ = /\bconversations\.(?:history|replies)\b|\/messages\?/g;
 
@@ -356,6 +360,13 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "thread role named outside ROLE_LABELS",
+    fix: "Name a coding thread's role with ROLE_LABELS from src/factory/stats.ts.",
+    applies: (file) => inSrc(file) && file !== "src/factory/stats.ts",
+    find: (source) => matches(source, THREAD_ROLE),
+    baseline: {},
+  },
+  {
     name: "export with no importer",
     fix: "Remove the export keyword, or delete the code if nothing uses it.",
     applies: inSrc,
@@ -519,6 +530,23 @@ describe("architecture ratchet", () => {
         measure(schema, new Map([["src/factory/mcp.ts", 'import { repo } from "./projects.js";']]))
           .size,
       ).toBe(0);
+    });
+
+    it("catches a thread kind mapped to a role name outside ROLE_LABELS", () => {
+      const rule = RULES.find((item) => item.name === "thread role named outside ROLE_LABELS");
+      if (rule === undefined) throw new Error("no rule");
+      const mapping = 'const ROLES = { implement: "engineer", review: "reviewer" };';
+      for (const file of ["src/factory/plot.ts", "src/factory/analytics.ts"]) {
+        for (const code of [
+          mapping,
+          'const role = row.kind === "implement" ? "engineer" : "reviewer";',
+        ]) {
+          expect([...measure(rule, new Map([[file, code]])).keys()], code).toEqual([file]);
+        }
+        const imported = "const role = ROLE_LABELS[row.kind] ?? row.kind;";
+        expect(measure(rule, new Map([[file, imported]])).size).toBe(0);
+      }
+      expect(measure(rule, new Map([["src/factory/stats.ts", mapping]])).size).toBe(0);
     });
 
     it("catches schedule wording and a schedule field written outside their owner", () => {

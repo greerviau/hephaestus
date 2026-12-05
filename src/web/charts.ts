@@ -74,7 +74,7 @@ interface ColumnsOptions {
   /** Unique on the page; names the hatch patterns. */
   id: string;
   labels: string[];
-  /** Readings stacked from the first series up; whole-number counts unless `format` is given. */
+  /** Readings stacked from the first series up; whole-number counts unless a format is given. */
   series: Series[];
   /** What the chart shows, for screen readers. */
   aria: string;
@@ -297,7 +297,7 @@ export function line(options: LineOptions): string {
   return `<div class="chart"><svg viewBox="0 0 ${String(width)} ${String(height)}" role="img" aria-label="${escapeHtml(options.aria)}">${parts.join("")}</svg></div>`;
 }
 
-/** The chart's key: each series' swatch, its name, and its total as `format` prints it. */
+/** The chart's key: each series' swatch, its name, and its total as the format prints it. */
 export function legend(
   series: readonly (Series & { total: number })[],
   format: (value: number) => string = String,

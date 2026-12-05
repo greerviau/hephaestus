@@ -117,7 +117,7 @@ export interface ThreadUse {
 interface TaskThreadUse {
   taskId: string;
   threads: number;
-  /** Threads with a recorded cost, which `cost` sums. */
+  /** Threads with a recorded cost, which cost sums. */
   priced: number;
   cost: number | null;
   input: number | null;

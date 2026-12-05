@@ -3,7 +3,7 @@ import { ThreadEvents } from "../t3/events.js";
 import { dayIn } from "../time.js";
 import { ROLE_LABELS } from "./stats.js";
 
-/** The roles of the coding threads Analytics counts, as `ROLE_LABELS` names them. */
+/** The roles of the coding threads Analytics counts, as ROLE_LABELS names them. */
 type Role = "engineer" | "reviewer";
 
 interface DailyCounts {
@@ -31,9 +31,9 @@ interface DailyCounts {
 /** What the engineer and reviewer threads started in the window used, as far as it was recorded. */
 interface Usage {
   threads: number;
-  /** Threads with no recorded cost, which `spend` leaves out. */
+  /** Threads with no recorded cost, which spend leaves out. */
   unpriced: number;
-  /** Threads with no recorded tokens, which `tokens` leaves out. */
+  /** Threads with no recorded tokens, which tokens leaves out. */
   uncounted: number;
   /** Null when no thread had a recorded cost. */
   spend: number | null;
@@ -92,10 +92,19 @@ function percentile(sorted: number[], p: number): number | null {
   return sorted[Math.max(0, index)] ?? null;
 }
 
+/** The middle value of a sorted list, or the mean of the two middle values when its length is even. */
+function median(sorted: readonly number[]): number | null {
+  if (sorted.length === 0) return null;
+  const middle = Math.floor(sorted.length / 2);
+  const upper = sorted[middle] ?? 0;
+  return sorted.length % 2 === 1 ? upper : ((sorted[middle - 1] ?? 0) + upper) / 2;
+}
+
 /**
  * Throughput, merges, reverts, cycle time, escalations, thread spend and tokens, PR size, and
- * review rounds over the last `days` days in `zone` (UTC by default), for one factory project or
- * all of them, read from the task log, the merge record, and the recorded thread usage.
+ * review rounds over the last given number of days in the given zone (UTC by default), for one
+ * factory project or all of them, read from the task log, the merge record, and the recorded
+ * thread usage.
  */
 export function analytics(
   db: Database,
@@ -287,7 +296,7 @@ export function analytics(
     },
     taskCost: {
       average: average(costs),
-      median: percentile(costs, 0.5),
+      median: median(costs),
       count: costs.length,
       unpriced: mergedTasks.length - costs.length,
     },
@@ -297,7 +306,7 @@ export function analytics(
       added: days.reduce((sum, counts) => sum + counts.added, 0),
       deleted: days.reduce((sum, counts) => sum + counts.deleted, 0),
       average: average(sizes),
-      median: percentile(sizes, 0.5),
+      median: median(sizes),
     },
     reviews: {
       merged: merged.length,
