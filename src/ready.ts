@@ -6,7 +6,7 @@ import { INSTANCE_HEADER } from "./server.js";
 
 /**
  * Polls the dashboard on loopback until it answers with this install's
- * instance id over HTTPS with a certificate from the CA in `caFile`. Another
+ * instance id over HTTPS with a certificate from the CA in caFile. Another
  * server on the same port does not count.
  */
 export async function waitForDashboard(
@@ -29,7 +29,7 @@ export async function waitForDashboard(
   );
 }
 
-/** The instance id the server at `url` answers with, or undefined when it does not answer. */
+/** The instance id the server at url answers with, or undefined when it does not answer. */
 function instanceAt(url: string, ca: string, timeoutMs: number): Promise<string | undefined> {
   return new Promise((resolve) => {
     const request = get(url, { ca, signal: AbortSignal.timeout(timeoutMs) }, (response) => {

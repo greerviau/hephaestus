@@ -5,7 +5,13 @@ import type { AddressInfo } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { caFingerprint, dashboardNames, ensureDashboardCertificate, tlsFiles } from "../src/tls.js";
+import {
+  DashboardCertificate,
+  caFingerprint,
+  dashboardNames,
+  ensureDashboardCertificate,
+  tlsFiles,
+} from "../src/tls.js";
 
 /** Bytes the next randomBytes call returns instead of random ones, to pin a serial number. */
 let nextRandom: Buffer<ArrayBuffer> | undefined;
@@ -39,18 +45,18 @@ afterEach(async () => {
   rmSync(join(dir, ".."), { recursive: true, force: true });
 });
 
-/** Connects to a server with this certificate, trusting only `ca`, under the name `servername`. */
-async function handshake(
-  tls: { key: string; cert: string },
-  ca: string,
-  servername: string,
-): Promise<string> {
+/** Starts an HTTPS server with this certificate and gives its port. */
+async function listen(tls: { key: string; cert: string }): Promise<number> {
   server = createServer(tls, (_request, response) => response.end("ok"));
   const running = server;
   await new Promise<void>((resolve) => running.listen(0, "127.0.0.1", resolve));
-  const port = (running.address() as AddressInfo).port;
+  return (running.address() as AddressInfo).port;
+}
+
+/** Opens a new connection to the port, trusting only ca, under the name servername. */
+function connect(port: number, ca: string, servername: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const sent = request({ host: "127.0.0.1", port, ca, servername }, (response) => {
+    const sent = request({ host: "127.0.0.1", port, ca, servername, agent: false }, (response) => {
       response.setEncoding("utf8");
       let body = "";
       response.on("data", (chunk: string) => (body += chunk));
@@ -61,6 +67,15 @@ async function handshake(
     sent.on("error", reject);
     sent.end();
   });
+}
+
+/** Connects to a server with this certificate, trusting only ca, under the name servername. */
+async function handshake(
+  tls: { key: string; cert: string },
+  ca: string,
+  servername: string,
+): Promise<string> {
+  return connect(await listen(tls), ca, servername);
 }
 
 describe("ensureDashboardCertificate", () => {
@@ -107,12 +122,9 @@ describe("ensureDashboardCertificate", () => {
   });
 
   it("makes a CA a client can load when the random serial starts with a zero byte", async () => {
-    // test/setup.ts loaded the module before the mock, so this test loads it afresh.
-    vi.resetModules();
-    const fresh = await import("../src/tls.js");
     nextRandom = Buffer.from("000102030405060708090a0b0c0d0e0f", "hex");
 
-    const tls = fresh.ensureDashboardCertificate(dir, NAMES);
+    const tls = ensureDashboardCertificate(dir, NAMES);
 
     await expect(handshake(tls, tls.ca, "forge.local")).resolves.toBe("ok");
   });
@@ -153,6 +165,46 @@ describe("ensureDashboardCertificate", () => {
     expect(early.cert).toBe(first.cert);
     expect(late.cert).not.toBe(first.cert);
     expect(late.ca).toBe(first.ca);
+  });
+});
+
+describe("DashboardCertificate", () => {
+  it("loads a renewed certificate into the running server, so clients connect without a restart", async () => {
+    let now = new Date(Date.now() - 398 * DAY_MS);
+    const certificate = new DashboardCertificate(
+      dir,
+      () => NAMES,
+      () => now,
+    );
+    const port = await listen(certificate.tls);
+    await expect(connect(port, certificate.tls.ca, "forge.local")).rejects.toThrow(
+      /certificate has expired/,
+    );
+
+    now = new Date();
+    certificate.renew(server as Server);
+
+    await expect(connect(port, certificate.tls.ca, "forge.local")).resolves.toBe("ok");
+    expect(readFileSync(tlsFiles(dir).ca, "utf8")).toBe(certificate.tls.ca);
+  });
+
+  it("covers a name the host takes while the server runs", async () => {
+    const names = [...NAMES];
+    const certificate = new DashboardCertificate(
+      dir,
+      () => names,
+      () => new Date(),
+    );
+    const port = await listen(certificate.tls);
+
+    await expect(connect(port, certificate.tls.ca, "forge-wifi.local")).rejects.toThrow(
+      /not in the cert's altnames/,
+    );
+
+    names.push("forge-wifi.local");
+    certificate.renew(server as Server);
+
+    await expect(connect(port, certificate.tls.ca, "forge-wifi.local")).resolves.toBe("ok");
   });
 });
 

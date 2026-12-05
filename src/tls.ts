@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import { isIP } from "node:net";
 import { join } from "node:path";
+import type { Server } from "node:tls";
 
 /** What the dashboard's HTTPS listener needs, plus the CA the owner's devices trust. */
 export interface DashboardTls {
@@ -41,7 +42,7 @@ const BACKDATE_MS = 60 * 60 * 1000;
 /**
  * The dashboard's certificate and key, made if missing. The local CA is made
  * once and kept, since every device that trusts it would have to import a new
- * one; the server certificate is issued again when it does not cover `names`,
+ * one; the server certificate is issued again when it does not cover names,
  * expires within 30 days, or was not signed by the CA.
  */
 export function ensureDashboardCertificate(
@@ -101,7 +102,34 @@ export function ensureDashboardCertificate(
   return { key: readFileSync(files.key, "utf8"), cert: readFileSync(files.cert, "utf8"), ca };
 }
 
-/** The SHA-256 fingerprint of the CA in `dir`, which a device shows before the owner trusts it. */
+/**
+ * The certificate of a dashboard that keeps running. renew issues a new one
+ * when it is due, as ensureDashboardCertificate decides, and loads it into the
+ * listener, so connections that follow get it without a restart.
+ */
+export class DashboardCertificate {
+  /** The certificate the listener was started with. */
+  readonly tls: DashboardTls;
+  private loaded: string;
+
+  constructor(
+    private readonly dir: string,
+    private readonly names: () => string[],
+    private readonly now: () => Date = () => new Date(),
+  ) {
+    this.tls = ensureDashboardCertificate(dir, names(), now());
+    this.loaded = this.tls.cert;
+  }
+
+  renew(server: Pick<Server, "setSecureContext">): void {
+    const next = ensureDashboardCertificate(this.dir, this.names(), this.now());
+    if (next.cert === this.loaded) return;
+    server.setSecureContext({ key: next.key, cert: next.cert });
+    this.loaded = next.cert;
+  }
+}
+
+/** The SHA-256 fingerprint of the CA in dir, which a device shows before the owner trusts it. */
 export function caFingerprint(dir: string): string {
   return new X509Certificate(readFileSync(tlsFiles(dir).ca)).fingerprint256;
 }

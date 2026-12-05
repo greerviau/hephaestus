@@ -1,10 +1,14 @@
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { ensureDashboardCertificate } from "../src/tls.js";
+import { readFileSync } from "node:fs";
+import { tlsFiles } from "../src/tls.js";
 
-/** The folder holding the test CA and certificate. */
-export const TEST_TLS_DIR = join(mkdtempSync(join(tmpdir(), "hephaestus-tls-")), "tls");
+/** The folder test/global-setup.ts made the test CA and certificate in. */
+export const TEST_TLS_DIR = process.env.HEPHAESTUS_TEST_TLS_DIR ?? "";
 
-/** A certificate for test dashboards on loopback; test/setup.ts makes fetch trust its CA. */
-export const TEST_TLS = ensureDashboardCertificate(TEST_TLS_DIR, ["localhost", "127.0.0.1"]);
+const files = tlsFiles(TEST_TLS_DIR);
+
+/** The certificate for test dashboards on loopback, from the CA every test worker trusts. */
+export const TEST_TLS = {
+  key: readFileSync(files.key, "utf8"),
+  cert: readFileSync(files.cert, "utf8"),
+  ca: readFileSync(files.ca, "utf8"),
+};
