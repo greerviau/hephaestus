@@ -78,7 +78,7 @@ export function ensureDashboardCertificate(
     const caKey = createPrivateKey(readFileSync(files.caKey, "utf8"));
     const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
     const cert = certificate({
-      subject: names.find((name) => isIP(name) === 0) ?? "localhost",
+      subject: "Hephaestus dashboard",
       issuer: commonName(caCert.subject),
       publicKey,
       signer: caKey,

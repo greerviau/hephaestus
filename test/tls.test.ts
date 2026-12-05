@@ -2,10 +2,10 @@ import { X509Certificate } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, request, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ensureDashboardCertificate, tlsFiles } from "../src/tls.js";
+import { dashboardNames, ensureDashboardCertificate, tlsFiles } from "../src/tls.js";
 
 /** Bytes the next randomBytes call returns instead of random ones, to pin a serial number. */
 let nextRandom: Buffer<ArrayBuffer> | undefined;
@@ -147,8 +147,35 @@ describe("ensureDashboardCertificate", () => {
     const early = ensureDashboardCertificate(dir, NAMES, new Date(validTo - 31 * DAY_MS));
     const late = ensureDashboardCertificate(dir, NAMES, new Date(validTo - 29 * DAY_MS));
 
+    expect(Date.parse(new X509Certificate(first.cert).validFrom)).toBe(
+      issued.getTime() - 60 * 60 * 1000,
+    );
     expect(early.cert).toBe(first.cert);
     expect(late.cert).not.toBe(first.cert);
     expect(late.ca).toBe(first.ca);
+  });
+});
+
+describe("dashboardNames", () => {
+  it("names the address the dashboard is bound to, besides localhost and the host's names", () => {
+    const names = dashboardNames("192.0.2.9");
+
+    expect(names).toEqual([
+      "localhost",
+      "127.0.0.1",
+      "::1",
+      hostname(),
+      `${hostname()}.local`,
+      "192.0.2.9",
+    ]);
+  });
+
+  it("names no wildcard or link-local address when the dashboard listens on every interface", () => {
+    const names = dashboardNames("0.0.0.0");
+
+    expect(names.slice(0, 3)).toEqual(["localhost", "127.0.0.1", "::1"]);
+    expect(names).not.toContain("0.0.0.0");
+    expect(names.filter((name) => name.startsWith("fe80:"))).toEqual([]);
+    expect(new Set(names).size).toBe(names.length);
   });
 });
