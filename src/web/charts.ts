@@ -136,7 +136,9 @@ export function columns(options: ColumnsOptions): string {
   const band = (width - left) / Math.max(1, count);
   const barWidth = Math.min(32, band * 0.6);
   const barX = (index: number): number => left + band * index + (band - barWidth) / 2;
-  const shown = labelIndexes(count, width - left, 56);
+  // Wide enough for the longest label, such as a month's "Nov 2026", at about 9px a character.
+  const labelGap = Math.max(56, 9 * Math.max(0, ...options.labels.map((label) => label.length)));
+  const shown = labelIndexes(count, width - left, labelGap);
   const wideHatch = `hatch-${options.id}`;
   const wide: string[] = [
     pattern(wideHatch),
@@ -167,7 +169,7 @@ export function columns(options: ColumnsOptions): string {
   const shareBar = share * 0.6;
   const shareX = (index: number): number => share * index + (share - shareBar) / 2;
   // Spaced for a plot a little narrower than a 375px screen gives it, so the labels do not collide on a phone.
-  const narrowShown = labelIndexes(count, 280, 56);
+  const narrowShown = labelIndexes(count, 280, labelGap);
   const narrowHatch = `hatch-${options.id}-narrow`;
   const narrow: string[] = [
     pattern(narrowHatch),

@@ -175,6 +175,8 @@ describe("analytics", () => {
 
   it("groups by Monday weeks and calendar months across month and year ends", () => {
     const db = escalatedAt([
+      // The day before the period, in its first week: read in the margin, but counted in no bucket.
+      "2025-10-16T10:00:00Z",
       "2025-11-30T10:00:00Z", // a Sunday, the last day of November
       "2025-12-31T10:00:00Z",
       "2026-01-01T10:00:00Z",
@@ -193,7 +195,11 @@ describe("analytics", () => {
     ]);
 
     const weeks = analytics(db, { days: 90, bucket: "week", now });
-    expect(weeks.buckets[0]).toMatchObject({ start: "2025-10-13", partial: true });
+    expect(weeks.buckets[0]).toMatchObject({
+      start: "2025-10-13",
+      partial: true,
+      escalations: 0,
+    });
     expect(weeks.buckets.at(-1)).toMatchObject({ start: "2026-01-12", partial: true });
     expect(weeks.buckets).toHaveLength(14);
     expect(counts(weeks).slice(6)).toEqual([

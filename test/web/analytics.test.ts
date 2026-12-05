@@ -140,6 +140,7 @@ describe("Analytics", () => {
 
   it("offers the bucket and the period as segmented controls in the page head", async () => {
     dashboard = await startDashboard();
+    shipped(dashboard.h, "octo/app", 1);
 
     const page = main((await dashboard.get("/analytics?days=7")).html);
 
@@ -158,6 +159,9 @@ describe("Analytics", () => {
 
     // Each control keeps the other's choice in its links.
     const monthly = main((await dashboard.get("/analytics?days=all&bucket=month")).html);
+    // All time starts at the first recorded day, Nov 23, so its one month is partial.
+    expect(monthly).toContain('<th scope="row">Nov 2026 (partial)</th><td class="r">1</td>');
+    expect(monthly.match(/<th scope="row">/g)).toHaveLength(1);
     expect(monthly).toContain(
       '<a href="/analytics?days=all&amp;bucket=month" aria-current="true">Month</a>',
     );
