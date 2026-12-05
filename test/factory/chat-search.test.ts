@@ -97,6 +97,25 @@ describe("ChatSearch on Slack", () => {
     expect(api.headers.every((header) => header === "Bearer xoxb-1")).toBe(true);
   });
 
+  it("gives replies within one millisecond newest first", async () => {
+    const parent = { ts: "1700000000.000000", user: "U1", text: "topic", reply_count: 2 };
+    const { chat } = search({
+      [history()]: { body: { ok: true, messages: [parent] } },
+      [replies(parent.ts)]: {
+        body: {
+          ok: true,
+          messages: [
+            parent,
+            { ts: "1700000000.123001", user: "U2", text: "needle first" },
+            { ts: "1700000000.123999", user: "U3", text: "needle second" },
+          ],
+        },
+      },
+    });
+    const result = await chat.search("slack", "C0123ABCD", "needle");
+    expect(result.matches.map((match) => match.text)).toEqual(["needle second", "needle first"]);
+  });
+
   it("cuts a long match to 500 characters and says how many were left out", async () => {
     const text = `needle ${"a".repeat(600)}`;
     const { chat } = search({

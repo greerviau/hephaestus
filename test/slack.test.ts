@@ -57,8 +57,9 @@ describe("Slack timestamps", () => {
     expect(tsOrder("1700000001") > tsOrder("1700000000.999999")).toBe(true);
   });
 
-  it("gives a timestamp's milliseconds", () => {
-    expect(tsMillis("1700000000.123456")).toBe(1700000000123);
+  it("gives a timestamp's milliseconds with their fraction, so it keeps the timestamp's order", () => {
+    expect(tsMillis("1700000000.123456")).toBe(1700000000123.456);
+    expect(tsMillis("1700000000.123999")).toBeGreaterThan(tsMillis("1700000000.123001"));
     expect(tsMillis("1700000000")).toBe(1700000000000);
   });
 });

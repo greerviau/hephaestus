@@ -182,7 +182,7 @@ export function tsOrder(ts: string): bigint {
   return BigInt(seconds) * 1_000_000n + BigInt(micros.padEnd(6, "0").slice(0, 6) || "0");
 }
 
-/** A Slack timestamp as milliseconds since the epoch. */
+/** A Slack timestamp as milliseconds since the epoch, keeping the microseconds that order it. */
 export function tsMillis(ts: string): number {
-  return Number(tsOrder(ts) / 1000n);
+  return Number(tsOrder(ts)) / 1000;
 }
