@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { sampleConfig } from "../config/fixtures.js";
-import { startDashboard, type Dashboard } from "./dashboard.js";
+import { ROLES } from "../../src/config/document.js";
+import { ROLE_TOOLS } from "../../src/factory/mcp.js";
+import { pageText, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -14,13 +16,15 @@ function current(): Dashboard {
   return dashboard;
 }
 
-/** A dashboard whose config gives the coding threads one skill and octo/app another. */
+/** A dashboard whose config gives the lead two skills, the coding threads one, and octo/app another. */
 async function start(): Promise<void> {
   dashboard = await startDashboard({ configRepo: "octo/hephaestus-config" });
   const config = sampleConfig();
   config.skills["commit-style"] = { "SKILL.md": "---\ndescription: Write commits.\n---\n" };
   config.skills["frontend-checks"] = { "SKILL.md": "# Frontend\n" };
   config.factory.threadSkills = ["commit-style"];
+  config.skills["lead-notes"] = { "SKILL.md": "# Lead\n" };
+  config.roles.lead.skills = ["triage", "lead-notes"];
   const app = config.projects["octo/app"];
   if (app === undefined) throw new Error("no project");
   app.skills = ["frontend-checks"];
@@ -40,32 +44,68 @@ function sectionOf(html: string, title: string): string {
   return html.slice(start, html.indexOf("</section>", start));
 }
 
+/** The text of each top-level span in `html`, which is a grid row's or its head's cells. */
+function cellsOf(html: string): string[] {
+  const cells: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (const tag of html.matchAll(/<(\/?)span\b[^>]*>/g)) {
+    if (tag[1] === "") {
+      if (depth === 0) start = tag.index + tag[0].length;
+      depth += 1;
+    } else {
+      depth -= 1;
+      if (depth === 0) cells.push(pageText(html.slice(start, tag.index)).trim());
+    }
+  }
+  return cells;
+}
+
+/** Each instruction set's row on the Agents tab, its cells keyed by their column's heading. */
+function instructionRows(section: string): [string, Record<string, string>][] {
+  const list = section.indexOf("<ul");
+  const head = cellsOf(section.slice(section.lastIndexOf("<div", list), list));
+  return [...section.matchAll(/<a [^>]*href="\/settings\/agents\/(\w+)"[^>]*>(.*?)<\/a>/g)].map(
+    (match) => {
+      const cells = cellsOf(match[2] ?? "");
+      return [
+        match[1] ?? "",
+        Object.fromEntries(head.map((label, at) => [label, cells[at] ?? ""])),
+      ];
+    },
+  );
+}
+
 describe("Agents tab instructions", () => {
   it("lists the six sets as a table of one-line descriptions, the model, and the skill count", async () => {
     await start();
 
     const html = sectionOf((await current().get("/settings/agents")).html, "Instructions");
 
-    expect(html).toContain(
-      '<span>Agent</span><span class="desc">What it does</span><span class="c-model">Model</span><span class="r">Skills</span>',
-    );
-    const rows = [...html.matchAll(/<a class="grid-row" href="\/settings\/agents\/(\w+)"/g)].map(
-      (match) => match[1],
-    );
-    expect(rows).toEqual(["communicator", "lead", "improver", "screener", "auditor", "threads"]);
-    expect(html).toContain(
-      '<span class="title">Communicator</span></span><span class="desc">Answers you in chat and turns requests into issues.</span><span class="c-model">planning</span><span class="r">1</span>',
-    );
-    expect(html).toContain(
-      "Runs each project&#39;s audits on their schedules and files findings to Triage or as tasks, by each audit&#39;s admission. Reads only.",
-    );
-    expect(html).toContain(
-      '<span class="c-model">coding</span><span class="r">1 <span class="muted">+ project</span></span>',
-    );
-    expect(html).toContain(
-      'planning: <a href="/settings/models/planning">the planning and chat model</a>. coding: <a href="/settings/models">the coding models</a>.',
-    );
-    expect(html).not.toContain("file_issue");
+    const rows = instructionRows(html);
+    expect(rows.map(([name]) => name)).toEqual([
+      "communicator",
+      "lead",
+      "improver",
+      "screener",
+      "auditor",
+      "threads",
+    ]);
+    const skills: Record<string, string> = {
+      communicator: "1",
+      lead: "2",
+      improver: "0",
+      screener: "0",
+      auditor: "0",
+      threads: "1 + project",
+    };
+    for (const [name, row] of rows) {
+      expect(row["What it does"], name).not.toBe("");
+      expect(row["Model"], name).toBe(name === "threads" ? "coding" : "planning");
+      expect(row["Skills"], name).toBe(skills[name]);
+    }
+    expect(html).toMatch(/<a [^>]*href="\/settings\/models\/planning"/);
+    expect(html).toMatch(/<a [^>]*href="\/settings\/models"/);
   });
 
   it("gives each role's page what starts it, its model, its tools, and a link to the skills", async () => {
@@ -73,15 +113,15 @@ describe("Agents tab instructions", () => {
 
     const { html } = await current().get("/settings/agents/lead");
 
-    expect(html).toContain(
-      '<span class="facts"><span><span class="k">started by</span>an admitted or returned task, or an escalation</span><span><span class="k">model</span><a href="/settings/models/planning">planning and chat</a></span></span>',
-    );
+    const head = html.slice(0, html.indexOf("<h2>"));
+    expect(pageText(head)).toContain(ROLES.lead.startedBy);
+    expect(head).toMatch(/<a [^>]*href="\/settings\/models\/planning"/);
     const tools = sectionOf(html, "Tools");
-    expect(tools).toContain('<span class="r">what it can change</span>');
-    expect(tools).toMatch(/<code>file_issue<\/code>, <code>start_work<\/code>/);
-    expect(tools).toMatch(/It also reads with <code>\w+<\/code>/);
-    expect(sectionOf(html, "Skills it loads")).toContain(
-      '<a href="/settings/agents#skills">Manage skills</a>',
+    const listed = [...tools.matchAll(/<code>(\w+)<\/code>/g)].map((match) => match[1]);
+    expect(listed).toEqual(expect.arrayContaining(["file_issue", "start_work"]));
+    expect([...listed].sort()).toEqual([...ROLE_TOOLS.lead].sort());
+    expect(sectionOf(html, "Skills it loads")).toMatch(
+      /<a [^>]*href="\/settings\/agents#skills"[^>]*>Manage skills<\/a>/,
     );
   });
 

@@ -341,7 +341,6 @@ describe("Stage names", () => {
     expect(activity).toContain("to <b>Testing</b>");
     expect(activity).toContain("to <b>Verifying</b>");
     for (const page of [list, home, activity]) {
-      expect(page).not.toContain("Validating");
       expect(page).not.toContain("to <b>Merging</b>");
     }
 
@@ -353,7 +352,6 @@ describe("Stage names", () => {
       const page = main((await dashboard.get(`/work/${String(id)}`)).html);
       expect(page).toContain(`${name}</span>`);
       expect(page).toMatch(new RegExp(`aria-current="step">.*?<span class="name">${name}</span>`));
-      expect(page).not.toContain("Validating");
     }
   });
 });

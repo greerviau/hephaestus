@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { sampleConfig } from "../config/fixtures.js";
-import { startDashboard, type Dashboard } from "./dashboard.js";
+import { AT_ONCE } from "../../src/web/config-page.js";
+import { pageText, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
 
@@ -34,43 +35,61 @@ function rowOf(html: string, id: string): string {
   return new RegExp(`<li [^>]*id="${id}"[^>]*>.*?</li>`).exec(html)?.[0] ?? "";
 }
 
+/** The attributes on an element's opening tag, each name to its value, "" for a bare one. */
+function attributes(element: string): Map<string, string> {
+  const tag = /^<\w+([^>]*)>/.exec(element)?.[1] ?? "";
+  return new Map(
+    [...tag.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map((match) => [match[1] ?? "", match[2] ?? ""]),
+  );
+}
+
+/** Each button in `html`: its attributes and the label it shows. */
+function buttonsOf(html: string): { attributes: Map<string, string>; label: string }[] {
+  return [...html.matchAll(/<button\b[^>]*>(.*?)<\/button>/g)].map((match) => ({
+    attributes: attributes(match[0]),
+    label: pageText(match[1] ?? "").trim(),
+  }));
+}
+
 describe("Models tab backups", () => {
   it("shows a set backup as an indented row that says when it is used, with Remove", async () => {
     const html = await models();
 
     const row = rowOf(html, "backup-claude");
-    expect(row).toMatch(
-      /^<li class="row job" data-provider-row data-backup id="backup-claude" data-adder="add-backup-claude">/,
-    );
-    expect(row).toContain('<span class="title">Implement backup</span>');
-    expect(row).toContain('<span class="subline">Used when Implement runs out of usage.</span>');
-    expect(row).toContain(
-      '<button type="button" class="link" data-remove-override hidden>Remove</button>',
-    );
-    expect(rowOf(html, "add-backup-claude")).toContain(" hidden>");
-    expect(rowOf(html, "add-backup-claude")).toContain(">Add an Implement backup</button>");
+    const own = attributes(row);
+    expect(own.has("data-backup")).toBe(true);
+    expect(own.get("data-adder")).toBe("add-backup-claude");
+    expect(own.has("data-unset")).toBe(false);
+    expect(pageText(row)).toContain("Implement backup");
+    expect(pageText(row)).toContain("Used when Implement runs out of usage.");
+    const remove = buttonsOf(row).find((button) => button.attributes.has("data-remove-override"));
+    expect(remove?.label).toBe("Remove");
+    const adder = rowOf(html, "add-backup-claude");
+    expect(attributes(adder).has("hidden")).toBe(true);
+    expect(buttonsOf(adder).map((button) => button.label)).toEqual(["Add an Implement backup"]);
   });
 
   it("offers Add a Review backup in place of a backup row while none is set", async () => {
     const html = await models();
 
-    expect(rowOf(html, "backup-codex")).toMatch(
-      /^<li class="row job" data-provider-row data-backup id="backup-codex" data-adder="add-backup-codex" data-unset>/,
-    );
-    expect(rowOf(html, "add-backup-codex")).toBe(
-      '<li class="row add-backup" id="add-backup-codex" hidden><button type="button" class="link" data-add-row="backup-codex">Add a Review backup</button></li>',
-    );
+    const row = attributes(rowOf(html, "backup-codex"));
+    expect(row.has("data-backup")).toBe(true);
+    expect(row.has("data-unset")).toBe(true);
+    expect(row.get("data-adder")).toBe("add-backup-codex");
+    const add = buttonsOf(rowOf(html, "add-backup-codex"));
+    expect(add.map((button) => [button.attributes.get("data-add-row"), button.label])).toEqual([
+      ["backup-codex", "Add a Review backup"],
+    ]);
   });
 });
 
 describe("Planning and chat model wording", () => {
   it("says on the Models tab and the planning model page that a change applies at once", async () => {
+    const atOnce = AT_ONCE.slice(0, -1).toLowerCase();
     const html = await models();
 
-    expect(html).toContain(
-      '<h2>Planning and chat</h2><span class="r">on the host &middot; applies at once, outside config versions</span>',
-    );
+    expect(pageText(html).toLowerCase()).toContain(atOnce);
     const page = (await current().get("/settings/models/planning")).html;
-    expect(page).toContain("Applies at once, outside config versions.");
+    expect(pageText(page).toLowerCase()).toContain(atOnce);
   });
 });
