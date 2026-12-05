@@ -68,6 +68,8 @@ interface ColumnsOptions {
   /** Unique on the page; names the hatch patterns. */
   id: string;
   labels: string[];
+  /** Each label's first line in its hover tip, when it says more than the axis does. */
+  tips?: string[];
   /** Whole-number counts, stacked from the first series up. */
   series: Series[];
   /** What the chart shows, for screen readers. */
@@ -104,7 +106,7 @@ export function columns(options: ColumnsOptions): string {
       ? ""
       : `<defs><pattern id="${escapeHtml(id)}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="${hatched.color}"/><rect width="2" height="6" fill="var(--bg)"/></pattern></defs>`;
   const tip = (label: string, index: number): string[] => [
-    label,
+    options.tips?.[index] ?? label,
     ...options.series.map((series) => `${series.name} ${plain(series.values[index] ?? 0)}`),
   ];
   /** Each column's segments as rectangles, given how to write a band's x and the bar's width. */
@@ -194,6 +196,8 @@ export function columns(options: ColumnsOptions): string {
 
 interface LineOptions {
   labels: string[];
+  /** Each label's first line in its hover tip, when it says more than the axis does. */
+  tips?: string[];
   /** null means no reading for that label, which breaks the line. */
   values: (number | null)[];
   /** A CSS color. */
@@ -263,7 +267,7 @@ export function line(options: LineOptions): string {
       hit(
         { x: from, y: top, width: to - from, height: plotHeight },
         [
-          options.labels[index] ?? "",
+          options.tips?.[index] ?? options.labels[index] ?? "",
           value === null ? `${options.name}: no reading` : `${options.name} ${format(value)}`,
         ],
         value === null

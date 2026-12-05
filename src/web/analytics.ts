@@ -1,4 +1,5 @@
-import type { Analytics } from "../factory/analytics.js";
+import { BUCKETS, type Analytics, type Bucket } from "../factory/analytics.js";
+import { MONTHS } from "../time.js";
 import { columns, legend, line, tableFold, type Series } from "./charts.js";
 import { CHART_TIP_SCRIPT_TAG } from "./chart-tip.js";
 import type { FactoryPages } from "./factory.js";
@@ -6,9 +7,45 @@ import { dayLabel, empty, escapeHtml, section, segmented } from "./html.js";
 import type { Route } from "./http.js";
 import { zoneOf } from "./times.js";
 
-/** The periods on offer, in the order shown. */
-const SPANS = ["7", "30", "90"] as const;
+/** The periods on offer, in the order shown, by their `days` value in the query string. */
+const SPANS = [
+  { value: "7", label: "7 days" },
+  { value: "30", label: "30 days" },
+  { value: "90", label: "90 days" },
+  { value: "365", label: "12 months" },
+  { value: "all", label: "All time" },
+] as const;
 const DEFAULT_SPAN = "30";
+
+/** How each bucket reads in the page's words. */
+const BUCKET_WORDS: Record<Bucket, { name: string; per: string; numbers: string }> = {
+  day: { name: "Day", per: "day", numbers: "Daily numbers" },
+  week: { name: "Week", per: "week", numbers: "Weekly numbers" },
+  month: { name: "Month", per: "month", numbers: "Monthly numbers" },
+};
+
+/** The page's address for a period and bucket, leaving out each one at its default. */
+function pageHref(span: string, bucket: Bucket): string {
+  const query = new URLSearchParams();
+  if (span !== DEFAULT_SPAN) query.set("days", span);
+  if (bucket !== "day") query.set("bucket", bucket);
+  const text = query.toString();
+  return text === "" ? "/analytics" : `/analytics?${text}`;
+}
+
+/** A bucket's short name under a chart: "Nov 23" for a day or the Monday of a week, "Nov 2026" for a month. */
+function axisLabel(start: string, bucket: Bucket): string {
+  return bucket === "month"
+    ? `${MONTHS[Number(start.slice(5, 7)) - 1] ?? ""} ${start.slice(0, 4)}`
+    : dayLabel(start);
+}
+
+/** A bucket's full name, for its hover tip and table row, saying when the period covers only part of it. */
+function bucketName(counts: Analytics["buckets"][number], bucket: Bucket): string {
+  const name =
+    bucket === "week" ? `Week of ${dayLabel(counts.start)}` : axisLabel(counts.start, bucket);
+  return counts.partial ? `${name} (partial)` : name;
+}
 
 function hours(value: number): string {
   return `${value.toFixed(1)} h`;
@@ -38,24 +75,27 @@ function totals(data: Analytics): string {
 }
 
 function charts(data: Analytics): string {
-  const labels = data.days.map((day) => dayLabel(day.day));
+  const { bucket, buckets } = data;
+  const words = BUCKET_WORDS[bucket];
+  const labels = buckets.map((counts) => axisLabel(counts.start, bucket));
+  const tips = buckets.map((counts) => bucketName(counts, bucket));
   const finished: (Series & { total: number })[] = [
     {
       name: "Merged",
-      values: data.days.map((day) => day.merges),
+      values: buckets.map((counts) => counts.merges),
       color: "var(--series-1)",
       total: data.totals.merges,
     },
     {
       name: "Reverted",
-      values: data.days.map((day) => day.reverts),
+      values: buckets.map((counts) => counts.reverts),
       color: "var(--series-2)",
       hatch: true,
       total: data.totals.reverts,
     },
     {
       name: "Abandoned",
-      values: data.days.map((day) => day.abandoned),
+      values: buckets.map((counts) => counts.abandoned),
       color: "var(--series-muted)",
       total: data.totals.abandoned,
     },
@@ -64,9 +104,9 @@ function charts(data: Analytics): string {
     `<div><h3>${escapeHtml(title)}</h3>${chart}</div>`;
   const table = tableFold(
     "Show as a table",
-    "Daily numbers",
+    words.numbers,
     [
-      "Day",
+      words.name,
       "Merged",
       "Reverted",
       "Abandoned",
@@ -75,28 +115,29 @@ function charts(data: Analytics): string {
       "Escalations",
       "Median hours",
     ],
-    data.days
-      .map((day, index) => [
-        labels[index] ?? day.day,
-        String(day.merges),
-        String(day.reverts),
-        String(day.abandoned),
-        String(day.reviews),
-        String(day.prs),
-        String(day.escalations),
-        // Blank on a day nothing finished, as the chart leaves a gap there.
-        day.cycleHours === null ? "" : day.cycleHours.toFixed(1),
+    buckets
+      .map((counts, index) => [
+        tips[index] ?? counts.start,
+        String(counts.merges),
+        String(counts.reverts),
+        String(counts.abandoned),
+        String(counts.reviews),
+        String(counts.prs),
+        String(counts.escalations),
+        // Blank where nothing finished, as the chart leaves a gap there.
+        counts.cycleHours === null ? "" : counts.cycleHours.toFixed(1),
       ])
       .reverse(),
   );
   return [
     section({
-      title: "Finished tasks per day",
+      title: `Finished tasks per ${words.per}`,
       body: `${legend(finished)}${columns({
         id: "finished",
         labels,
+        tips,
         series: finished,
-        aria: `Merged, reverted, and abandoned tasks per day: ${String(data.totals.merges)} merged, ${String(data.totals.reverts)} reverted, ${String(data.totals.abandoned)} abandoned.`,
+        aria: `Merged, reverted, and abandoned tasks per ${words.per}: ${String(data.totals.merges)} merged, ${String(data.totals.reverts)} reverted, ${String(data.totals.abandoned)} abandoned.`,
       })}`,
     }),
     section({
@@ -106,33 +147,36 @@ function charts(data: Analytics): string {
           "PRs at the merge gate",
           line({
             labels,
-            values: data.days.map((day) => day.prs),
+            tips,
+            values: buckets.map((counts) => counts.prs),
             color: "var(--series-1)",
             integer: true,
             name: "PRs",
-            aria: `PRs that first reached the merge gate per day, ${String(data.totals.prs)} in all.`,
+            aria: `PRs that first reached the merge gate per ${words.per}, ${String(data.totals.prs)} in all.`,
           }),
         ),
         mini(
           "Escalations",
           line({
             labels,
-            values: data.days.map((day) => day.escalations),
+            tips,
+            values: buckets.map((counts) => counts.escalations),
             color: "var(--series-2)",
             integer: true,
             name: "Escalations",
-            aria: `Escalations per day, ${String(data.totals.escalations)} in all.`,
+            aria: `Escalations per ${words.per}, ${String(data.totals.escalations)} in all.`,
           }),
         ),
         mini(
           "Median cycle time, hours",
           line({
             labels,
-            values: data.days.map((day) => day.cycleHours),
+            tips,
+            values: buckets.map((counts) => counts.cycleHours),
             color: "var(--series-3)",
             name: "Median cycle time",
             format: hours,
-            aria: "Median hours from a task's first thread to done, per day.",
+            aria: `Median hours from a task's first thread to done, per ${words.per}.`,
           }),
         ),
       ].join("")}</div>${table}`,
@@ -140,25 +184,35 @@ function charts(data: Analytics): string {
   ].join("");
 }
 
-/** The Analytics page: totals, finished tasks per day, and trends, for the sidebar's project. */
+/** The Analytics page: totals, finished tasks per bucket, and trends, for the sidebar's project. */
 export function analyticsRoutes(factory: FactoryPages): Route[] {
   return [
     {
       method: "GET",
       path: /^\/analytics$/,
       handle: ({ render, store, url, shell, request }) => {
-        const span = SPANS.find((value) => value === url.searchParams.get("days")) ?? DEFAULT_SPAN;
-        const days = Number(span);
+        const span =
+          SPANS.find(({ value }) => value === url.searchParams.get("days"))?.value ?? DEFAULT_SPAN;
+        const days = span === "all" ? span : Number(span);
+        const bucket = BUCKETS.find((value) => value === url.searchParams.get("bucket")) ?? "day";
         const repo = shell?.project;
         const zone = zoneOf(request);
         const data = store.read("analytics", () =>
-          factory.analytics(repo === undefined ? { days, zone } : { repo, days, zone }),
+          factory.analytics({ ...(repo === undefined ? {} : { repo }), days, bucket, zone }),
+        );
+        const scale = segmented(
+          "Group by",
+          BUCKETS.map((value) => ({
+            href: pageHref(span, value),
+            label: BUCKET_WORDS[value].name,
+            current: value === bucket,
+          })),
         );
         const period = segmented(
           "Period",
-          SPANS.map((value) => ({
-            href: value === DEFAULT_SPAN ? "/analytics" : `/analytics?days=${value}`,
-            label: `${value} days`,
+          SPANS.map(({ value, label }) => ({
+            href: pageHref(value, bucket),
+            label,
             current: value === span,
           })),
         );
@@ -182,7 +236,7 @@ export function analyticsRoutes(factory: FactoryPages): Route[] {
         render("Analytics", `${store.banner}${body}`, {
           section: "/analytics",
           picker: true,
-          actions: period,
+          actions: `${scale}${period}`,
         });
       },
     },
