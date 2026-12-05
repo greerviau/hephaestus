@@ -226,16 +226,6 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
           ],
         });
   chat.messaging = messaging;
-  try {
-    // A Discord bot saved with a request channel answered there without a mention.
-    if (messaging?.upgrade() === true) {
-      messaging.restart().catch((error: unknown) => {
-        console.error("Restarting the gateway after the chat upgrade failed", error);
-      });
-    }
-  } catch (error) {
-    console.error("Upgrading the chat settings failed", error);
-  }
   const factoryModel =
     messaging === undefined || hermesPath === undefined
       ? undefined

@@ -327,7 +327,7 @@ describe("RequestThreads, under bad input", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM chat_threads").get()).toEqual({ n: 0 });
   });
 
-  it("reads a task's evidence where its engineer was told, including an older task-<id> name", async () => {
+  it("reads a retried task's evidence under its task ref, not its branch name", async () => {
     const id = task();
     tasks.update(id, { branch: "factory/task-1-retry-9" });
     await threads.progress();
@@ -338,8 +338,8 @@ describe("RequestThreads, under bad input", () => {
     tasks.transition(id, "Reviewing", "PR #5 at abc");
     await threads.progress();
 
-    expect(refs).toContain("hephaestus/evidence/task-1");
-    expect(refs).not.toContain("hephaestus/evidence/0123abcd-task-1");
+    expect(refs).toContain("hephaestus/evidence/0123abcd-task-1");
+    expect(refs).not.toContain("hephaestus/evidence/task-1");
   });
 
   it("keeps posting milestones when evidence cannot be written, and goes past an unreadable thread", async () => {
