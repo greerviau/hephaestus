@@ -4,8 +4,23 @@ import { createServer, request, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureDashboardCertificate, tlsFiles } from "../src/tls.js";
+
+/** Bytes the next randomBytes call returns instead of random ones, to pin a serial number. */
+let nextRandom: Buffer<ArrayBuffer> | undefined;
+
+vi.mock(import("node:crypto"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    randomBytes: (size: number) => {
+      const pinned = nextRandom;
+      nextRandom = undefined;
+      return pinned ?? actual.randomBytes(size);
+    },
+  };
+});
 
 const NAMES = ["localhost", "127.0.0.1", "::1", "forge", "forge.local", "192.168.1.20", "fd00::20"];
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -89,6 +104,17 @@ describe("ensureDashboardCertificate", () => {
     const other = ensureDashboardCertificate(join(dir, "..", "other"), NAMES);
 
     await expect(handshake(tls, other.ca, "forge.local")).rejects.toThrow(/certificate/i);
+  });
+
+  it("makes a CA a client can load when the random serial starts with a zero byte", async () => {
+    // test/setup.ts loaded the module before the mock, so this test loads it afresh.
+    vi.resetModules();
+    const fresh = await import("../src/tls.js");
+    nextRandom = Buffer.from("000102030405060708090a0b0c0d0e0f", "hex");
+
+    const tls = fresh.ensureDashboardCertificate(dir, NAMES);
+
+    await expect(handshake(tls, tls.ca, "forge.local")).resolves.toBe("ok");
   });
 
   it("keeps the CA and the server certificate when run again", () => {

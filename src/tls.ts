@@ -156,7 +156,8 @@ function certificate(options: {
   const algorithm = seq(oid("1.2.840.10045.4.3.2"));
   const start = options.now.getTime() - BACKDATE_MS;
   const serial = randomBytes(16);
-  serial[0] = (serial[0] ?? 0) & 0x7f;
+  // A DER INTEGER may not start with a zero byte the next byte does not need, and a serial must be positive.
+  serial[0] = ((serial[0] ?? 0) & 0x3f) | 0x40;
   const tbs = seq(
     der(0xa0, integer(Buffer.from([2]))),
     integer(serial),
