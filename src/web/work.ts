@@ -23,10 +23,12 @@ import {
 import type { Stage } from "../hermes/board.js";
 import type { StoredThread } from "../t3/events.js";
 import {
+  DOT,
   STORE_ERROR,
   asSentence,
   decisionTitle,
   taskActions,
+  taskHead,
   taskLabel,
   failureNotice,
   handoffFailedText,
@@ -105,7 +107,6 @@ const MAX_TITLE = 256;
 const MAX_DETAILS = 10_000;
 /** The longest note for the lead, and the longest reason to abandon. */
 const MAX_NOTE = 2000;
-const DOT = ' <span aria-hidden="true">&middot;</span> ';
 
 function threadStatus(thread: StoredThread): string {
   if (isRunning(thread)) {
@@ -308,11 +309,6 @@ function subline(...parts: string[]): string {
   return parts.filter((part) => part !== "").join(DOT);
 }
 
-/** The task id briefs and deferral notes call "task N"; a task with no issue already shows it in its title. */
-function taskId(item: Task): string {
-  return item.issueNumber === null ? "" : `task ${String(item.id)}`;
-}
-
 /** What a phone adds to a row's second line, since it has no PR or time column. */
 function phoneExtras(item: Task, now: number): string {
   const pr = item.prNumber === null ? "" : `PR #${String(item.prNumber)}`;
@@ -321,7 +317,7 @@ function phoneExtras(item: Task, now: number): string {
 
 /** The lines under a row's title: its id and repo, then what it says about the task. */
 function rowSub(item: Task, why: string, now: number): string {
-  const head = subline(escapeHtml(taskId(item)), escapeHtml(item.repo));
+  const head = taskHead(item);
   const extras = phoneExtras(item, now);
   return why === "" ? head + extras : `${head}<span class="line">${why}${extras}</span>`;
 }
@@ -441,7 +437,7 @@ function queueGroup(
     const cause = why?.(item) ?? "";
     const href = `/work/${String(item.id)}`;
     const sub =
-      subline(escapeHtml(taskId(item)), escapeHtml(item.repo)) +
+      taskHead(item) +
       (cause === "" ? "" : `<span class="show-m">${phoneCause?.(item) ?? cause}</span>`);
     // A row whose cause links another task cannot be one link itself, so its title is the link.
     const linked = cause.includes("<a ");
