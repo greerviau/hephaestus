@@ -2,7 +2,6 @@
 import { checkoutOf, lockUpdate, serviceProgram, update } from "./update.js";
 import { updateBranchOf } from "./update-branch.js";
 import { runSync } from "./exec.js";
-import { X509Certificate } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +28,7 @@ import { finalMessage } from "./workers/scripts.js";
 import type { Paths } from "./paths.js";
 import type { Config } from "./config.js";
 import { syncFactoryHermes } from "./hermes/setup.js";
-import { tlsFiles } from "./tls.js";
+import { caFingerprint, tlsFiles } from "./tls.js";
 
 const USAGE = `Usage:
   hephaestus install [--port <port>] [--skill <folder>]...
@@ -218,7 +217,7 @@ async function main(argv: string[]): Promise<number> {
           "Its certificate comes from a local CA that each device trusts once, as docs/install.md describes.",
           `The CA certificate is ${caFile}, and the dashboard serves it at /ca.crt.`,
           `Check that a device shows this SHA-256 fingerprint before trusting it:`,
-          `  ${new X509Certificate(readFileSync(caFile)).fingerprint256}`,
+          `  ${caFingerprint(paths.tls)}`,
         ].join("\n"),
       );
       return 0;

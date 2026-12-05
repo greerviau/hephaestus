@@ -101,6 +101,11 @@ export function ensureDashboardCertificate(
   return { key: readFileSync(files.key, "utf8"), cert: readFileSync(files.cert, "utf8"), ca };
 }
 
+/** The SHA-256 fingerprint of the CA in `dir`, which a device shows before the owner trusts it. */
+export function caFingerprint(dir: string): string {
+  return new X509Certificate(readFileSync(tlsFiles(dir).ca)).fingerprint256;
+}
+
 /**
  * The names a device may use to reach the dashboard: localhost, the host's
  * name with and without .local, and each address it listens on.

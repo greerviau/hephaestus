@@ -1,11 +1,11 @@
-import { X509Certificate } from "node:crypto";
+import { X509Certificate, createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, request, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dashboardNames, ensureDashboardCertificate, tlsFiles } from "../src/tls.js";
+import { caFingerprint, dashboardNames, ensureDashboardCertificate, tlsFiles } from "../src/tls.js";
 
 /** Bytes the next randomBytes call returns instead of random ones, to pin a serial number. */
 let nextRandom: Buffer<ArrayBuffer> | undefined;
@@ -153,6 +153,16 @@ describe("ensureDashboardCertificate", () => {
     expect(early.cert).toBe(first.cert);
     expect(late.cert).not.toBe(first.cert);
     expect(late.ca).toBe(first.ca);
+  });
+});
+
+describe("caFingerprint", () => {
+  it("gives the CA's SHA-256 fingerprint as the colon-separated hex devices show", () => {
+    const tls = ensureDashboardCertificate(dir, NAMES);
+    const der = Buffer.from(tls.ca.replace(/-----[^-]+-----|\s/g, ""), "base64");
+    const hex = createHash("sha256").update(der).digest("hex").toUpperCase();
+
+    expect(caFingerprint(dir)).toBe(hex.match(/../g)?.join(":"));
   });
 });
 
