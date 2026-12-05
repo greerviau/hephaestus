@@ -262,9 +262,16 @@ describe("analytics", () => {
     const db = openStore(":memory:");
     const tasks = new TaskStore(db, () => new Date(clock));
     const events = (at: string): ThreadEvents => new ThreadEvents(db, () => new Date(at));
-    const task = (issue: number, rounds: number, earlierRounds = 0): number => {
+    // A task that entered review the given number of times, with a change asked between them.
+    const task = (issue: number, reviews: number): number => {
       const id = tasks.create({ repo: "octo/app", issueNumber: issue, title: "t" }).id;
-      tasks.update(id, { rounds, earlierRounds });
+      tasks.transition(id, "Queued", "queued");
+      tasks.transition(id, "Implementing", "work started");
+      for (let round = 1; round <= reviews; round++) {
+        if (round > 1) tasks.transition(id, "Implementing", "changes asked");
+        tasks.transition(id, "Reviewing", `PR #${String(issue)} at h${String(round)}`);
+      }
+      tasks.transition(id, "Merging", reviews === 0 ? "the policy needs no review" : "approved");
       return id;
     };
 
@@ -281,7 +288,7 @@ describe("analytics", () => {
     });
     // One thread with no cost leaves the task out of the cost per task; two rounds over its life.
     clock = Date.parse("2026-11-21T10:00:00Z");
-    const b = task(2, 1, 1);
+    const b = task(2, 2);
     thread(events, "2026-11-20T10:00:00Z", "b1", { taskId: b, usage: { costUsd: 2 } });
     thread(events, "2026-11-20T11:00:00Z", "b2", { taskId: b, kind: "review" });
     tasks.recordMerge("octo/app", 6, "m6", b, false, false, {

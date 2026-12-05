@@ -205,12 +205,19 @@ describe("Analytics", () => {
     // Merged with no recorded size, as a PR merged before sizes were kept.
     shipped(h, "octo/app", 1);
     h.setClock(NOW - 86_400_000);
-    for (const [issue, rounds, size] of [
+    // Approved at its first review, and approved at its third after two change requests.
+    for (const [issue, reviews, size] of [
       [2, 1, { additions: 30, deletions: 10, files: 2 }],
       [3, 3, { additions: 5, deletions: 0, files: 1 }],
     ] as const) {
       const id = h.tasks.create({ repo: "octo/app", issueNumber: issue, title: "t" }).id;
-      h.tasks.update(id, { rounds });
+      h.tasks.transition(id, "Queued", "the lead queued the work");
+      h.tasks.transition(id, "Implementing", "work started");
+      for (let round = 1; round <= reviews; round++) {
+        if (round > 1) h.tasks.transition(id, "Implementing", "changes asked");
+        h.tasks.transition(id, "Reviewing", `PR #${String(issue)} at h${String(round)}`);
+      }
+      h.tasks.transition(id, "Merging", "approved");
       h.tasks.recordMerge("octo/app", issue, "m", id, false, false, { size });
     }
 
@@ -223,9 +230,9 @@ describe("Analytics", () => {
       "<li><b>23 lines</b><span>Average PR size</span><span>median 23 lines, 2 PRs, 1 not recorded</span></li>",
     );
     expect(page).toContain(
-      "<li><b>33%</b><span>First-pass approval</span><span>of 3 merged PRs</span></li>",
+      "<li><b>67%</b><span>First-pass approval</span><span>of 3 merged PRs</span></li>",
     );
-    expect(page).toContain("<li><b>1.3</b><span>Review rounds per PR</span></li>");
+    expect(page).toContain("<li><b>1.7</b><span>Review rounds per PR</span></li>");
     expect(page).toContain("Added 35</li>");
     expect(page).toContain("Deleted 10</li>");
     expect(page).toContain('data-tip="Nov 24\nAdded 35\nDeleted 10"');
@@ -251,7 +258,7 @@ describe("Analytics", () => {
       "<li><b>-</b><span>Average PR size</span><span>0 PRs, 1 not recorded</span></li>",
     );
     expect(page).toContain(
-      "<li><b>0%</b><span>First-pass approval</span><span>of 1 merged PR</span></li>",
+      "<li><b>100%</b><span>First-pass approval</span><span>of 1 merged PR</span></li>",
     );
     // No merged PR has a recorded size, so the line counts are unknown, not zero.
     expect(page).toContain("<li><b>-</b><span>Lines added</span></li>");

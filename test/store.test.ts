@@ -1275,6 +1275,13 @@ describe("schema indexes", () => {
       "factory_threads",
     ],
     [
+      "the entries into review of a set of tasks",
+      `SELECT j.value AS taskId, (SELECT COUNT(*) FROM task_events e
+         WHERE e.task_id = j.value AND e.kind = 'stage:Reviewing') AS entries
+       FROM json_each(?) j`,
+      "e",
+    ],
+    [
       "the pending launches",
       "SELECT * FROM factory_launches WHERE status = 'pending' ORDER BY created_at, client_request_id",
       "factory_launches",

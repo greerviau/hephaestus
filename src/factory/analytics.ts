@@ -2,6 +2,7 @@ import type { Database } from "../store.js";
 import { ThreadEvents } from "../t3/events.js";
 import { dayIn } from "../time.js";
 import { ROLE_LABELS } from "./stats.js";
+import { TaskStore } from "./tasks.js";
 
 /** The roles of the coding threads Analytics counts, as ROLE_LABELS names them. */
 type Role = "engineer" | "reviewer";
@@ -69,7 +70,10 @@ export interface Analytics {
     average: number | null;
     median: number | null;
   };
-  /** Review rounds of the tasks whose PRs merged in the window, over each task's life. */
+  /**
+   * Review rounds of the tasks whose PRs merged in the window, each round one entry into review
+   * over the task's life.
+   */
   reviews: {
     merged: number;
     /** The percentage of merged PRs with exactly one review round, or null when none merged. */
@@ -174,8 +178,7 @@ export function analytics(
 
   const merges = db
     .prepare(
-      `SELECT m.at, m.revert, m.task_id AS taskId, m.additions, m.deletions,
-         c.rounds + c.earlier_rounds AS rounds
+      `SELECT m.at, m.revert, m.task_id AS taskId, m.additions, m.deletions
        FROM merges m JOIN tasks c ON c.id = m.task_id
        WHERE m.at >= ?${repoFilter}`,
     )
@@ -185,7 +188,6 @@ export function analytics(
     taskId: number;
     additions: number | null;
     deletions: number | null;
-    rounds: number;
   }[];
   const merged: typeof merges = [];
   const sizes: number[] = [];
@@ -206,7 +208,8 @@ export function analytics(
     }
   }
   sizes.sort((a, b) => a - b);
-  const rounds = merged.map((merge) => merge.rounds);
+  const entries = new TaskStore(db).reviewEntries([...new Set(merged.map((m) => m.taskId))]);
+  const rounds = merged.map((merge) => entries.get(merge.taskId) ?? 0);
 
   const threads = new ThreadEvents(db);
   const usage = { ...emptyUsage(), byModel: new Map<string, Usage>() };

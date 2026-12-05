@@ -812,6 +812,21 @@ export class TaskStore {
       .all(id, limit) as TaskEvent[];
   }
 
+  /**
+   * How many times each of the tasks entered review over its life, by task id. Unlike the rounds
+   * the policy caps, an approval at the first review counts.
+   */
+  reviewEntries(taskIds: readonly number[]): Map<number, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT j.value AS taskId, (SELECT COUNT(*) FROM task_events e
+           WHERE e.task_id = j.value AND e.kind = 'stage:Reviewing') AS entries
+         FROM json_each(?) j`,
+      )
+      .all(JSON.stringify(taskIds)) as { taskId: number; entries: number }[];
+    return new Map(rows.map((row) => [row.taskId, row.entries]));
+  }
+
   /** A task's events before event `id` that moved it into one of `stages`, oldest first. */
   stageEventsBefore(taskId: number, id: number, stages: readonly Stage[]): TaskEvent[] {
     if (stages.length === 0) return [];
