@@ -157,7 +157,7 @@ describe("analytics", () => {
     expect(analytics(db, { days: 7, now }).cycleHours.count).toBe(1);
   });
 
-  /** A store with one escalated task at each of `times`, and a clock set to the last. */
+  /** A store with one escalated task at each of the given times, and a clock set to the last. */
   function escalatedAt(times: string[]) {
     let clock = 0;
     const db = openStore(":memory:");

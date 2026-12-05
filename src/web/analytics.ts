@@ -7,7 +7,7 @@ import { dayLabel, empty, escapeHtml, section, segmented } from "./html.js";
 import type { Route } from "./http.js";
 import { zoneOf } from "./times.js";
 
-/** The periods on offer, in the order shown, by their `days` value in the query string. */
+/** The periods on offer, in the order shown, by their days value in the query string. */
 const SPANS = [
   { value: "7", label: "7 days" },
   { value: "30", label: "30 days" },

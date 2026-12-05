@@ -6,7 +6,7 @@ export const BUCKETS = ["day", "week", "month"] as const;
 export type Bucket = (typeof BUCKETS)[number];
 
 interface BucketCounts {
-  /** The bucket's first calendar day, `YYYY-MM-DD`, in the zone the numbers were asked for: the day itself, a Monday, or the 1st. */
+  /** The bucket's first calendar day, as YYYY-MM-DD, in the zone the numbers were asked for: the day itself, a Monday, or the 1st. */
   start: string;
   /** The period covers only some of the bucket's days, as for a week or month cut by its start or end. */
   partial: boolean;
@@ -54,7 +54,7 @@ function dayOfMs(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-/** The first day of the bucket `day` falls in: itself, the Monday on or before it, or the 1st of its month. */
+/** The first day of the bucket a day falls in: itself, the Monday on or before it, or the 1st of its month. */
 function bucketStart(day: string, bucket: Bucket): string {
   if (bucket === "day") return day;
   if (bucket === "month") return `${day.slice(0, 7)}-01`;
@@ -62,7 +62,7 @@ function bucketStart(day: string, bucket: Bucket): string {
   return dayOfMs(ms - ((new Date(ms).getUTCDay() + 6) % 7) * DAY_MS);
 }
 
-/** The first day of the bucket after the one starting on `start`. */
+/** The first day of the bucket after the one that starts on the given day. */
 function nextStart(start: string, bucket: Bucket): string {
   if (bucket === "day") return dayOfMs(dayMs(start) + DAY_MS);
   if (bucket === "week") return dayOfMs(dayMs(start) + 7 * DAY_MS);
@@ -72,8 +72,8 @@ function nextStart(start: string, bucket: Bucket): string {
 
 /**
  * Throughput, merges, reverts, cycle time, and escalations over the last
- * `days` days, or since the first recorded one with "all", grouped by day,
- * Monday-start week, or calendar month in `zone` (UTC by default), for one
+ * so many days, or since the first recorded one with "all", grouped by day,
+ * Monday-start week, or calendar month in the given zone (UTC by default), for one
  * factory project or all of them, read from the task log and the merge record.
  */
 export function analytics(
