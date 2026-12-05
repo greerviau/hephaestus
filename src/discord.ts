@@ -90,17 +90,25 @@ export class DiscordApi {
       .threads;
   }
 
-  /** A channel's messages, newest first, or only those after `after` when it is given. */
-  async messages(channel: string, limit = 50, after?: string): Promise<DiscordMessage[]> {
+  /**
+   * A channel's messages, newest first: only those after `after`, or only those before
+   * `before`, when it is given.
+   */
+  async messages(
+    channel: string,
+    from:
+      | { after?: string | undefined; before?: never }
+      | { before?: string | undefined; after?: never },
+    limit = 100,
+  ): Promise<DiscordMessage[]> {
+    const bound =
+      from.after !== undefined
+        ? `&after=${from.after}`
+        : from.before !== undefined
+          ? `&before=${from.before}`
+          : "";
     return this.get<DiscordMessage[]>(
-      `/channels/${channel}/messages?limit=${String(limit)}${after === undefined ? "" : `&after=${after}`}`,
-    );
-  }
-
-  /** A channel's messages, newest first, from before `before` when it is given. */
-  async messagesBefore(channel: string, limit = 100, before?: string): Promise<DiscordMessage[]> {
-    return this.get<DiscordMessage[]>(
-      `/channels/${channel}/messages?limit=${String(limit)}${before === undefined ? "" : `&before=${before}`}`,
+      `/channels/${channel}/messages?limit=${String(limit)}${bound}`,
     );
   }
 
@@ -112,4 +120,11 @@ export class DiscordApi {
       )
     ).threads;
   }
+}
+
+/** Orders two Discord IDs by age: snowflakes grow with time, so the larger is the newer. */
+export function compareIds(a: string, b: string): number {
+  const x = BigInt(a);
+  const y = BigInt(b);
+  return x === y ? 0 : x > y ? 1 : -1;
 }

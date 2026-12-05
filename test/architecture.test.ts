@@ -124,6 +124,24 @@ const PROJECT_LOOKUP =
 /** The repo argument's schema, written out instead of imported. */
 const REPO_SCHEMA = /\.describe\(\s*["'`]owner\/repo of a factory project["'`]\s*\)/g;
 
+/** A module that reads a chat platform through its client. */
+function chatModule(file: string, source: string): boolean {
+  return (
+    inSrc(file) &&
+    !["src/slack.ts", "src/discord.ts", "src/messaging.ts"].includes(file) &&
+    /^import [^;]* from "(?:\.\.?\/)+(?:slack|discord)\.js";/m.test(source)
+  );
+}
+
+/** A Slack or Discord channel ID shape written as a regex literal. */
+const CHAT_ID_SHAPE = /\/\^\[[CDGUW]+\][^/\n]*\/|\/\^\\d(?:\+|\{\d+,\d*\})\$\//g;
+
+/** A Discord ID or a Slack timestamp turned into a number to order or time it. */
+const CHAT_ORDER = /\bBigInt\(|\bNumber\(\s*[\w.]*\bts\s*\)|\bts\.split\(/g;
+
+/** A chat endpoint that lists messages, named in a read. */
+const CHAT_READ = /\bconversations\.(?:history|replies)\b|\/messages\?/g;
+
 const RULES: Rule[] = [
   {
     name: "config version picked by scanning list()",
@@ -314,6 +332,27 @@ const RULES: Rule[] = [
     fix: "Import the repo schema from src/factory/projects.ts.",
     applies: (file) => inSrc(file) && file !== "src/factory/projects.ts",
     find: (source) => matches(source, REPO_SCHEMA),
+    baseline: {},
+  },
+  {
+    name: "chat message read outside its one client method",
+    fix: "Read the messages through SlackApi.history or replies in src/slack.ts, or DiscordApi.messages in src/discord.ts.",
+    applies: inSrc,
+    find: (source) => matches(source, CHAT_READ),
+    baseline: { "src/slack.ts": 2, "src/discord.ts": 1 },
+  },
+  {
+    name: "chat ID or timestamp ordered outside its client",
+    fix: "Order Slack timestamps with tsOrder or tsMillis from src/slack.ts, and Discord IDs with compareIds from src/discord.ts.",
+    applies: (file) => inSrc(file) && file !== "src/slack.ts" && file !== "src/discord.ts",
+    find: (source) => matches(source, CHAT_ORDER),
+    baseline: {},
+  },
+  {
+    name: "chat channel ID shape outside PLATFORMS",
+    fix: "Check the ID against the platform's idShape in PLATFORMS from src/messaging.ts.",
+    applies: inSrc,
+    find: (source, file) => (chatModule(file, source) ? matches(source, CHAT_ID_SHAPE) : []),
     baseline: {},
   },
   {
@@ -531,6 +570,56 @@ describe("architecture ratchet", () => {
         '`<input type="checkbox" name="days" value="${day}">`',
       ])
         expect([...measure(field, page(code)).keys()], code).toEqual(["src/web/projects.ts"]);
+    });
+
+    it("catches a chat read, ID order, or channel ID shape written outside its owner", () => {
+      const rule = (name: string): Rule => {
+        const found = RULES.find((item) => item.name === name);
+        if (found === undefined) throw new Error(`no rule ${name}`);
+        return found;
+      };
+      const chat = (code: string): Map<string, string> =>
+        new Map([
+          [
+            "src/factory/chat-search.ts",
+            `import { SlackApi } from "../slack.js";\nimport { DiscordApi } from "../discord.js";\n${code}`,
+          ],
+        ]);
+      const reads = rule("chat message read outside its one client method");
+      const order = rule("chat ID or timestamp ordered outside its client");
+      const shape = rule("chat channel ID shape outside PLATFORMS");
+      for (const code of [
+        'return this.get("conversations.history", { channel });',
+        'this.page("conversations.replies", { channel, ts });',
+        "this.get(`/channels/${channel}/messages?limit=100&before=${id}`);",
+      ])
+        expect([...measure(reads, chat(code)).keys()], code).toEqual([
+          "src/factory/chat-search.ts",
+        ]);
+      for (const code of [
+        "list.sort((a, b) => (BigInt(b) > BigInt(a) ? 1 : -1));",
+        "const at = Number(message.ts) * 1000;",
+        'const [seconds] = ts.split(".");',
+      ])
+        expect([...measure(order, chat(code)).keys()], code).toEqual([
+          "src/factory/chat-search.ts",
+        ]);
+      for (const code of [
+        "if (!/^[CDG][A-Z0-9]+$/.test(chat)) throw x;",
+        "if (!/^[CGD][A-Z0-9]{8,}$/.test(chat)) throw x;",
+        "if (!/^\\d+$/.test(chat)) throw x;",
+        "if (!/^\\d{15,22}$/.test(chat)) throw x;",
+      ])
+        expect([...measure(shape, chat(code)).keys()], code).toEqual([
+          "src/factory/chat-search.ts",
+        ]);
+      expect(measure(shape, chat("if (!PLATFORMS.slack.idShape.test(chat)) throw x;")).size).toBe(
+        0,
+      );
+      expect(
+        measure(shape, new Map([["src/web/audits.ts", "const ok = /^\\d+$/.test(text);"]])).size,
+      ).toBe(0);
+      expect(measure(order, chat("const at = tsMillis(message.ts);")).size).toBe(0);
     });
 
     it("counts an export another file imports as used, under any alias or as a type", () => {

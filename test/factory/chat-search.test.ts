@@ -97,6 +97,25 @@ describe("ChatSearch on Slack", () => {
     expect(api.headers.every((header) => header === "Bearer xoxb-1")).toBe(true);
   });
 
+  it("gives replies within one millisecond newest first", async () => {
+    const parent = { ts: "1700000000.000000", user: "U1", text: "topic", reply_count: 2 };
+    const { chat } = search({
+      [history()]: { body: { ok: true, messages: [parent] } },
+      [replies(parent.ts)]: {
+        body: {
+          ok: true,
+          messages: [
+            parent,
+            { ts: "1700000000.123001", user: "U2", text: "needle first" },
+            { ts: "1700000000.123999", user: "U3", text: "needle second" },
+          ],
+        },
+      },
+    });
+    const result = await chat.search("slack", "C0123ABCD", "needle");
+    expect(result.matches.map((match) => match.text)).toEqual(["needle second", "needle first"]);
+  });
+
   it("cuts a long match to 500 characters and says how many were left out", async () => {
     const text = `needle ${"a".repeat(600)}`;
     const { chat } = search({
@@ -220,9 +239,22 @@ describe("ChatSearch on Slack", () => {
     );
     expect(api.calls).toEqual([]);
   });
+
+  it("refuses a channel ID shorter than the ones the chat settings take", async () => {
+    const { chat, api } = search({});
+    await expect(chat.search("slack", "C1", "x")).rejects.toThrow(/is not a Slack channel ID/);
+    await expect(chat.search("discord", "300", "x")).rejects.toThrow(/is not a Discord channel ID/);
+    expect(api.calls).toEqual([]);
+  });
 });
 
 const DISCORD = "https://discord.com/api/v10";
+const CHANNEL = "1000000000000000200";
+const ARCHIVED = "1000000000000000250";
+const THREAD = "1000000000000000300";
+const ELSEWHERE = "1000000000000000400";
+const OTHER_CHANNEL = "1000000000000000555";
+const DIRECT = "1000000000000000700";
 const message = (id: string, content: string, at: string, name = "ana") => ({
   id,
   content,
@@ -233,51 +265,51 @@ const message = (id: string, content: string, at: string, name = "ana") => ({
 describe("ChatSearch on Discord", () => {
   it("searches the channel a request thread is in and the channel's threads", async () => {
     const { chat } = search({
-      [`${DISCORD}/channels/300`]: {
-        body: { id: "300", type: 11, guild_id: "9", parent_id: "200" },
+      [`${DISCORD}/channels/${THREAD}`]: {
+        body: { id: THREAD, type: 11, guild_id: "9", parent_id: CHANNEL },
       },
-      [`${DISCORD}/channels/200/messages?limit=100`]: {
+      [`${DISCORD}/channels/${CHANNEL}/messages?limit=100`]: {
         body: [message("210", "Login is broken again", "2026-11-20T10:00:00.000Z")],
       },
       [`${DISCORD}/guilds/9/threads/active`]: {
         body: {
           threads: [
-            { id: "300", parent_id: "200" },
-            { id: "400", parent_id: "555" },
+            { id: THREAD, parent_id: CHANNEL },
+            { id: ELSEWHERE, parent_id: OTHER_CHANNEL },
           ],
         },
       },
-      [`${DISCORD}/channels/200/threads/archived/public?limit=50`]: {
-        body: { threads: [{ id: "250", parent_id: "200" }] },
+      [`${DISCORD}/channels/${CHANNEL}/threads/archived/public?limit=50`]: {
+        body: { threads: [{ id: ARCHIVED, parent_id: CHANNEL }] },
       },
-      [`${DISCORD}/channels/300/messages?limit=100`]: {
+      [`${DISCORD}/channels/${THREAD}/messages?limit=100`]: {
         body: [message("301", "where was the login bug?", "2026-11-28T10:00:00.000Z", "bo")],
       },
-      [`${DISCORD}/channels/250/messages?limit=100`]: {
+      [`${DISCORD}/channels/${ARCHIVED}/messages?limit=100`]: {
         body: [message("251", "The login page 500s", "2026-11-21T10:00:00.000Z")],
       },
     });
-    const result = await chat.search("discord", "300", "login");
+    const result = await chat.search("discord", THREAD, "login");
     expect(result.matches).toEqual([
       {
         at: "2026-11-28 10:00 UTC",
         author: "bo",
         text: "where was the login bug?",
-        thread: "300",
-        link: "https://discord.com/channels/9/300/301",
+        thread: THREAD,
+        link: `https://discord.com/channels/9/${THREAD}/301`,
       },
       {
         at: "2026-11-21 10:00 UTC",
         author: "ana",
         text: "The login page 500s",
-        thread: "250",
-        link: "https://discord.com/channels/9/250/251",
+        thread: ARCHIVED,
+        link: `https://discord.com/channels/9/${ARCHIVED}/251`,
       },
       {
         at: "2026-11-20 10:00 UTC",
         author: "ana",
         text: "Login is broken again",
-        link: "https://discord.com/channels/9/200/210",
+        link: `https://discord.com/channels/9/${CHANNEL}/210`,
       },
     ]);
     expect(result).toMatchObject({ searched_messages: 1, searched_threads: 2 });
@@ -285,36 +317,38 @@ describe("ChatSearch on Discord", () => {
 
   it("searches the threads of a forum channel, which has no messages of its own", async () => {
     const { chat } = search({
-      [`${DISCORD}/channels/300`]: {
-        body: { id: "300", type: 11, guild_id: "9", parent_id: "200" },
+      [`${DISCORD}/channels/${THREAD}`]: {
+        body: { id: THREAD, type: 11, guild_id: "9", parent_id: CHANNEL },
       },
-      [`${DISCORD}/channels/200/messages?limit=100`]: {
+      [`${DISCORD}/channels/${CHANNEL}/messages?limit=100`]: {
         status: 400,
         body: { message: "Cannot execute action on this channel type", code: 50024 },
       },
       [`${DISCORD}/guilds/9/threads/active`]: { body: { threads: [] } },
-      [`${DISCORD}/channels/200/threads/archived/public?limit=50`]: { body: { threads: [] } },
-      [`${DISCORD}/channels/300/messages?limit=100`]: {
+      [`${DISCORD}/channels/${CHANNEL}/threads/archived/public?limit=50`]: {
+        body: { threads: [] },
+      },
+      [`${DISCORD}/channels/${THREAD}/messages?limit=100`]: {
         body: [message("301", "The login page 500s", "2026-11-21T10:00:00.000Z")],
       },
     });
-    const result = await chat.search("discord", "300", "login");
+    const result = await chat.search("discord", THREAD, "login");
     expect(result.matches.map((match) => match.text)).toEqual(["The login page 500s"]);
     expect(result).toMatchObject({ searched_messages: 0, searched_threads: 1 });
   });
 
   it("searches a direct chat's messages without looking for threads, which a direct chat has none of", async () => {
     const { chat, api } = search({
-      [`${DISCORD}/channels/700`]: { body: { id: "700", type: 1 } },
-      [`${DISCORD}/channels/700/messages?limit=100`]: {
+      [`${DISCORD}/channels/${DIRECT}`]: { body: { id: DIRECT, type: 1 } },
+      [`${DISCORD}/channels/${DIRECT}/messages?limit=100`]: {
         body: [message("701", "The login page 500s", "2026-11-21T10:00:00.000Z")],
       },
-      [`${DISCORD}/channels/700/threads/archived/public?limit=50`]: {
+      [`${DISCORD}/channels/${DIRECT}/threads/archived/public?limit=50`]: {
         status: 400,
         body: { message: "Cannot execute action on this channel type", code: 50024 },
       },
     });
-    const result = await chat.search("discord", "700", "login");
+    const result = await chat.search("discord", DIRECT, "login");
     expect(result.matches.map((match) => match.text)).toEqual(["The login page 500s"]);
     expect(result).toMatchObject({ searched_messages: 1, searched_threads: 0 });
     expect(api.calls.some((url) => url.includes("/threads/"))).toBe(false);
@@ -326,20 +360,23 @@ describe("ChatSearch on Discord", () => {
         message(String(from - n), "chatter", "2026-11-20T10:00:00.000Z"),
       );
     const answers: Answers = {
-      [`${DISCORD}/channels/300`]: {
-        body: { id: "300", type: 11, guild_id: "9", parent_id: "200" },
+      [`${DISCORD}/channels/${THREAD}`]: {
+        body: { id: THREAD, type: 11, guild_id: "9", parent_id: CHANNEL },
       },
-      [`${DISCORD}/channels/200/messages?limit=100`]: { body: page(100000) },
+      [`${DISCORD}/channels/${CHANNEL}/messages?limit=100`]: { body: page(100000) },
       [`${DISCORD}/guilds/9/threads/active`]: { body: { threads: [] } },
-      [`${DISCORD}/channels/200/threads/archived/public?limit=50`]: { body: { threads: [] } },
-      [`${DISCORD}/channels/300/messages?limit=100`]: { body: page(500000) },
+      [`${DISCORD}/channels/${CHANNEL}/threads/archived/public?limit=50`]: {
+        body: { threads: [] },
+      },
+      [`${DISCORD}/channels/${THREAD}/messages?limit=100`]: { body: page(500000) },
     };
     for (let n = 1; n < 10; n++) {
-      answers[`${DISCORD}/channels/200/messages?limit=100&before=${String(100000 - 100 * n + 1)}`] =
-        { body: page(100000 - 100 * n) };
+      answers[
+        `${DISCORD}/channels/${CHANNEL}/messages?limit=100&before=${String(100000 - 100 * n + 1)}`
+      ] = { body: page(100000 - 100 * n) };
     }
     const { chat } = search(answers);
-    const { note } = await chat.search("discord", "300", "nothing");
+    const { note } = await chat.search("discord", THREAD, "nothing");
     expect(note).toContain(
       "Only the newest 1000 top-level messages of the channel were searched; older ones may match too.",
     );
@@ -350,33 +387,35 @@ describe("ChatSearch on Discord", () => {
 
   it("names Read Message History when Discord gives no messages or refuses with Missing Permissions", async () => {
     const empty = search({
-      [`${DISCORD}/channels/200`]: { body: { id: "200", type: 0 } },
-      [`${DISCORD}/channels/200/messages?limit=100`]: { body: [] },
-      [`${DISCORD}/channels/200/threads/archived/public?limit=50`]: { body: { threads: [] } },
+      [`${DISCORD}/channels/${CHANNEL}`]: { body: { id: CHANNEL, type: 0 } },
+      [`${DISCORD}/channels/${CHANNEL}/messages?limit=100`]: { body: [] },
+      [`${DISCORD}/channels/${CHANNEL}/threads/archived/public?limit=50`]: {
+        body: { threads: [] },
+      },
     });
-    await expect(empty.chat.search("discord", "200", "x")).rejects.toThrow(
+    await expect(empty.chat.search("discord", CHANNEL, "x")).rejects.toThrow(
       /Discord gave no messages[^.]*Read Message History permission/,
     );
     const refused = search({
-      [`${DISCORD}/channels/200`]: { body: { id: "200", type: 0 } },
-      [`${DISCORD}/channels/200/messages?limit=100`]: {
+      [`${DISCORD}/channels/${CHANNEL}`]: { body: { id: CHANNEL, type: 0 } },
+      [`${DISCORD}/channels/${CHANNEL}/messages?limit=100`]: {
         status: 403,
         body: { message: "Missing Permissions", code: 50013 },
       },
     });
-    const refusal = refused.chat.search("discord", "200", "x");
+    const refusal = refused.chat.search("discord", CHANNEL, "x");
     await expect(refusal).rejects.toBeInstanceOf(SearchUnavailable);
     await expect(refusal).rejects.toThrow(/lacks the Read Message History permission/);
   });
 
   it("names View Channels when the bot cannot see the channel", async () => {
     const { chat } = search({
-      [`${DISCORD}/channels/200`]: {
+      [`${DISCORD}/channels/${CHANNEL}`]: {
         status: 403,
         body: { message: "Missing Access", code: 50001 },
       },
     });
-    await expect(chat.search("discord", "200", "x")).rejects.toThrow(
+    await expect(chat.search("discord", CHANNEL, "x")).rejects.toThrow(
       /cannot see this channel\. It needs the View Channels and Read Message History permissions/,
     );
   });
@@ -384,16 +423,18 @@ describe("ChatSearch on Discord", () => {
   it("names the Message Content intent when the app lacks it, though a mention of the bot keeps its text", async () => {
     const { chat } = search({
       [APPLICATION]: { body: { flags: 0 } },
-      [`${DISCORD}/channels/200`]: { body: { id: "200", type: 0 } },
-      [`${DISCORD}/channels/200/messages?limit=100`]: {
+      [`${DISCORD}/channels/${CHANNEL}`]: { body: { id: CHANNEL, type: 0 } },
+      [`${DISCORD}/channels/${CHANNEL}/messages?limit=100`]: {
         body: [
           message("202", "<@99> where is the login bug?", "2026-11-21T10:00:00.000Z"),
           message("201", "", "2026-11-20T10:00:00.000Z"),
         ],
       },
-      [`${DISCORD}/channels/200/threads/archived/public?limit=50`]: { body: { threads: [] } },
+      [`${DISCORD}/channels/${CHANNEL}/threads/archived/public?limit=50`]: {
+        body: { threads: [] },
+      },
     });
-    const refusal = chat.search("discord", "200", "export");
+    const refusal = chat.search("discord", CHANNEL, "export");
     await expect(refusal).rejects.toBeInstanceOf(SearchUnavailable);
     await expect(refusal).rejects.toThrow(
       "Search is not available in this chat: the Discord app lacks the Message Content intent, so Discord gives messages that do not mention the bot without their text. Turn the intent on for the bot in the Discord Developer Portal. Tell the person this.",
@@ -403,12 +444,12 @@ describe("ChatSearch on Discord", () => {
   it("searches a direct chat without the Message Content intent, since Discord gives its text anyway", async () => {
     const { chat } = search({
       [APPLICATION]: { body: { flags: 0 } },
-      [`${DISCORD}/channels/700`]: { body: { id: "700", type: 1 } },
-      [`${DISCORD}/channels/700/messages?limit=100`]: {
+      [`${DISCORD}/channels/${DIRECT}`]: { body: { id: DIRECT, type: 1 } },
+      [`${DISCORD}/channels/${DIRECT}/messages?limit=100`]: {
         body: [message("701", "The export fails", "2026-11-20T10:00:00.000Z")],
       },
     });
-    const result = await chat.search("discord", "700", "export");
+    const result = await chat.search("discord", DIRECT, "export");
     expect(result.matches.map((match) => match.text)).toEqual(["The export fails"]);
   });
 
@@ -416,13 +457,15 @@ describe("ChatSearch on Discord", () => {
     for (const flags of [MESSAGE_CONTENT, MESSAGE_CONTENT_LIMITED]) {
       const { chat } = search({
         [APPLICATION]: { body: { flags } },
-        [`${DISCORD}/channels/200`]: { body: { id: "200", type: 0 } },
-        [`${DISCORD}/channels/200/messages?limit=100`]: {
+        [`${DISCORD}/channels/${CHANNEL}`]: { body: { id: CHANNEL, type: 0 } },
+        [`${DISCORD}/channels/${CHANNEL}/messages?limit=100`]: {
           body: [message("201", "The export fails", "2026-11-20T10:00:00.000Z")],
         },
-        [`${DISCORD}/channels/200/threads/archived/public?limit=50`]: { body: { threads: [] } },
+        [`${DISCORD}/channels/${CHANNEL}/threads/archived/public?limit=50`]: {
+          body: { threads: [] },
+        },
       });
-      const result = await chat.search("discord", "200", "export");
+      const result = await chat.search("discord", CHANNEL, "export");
       expect(result.matches.map((match) => match.text)).toEqual(["The export fails"]);
     }
   });
@@ -439,7 +482,7 @@ describe("ChatSearch where it is not available", () => {
 
   it("says when no bot is connected for the platform", async () => {
     const { chat } = search({}, {});
-    await expect(chat.search("discord", "200", "x")).rejects.toThrow(
+    await expect(chat.search("discord", CHANNEL, "x")).rejects.toThrow(
       "Search is not available: no Discord bot is connected to the factory.",
     );
   });

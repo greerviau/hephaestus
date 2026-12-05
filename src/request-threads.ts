@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Database } from "./store.js";
-import { DiscordApi, type Fetch } from "./discord.js";
+import { compareIds, DiscordApi, type Fetch } from "./discord.js";
 import { SlackApi, tsOrder } from "./slack.js";
 import {
   CHANGES_REQUESTED_DETAIL,
@@ -104,7 +104,7 @@ interface ThreadSource {
 function discordSource(options: RequestThreadsOptions): ThreadSource {
   let bot: { token: string; anchor: string; id: string; guild: string } | undefined;
   return {
-    after: (a, b) => BigInt(a) > BigInt(b),
+    after: (a, b) => compareIds(a, b) > 0,
     discover: async () => {
       const credentials = options.messaging.credentials("discord");
       // The status channel is in the bot's server, which holds the threads.
@@ -132,7 +132,7 @@ function discordSource(options: RequestThreadsOptions): ThreadSource {
           seenKey: `thread_seen_${thread.id}`,
           label: `thread ${thread.id}`,
           read: async (seen) =>
-            (await api.messages(thread.id, 50, seen)).map((message) => ({
+            (await api.messages(thread.id, { after: seen }, 50)).map((message) => ({
               cursor: message.id,
               author: message.author.id,
               text: message.content,
@@ -171,7 +171,7 @@ async function* slackThreads(api: SlackApi, channels: string[]): AsyncGenerator<
   for (const channel of channels) {
     let history;
     try {
-      history = await api.history(channel);
+      history = (await api.history(channel, { limit: 100 })).messages;
     } catch (error) {
       failures.push(error);
       continue;
@@ -188,7 +188,7 @@ async function* slackThreads(api: SlackApi, channels: string[]): AsyncGenerator<
           root.latest_reply !== undefined && tsOrder(root.latest_reply) <= tsOrder(seen),
         // Slack may include the thread's first message whatever the bound.
         read: async (seen) =>
-          (await api.replies(channel, root.ts, seen)).map((message) => ({
+          (await api.replies(channel, root.ts, { oldest: seen })).messages.map((message) => ({
             cursor: message.ts,
             author: message.user ?? "",
             text: message.text ?? "",

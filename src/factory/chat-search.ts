@@ -1,5 +1,12 @@
-import { DiscordApi, DiscordError, type DiscordMessage, type Fetch } from "../discord.js";
-import { SlackApi, SlackError, type SlackMessage } from "../slack.js";
+import {
+  compareIds,
+  DiscordApi,
+  DiscordError,
+  type DiscordMessage,
+  type Fetch,
+} from "../discord.js";
+import { PLATFORMS } from "../messaging.js";
+import { SlackApi, SlackError, type SlackMessage, tsMillis } from "../slack.js";
 import { utcMinute } from "../time.js";
 import { cut } from "./tool.js";
 
@@ -77,10 +84,6 @@ function matcher(query: string): (text: string) => boolean {
   };
 }
 
-function slackSeconds(ts: string): number {
-  return Number(ts) * 1000;
-}
-
 /**
  * Searches the earlier messages of the chat a conversation is in, with the
  * connected bot's token: the channel's newest top-level messages and the
@@ -106,11 +109,11 @@ export class ChatSearch {
       );
     }
     if (platform === "slack") {
-      if (!/^[CDG][A-Z0-9]+$/.test(chat))
+      if (!PLATFORMS.slack.idShape.test(chat))
         throw new Error(`${chat} is not a Slack channel ID, such as C0123ABCD.`);
       read = await this.slack(new SlackApi(token, this.options.fetcher), chat, matches);
     } else {
-      if (!/^\d+$/.test(chat))
+      if (!PLATFORMS.discord.idShape.test(chat))
         throw new Error(`${chat} is not a Discord channel ID, which is a number.`);
       read = await this.discord(new DiscordApi(token, this.options.fetcher), chat, matches);
     }
@@ -166,7 +169,7 @@ export class ChatSearch {
     let cursor: string | undefined;
     let more: boolean;
     do {
-      const page = await api.historyPage(channel, cursor).catch(unavailable);
+      const page = await api.history(channel, { cursor }).catch(unavailable);
       top.push(...page.messages);
       cursor = page.next;
       more = cursor !== undefined;
@@ -180,7 +183,7 @@ export class ChatSearch {
       const text = message.text ?? "";
       if (!matches(text)) return;
       found.push({
-        at: slackSeconds(message.ts),
+        at: tsMillis(message.ts),
         author: message.user === undefined ? "a bot" : `<@${message.user}>`,
         text,
         ...(thread === undefined ? {} : { thread }),
@@ -192,7 +195,7 @@ export class ChatSearch {
       let next: string | undefined;
       let pages = 0;
       do {
-        const page = await api.repliesPage(channel, parent.ts, next).catch(unavailable);
+        const page = await api.replies(channel, parent.ts, { cursor: next }).catch(unavailable);
         // Slack gives the thread's first message with its replies; it was searched above.
         for (const reply of page.messages) if (reply.ts !== parent.ts) add(reply, parent.ts);
         next = page.next;
@@ -254,7 +257,7 @@ export class ChatSearch {
     let before: string | undefined;
     let more: boolean;
     for (;;) {
-      const page = await api.messagesBefore(channelId, 100, before).catch((error: unknown) => {
+      const page = await api.messages(channelId, { before }).catch((error: unknown) => {
         // A forum channel holds only threads, and Discord refuses to list its own messages.
         if (error instanceof DiscordError && error.code === DISCORD_WRONG_CHANNEL_TYPE) return [];
         return unavailable(error);
@@ -279,14 +282,14 @@ export class ChatSearch {
     }
     if (DISCORD_THREADS.has(here.type)) listed.add(chat);
     // Snowflake IDs grow with time, so the largest are the newest threads.
-    const allThreads = [...listed].sort((a, b) => (BigInt(b) > BigInt(a) ? 1 : -1));
+    const allThreads = [...listed].sort((a, b) => compareIds(b, a));
     const threads = allThreads.slice(0, MAX_SEARCHED_THREADS);
     const read: { message: DiscordMessage; thread?: string }[] = messages.map((message) => ({
       message,
     }));
     let longThread = false;
     for (const thread of threads) {
-      const page = await api.messagesBefore(thread, 100).catch(unavailable);
+      const page = await api.messages(thread, {}).catch(unavailable);
       longThread ||= page.length === 100;
       for (const message of page) read.push({ message, thread });
     }
