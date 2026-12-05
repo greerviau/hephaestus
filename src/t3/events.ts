@@ -117,6 +117,8 @@ export interface ThreadUse {
 interface TaskThreadUse {
   taskId: string;
   threads: number;
+  /** Threads with a recorded cost, which cost sums. */
+  priced: number;
   cost: number | null;
   input: number | null;
   output: number | null;
@@ -653,7 +655,7 @@ export class ThreadEvents {
   taskThreadUse(taskIds: readonly number[]): TaskThreadUse[] {
     return this.db
       .prepare(
-        `SELECT task_id AS taskId, COUNT(*) AS threads, SUM(cost_usd) AS cost,
+        `SELECT task_id AS taskId, COUNT(*) AS threads, COUNT(cost_usd) AS priced, SUM(cost_usd) AS cost,
            SUM(input_tokens) AS input, SUM(output_tokens) AS output
          FROM factory_threads
          WHERE task_id IN (SELECT value FROM json_each(?)) AND kind IN ('implement', 'review')

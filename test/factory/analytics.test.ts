@@ -2,6 +2,33 @@ import { describe, expect, it } from "vitest";
 import { analytics } from "../../src/factory/analytics.js";
 import { TaskStore } from "../../src/factory/tasks.js";
 import { openStore } from "../../src/store.js";
+import { ThreadEvents } from "../../src/t3/events.js";
+
+/** Records an engineer or reviewer thread of a task, started at `at`, with the usage given. */
+function thread(
+  events: (at: string) => ThreadEvents,
+  at: string,
+  id: string,
+  options: {
+    taskId: number;
+    kind?: "implement" | "review";
+    model?: string;
+    usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number };
+  },
+): void {
+  const recorder = events(at);
+  recorder.recordThread({
+    environmentId: "w1",
+    threadId: id,
+    title: id,
+    providerInstanceId: "i",
+    model: options.model ?? "m1",
+    configVersion: 1,
+    taskId: String(options.taskId),
+    kind: options.kind ?? "implement",
+  });
+  if (options.usage !== undefined) recorder.setUsage("w1", id, options.usage);
+}
 
 describe("analytics", () => {
   it("counts PRs, merges, reverts, escalations, and cycle time per day and project", () => {
@@ -155,5 +182,210 @@ describe("analytics", () => {
     tasks.transition(early, "Done", "checks passed");
     expect(analytics(db, { days: 7, now, zone: "America/New_York" }).cycleHours.count).toBe(0);
     expect(analytics(db, { days: 7, now }).cycleHours.count).toBe(1);
+  });
+
+  it("totals spend and tokens per day by role and by model, leaving out what was not recorded", () => {
+    const db = openStore(":memory:");
+    const tasks = new TaskStore(db);
+    const events = (at: string): ThreadEvents => new ThreadEvents(db, () => new Date(at));
+    const app = tasks.create({ repo: "octo/app", issueNumber: 1, title: "app" }).id;
+    const lib = tasks.create({ repo: "octo/lib", issueNumber: 2, title: "lib" }).id;
+    thread(events, "2026-11-20T10:00:00Z", "t1", {
+      taskId: app,
+      usage: { inputTokens: 1000, outputTokens: 200, costUsd: 0.5 },
+    });
+    thread(events, "2026-11-20T11:00:00Z", "t2", {
+      taskId: app,
+      kind: "review",
+      model: "m2",
+      usage: { inputTokens: 300, costUsd: 0.25 },
+    });
+    // Tokens with no cost, then a thread with no usage at all.
+    thread(events, "2026-11-22T10:00:00Z", "t3", { taskId: app, usage: { inputTokens: 500 } });
+    thread(events, "2026-11-22T11:00:00Z", "t4", { taskId: app, kind: "review", model: "m2" });
+    thread(events, "2026-11-22T12:00:00Z", "t5", {
+      taskId: lib,
+      usage: { inputTokens: 9000, outputTokens: 1000, costUsd: 2 },
+    });
+    // Started before the window.
+    thread(events, "2026-11-10T10:00:00Z", "t6", {
+      taskId: lib,
+      usage: { inputTokens: 1, costUsd: 99 },
+    });
+
+    const now = new Date("2026-11-25T12:00:00Z");
+    const all = analytics(db, { days: 7, now });
+    expect(all.usage).toEqual({
+      threads: 5,
+      unpriced: 2,
+      uncounted: 1,
+      spend: 2.75,
+      tokens: 12_000,
+      byModel: [
+        { model: "m1", threads: 3, unpriced: 1, uncounted: 0, spend: 2.5, tokens: 11_700 },
+        { model: "m2", threads: 2, unpriced: 1, uncounted: 1, spend: 0.25, tokens: 300 },
+      ],
+    });
+    expect(all.days.find((day) => day.day === "2026-11-20")).toMatchObject({
+      spend: { engineer: 0.5, reviewer: 0.25 },
+      tokens: { engineer: 1200, reviewer: 300 },
+    });
+    expect(all.days.find((day) => day.day === "2026-11-22")).toMatchObject({
+      spend: { engineer: 2, reviewer: 0 },
+      tokens: { engineer: 10_500, reviewer: 0 },
+    });
+    expect(all.days.find((day) => day.day === "2026-11-21")).toMatchObject({
+      spend: { engineer: 0, reviewer: 0 },
+      tokens: { engineer: 0, reviewer: 0 },
+    });
+
+    const appOnly = analytics(db, { repo: "octo/app", days: 7, now });
+    expect(appOnly.usage).toMatchObject({ threads: 4, unpriced: 2, spend: 0.75, tokens: 2000 });
+
+    // Threads that recorded nothing leave the totals unknown, not zero.
+    const bare = openStore(":memory:");
+    const bareTask = new TaskStore(bare).create({ repo: "octo/app", issueNumber: 1, title: "a" });
+    thread((at) => new ThreadEvents(bare, () => new Date(at)), "2026-11-24T10:00:00Z", "t1", {
+      taskId: bareTask.id,
+    });
+    expect(analytics(bare, { days: 7, now }).usage).toMatchObject({
+      threads: 1,
+      unpriced: 1,
+      uncounted: 1,
+      spend: null,
+      tokens: null,
+    });
+  });
+
+  it("costs, sizes, and counts the review rounds of the PRs merged in the window", () => {
+    let clock = Date.parse("2026-11-20T10:00:00Z");
+    const db = openStore(":memory:");
+    const tasks = new TaskStore(db, () => new Date(clock));
+    const events = (at: string): ThreadEvents => new ThreadEvents(db, () => new Date(at));
+    const task = (issue: number, rounds: number, earlierRounds = 0): number => {
+      const id = tasks.create({ repo: "octo/app", issueNumber: issue, title: "t" }).id;
+      tasks.update(id, { rounds, earlierRounds });
+      return id;
+    };
+
+    // Every thread priced, one round, a recorded size.
+    const a = task(1, 1);
+    thread(events, "2026-11-19T10:00:00Z", "a1", { taskId: a, usage: { costUsd: 1 } });
+    thread(events, "2026-11-19T11:00:00Z", "a2", {
+      taskId: a,
+      kind: "review",
+      usage: { costUsd: 3 },
+    });
+    tasks.recordMerge("octo/app", 5, "m5", a, false, false, {
+      size: { additions: 40, deletions: 10, files: 3 },
+    });
+    // One thread with no cost leaves the task out of the cost per task; two rounds over its life.
+    clock = Date.parse("2026-11-21T10:00:00Z");
+    const b = task(2, 1, 1);
+    thread(events, "2026-11-20T10:00:00Z", "b1", { taskId: b, usage: { costUsd: 2 } });
+    thread(events, "2026-11-20T11:00:00Z", "b2", { taskId: b, kind: "review" });
+    tasks.recordMerge("octo/app", 6, "m6", b, false, false, {
+      size: { additions: 100, deletions: 0, files: 1 },
+    });
+    // Its thread started long before the window, and its merge recorded no size.
+    clock = Date.parse("2026-11-22T10:00:00Z");
+    const c = task(3, 1);
+    thread(events, "2026-10-01T10:00:00Z", "c1", { taskId: c, usage: { costUsd: 5 } });
+    tasks.recordMerge("octo/app", 7, "m7", c, false);
+    // No threads at all, and no review.
+    const d = task(4, 0);
+    tasks.recordMerge("octo/app", 8, "m8", d, false, false, {
+      size: { additions: 1, deletions: 1, files: 1 },
+    });
+    // A revert is no merged PR.
+    clock = Date.parse("2026-11-23T10:00:00Z");
+    tasks.recordMerge("octo/app", 9, "m9", a, true);
+    // Merged before the window.
+    clock = Date.parse("2026-11-01T10:00:00Z");
+    const old = task(5, 3);
+    tasks.recordMerge("octo/app", 10, "m10", old, false, false, {
+      size: { additions: 999, deletions: 999, files: 9 },
+    });
+
+    const now = new Date("2026-11-25T12:00:00Z");
+    const week = analytics(db, { days: 7, now });
+    expect(week.totals).toMatchObject({ merges: 4, reverts: 1 });
+    expect(week.taskCost).toEqual({ average: 4.5, median: 4.5, count: 2, unpriced: 2 });
+    expect(week.prSize).toEqual({
+      merged: 4,
+      unrecorded: 1,
+      added: 141,
+      deleted: 11,
+      average: 152 / 3,
+      median: 50,
+    });
+    expect(week.reviews).toEqual({ merged: 4, firstPass: 50, averageRounds: 1 });
+    expect(week.days.find((day) => day.day === "2026-11-20")).toMatchObject({
+      added: 40,
+      deleted: 10,
+    });
+    expect(week.days.find((day) => day.day === "2026-11-22")).toMatchObject({
+      added: 1,
+      deleted: 1,
+    });
+    expect(week.days.find((day) => day.day === "2026-11-23")).toMatchObject({
+      added: 0,
+      deleted: 0,
+    });
+
+    const lib = analytics(db, { repo: "octo/lib", days: 7, now });
+    expect(lib.prSize).toMatchObject({ merged: 0, average: null });
+  });
+
+  it("takes the mean of the two middle values as the median of an even number of merged PRs", () => {
+    const clock = Date.parse("2026-11-22T10:00:00Z");
+    const db = openStore(":memory:");
+    const tasks = new TaskStore(db, () => new Date(clock));
+    const events = (at: string): ThreadEvents => new ThreadEvents(db, () => new Date(at));
+    for (const [issue, cost, additions] of [
+      [1, 4, 10],
+      [2, 6, 30],
+    ] as const) {
+      const id = tasks.create({ repo: "octo/app", issueNumber: issue, title: "t" }).id;
+      thread(events, "2026-11-21T10:00:00Z", `t${String(issue)}`, {
+        taskId: id,
+        usage: { costUsd: cost },
+      });
+      tasks.recordMerge("octo/app", issue, "m", id, false, false, {
+        size: { additions, deletions: 0, files: 1 },
+      });
+    }
+
+    const data = analytics(db, { days: 7, now: new Date("2026-11-25T12:00:00Z") });
+
+    expect(data.taskCost.median).toBe(5);
+    expect(data.prSize.median).toBe(20);
+  });
+
+  it("gives no reading for spend, cost per task, PR size, or review rounds in an empty period", () => {
+    const data = analytics(openStore(":memory:"), {
+      days: 7,
+      now: new Date("2026-11-25T12:00:00Z"),
+    });
+
+    expect(data.usage).toEqual({
+      threads: 0,
+      unpriced: 0,
+      uncounted: 0,
+      spend: null,
+      tokens: null,
+      byModel: [],
+    });
+    expect(data.taskCost).toEqual({ average: null, median: null, count: 0, unpriced: 0 });
+    expect(data.prSize).toEqual({
+      merged: 0,
+      unrecorded: 0,
+      added: 0,
+      deleted: 0,
+      average: null,
+      median: null,
+    });
+    expect(data.reviews).toEqual({ merged: 0, firstPass: null, averageRounds: null });
+    expect(data.days.every((day) => day.added === 0 && day.spend.engineer === 0)).toBe(true);
   });
 });

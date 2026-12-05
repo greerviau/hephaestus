@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { installPrefix } from "../config.js";
 import type { PolicySettings } from "../config/policy.js";
+import type { PrSize } from "./github.js";
 import { type Database, transaction } from "../store.js";
 import { threadsSettledSql } from "../t3/events.js";
 import type { Stage } from "../hermes/board.js";
@@ -960,13 +961,15 @@ export class TaskStore {
     revert: boolean,
     /** Merged by someone else; recorded so a revert still counts, never as Hephaestus's merge. */
     foreign = false,
-    /** The PR's title, which the changelog report lists. */
-    title: string | null = null,
+    /** The PR's title, which the changelog report lists, and its size, which Analytics sums. */
+    pr: { title?: string; size?: PrSize | null } = {},
   ): void {
+    const size = pr.size ?? null;
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO merges (repo, pr_number, merge_sha, task_id, revert, foreign_merge, title, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO merges (repo, pr_number, merge_sha, task_id, revert, foreign_merge, title,
+           additions, deletions, changed_files, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         repo,
@@ -975,7 +978,10 @@ export class TaskStore {
         taskId,
         revert ? 1 : 0,
         foreign ? 1 : 0,
-        title,
+        pr.title ?? null,
+        size?.additions ?? null,
+        size?.deletions ?? null,
+        size?.files ?? null,
         this.now().toISOString(),
       );
   }

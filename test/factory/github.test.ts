@@ -625,6 +625,38 @@ describe("GitHub.pullRequest", () => {
     const view = calls.find((args) => args[0] === "pr" && args[1] === "view");
     const fields = view?.[view.indexOf("--json") + 1]?.split(",");
     expect(fields).toContain("title");
+    expect(pr.size).toBeNull();
+  });
+
+  it("reads the PR's lines added and deleted and files changed", async () => {
+    const calls: string[][] = [];
+    const exec: CommandRun = (_file, args) => {
+      calls.push([...args]);
+      if (args[0] === "pr") {
+        return Promise.resolve(
+          JSON.stringify({
+            number: 5,
+            url: "u",
+            state: "OPEN",
+            headRefOid: "h",
+            headRefName: "b",
+            baseRefName: "main",
+            isCrossRepository: false,
+            mergeCommit: null,
+            title: "t",
+            additions: 120,
+            deletions: 0,
+            changedFiles: 4,
+          }),
+        );
+      }
+      return Promise.resolve("");
+    };
+    const pr = await new GitHub("gh", exec).pullRequest("octo/app", 5);
+    expect(pr.size).toEqual({ additions: 120, deletions: 0, files: 4 });
+    const view = calls.find((args) => args[0] === "pr" && args[1] === "view");
+    const fields = view?.[view.indexOf("--json") + 1]?.split(",");
+    expect(fields).toEqual(expect.arrayContaining(["additions", "deletions", "changedFiles"]));
   });
 });
 

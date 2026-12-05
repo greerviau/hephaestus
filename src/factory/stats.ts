@@ -244,7 +244,7 @@ interface UsageStats {
   byTask: (UsageGroup & { taskId: number; repo: string; title: string })[];
 }
 
-const ROLE_LABELS: Record<string, string> = { implement: "engineer", review: "reviewer" };
+export const ROLE_LABELS: Record<string, string> = { implement: "engineer", review: "reviewer" };
 
 function emptyGroup(): UsageGroup {
   return {
