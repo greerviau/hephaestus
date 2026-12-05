@@ -1,9 +1,11 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LEAD_RUNS, LEAD_RUN_TIMEOUT_MS, LeadRuns } from "../../src/factory/lead-runs.js";
 import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
 import { harness, type Harness } from "./harness.js";
 
-/** One `hermes` command the fake runner got, which runs until the test ends it. */
+/** One hermes command the fake runner got, which runs until the test ends it. */
 interface Call {
   args: string[];
   timeoutMs: number | undefined;
@@ -11,7 +13,7 @@ interface Call {
   fail: (error: Error) => void;
 }
 
-/** A fake `hermes` whose runs last until the test ends them, as a lead's chat run would. */
+/** A fake hermes whose runs last until the test ends them, as a lead's chat run would. */
 function fakeHermes(): { calls: Call[]; run: HermesRun } {
   const calls: Call[] = [];
   const run: HermesRun = (args, options) =>
@@ -203,13 +205,18 @@ describe("Lead runs", () => {
     await settle();
     expect(h.tasks.get(id).stage).toBe("Admitted");
     runs.tick();
-    hermes.calls[1]?.fail(new Error("hermes -p lead chat failed: the model is overloaded"));
+    hermes.calls[1]?.fail(
+      new Error("hermes -p lead chat failed: Profile lead could not initialize"),
+    );
     await settle();
 
     const task = h.tasks.get(id);
     expect(task).toMatchObject({ stage: "Escalated", escalatedTo: "owner" });
-    expect(task.reason).toContain("the model is overloaded");
-    expect(task.reason).not.toMatch(/\blead\b/i);
+    expect(task.reason).toContain("could not initialize");
+    expect(task.reason).not.toMatch(/\b(communicator|lead|improver)\b/i);
+    expect(h.tasks.events(id).map((event) => event.detail)).toContain(
+      "The run failed: Profile lead could not initialize",
+    );
     runs.tick();
     expect(hermes.calls).toHaveLength(2);
   });
@@ -249,5 +256,55 @@ describe("Lead runs", () => {
     expect(
       h.db.prepare("SELECT outcome FROM lead_runs WHERE task_id = ? ORDER BY id").all(id),
     ).toEqual([{ outcome: "stopped" }, { outcome: "failed" }]);
+  });
+
+  it("reads only the newest history events the prompt gives, however long the task's history", () => {
+    const h = harness();
+    const id = admit(h, 5);
+    for (let i = 0; i < 2_000; i += 1) h.tasks.event(id, "thread:followed", "noise");
+    for (let i = 0; i < 40; i += 1) h.tasks.event(id, "deferred", `reason ${String(i)}`);
+    for (let i = 0; i < 2_000; i += 1) h.tasks.event(id, "thread:followed", "noise");
+    const read: number[] = [];
+    const prepare = h.db.prepare.bind(h.db);
+    h.db.prepare = (sql: string) => {
+      const statement = prepare(sql);
+      if (!/\btask_events\b/.test(sql)) return statement;
+      const all = statement.all.bind(statement);
+      statement.all = (...params: unknown[]) => {
+        const rows = all(...(params as Parameters<typeof all>));
+        read.push(rows.length);
+        return rows;
+      };
+      return statement;
+    };
+    const hermes = fakeHermes();
+
+    leadRuns(h, hermes.run).tick();
+
+    const text = prompt(hermes.calls[0]);
+    expect(text).toContain("reason 39");
+    expect(text).toMatch(/reason 10$/m);
+    expect(text).not.toMatch(/reason 9$/m);
+    expect(text).not.toContain("noise");
+    expect(Math.max(0, ...read)).toBeLessThanOrEqual(30);
+  });
+});
+
+describe("lead_runs table", () => {
+  it("is queried only by LeadRuns, besides the schema", () => {
+    const readers: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (path.endsWith(".ts") && /\blead_runs\b/.test(readFileSync(path, "utf8")))
+          readers.push(path);
+      }
+    };
+    walk("src");
+    expect(readers.sort()).toEqual([
+      join("src", "factory", "lead-runs.ts"),
+      join("src", "store.ts"),
+    ]);
   });
 });

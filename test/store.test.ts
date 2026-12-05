@@ -1285,6 +1285,12 @@ describe("schema indexes", () => {
       "lead_runs",
     ],
     [
+      "a task's newest events of some kinds",
+      `SELECT id, task_id AS taskId, at, kind, detail FROM task_events
+         WHERE task_id = ? AND kind IN (?, ?) ORDER BY id DESC LIMIT ?`,
+      "task_events",
+    ],
+    [
       "a task's last failed lead run",
       `SELECT error FROM lead_runs WHERE task_id = ? AND outcome = 'failed'
          ORDER BY id DESC LIMIT 1`,

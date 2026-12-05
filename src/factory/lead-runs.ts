@@ -1,4 +1,5 @@
 import type { Database } from "../store.js";
+import { ROLE_NAMES } from "../config/document.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
 import type { Task, TaskEvent, TaskStore } from "./tasks.js";
 
@@ -46,7 +47,7 @@ export function waitsOnLead(task: Task): boolean {
 }
 
 /**
- * The lead's runs. Each pass starts a one-shot `hermes -p lead chat -q` run for each task that
+ * The lead's runs. Each pass starts a one-shot hermes -p lead chat -q run for each task that
  * waits on the lead and has none in progress, up to {@link LEAD_RUNS} at once, and records each
  * run's start, end, outcome, and failure reason. A run that ends while its task still waits on
  * the lead failed, and {@link FAILURES_TO_OWNER} failures in a row send the task to the owner.
@@ -125,10 +126,7 @@ export class LeadRuns {
     this.running.set(task.id, run);
   }
 
-  /**
-   * Records how a run ended: decided when its task no longer waits on the lead, whatever the
-   * run's own exit, and failed otherwise. Sends the task to the owner after enough failures.
-   */
+  // A run whose command failed after the lead decided still did its job, so it counts as decided.
   private async finish(id: number, taskId: number, error: string | undefined): Promise<void> {
     if (!waitsOnLead(this.options.tasks.get(taskId))) {
       this.end(id, "decided", null);
@@ -136,6 +134,8 @@ export class LeadRuns {
     }
     const reason = error ?? STILL_WAITING;
     this.end(id, "failed", reason);
+    // The task's history keeps the full error; it never reaches chat, unlike the owner's reason.
+    this.options.tasks.event(taskId, "lead-run:failed", reason);
     const recent = this.db
       .prepare(
         `SELECT outcome, to_owner AS toOwner FROM lead_runs
@@ -150,7 +150,7 @@ export class LeadRuns {
     }
     await this.options.toOwner(
       taskId,
-      `Planning the task failed ${String(FAILURES_TO_OWNER)} times in a row. The last error: ${reason}`,
+      `Planning the task failed ${String(FAILURES_TO_OWNER)} times in a row. The last error: ${withoutRoles(reason)}`,
     );
     this.db.prepare("UPDATE lead_runs SET to_owner = 1 WHERE id = ?").run(id);
   }
@@ -161,10 +161,6 @@ export class LeadRuns {
       .run(this.now().toISOString(), outcome, error, id);
   }
 
-  /**
-   * What the lead is told at the start of a run: the task, its issue, what it waits for, the
-   * task's history of escalations, answers, and decisions, and why its last failed run failed.
-   */
   private prompt(task: Task): string {
     const id = String(task.id);
     const issue =
@@ -177,10 +173,7 @@ export class LeadRuns {
         : `Queue it with queue_work, defer it with defer_work, split it with file_issue, or escalate it to the owner with escalate, with task_id ${id}.`;
     const parts = [`Plan task ${id} of ${task.repo}${issue}.`, ask];
     if (task.brief !== null) parts.push(`Its last brief:\n${clip(task.brief, MAX_DETAIL)}`);
-    const history = this.options.tasks
-      .events(task.id)
-      .filter((event) => HISTORY[event.kind] !== undefined)
-      .slice(-HISTORY_EVENTS);
+    const history = this.options.tasks.latestEvents(task.id, Object.keys(HISTORY), HISTORY_EVENTS);
     if (history.length > 0) {
       parts.push(`Its history, oldest first:\n${history.map(historyLine).join("\n")}`);
     }
@@ -203,7 +196,7 @@ function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}...`;
 }
 
-/** Why a run's `hermes` command failed, without the command, which names the role. */
+/** Why a run's hermes command failed, without the command, which names the role. */
 function runError(error: unknown): string {
   if (error instanceof HermesTimeoutError) {
     return `The run took longer than ${String(LEAD_RUN_TIMEOUT_MS / 60_000)} minutes, so Hephaestus stopped it.`;
@@ -213,4 +206,11 @@ function runError(error: unknown): string {
     "",
   );
   return `The run failed: ${clip(message, MAX_ERROR)}`;
+}
+
+const ROLE_WORDS = new RegExp(`\\b(${ROLE_NAMES.join("|")})\\b`, "gi");
+
+/** Text for the owner's reason, which chat shows, with each role's name taken out. */
+function withoutRoles(text: string): string {
+  return text.replace(ROLE_WORDS, "[role]");
 }

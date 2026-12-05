@@ -802,6 +802,18 @@ export class TaskStore {
       .all(taskId) as TaskEvent[];
   }
 
+  /** A task's newest events of the given kinds, at most limit of them, oldest first. */
+  latestEvents(taskId: number, kinds: readonly string[], limit: number): TaskEvent[] {
+    if (kinds.length === 0) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT id, task_id AS taskId, at, kind, detail FROM task_events
+         WHERE task_id = ? AND kind IN (${kinds.map(() => "?").join(", ")}) ORDER BY id DESC LIMIT ?`,
+      )
+      .all(taskId, ...kinds, limit) as TaskEvent[];
+    return rows.reverse();
+  }
+
   /** Up to `limit` events of any task after event `id`, oldest first, for the chat feed. */
   eventsAfter(id: number, limit: number): TaskEvent[] {
     return this.db
