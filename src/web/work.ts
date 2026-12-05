@@ -88,6 +88,7 @@ import {
   tabs,
   textarea,
   when,
+  wrapAtSpaces,
   type Crumb,
   type GridColumn,
   type Row,
@@ -315,7 +316,14 @@ function taskId(item: Task): string {
 /** What a phone adds to a row's second line, since it has no PR or time column. */
 function phoneExtras(item: Task, now: number): string {
   const pr = item.prNumber === null ? "" : `PR #${String(item.prNumber)}`;
-  return `<span class="show-m-i">${DOT}${subline(pr, when(item.updatedAt, now))}</span>`;
+  return `<span class="show-m-i at-spaces">${DOT}${subline(pr, when(item.updatedAt, now))}</span>`;
+}
+
+/** The lines under a row's title: its id and repo, then what it says about the task. */
+function rowSub(item: Task, why: string, now: number): string {
+  const head = subline(escapeHtml(taskId(item)), escapeHtml(item.repo));
+  const extras = phoneExtras(item, now);
+  return why === "" ? head + extras : `${head}<span class="line">${why}${extras}</span>`;
 }
 
 interface TaskGrid {
@@ -347,11 +355,7 @@ function taskGrid(items: readonly Task[], grid: TaskGrid, now: number): string {
     items.map((item) => ({
       href: `/work/${String(item.id)}`,
       cells: [
-        rowTitle(
-          taskLabel(item),
-          subline(escapeHtml(taskId(item)), escapeHtml(item.repo), grid.why(item)) +
-            phoneExtras(item, now),
-        ),
+        rowTitle(taskLabel(item), rowSub(item, grid.why(item), now)),
         (grid.pill ?? stagePill)(item),
         item.prNumber === null ? "-" : `#${String(item.prNumber)}`,
         when(item.updatedAt, now),
@@ -1641,7 +1645,10 @@ export function workRoutes(factory: FactoryPages): Route[] {
                     stage: "Stage",
                     time: "Updated",
                     ...(capacity === undefined ? {} : { taskHead: escapeHtml(capacity) }),
-                    why: (item) => escapeHtml(item.waiting ?? lines.get(item.id) ?? ""),
+                    why: (item) => {
+                      const doing = item.waiting ?? lines.get(item.id) ?? "";
+                      return doing === "" ? "" : wrapAtSpaces(doing);
+                    },
                   },
                   now(),
                 );

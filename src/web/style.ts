@@ -175,6 +175,7 @@ a.title:hover, .row a.title:hover, .row .title a:hover, a.row:hover .title, a.gr
 a.row:hover .title, a.grid-row:hover .title, a.title:hover { text-decoration: underline; text-underline-offset: 3px; }
 .row .subline, .grid-row .subline { display: block; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .row .subline .line { display: block; }
+.grid-row .subline .line { display: block; }
 /* Browsers break after a hyphen and the subline breaks anywhere, so neither may split a name here. */
 .at-spaces { overflow-wrap: normal; }
 .at-spaces .nobr { white-space: nowrap; }
