@@ -126,56 +126,46 @@ export class SlackApi {
     return ids;
   }
 
-  /** A channel's newest top-level messages, newest first. */
-  async history(channel: string, limit = 100): Promise<SlackMessage[]> {
-    return (
-      await this.get<{ messages: SlackMessage[] }>("conversations.history", {
-        channel,
-        limit: String(limit),
-      })
-    ).messages;
-  }
-
   /** One page of a channel's top-level messages, newest first, from `cursor` when it is given. */
-  async historyPage(channel: string, cursor?: string, limit = 200): Promise<SlackHistoryPage> {
-    const body = await this.get<{
-      messages: SlackMessage[];
-      response_metadata?: { next_cursor?: string };
-    }>("conversations.history", { channel, cursor, limit: String(limit) });
-    const next = body.response_metadata?.next_cursor;
-    return { messages: body.messages, ...(next === undefined || next === "" ? {} : { next }) };
+  async history(
+    channel: string,
+    page: { cursor?: string | undefined; limit?: number } = {},
+  ): Promise<SlackHistoryPage> {
+    return this.page("conversations.history", {
+      channel,
+      cursor: page.cursor,
+      limit: String(page.limit ?? 200),
+    });
   }
 
-  /** One page of a thread's messages, oldest first, from `cursor` when it is given. */
-  async repliesPage(
+  /**
+   * One page of a thread's messages, oldest first, from `cursor` when it is given, and only
+   * those after `oldest` when it is given.
+   */
+  async replies(
     channel: string,
     ts: string,
-    cursor?: string,
-    limit = 200,
+    page: { cursor?: string | undefined; oldest?: string | undefined; limit?: number } = {},
+  ): Promise<SlackHistoryPage> {
+    return this.page("conversations.replies", {
+      channel,
+      ts,
+      cursor: page.cursor,
+      oldest: page.oldest,
+      limit: String(page.limit ?? 200),
+    });
+  }
+
+  private async page(
+    method: string,
+    query: Record<string, string | undefined>,
   ): Promise<SlackHistoryPage> {
     const body = await this.get<{
       messages: SlackMessage[];
       response_metadata?: { next_cursor?: string };
-    }>("conversations.replies", { channel, ts, cursor, limit: String(limit) });
+    }>(method, query);
     const next = body.response_metadata?.next_cursor;
     return { messages: body.messages, ...(next === undefined || next === "" ? {} : { next }) };
-  }
-
-  /** A thread's messages, oldest first, or only those after `oldest` when it is given. */
-  async replies(
-    channel: string,
-    ts: string,
-    oldest?: string,
-    limit = 200,
-  ): Promise<SlackMessage[]> {
-    return (
-      await this.get<{ messages: SlackMessage[] }>("conversations.replies", {
-        channel,
-        ts,
-        oldest,
-        limit: String(limit),
-      })
-    ).messages;
   }
 }
 
@@ -190,4 +180,9 @@ function allow(code: string): (error: unknown) => void {
 export function tsOrder(ts: string): bigint {
   const [seconds = "0", micros = ""] = ts.split(".");
   return BigInt(seconds) * 1_000_000n + BigInt(micros.padEnd(6, "0").slice(0, 6) || "0");
+}
+
+/** A Slack timestamp as milliseconds since the epoch. */
+export function tsMillis(ts: string): number {
+  return Number(tsOrder(ts) / 1000n);
 }
