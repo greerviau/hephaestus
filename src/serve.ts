@@ -31,6 +31,7 @@ import { RequestThreads } from "./request-threads.js";
 import { ResourceAlerts } from "./resource-alerts.js";
 import { SelfUpdate } from "./self-update.js";
 import { createDashboardServer } from "./server.js";
+import { dashboardNames, ensureDashboardCertificate } from "./tls.js";
 import { SystemdUserService, runCommand } from "./service.js";
 import { CONFIG_REPO_KEY, factoryEngine, t3Client, workerManager } from "./services.js";
 import { CHECKPOINT_INTERVAL_MS, checkpoint, openStore } from "./store.js";
@@ -337,6 +338,8 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
   const server = createDashboardServer({
     db,
     instanceId: config.instanceId,
+    // Made again at each start, so an address the host took since install is covered.
+    tls: ensureDashboardCertificate(paths.tls, dashboardNames(config.host)),
     shell: shellSource(pages),
     routes: [
       ...dashboardRoutes(pages),
@@ -408,5 +411,5 @@ function dashboardUrl(host: string, port: number): string {
       .find((entry) => entry !== undefined && entry.family === "IPv4" && !entry.internal);
     address = lan?.address ?? "localhost";
   }
-  return `http://${address}:${String(port)}/`;
+  return `https://${address}:${String(port)}/`;
 }

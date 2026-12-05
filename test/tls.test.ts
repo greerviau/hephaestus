@@ -1,0 +1,128 @@
+import { X509Certificate } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createServer, request, type Server } from "node:https";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ensureDashboardCertificate, tlsFiles } from "../src/tls.js";
+
+const NAMES = ["localhost", "127.0.0.1", "::1", "forge", "forge.local", "192.168.1.20", "fd00::20"];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+let dir: string;
+let server: Server | undefined;
+
+beforeEach(() => {
+  dir = join(mkdtempSync(join(tmpdir(), "hephaestus-tls-test-")), "tls");
+});
+
+afterEach(async () => {
+  const running = server;
+  server = undefined;
+  if (running) await new Promise((resolve) => running.close(resolve));
+  rmSync(join(dir, ".."), { recursive: true, force: true });
+});
+
+/** Connects to a server with this certificate, trusting only `ca`, under the name `servername`. */
+async function handshake(
+  tls: { key: string; cert: string },
+  ca: string,
+  servername: string,
+): Promise<string> {
+  server = createServer(tls, (_request, response) => response.end("ok"));
+  const running = server;
+  await new Promise<void>((resolve) => running.listen(0, "127.0.0.1", resolve));
+  const port = (running.address() as AddressInfo).port;
+  return new Promise((resolve, reject) => {
+    const sent = request({ host: "127.0.0.1", port, ca, servername }, (response) => {
+      response.setEncoding("utf8");
+      let body = "";
+      response.on("data", (chunk: string) => (body += chunk));
+      response.on("end", () => {
+        resolve(body);
+      });
+    });
+    sent.on("error", reject);
+    sent.end();
+  });
+}
+
+describe("ensureDashboardCertificate", () => {
+  it("makes a local CA and a server certificate it signed for each name a device may use", () => {
+    const tls = ensureDashboardCertificate(dir, NAMES);
+
+    const ca = new X509Certificate(tls.ca);
+    const cert = new X509Certificate(tls.cert);
+    expect(ca.ca).toBe(true);
+    expect(cert.ca).toBe(false);
+    expect(cert.verify(ca.publicKey)).toBe(true);
+    for (const name of ["localhost", "forge", "forge.local"]) {
+      expect(cert.checkHost(name)).toBe(name);
+    }
+    for (const address of ["127.0.0.1", "::1", "192.168.1.20", "fd00::20"]) {
+      expect(cert.checkIP(address)).toBe(address);
+    }
+    expect(cert.checkHost("example.com")).toBeUndefined();
+    expect(cert.keyUsage).toEqual(["1.3.6.1.5.5.7.3.1"]);
+    // Apple devices refuse a server certificate valid for more than 825 days.
+    expect(Date.parse(cert.validTo) - Date.parse(cert.validFrom)).toBeLessThanOrEqual(825 * DAY_MS);
+  });
+
+  it("writes the keys readable by the owner only, in a folder only the owner can open", () => {
+    ensureDashboardCertificate(dir, NAMES);
+    const files = tlsFiles(dir);
+
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(files.caKey).mode & 0o777).toBe(0o600);
+    expect(statSync(files.key).mode & 0o777).toBe(0o600);
+  });
+
+  it("serves a handshake a client trusting only the CA accepts by host name", async () => {
+    const tls = ensureDashboardCertificate(dir, NAMES);
+
+    await expect(handshake(tls, tls.ca, "forge.local")).resolves.toBe("ok");
+  });
+
+  it("fails the handshake for a client that does not trust the CA", async () => {
+    const tls = ensureDashboardCertificate(dir, NAMES);
+    const other = ensureDashboardCertificate(join(dir, "..", "other"), NAMES);
+
+    await expect(handshake(tls, other.ca, "forge.local")).rejects.toThrow(/certificate/i);
+  });
+
+  it("keeps the CA and the server certificate when run again", () => {
+    const first = ensureDashboardCertificate(dir, NAMES);
+    const caKey = readFileSync(tlsFiles(dir).caKey, "utf8");
+
+    const second = ensureDashboardCertificate(dir, NAMES);
+
+    expect(second).toEqual(first);
+    expect(readFileSync(tlsFiles(dir).caKey, "utf8")).toBe(caKey);
+  });
+
+  it("issues a new server certificate from the same CA when the host gets a new address", () => {
+    const first = ensureDashboardCertificate(dir, NAMES);
+
+    const second = ensureDashboardCertificate(dir, [...NAMES, "10.0.0.7"]);
+
+    expect(second.ca).toBe(first.ca);
+    expect(second.cert).not.toBe(first.cert);
+    const cert = new X509Certificate(second.cert);
+    expect(cert.checkIP("10.0.0.7")).toBe("10.0.0.7");
+    expect(cert.verify(new X509Certificate(first.ca).publicKey)).toBe(true);
+  });
+
+  it("renews the server certificate within 30 days of its expiry, and keeps the CA", () => {
+    const issued = new Date("2026-01-01T00:00:00Z");
+    const first = ensureDashboardCertificate(dir, NAMES, issued);
+    const validTo = Date.parse(new X509Certificate(first.cert).validTo);
+
+    const early = ensureDashboardCertificate(dir, NAMES, new Date(validTo - 31 * DAY_MS));
+    const late = ensureDashboardCertificate(dir, NAMES, new Date(validTo - 29 * DAY_MS));
+
+    expect(early.cert).toBe(first.cert);
+    expect(late.cert).not.toBe(first.cert);
+    expect(late.ca).toBe(first.ca);
+  });
+});

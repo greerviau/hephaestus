@@ -1,3 +1,4 @@
+import { X509Certificate } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -22,6 +23,7 @@ import { resolvePaths, type Paths } from "../src/paths.js";
 import { UnitExistsError, type ServiceManager } from "../src/service.js";
 import { ConfigStore } from "../src/config/store.js";
 import { openStore } from "../src/store.js";
+import { tlsFiles } from "../src/tls.js";
 
 class FakeService implements ServiceManager {
   calls: string[] = [];
@@ -102,6 +104,29 @@ describe("install", () => {
       'ExecStart=:"/usr/bin/node" "/opt/hephaestus/dist/cli.js" "serve"',
     );
     expect(readyChecks).toBe(1);
+  });
+
+  it("creates the dashboard's local CA, certificate, and owner-only keys before the service starts", async () => {
+    const files = () => tlsFiles(paths.tls);
+    let readyAt: Record<string, boolean> = {};
+
+    await install({
+      ...options(),
+      waitForReady: () => {
+        readyAt = Object.fromEntries(
+          Object.entries(files()).map(([name, path]) => [name, existsSync(path)]),
+        );
+        return Promise.resolve();
+      },
+    });
+
+    expect(readyAt).toEqual({ ca: true, caKey: true, cert: true, key: true });
+    expect(statSync(files().caKey).mode & 0o777).toBe(0o600);
+    expect(statSync(files().key).mode & 0o777).toBe(0o600);
+    const cert = new X509Certificate(readFileSync(files().cert));
+    expect(cert.verify(new X509Certificate(readFileSync(files().ca)).publicKey)).toBe(true);
+    expect(cert.checkIP("127.0.0.1")).toBe("127.0.0.1");
+    expect(cert.checkHost("localhost")).toBe("localhost");
   });
 
   it("creates the first config version from the templates and the imported skills", async () => {
@@ -188,6 +213,7 @@ describe("uninstall", () => {
 
     expect(result.drift).toEqual([]);
     expect(existsSync(paths.root)).toBe(false);
+    for (const file of Object.values(tlsFiles(paths.tls))) expect(existsSync(file)).toBe(false);
     expect(service.calls).toEqual(["install", "remove"]);
   });
 

@@ -10,13 +10,42 @@ node dist/cli.js install --port 7700 --skill ~/skills/review
 
 1. It records hashes of the owner's personal Hermes profiles, Claude and Codex config, and T3 settings in `~/.hephaestus/baseline.json`. `src/baseline.ts` lists the files it covers. It honours `HERMES_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `T3CODE_HOME`, and records the folders it used so uninstall checks the same ones. It follows symlinks, so a linked skill's contents count too. It leaves out the files Hermes rewrites in a skills folder: the usage counts and skill locks in `.usage.json` and its lock file, `.curator_state`, `.curator_ledger.jsonl`, `.curator_backups`, `.hub`, `.bundled_manifest`, and `.locks`. It ignores them in a baseline taken before they were left out too, so a changed Hermes skill lock is not reported. The rule applies directly under every covered folder named `skills`, including Claude and Codex ones.
 2. It creates `~/.hephaestus/` with mode 700 and stores the password as a scrypt hash.
-3. It creates config version 1 from the starter skills Hephaestus ships and each `--skill` folder (a folder with a `SKILL.md`), and approves it. The roles' and coding threads' own instructions are not copied: they ship with Hephaestus (see [Configuration](configuration.md)), so the owner's instructions start empty.
-4. It installs and starts `hephaestus.service` in `~/.config/systemd/user/` (or under `XDG_CONFIG_HOME`), and records the unit's path. It refuses to replace a unit file that is already there.
-5. It waits until its own dashboard answers on the port. If any step fails, it removes the service and `~/.hephaestus/` again.
+3. It creates the dashboard's local CA and an HTTPS certificate the CA signed, in `~/.hephaestus/tls/` (see [HTTPS and the local CA](#https-and-the-local-ca)).
+4. It creates config version 1 from the starter skills Hephaestus ships and each `--skill` folder (a folder with a `SKILL.md`), and approves it. The roles' and coding threads' own instructions are not copied: they ship with Hephaestus (see [Configuration](configuration.md)), so the owner's instructions start empty.
+5. It installs and starts `hephaestus.service` in `~/.config/systemd/user/` (or under `XDG_CONFIG_HOME`), and records the unit's path. It refuses to replace a unit file that is already there.
+6. It waits until its own dashboard answers on the port over HTTPS with a certificate from its CA. If any step fails, it removes the service and `~/.hephaestus/` again.
 
-The dashboard listens on all interfaces on the chosen port, so other devices on the LAN can reach it. It uses plain HTTP, so the password and session cookie cross the LAN unencrypted. Sessions last 7 days. A client that sends 10 wrong passwords in 15 minutes is locked out for the rest of that window. The dashboard refuses any POST whose `Origin` is not the dashboard itself, so a page served from another port on the same host cannot act with the owner's session.
+When it finishes, install prints the CA certificate's path and its SHA-256 fingerprint.
+
+The dashboard listens on all interfaces on the chosen port, so other devices on the LAN can reach it. It serves HTTPS only: a plain HTTP connection to the port gets no page, no redirect, and no login form, so the password and session cookie never cross the LAN unencrypted. The session cookie carries `Secure`, `HttpOnly`, and `SameSite=Strict`. Sessions last 7 days. A client that sends 10 wrong passwords in 15 minutes is locked out for the rest of that window. The dashboard refuses any POST whose `Origin` is not the dashboard itself, so a page served from another port on the same host cannot act with the owner's session.
 
 Once the service runs, finish setup on the dashboard as the README describes. A worker needs only one provider signed in, Claude or Codex: with one, Implement and Review both run on it, and no change in Config > Models is needed (see [Workers](workers.md)).
+
+## HTTPS and the local CA
+
+Install makes a certificate authority of its own, with no outside service and no tool besides Node, and the dashboard's certificate comes from it. `~/.hephaestus/tls/` (mode 700) holds:
+
+| File             | What it is                                                                   |
+| ---------------- | ---------------------------------------------------------------------------- |
+| `ca.pem`         | The local CA's certificate, valid for 10 years. Each device imports it once. |
+| `ca-key.pem`     | The CA's private key, mode 600. It never leaves the host.                    |
+| `server.pem`     | The dashboard's certificate, valid for 397 days, signed by the CA.           |
+| `server-key.pem` | The dashboard certificate's private key, mode 600.                           |
+
+The dashboard's certificate names `localhost`, `127.0.0.1`, `::1`, the host's name, the host's name with `.local`, and each LAN address the host has, IPv4 and IPv6, besides link-local IPv6 ones. Each time the service starts, it checks the certificate and issues a new one from the same CA when the host has an address the certificate does not name, when it expires within 30 days, or when its files are missing or do not match. It keeps the CA, so a device that trusts it needs nothing new. When the CA's own files are missing, the service makes a new CA, and each device must trust it again. Anyone who can read `ca-key.pem` can make certificates every device that trusts the CA accepts, so keep `~/.hephaestus/` private.
+
+### Trust the CA on each device
+
+Do this once per device. Get the CA certificate from `~/.hephaestus/tls/ca.pem` on the host, or open `https://<host>:7700/ca.crt` on the device and accept the one-time warning to download it. Before trusting it, compare its SHA-256 fingerprint with the one install printed, or with the output of `openssl x509 -noout -fingerprint -sha256 -in ~/.hephaestus/tls/ca.pem` on the host. A file whose fingerprint differs did not come from this install: do not trust it.
+
+- **macOS**: open the file in Keychain Access, add it to the System or login keychain, open the certificate, and under Trust set "When using this certificate" to Always Trust. Or run `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem`.
+- **Windows**: run `certutil -addstore -f Root ca.pem` in an administrator terminal, or open the file, choose Install Certificate, Local Machine, and place it in Trusted Root Certification Authorities.
+- **iOS and iPadOS**: open `https://<host>:7700/ca.crt` in Safari and allow the profile download. In Settings, open Profile Downloaded and install it. Then turn it on in Settings > General > About > Certificate Trust Settings.
+- **Android**: download the file, then open Settings > Security > Encryption & credentials > Install a certificate > CA certificate, and pick it. The menu names vary by maker. Chrome and other apps that use the system store then trust the dashboard.
+- **Linux**: on Debian and Ubuntu, copy the file to `/usr/local/share/ca-certificates/hephaestus-ca.crt` and run `sudo update-ca-certificates`. On Fedora and Arch, copy it to `/etc/pki/ca-trust/source/anchors/` and run `sudo update-ca-trust`. Chrome on Linux reads its own store: import the file under Settings > Privacy and security > Security > Manage certificates > Authorities.
+- **Firefox** on any system keeps its own store: import the file under Settings > Privacy & Security > Certificates > View Certificates > Authorities, and tick "Trust this CA to identify websites".
+
+Then open the dashboard at `https://<host>:7700`, using the host's name, its name with `.local`, or a LAN address. It opens with no certificate warning.
 
 ## Update
 
@@ -38,4 +67,4 @@ The Branch section holds the update branch. Its Save branch button stays off whi
 node dist/cli.js uninstall
 ```
 
-`uninstall` removes the factory setup from each worker (see [Workers](workers.md)), stops and removes the service and the factory Hermes gateway, lists every baseline file that changed since install, and deletes `~/.hephaestus/`. It exits with code 0 when nothing changed, 2 when a file changed, and 3 when the baseline was unreadable, so changes are unknown. If the service will not stop, uninstall keeps `~/.hephaestus/` and exits with an error.
+`uninstall` removes the factory setup from each worker (see [Workers](workers.md)), stops and removes the service and the factory Hermes gateway, lists every baseline file that changed since install, and deletes `~/.hephaestus/`, with the CA and certificate keys in it. A device that trusted the CA keeps it until its owner removes it. It exits with code 0 when nothing changed, 2 when a file changed, and 3 when the baseline was unreadable, so changes are unknown. If the service will not stop, uninstall keeps `~/.hephaestus/` and exits with an error.

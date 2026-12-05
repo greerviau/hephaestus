@@ -12,6 +12,8 @@ export interface Paths {
   baseline: string;
   backups: string;
   secrets: string;
+  /** The dashboard's local CA, its HTTPS certificate, and their keys. */
+  tls: string;
   /** The factory Hermes root: a Hermes home of its own, separate from the owner's. */
   hermes: string;
   /** Held while an update runs, from the dashboard or a shell. */
@@ -35,6 +37,7 @@ export function resolvePaths(env: NodeJS.ProcessEnv = process.env): Paths {
     baseline: join(root, "baseline.json"),
     backups: join(root, "backups"),
     secrets: join(root, "secrets.json"),
+    tls: join(root, "tls"),
     hermes: join(root, "hermes"),
     updateLock: join(root, "update.lock"),
     unit: join(configHome, "systemd", "user", SERVICE_NAME),

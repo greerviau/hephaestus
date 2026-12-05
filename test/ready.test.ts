@@ -1,7 +1,12 @@
-import { createServer, type Server } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { waitForDashboard } from "../src/ready.js";
+import { ensureDashboardCertificate } from "../src/tls.js";
+import { TEST_TLS } from "./tls.js";
 
 let server: Server | undefined;
 
@@ -12,7 +17,7 @@ afterEach(async () => {
 });
 
 async function listen(instanceId: string): Promise<number> {
-  server = createServer((_request, response) => {
+  server = createServer(TEST_TLS, (_request, response) => {
     response.writeHead(200, { "x-hephaestus-instance": instanceId });
     response.end();
   });
@@ -26,7 +31,7 @@ describe("waitForDashboard", () => {
     const port = await listen("mine");
 
     await expect(
-      waitForDashboard({ port, instanceId: "mine" }, { timeoutMs: 2000 }),
+      waitForDashboard({ port, instanceId: "mine", ca: TEST_TLS.ca }, { timeoutMs: 2000 }),
     ).resolves.toBeUndefined();
   });
 
@@ -34,8 +39,22 @@ describe("waitForDashboard", () => {
     const port = await listen("someone-else");
 
     await expect(
-      waitForDashboard({ port, instanceId: "mine" }, { timeoutMs: 500 }),
+      waitForDashboard({ port, instanceId: "mine", ca: TEST_TLS.ca }, { timeoutMs: 500 }),
     ).rejects.toThrow(/did not answer on port/);
+  });
+
+  it("rejects a server whose certificate this install's CA did not sign", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hephaestus-ready-"));
+    const port = await listen("mine");
+    const ca = ensureDashboardCertificate(dir, ["127.0.0.1"]).ca;
+
+    try {
+      await expect(
+        waitForDashboard({ port, instanceId: "mine", ca }, { timeoutMs: 500 }),
+      ).rejects.toThrow(/did not answer on port/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("rejects when nothing listens", async () => {
@@ -44,7 +63,7 @@ describe("waitForDashboard", () => {
     server = undefined;
 
     await expect(
-      waitForDashboard({ port, instanceId: "mine" }, { timeoutMs: 500 }),
+      waitForDashboard({ port, instanceId: "mine", ca: TEST_TLS.ca }, { timeoutMs: 500 }),
     ).rejects.toThrow(/did not answer on port/);
   });
 });

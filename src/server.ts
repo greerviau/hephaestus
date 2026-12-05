@@ -1,4 +1,5 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer, type Server } from "node:https";
 import type { Database } from "./store.js";
 import { SESSION_TTL_MS, Sessions, readPasswordHash, verifyPassword } from "./auth.js";
 import { callout, escapeHtml, field, page } from "./web/html.js";
@@ -16,6 +17,7 @@ import { serveAsset } from "./web/assets.js";
 import { routeContext } from "./web/context.js";
 import { themeOf, type Theme } from "./web/theme.js";
 import { LOGO_PATH } from "./web/brand.js";
+import type { DashboardTls } from "./tls.js";
 
 export const SESSION_COOKIE = "hephaestus_session";
 export const INSTANCE_HEADER = "x-hephaestus-instance";
@@ -25,11 +27,15 @@ export const LOGIN_FAILURE_WINDOW_MS = 15 * 60 * 1000;
 /** Password checks that may run at once; more get 429 so scrypt cannot starve the server. */
 const MAX_CONCURRENT_LOGINS = 4;
 const MAX_LOGIN_FORM_BYTES = 4096;
+/** The local CA's certificate, served without a session so a device can import it before it trusts the dashboard. */
+const CA_PATH = "/ca.crt";
 
 interface DashboardOptions {
   db: Database;
   /** Sent with every response, so install can confirm its own dashboard answers on the port. */
   instanceId: string;
+  /** The dashboard listens on HTTPS only, so the password and session never cross the network in the clear. */
+  tls: DashboardTls;
   /** Pages and API routes added by feature modules. All of them require a session. */
   routes?: Route[];
   /** Reads what the sidebar shows. Without it pages get the page links and Sign out only. */
@@ -50,6 +56,7 @@ interface Failures {
 export function createDashboardServer({
   db,
   instanceId,
+  tls,
   routes = [],
   shell,
   now = Date.now,
@@ -58,7 +65,7 @@ export function createDashboardServer({
   const failures = new Map<string, Failures>();
   let loginsInFlight = 0;
 
-  return createServer((request, response) => {
+  return createServer({ key: tls.key, cert: tls.cert }, (request, response) => {
     handle(request, response).catch((error: unknown) => {
       console.error("dashboard request failed", error);
       if (!response.headersSent)
@@ -68,7 +75,7 @@ export function createDashboardServer({
   });
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const url = new URL(request.url ?? "/", "http://localhost");
+    const url = new URL(request.url ?? "/", "https://localhost");
     const path = url.pathname;
     const method = request.method ?? "GET";
     response.setHeader(INSTANCE_HEADER, instanceId);
@@ -79,6 +86,11 @@ export function createDashboardServer({
     }
     // Assets hold nothing private, and the login page needs them before a session exists.
     if (serveAsset(request, response, path, method)) return;
+    if (path === CA_PATH && method === "GET") {
+      response.setHeader("content-disposition", 'attachment; filename="hephaestus-ca.crt"');
+      send(response, 200, "application/x-x509-ca-cert", tls.ca);
+      return;
+    }
     if (path === "/login" && method === "GET") {
       send(response, 200, HTML, loginPage(themeOf(request), returnTo(url)));
       return;
@@ -109,7 +121,7 @@ export function createDashboardServer({
       sessions.revoke(token);
       response.setHeader(
         "set-cookie",
-        `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
+        `${SESSION_COOKIE}=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
       );
       redirect(response, "/login");
       return;
@@ -193,7 +205,7 @@ export function createDashboardServer({
     const token = sessions.create();
     response.setHeader(
       "set-cookie",
-      `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${String(SESSION_TTL_MS / 1000)}`,
+      `${SESSION_COOKIE}=${token}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=${String(SESSION_TTL_MS / 1000)}`,
     );
     redirect(response, next);
   }
@@ -237,7 +249,7 @@ export function createDashboardServer({
 function sameOrigin(request: IncomingMessage): boolean {
   const origin = request.headers.origin;
   if (origin === undefined) return true;
-  return origin === `http://${request.headers.host ?? ""}`;
+  return origin === `https://${request.headers.host ?? ""}`;
 }
 
 const LOGIN_TOP = `<div class="login-head"><img src="${LOGO_PATH}" alt="" width="36" height="36"><h1>Hephaestus</h1></div>`;
