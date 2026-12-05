@@ -7,6 +7,7 @@ import { SecretsFile } from "./config/secrets.js";
 import type { ConfigStore, ConfigVersion } from "./config/store.js";
 import { GitHub } from "./factory/github.js";
 import { Intake } from "./factory/intake.js";
+import { LeadRuns } from "./factory/lead-runs.js";
 import { FactoryMcp } from "./factory/mcp.js";
 import { Pipeline } from "./factory/pipeline.js";
 import { ScheduledReports } from "./factory/reports.js";
@@ -81,6 +82,7 @@ export function factoryEngine(
   usage: UsageMonitor;
   suggestions: Suggestions;
   audits: Audits;
+  leadRuns: LeadRuns;
   scripts: ScriptProposals;
 } {
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
@@ -173,11 +175,37 @@ export function factoryEngine(
         ? hermesRunner(hermesPath, paths.hermes)
         : undefined,
   });
+  const leadRuns = new LeadRuns({
+    db,
+    tasks,
+    // The Hermes board's dispatcher runs the lead while the board exists, so Hephaestus starts
+    // lead runs only once there is none.
+    hermes: () =>
+      hermesPath !== undefined &&
+      board() === undefined &&
+      existsSync(join(paths.hermes, "profiles", "lead"))
+        ? hermesRunner(hermesPath, paths.hermes)
+        : undefined,
+    toOwner: (taskId, reason) => pipeline.escalateToOwner(taskId, reason),
+  });
   // Runs still open belong to a Hephaestus that stopped during them.
   suggestions.recover();
   audits.recover();
+  leadRuns.recover();
   const scripts = new ScriptProposals({ db, tasks, events, intake });
-  return { intake, pipeline, tasks, mcp, github, reports, usage, suggestions, audits, scripts };
+  return {
+    intake,
+    pipeline,
+    tasks,
+    mcp,
+    github,
+    reports,
+    usage,
+    suggestions,
+    audits,
+    leadRuns,
+    scripts,
+  };
 }
 
 /** The worker manager the service and uninstall share. */
