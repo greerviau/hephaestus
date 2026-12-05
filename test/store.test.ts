@@ -1338,6 +1338,17 @@ describe("schema indexes", () => {
       "factory_launches",
     ],
     [
+      "the task events after an event",
+      "SELECT id, task_id AS taskId, at, kind, detail FROM task_events WHERE id > ? ORDER BY id LIMIT ?",
+      "task_events",
+    ],
+    [
+      "a task's moves into some stages before an event",
+      `SELECT id, task_id AS taskId, at, kind, detail FROM task_events
+       WHERE task_id = ? AND id < ? AND kind IN (?, ?) ORDER BY id`,
+      "task_events",
+    ],
+    [
       "the task events of one kind since a time",
       "SELECT task_id, at FROM task_events WHERE kind = 'stage:Done' AND at >= ?",
       "task_events",

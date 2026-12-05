@@ -346,6 +346,14 @@ function toIssue(row: Row): TrackedIssue {
   };
 }
 
+/** The issue intake tracks under a repo, in any case, and number. */
+export function trackedIssue(db: Database, repo: string, number: number): TrackedIssue | undefined {
+  const row = db
+    .prepare("SELECT * FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?")
+    .get(repo, number) as Row | undefined;
+  return row === undefined ? undefined : toIssue(row);
+}
+
 /**
  * Decides which GitHub issues the factory may work on. An issue Hephaestus
  * filed through `file_issue` is admitted when it is filed; any other issue
@@ -371,10 +379,7 @@ export class Intake {
   }
 
   issue(repo: string, number: number): TrackedIssue | undefined {
-    const row = this.db
-      .prepare("SELECT * FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?")
-      .get(repo, number) as Row | undefined;
-    return row === undefined ? undefined : toIssue(row);
+    return trackedIssue(this.db, repo, number);
   }
 
   issues(states?: readonly IssueState[]): TrackedIssue[] {
