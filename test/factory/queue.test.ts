@@ -563,7 +563,7 @@ describe("the lead's queue", () => {
     expect(h.tasks.get(a).workerEnv).toBe("w1");
   });
 
-  it("queues nothing the board cannot take off the lead's list, and parks a task left unparked", async () => {
+  it("queues nothing the board cannot take off the lead's list", async () => {
     const h = harness();
     const a = admitted(h, "A");
     const setStage = h.hermesBoard.setStage.bind(h.hermesBoard);
@@ -574,11 +574,7 @@ describe("the lead's queue", () => {
     h.hermesBoard.setStage = setStage;
     h.pipeline.setPaused(true);
     await h.pipeline.queue(a, "brief");
-    // A task the upgrade queued never had its board task parked.
-    h.tasks.update(a, { parkPending: true });
-    await h.pipeline.tick();
     expect(h.board.at(-1)).toBe(`h${String(a)} Queued`);
-    expect(h.tasks.get(a).parkPending).toBe(false);
   });
 
   it("starts a task queued while a pass that has passed the queue is still running", async () => {

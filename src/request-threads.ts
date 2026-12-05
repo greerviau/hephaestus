@@ -11,7 +11,7 @@ import {
   type Task,
   type TaskEvent,
   type TaskStore,
-  evidenceRefFor,
+  evidenceRef,
 } from "./factory/tasks.js";
 import { prUrl, type GitHub } from "./factory/github.js";
 import type { Stage } from "./hermes/board.js";
@@ -452,7 +452,7 @@ export class RequestThreads {
     try {
       evidence = await this.options.github.evidence(
         task.repo,
-        evidenceRefFor(task, this.options.install),
+        evidenceRef(this.options.install, task.id),
         getMeta(this.db, key),
       );
     } catch (error) {

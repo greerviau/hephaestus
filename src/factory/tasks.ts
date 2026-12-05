@@ -104,8 +104,6 @@ export interface Task {
   triageSince: string | null;
   /** Whether the owner was told the task waits too long for the lead, since triageSince. */
   triageAlerted: boolean;
-  /** A queued task whose board task may still be on the lead's ready list, such as one an upgrade queued. */
-  parkPending: boolean;
   /**
    * Whether the task's escalation to the owner asks for their answer, from the lead's escalate
    * tool or a hold on the board, rather than a merge to approve or a failure. Only such a task
@@ -269,7 +267,6 @@ const FIELDS: { readonly [K in keyof Task]: readonly [column: string, kind: Kind
   deferBlocked: ["defer_blocked", "boolean"],
   triageSince: ["triage_since", "text"],
   triageAlerted: ["triage_alerted", "boolean"],
-  parkPending: ["park_pending", "boolean"],
   issueTitle: ["issue_title", "text"],
   issueBody: ["issue_body", "text"],
   issueAncestors: ["issue_ancestors", "json"],
@@ -1070,15 +1067,9 @@ export function taskRef(install: string, taskId: number): string {
   return `${installPrefix(install)}-task-${String(taskId)}`;
 }
 
-/**
- * The evidence ref a task's engineer was told to push to. It follows the
- * task's branch, so a task started before branch names carried the install
- * still finds its evidence under its existing branch name.
- */
-export function evidenceRefFor(task: Pick<Task, "id" | "branch">, install: string): string {
-  const named =
-    task.branch === null ? undefined : /^factory\/(.+?)(?:-retry-\d+)?$/.exec(task.branch)?.[1];
-  return `hephaestus/evidence/${named ?? taskRef(install, task.id)}`;
+/** The evidence ref a task's engineer is told to push to. */
+export function evidenceRef(install: string, taskId: number): string {
+  return `hephaestus/evidence/${taskRef(install, taskId)}`;
 }
 
 interface AdvisoryRow {

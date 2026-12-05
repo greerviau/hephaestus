@@ -876,9 +876,8 @@ export function applyCodingModels(
         chosen === savedProvider &&
         chosen !== key &&
         isDeepStrictEqual(choice, savedChoice);
-      // A row left on its slot's provider stays unwritten, so a two-provider config saved before
-      // jobs could choose their provider reads back the same, and the job keeps following the
-      // one provider a worker has signed in. A provider the owner picks, or the config already
+      // A row left on its slot's provider stays unwritten, so the job keeps following the one
+      // provider a worker has signed in. A provider the owner picks, or the config already
       // names, is written, so the job runs on it whatever the workers sign in.
       const named = config.factory.models[key].provider === chosen;
       const changed = chosen !== savedProvider;
