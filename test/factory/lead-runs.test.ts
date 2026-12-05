@@ -47,7 +47,7 @@ function leadRuns(h: Harness, run: HermesRun): LeadRuns {
     db: h.db,
     tasks: h.tasks,
     hermes: () => run,
-    toOwner: (taskId, reason) => h.pipeline.escalateToOwner(taskId, reason),
+    pipeline: h.pipeline,
   });
 }
 
@@ -56,6 +56,22 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 10; i += 1) {
     await new Promise((resolve) => setImmediate(resolve));
   }
+}
+
+/** Whether this Node's SQLite counts each statement's VM steps. */
+const STEP_COUNTS =
+  typeof (harness().db.prepare("SELECT 1") as unknown as { stat?: unknown }).stat === "function";
+
+/** Records each statement prepared on the harness's store that reads task_events by kind. */
+function watchHistoryReads(h: Harness): { sql: string; statement: unknown }[] {
+  const statements: { sql: string; statement: unknown }[] = [];
+  const prepare = h.db.prepare.bind(h.db);
+  h.db.prepare = (sql: string) => {
+    const statement = prepare(sql);
+    if (/\btask_events\b/.test(sql) && /\bkind\b/.test(sql)) statements.push({ sql, statement });
+    return statement;
+  };
+  return statements;
 }
 
 const prompt = (call: Call | undefined): string => call?.args.at(-1) ?? "";
@@ -211,7 +227,7 @@ describe("Lead runs", () => {
     await settle();
 
     const task = h.tasks.get(id);
-    expect(task).toMatchObject({ stage: "Escalated", escalatedTo: "owner" });
+    expect(task).toMatchObject({ stage: "Escalated", escalatedTo: "owner", ownerQuestion: false });
     expect(task.reason).toContain("could not initialize");
     expect(task.reason).not.toMatch(/\b(communicator|lead|improver)\b/i);
     expect(h.tasks.events(id).map((event) => event.detail)).toContain(
@@ -258,36 +274,60 @@ describe("Lead runs", () => {
     ).toEqual([{ outcome: "stopped" }, { outcome: "failed" }]);
   });
 
-  it("reads only the newest history events the prompt gives, however long the task's history", () => {
+  it("gives the newest history events of the kinds the prompt names, however long the task's history", () => {
     const h = harness();
     const id = admit(h, 5);
-    for (let i = 0; i < 2_000; i += 1) h.tasks.event(id, "thread:followed", "noise");
     for (let i = 0; i < 40; i += 1) h.tasks.event(id, "deferred", `reason ${String(i)}`);
-    for (let i = 0; i < 2_000; i += 1) h.tasks.event(id, "thread:followed", "noise");
-    const read: number[] = [];
-    const prepare = h.db.prepare.bind(h.db);
-    h.db.prepare = (sql: string) => {
-      const statement = prepare(sql);
-      if (!/\btask_events\b/.test(sql)) return statement;
-      const all = statement.all.bind(statement);
-      statement.all = (...params: unknown[]) => {
-        const rows = all(...(params as Parameters<typeof all>));
-        read.push(rows.length);
-        return rows;
-      };
-      return statement;
-    };
+    h.tasks.event(id, "thread:followed", "noise");
     const hermes = fakeHermes();
 
     leadRuns(h, hermes.run).tick();
 
     const text = prompt(hermes.calls[0]);
-    expect(text).toContain("reason 39");
+    expect(text).toMatch(/reason 39$/m);
     expect(text).toMatch(/reason 10$/m);
     expect(text).not.toMatch(/reason 9$/m);
     expect(text).not.toContain("noise");
-    expect(Math.max(0, ...read)).toBeLessThanOrEqual(30);
   });
+
+  it("reads a task's history through a seek on its task and kinds, never walking its other events", () => {
+    const h = harness();
+    admit(h, 5);
+    const statements = watchHistoryReads(h);
+    const hermes = fakeHermes();
+
+    leadRuns(h, hermes.run).tick();
+
+    expect(statements).toHaveLength(1);
+    const searches = h.db.prepare(`EXPLAIN QUERY PLAN ${statements[0]?.sql ?? ""}`).all() as {
+      detail: string;
+    }[];
+    const reads = searches.filter((row) => /\btask_events\b/.test(row.detail));
+    expect(reads.length).toBeGreaterThan(0);
+    for (const row of reads) expect(row.detail).toMatch(/^SEARCH .*\(task_id=\? AND kind=\?\)$/);
+  });
+
+  // Older Node builds, such as Node 22, give no statement VM step counts, so this runs only where they do.
+  it.runIf(STEP_COUNTS)(
+    "does the same query work for a task's history whatever the number of its other events",
+    () => {
+      const steps = (noise: number): number => {
+        const h = harness();
+        const id = admit(h, 5);
+        for (let i = 0; i < 40; i += 1) h.tasks.event(id, "deferred", `reason ${String(i)}`);
+        for (let i = 0; i < noise; i += 1) h.tasks.event(id, "thread:followed", "noise");
+        const statements = watchHistoryReads(h);
+        leadRuns(h, fakeHermes().run).tick();
+        return statements.reduce(
+          (sum, { statement }) =>
+            sum + (statement as { stat(counter: string): number }).stat("vmStep"),
+          0,
+        );
+      };
+
+      expect(steps(10_000)).toBe(steps(10));
+    },
+  );
 });
 
 describe("lead_runs table", () => {

@@ -1,6 +1,7 @@
 import type { Database } from "../store.js";
 import { ROLE_NAMES } from "../config/document.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
+import type { Pipeline } from "./pipeline.js";
 import type { Task, TaskEvent, TaskStore } from "./tasks.js";
 
 /**
@@ -64,8 +65,7 @@ export class LeadRuns {
       tasks: TaskStore;
       /** Undefined while Hephaestus cannot start the lead. */
       hermes: () => HermesRun | undefined;
-      /** Sends a task to the owner with the reason, as the lead's escalate tool does. */
-      toOwner: (taskId: number, reason: string) => Promise<unknown>;
+      pipeline: Pick<Pipeline, "escalateToOwner">;
       now?: () => Date;
     },
   ) {
@@ -148,9 +148,11 @@ export class LeadRuns {
     ) {
       return;
     }
-    await this.options.toOwner(
+    // A failure for the owner to look into, not a question for them to answer.
+    await this.options.pipeline.escalateToOwner(
       taskId,
       `Planning the task failed ${String(FAILURES_TO_OWNER)} times in a row. The last error: ${withoutRoles(reason)}`,
+      false,
     );
     this.db.prepare("UPDATE lead_runs SET to_owner = 1 WHERE id = ?").run(id);
   }

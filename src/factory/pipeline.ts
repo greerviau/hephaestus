@@ -1043,22 +1043,25 @@ export class Pipeline {
     });
   }
 
-  /** The lead's escalate tool: the task waits for the owner. */
-  escalateToOwner(taskId: number, reason: string): Promise<Task> {
+  /**
+   * The lead's escalate tool: the task waits for the owner. With question false it waits on a
+   * failure rather than a question for the owner to answer, such as the lead's failed runs.
+   */
+  escalateToOwner(taskId: number, reason: string, question = true): Promise<Task> {
     return this.withTask(taskId, async () => {
-      await this.toOwner(this.tasks.get(taskId), reason);
+      await this.toOwner(this.tasks.get(taskId), reason, question);
       return this.tasks.get(taskId);
     });
   }
 
-  /** Hands the task to the owner for their answer, which is what lets them park it. */
-  private async toOwner(task: Task, reason: string): Promise<void> {
+  /** Hands the task to the owner; only a question for their answer lets them park it. */
+  private async toOwner(task: Task, reason: string, question = true): Promise<void> {
     if (task.stage === "Escalated") {
       await this.changeStage(
         task.id,
         "Escalated",
         `to the owner: ${reason}`,
-        { escalatedTo: "owner", reason, ownerQuestion: true },
+        { escalatedTo: "owner", reason, ownerQuestion: question },
         {
           stays: true,
           alongside: () => {
@@ -1067,7 +1070,7 @@ export class Pipeline {
         },
       );
     } else {
-      await this.escalate(task, "owner", reason, { ownerQuestion: true });
+      await this.escalate(task, "owner", reason, { ownerQuestion: question });
     }
   }
 

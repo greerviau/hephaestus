@@ -37,7 +37,7 @@ function backToCardSchema(db: Database): void {
 
 /** Puts a current database back into the shape it had before lead runs were recorded. */
 function backToBeforeLeadRuns(db: Database): void {
-  db.exec("DROP TABLE lead_runs;");
+  db.exec("DROP TABLE lead_runs; DROP INDEX task_events_by_task_kind;");
 }
 
 /** Puts a current database back into the shape it had before the park flag was dropped. */
@@ -1286,8 +1286,10 @@ describe("schema indexes", () => {
     ],
     [
       "a task's newest events of some kinds",
-      `SELECT id, task_id AS taskId, at, kind, detail FROM task_events
-         WHERE task_id = ? AND kind IN (?, ?) ORDER BY id DESC LIMIT ?`,
+      `SELECT id, taskId, at, kind, detail FROM (SELECT id, task_id AS taskId, at, kind, detail
+         FROM task_events WHERE task_id = ? AND kind = ? ORDER BY id DESC LIMIT ?)
+       UNION ALL SELECT id, taskId, at, kind, detail FROM (SELECT id, task_id AS taskId, at, kind, detail
+         FROM task_events WHERE task_id = ? AND kind = ? ORDER BY id DESC LIMIT ?)`,
       "task_events",
     ],
     [

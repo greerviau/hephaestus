@@ -186,7 +186,7 @@ export function factoryEngine(
       existsSync(join(paths.hermes, "profiles", "lead"))
         ? hermesRunner(hermesPath, paths.hermes)
         : undefined,
-    toOwner: (taskId, reason) => pipeline.escalateToOwner(taskId, reason),
+    pipeline,
   });
   // Runs still open belong to a Hephaestus that stopped during them.
   suggestions.recover();
