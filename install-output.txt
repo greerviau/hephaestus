@@ -1,0 +1,31 @@
+# hephaestus install in the disposable systemd container (npm run test:container)
+== install
+Installed. The dashboard listens on port 7700 over HTTPS only.
+Its certificate comes from a local CA that each device trusts once, as docs/install.md describes.
+The CA certificate is /home/owner/.hephaestus/tls/ca.pem, and the dashboard serves it at /ca.crt.
+Check that a device shows this SHA-256 fingerprint before trusting it:
+  54:34:7C:6B:3C:16:A7:2B:89:BA:4A:C0:29:DC:0B:46:10:10:08:DC:2A:06:BF:6A:6C:52:1B:7B:8F:59:73:3A
+
+# container scenario sections, all passing
+== install
+== reinstall is refused
+== HTTPS only
+== no session
+== login
+== config
+== machines (no T3 in this container)
+== the session survives a service restart
+== uninstall reports changed owner files, including inside a linked skill
+== the drift report names exactly the changed files
+== install and uninstall with no changes
+== uninstall removes the recorded unit even when XDG_CONFIG_HOME changed
+== install fails and rolls back when another program holds the port
+== an existing unit file is refused and kept
+== install works from a path with spaces
+== update: a checkout with an origin, installed from
+== update refuses uncommitted changes and changes nothing
+== update refuses a checkout that cannot fast-forward
+== update fast-forwards, installs, builds, and restarts the service
+== the dashboard runs an update that outlives the service's restart
+== a build that fails is rolled back, and the old build keeps running
+PASS
