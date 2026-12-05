@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { harness, type Harness } from "./harness.js";
 
-/** An admitted task with a task on the Hermes board. */
+/** The pipeline moves only board-linked tasks on the board, so each task gets a Hermes task id. */
 function admitted(h: Harness): number {
   h.github.issues.set(10, {
     number: 10,
