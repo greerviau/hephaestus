@@ -1,10 +1,9 @@
 import { z } from "zod";
 import type { ProjectCode } from "./project-code.js";
+import { repo } from "./projects.js";
 import { tool } from "./tool.js";
 
 const ROLES = ["communicator", "lead", "improver", "screener", "auditor"] as const;
-
-const repo = z.string().describe("owner/repo of a factory project");
 
 const ONLY_READS =
   "It reads only, and cannot change a repo or run its code. When it gives an error, say what it says and do not guess what the code holds.";

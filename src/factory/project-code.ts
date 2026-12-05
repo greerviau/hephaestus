@@ -1,4 +1,5 @@
-import { factoryProject, reason } from "./project-context.js";
+import { reason } from "./project-context.js";
+import type { FactoryProjects } from "./projects.js";
 
 /**
  * Read-only access to a factory project's code for the chat agent: list a directory, read a file,
@@ -80,8 +81,7 @@ function cleanPath(path: string): string {
 export class ProjectCode {
   constructor(
     private readonly source: ProjectCodeSource,
-    /** The deployed config's project repos. */
-    private readonly projects: () => string[],
+    private readonly projects: FactoryProjects,
   ) {}
 
   private async contents(repo: string, path: string): Promise<CodeContents> {
@@ -103,7 +103,7 @@ export class ProjectCode {
 
   /** The entries of one directory on the default branch; the root when path is left out. */
   async list(repo: string, path = ""): Promise<ProjectDirectory> {
-    const name = factoryProject(this.projects(), repo);
+    const name = this.projects.resolve(repo);
     const clean = cleanPath(path);
     const found = await this.contents(name, clean);
     if (found.type === "file") {
@@ -125,7 +125,7 @@ export class ProjectCode {
 
   /** One file's text on the default branch, from start_line and start_column, cut to fit with a note on where to read on. */
   async read(repo: string, path: string, startLine = 1, startColumn = 1): Promise<ProjectFile> {
-    const name = factoryProject(this.projects(), repo);
+    const name = this.projects.resolve(repo);
     const clean = cleanPath(path);
     if (clean === "") throw new Error("Pass a file's path.");
     const found = await this.contents(name, clean);
@@ -189,7 +189,7 @@ export class ProjectCode {
 
   /** Files on the default branch whose code matches the term, each with its matching lines. */
   async search(repo: string, query: string): Promise<ProjectSearch> {
-    const name = factoryProject(this.projects(), repo);
+    const name = this.projects.resolve(repo);
     const term = query.trim();
     if (term === "") throw new Error("Pass a term to search for.");
     let found: CodeMatch[];

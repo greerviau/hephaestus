@@ -2,11 +2,9 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { Intake } from "./intake.js";
 import { OWNER_ABANDONED } from "./pipeline.js";
-import { factoryProject } from "./project-context.js";
 import { TRANSITIONS, TransitionError, type Task } from "./tasks.js";
+import { repo } from "./projects.js";
 import { tool, type ToolContext } from "./tool.js";
-
-const repo = z.string().describe("owner/repo of a factory project");
 
 const CONFIRM = {
   confirmation_id: z
@@ -111,7 +109,11 @@ const PAUSE_REPO =
 
 /** Pauses or resumes the factory, or one project when `repo` is given, after the confirmation. */
 function pauseAction(
-  { confirmations, pipeline, store }: Pick<ToolContext, "confirmations" | "pipeline" | "store">,
+  {
+    confirmations,
+    pipeline,
+    projects,
+  }: Pick<ToolContext, "confirmations" | "pipeline" | "projects">,
   args: {
     repo?: string | undefined;
     confirmation_id?: string | undefined;
@@ -136,7 +138,7 @@ function pauseAction(
     );
   }
   // Refused before the person is asked, so an unknown repo changes nothing.
-  const project = factoryProject(Object.keys(store.deployed()?.document.projects ?? {}), args.repo);
+  const project = projects.resolve(args.repo);
   return confirmed(
     confirmations,
     name,

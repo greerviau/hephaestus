@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { OPEN_ISSUES_LIMIT, type OpenIssue } from "../../src/factory/github.js";
-import {
-  Intake,
-  NotAFactoryProjectError,
-  RejectedWithoutGitHubError,
-} from "../../src/factory/intake.js";
+import { Intake, RejectedWithoutGitHubError } from "../../src/factory/intake.js";
+import { NotAFactoryProjectError } from "../../src/factory/projects.js";
 import { harness, intakeBoard, only } from "./harness.js";
 
 describe("Intake", () => {

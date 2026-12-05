@@ -1,7 +1,6 @@
 import { z } from "zod";
-import { projectKey, type ProjectConfig } from "../config/document.js";
 import type { GitHub, PullRequestFile, PullRequestReview } from "./github.js";
-import { NotAFactoryProjectError } from "./intake.js";
+import { repo, type FactoryProjects } from "./projects.js";
 import { cut, tool } from "./tool.js";
 
 /** A diff longer than this many characters is cut, so one large PR cannot fill the chat agent's context. */
@@ -19,7 +18,6 @@ const MAX_LISTED_COMMENTS = 100;
 /** A PR's body or a comment's text longer than this is cut. */
 const MAX_PR_TEXT = 8_000;
 
-const repo = z.string().describe("owner/repo of a factory project");
 const prNumber = z.number().int().positive();
 
 export type PrApi = Pick<
@@ -136,13 +134,12 @@ function fileDiff(file: PullRequestFile): string {
 export class ProjectPulls {
   constructor(
     private readonly api: PrApi | undefined,
-    private readonly projects: () => Record<string, ProjectConfig> | undefined,
+    private readonly projects: FactoryProjects,
     private readonly factoryReview: FactoryReviewLookup = () => undefined,
   ) {}
 
   private target(repo: string): { api: PrApi; repo: string } {
-    const key = projectKey(this.projects(), repo);
-    if (key === undefined) throw new NotAFactoryProjectError(repo);
+    const key = this.projects.resolve(repo);
     if (this.api === undefined) throw new Error("GitHub is not available.");
     return { api: this.api, repo: key };
   }

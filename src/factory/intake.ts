@@ -1,6 +1,7 @@
 import { type Database, transaction } from "../store.js";
 import { ThreadEvents } from "../t3/events.js";
 import { projectFor, projectKey, type FactoryConfig } from "../config/document.js";
+import { NotAFactoryProjectError } from "./projects.js";
 import { resolvePolicy } from "../config/policy.js";
 import { projectAudits, type AuditAdmission } from "../config/audit.js";
 import type { CreatedTask, FactoryBoard } from "../hermes/board.js";
@@ -298,12 +299,6 @@ export class RejectedWithoutGitHubError extends Error {
     super(
       `${repo}#${String(number)} is rejected, but GitHub refused the ${failed.join(" and the ")}.`,
     );
-  }
-}
-
-export class NotAFactoryProjectError extends Error {
-  constructor(repo: string) {
-    super(`${repo} is not a factory project.`);
   }
 }
 
