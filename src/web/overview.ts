@@ -11,6 +11,7 @@ import {
   runningThreads,
   stagePill,
   t3Error,
+  taskHead,
   taskLabel,
   underWay,
   type FactoryPages,
@@ -49,7 +50,7 @@ const PHONE_FINISHED_ROWS = 3;
 const DOT = " &middot; ";
 
 /**
- * The line under a progress row's project: what its threads are doing, or why
+ * The line under a progress row's task id and project: what its threads are doing, or why
  * it went back to the lead. A reason may hold a long link, so it wraps anywhere.
  */
 function activityLine(doing: readonly string[], reason: string | null): string {
@@ -350,7 +351,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
                     title: taskLabel(item),
                     href: `/work/${String(item.id)}`,
                     wholeRow: true,
-                    sub: `${escapeHtml(item.repo)}${activityLine(doing, fallback)}`,
+                    sub: `${taskHead(item)}${activityLine(doing, fallback)}`,
                     aside: stagePill(item),
                   };
                 }),

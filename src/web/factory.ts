@@ -297,6 +297,18 @@ export function stagePill(task: Task): string {
   }
 }
 
+/** The dot between the parts of a row's second line, which a screen reader skips. */
+export const DOT = ' <span aria-hidden="true">&middot;</span> ';
+
+/**
+ * The start of a task row's second line as safe HTML: "task N", the id briefs and deferral
+ * notes use, then the repo. A task with no issue already shows its id in its title.
+ */
+export function taskHead(task: Task): string {
+  const repo = escapeHtml(task.repo);
+  return task.issueNumber === null ? repo : `task ${String(task.id)}${DOT}${repo}`;
+}
+
 export function taskLabel(task: Task): string {
   return `${task.issueNumber === null ? `Task ${String(task.id)}` : `#${String(task.issueNumber)}`} ${task.title}`;
 }
