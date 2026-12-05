@@ -748,7 +748,7 @@ const MIGRATIONS: string[] = [
      error TEXT,
      to_owner INTEGER NOT NULL DEFAULT 0
    );
-   CREATE INDEX lead_runs_by_task ON lead_runs (task_id, id);
+   CREATE INDEX IF NOT EXISTS lead_runs_by_outcome ON lead_runs (task_id, outcome, id);
    CREATE INDEX lead_runs_open ON lead_runs (ended_at);
    CREATE INDEX task_events_by_task_kind ON task_events (task_id, kind, id);`,
 ];

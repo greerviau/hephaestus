@@ -136,18 +136,16 @@ export class LeadRuns {
     this.end(id, "failed", reason);
     // The task's history keeps the full error; it never reaches chat, unlike the owner's reason.
     this.options.tasks.event(taskId, "lead-run:failed", reason);
-    const recent = this.db
+    // The failures since the task's last decided run, each read by one seek of the outcome index.
+    const failures = this.db
       .prepare(
-        `SELECT outcome, to_owner AS toOwner FROM lead_runs
-         WHERE task_id = ? AND outcome IN ('decided', 'failed') ORDER BY id DESC LIMIT ?`,
+        `SELECT to_owner AS toOwner FROM lead_runs
+         WHERE task_id = ? AND outcome = 'failed' AND id > COALESCE(
+           (SELECT MAX(id) FROM lead_runs WHERE task_id = ? AND outcome = 'decided'), 0)
+         ORDER BY id DESC LIMIT ?`,
       )
-      .all(taskId, FAILURES_TO_OWNER) as { outcome: Outcome; toOwner: number }[];
-    if (
-      recent.length < FAILURES_TO_OWNER ||
-      recent.some((run) => run.outcome !== "failed" || run.toOwner === 1)
-    ) {
-      return;
-    }
+      .all(taskId, taskId, FAILURES_TO_OWNER) as { toOwner: number }[];
+    if (failures.length < FAILURES_TO_OWNER || failures.some((run) => run.toOwner === 1)) return;
     // A failure for the owner to look into, not a question for them to answer.
     await this.options.pipeline.escalateToOwner(
       taskId,

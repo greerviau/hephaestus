@@ -1279,9 +1279,11 @@ describe("schema indexes", () => {
       "audit_runs",
     ],
     [
-      "a task's latest lead runs that decided or failed",
-      `SELECT outcome, to_owner AS toOwner FROM lead_runs
-         WHERE task_id = ? AND outcome IN ('decided', 'failed') ORDER BY id DESC LIMIT ?`,
+      "a task's failed lead runs since its last decided one",
+      `SELECT to_owner AS toOwner FROM lead_runs
+         WHERE task_id = ? AND outcome = 'failed' AND id > COALESCE(
+           (SELECT MAX(id) FROM lead_runs WHERE task_id = ? AND outcome = 'decided'), 0)
+         ORDER BY id DESC LIMIT ?`,
       "lead_runs",
     ],
     [

@@ -62,16 +62,56 @@ async function settle(): Promise<void> {
 const STEP_COUNTS =
   typeof (harness().db.prepare("SELECT 1") as unknown as { stat?: unknown }).stat === "function";
 
-/** Records each statement prepared on the harness's store that reads task_events by kind. */
-function watchHistoryReads(h: Harness): { sql: string; statement: unknown }[] {
+/** Records each statement prepared on the harness's store whose SQL reads accepts. */
+function watchReads(
+  h: Harness,
+  reads: (sql: string) => boolean,
+): { sql: string; statement: unknown }[] {
   const statements: { sql: string; statement: unknown }[] = [];
   const prepare = h.db.prepare.bind(h.db);
   h.db.prepare = (sql: string) => {
     const statement = prepare(sql);
-    if (/\btask_events\b/.test(sql) && /\bkind\b/.test(sql)) statements.push({ sql, statement });
+    if (reads(sql)) statements.push({ sql, statement });
     return statement;
   };
   return statements;
+}
+
+/** Records each statement prepared on the harness's store that reads task_events by kind. */
+function watchHistoryReads(h: Harness): { sql: string; statement: unknown }[] {
+  return watchReads(h, (sql) => /\btask_events\b/.test(sql) && /\bkind\b/.test(sql));
+}
+
+/** Records each statement that reads lead runs by their outcome. */
+function watchOutcomeReads(h: Harness): { sql: string; statement: unknown }[] {
+  return watchReads(
+    h,
+    (sql) => /^\s*SELECT\b/.test(sql) && /\blead_runs\b/.test(sql) && /\boutcome\b/.test(sql),
+  );
+}
+
+/** The VM steps the statements took, where Node's SQLite counts them. */
+function vmSteps(statements: readonly { statement: unknown }[]): number {
+  return statements.reduce(
+    (sum, { statement }) => sum + (statement as { stat(counter: string): number }).stat("vmStep"),
+    0,
+  );
+}
+
+/**
+ * A task whose earlier lead run failed, followed by that many decided runs and stopped runs, as
+ * after many earlier rounds with the lead and restarts during runs.
+ */
+function withRunHistory(h: Harness, other: number): number {
+  const id = admit(h, 5);
+  const insert = h.db.prepare(
+    "INSERT INTO lead_runs (task_id, started_at, ended_at, outcome, error) VALUES (?, 'x', 'x', ?, ?)",
+  );
+  insert.run(id, "failed", "the old error");
+  for (const outcome of ["decided", "stopped"]) {
+    for (let i = 0; i < other; i += 1) insert.run(id, outcome, null);
+  }
+  return id;
 }
 
 const prompt = (call: Call | undefined): string => call?.args.at(-1) ?? "";
@@ -318,14 +358,53 @@ describe("Lead runs", () => {
         for (let i = 0; i < noise; i += 1) h.tasks.event(id, "thread:followed", "noise");
         const statements = watchHistoryReads(h);
         leadRuns(h, fakeHermes().run).tick();
-        return statements.reduce(
-          (sum, { statement }) =>
-            sum + (statement as { stat(counter: string): number }).stat("vmStep"),
-          0,
-        );
+        return vmSteps(statements);
       };
 
       expect(steps(10_000)).toBe(steps(10));
+    },
+  );
+});
+
+describe("Lead run lookups", () => {
+  it("seeks a task's failed and decided runs by their outcome, never walking its other runs", async () => {
+    const h = harness();
+    const id = withRunHistory(h, 3);
+    const statements = watchOutcomeReads(h);
+    const hermes = fakeHermes();
+    const runs = leadRuns(h, hermes.run);
+
+    runs.tick();
+    hermes.calls[0]?.end();
+    await settle();
+
+    expect(prompt(hermes.calls[0])).toContain("the old error");
+    expect(h.tasks.get(id).stage).toBe("Admitted");
+    expect(statements.length).toBeGreaterThanOrEqual(2);
+    for (const { sql } of statements) {
+      const plan = h.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[];
+      const reads = plan.filter((row) => /\blead_runs\b/.test(row.detail));
+      expect(reads.length).toBeGreaterThan(0);
+      for (const row of reads) expect(row.detail).toMatch(/^SEARCH .*\(task_id=\? AND outcome=\?/);
+    }
+  });
+
+  // Older Node builds, such as Node 22, give no statement VM step counts, so this runs only where they do.
+  it.runIf(STEP_COUNTS)(
+    "does the same work to count a task's failures and find its last error whatever its other runs",
+    async () => {
+      const steps = async (other: number): Promise<number> => {
+        const h = harness();
+        withRunHistory(h, other);
+        const statements = watchOutcomeReads(h);
+        const hermes = fakeHermes();
+        leadRuns(h, hermes.run).tick();
+        hermes.calls[0]?.end();
+        await settle();
+        return vmSteps(statements);
+      };
+
+      expect(await steps(10_000)).toBe(await steps(10));
     },
   );
 });
