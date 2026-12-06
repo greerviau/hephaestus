@@ -740,6 +740,8 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE merges ADD COLUMN additions INTEGER;
    ALTER TABLE merges ADD COLUMN deletions INTEGER;
    ALTER TABLE merges ADD COLUMN changed_files INTEGER;`,
+  // The thread usage reads of stats, plots, and Analytics read the threads started in a window.
+  "CREATE INDEX factory_threads_by_created ON factory_threads (created_at);",
 ];
 
 const depths = new WeakMap<Database, number>();
