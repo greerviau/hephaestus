@@ -38,7 +38,7 @@ npm run build
 node dist/cli.js install
 ```
 
-Install asks for a dashboard password of 12 or more characters, then starts the service. The dashboard serves HTTPS only, with a certificate from a local CA install makes: trust the CA once on each device, as [Install](docs/install.md#trust-the-ca-on-each-device) describes. Open `https://<host>:7700` (the default port), sign in, and finish setup. **Home** links to each required step until setup is done:
+Install asks for a dashboard password of 12 or more characters, then starts the service. Open `http://<host>:7700` (the default port), sign in, and finish setup. **Home** links to each required step until setup is done:
 
 1. **Config**: name a private repo to store config versions, such as `you/hephaestus-config`. Hephaestus creates it if needed.
 2. **Machines**: click **Make worker** on each machine that should run tasks. Then sign in Claude or Codex, as the page shows. A worker is ready when its checks pass.

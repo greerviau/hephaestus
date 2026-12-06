@@ -1,6 +1,5 @@
 import type { AddressInfo } from "node:net";
-import type { Server } from "node:https";
-import { TEST_TLS } from "../tls.js";
+import type { Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Sessions } from "../../src/auth.js";
 import { SESSION_COOKIE, createDashboardServer } from "../../src/server.js";
@@ -85,9 +84,9 @@ const routes: Route[] = [
 beforeAll(async () => {
   db = openStore(":memory:");
   cookie = `${SESSION_COOKIE}=${new Sessions(db).create()}`;
-  server = createDashboardServer({ db, instanceId: "test", tls: TEST_TLS, routes });
+  server = createDashboardServer({ db, instanceId: "test", routes });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  base = `https://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
 });
 
 afterAll(async () => {

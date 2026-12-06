@@ -1,5 +1,4 @@
-import type { Server } from "node:https";
-import { TEST_TLS } from "../tls.js";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { hashPassword, writePasswordHash } from "../../src/auth.js";
@@ -101,7 +100,6 @@ async function start(
   server = createDashboardServer({
     db,
     instanceId: "test",
-    tls: TEST_TLS,
     routes: workersRoutes({
       source,
       now: () => NOW,
@@ -111,7 +109,7 @@ async function start(
   });
   const running = server;
   await new Promise<void>((resolve) => running.listen(0, "127.0.0.1", resolve));
-  const base = `https://127.0.0.1:${String((running.address() as AddressInfo).port)}`;
+  const base = `http://127.0.0.1:${String((running.address() as AddressInfo).port)}`;
   const login = await fetch(`${base}/login`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },

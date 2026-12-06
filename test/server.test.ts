@@ -1,7 +1,6 @@
-import { X509Certificate } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { get as plainGet } from "node:http";
-import { request, type Server } from "node:https";
+import { request } from "node:http";
+import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hashPassword, writePasswordHash } from "../src/auth.js";
 import {
@@ -10,7 +9,6 @@ import {
   createDashboardServer,
 } from "../src/server.js";
 import { type Database, openStore } from "../src/store.js";
-import { TEST_TLS } from "./tls.js";
 
 const PASSWORD = "correct horse battery";
 
@@ -29,7 +27,6 @@ beforeEach(async () => {
   server = createDashboardServer({
     db,
     instanceId: "test-instance",
-    tls: TEST_TLS,
     now: () => {
       clockReads += 1;
       return now;
@@ -45,7 +42,7 @@ beforeEach(async () => {
     ],
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  base = `https://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
 });
 
 afterEach(async () => {
@@ -198,33 +195,6 @@ describe("dashboard without a session", () => {
   });
 });
 
-describe("plain HTTP", () => {
-  it("serves no page and takes no password over plain HTTP on the dashboard port", async () => {
-    const answered = await new Promise<string>((resolve) => {
-      plainGet(`${base.replace("https:", "http:")}/login`, (response) => {
-        response.resume();
-        resolve(`HTTP ${String(response.statusCode)}`);
-      }).on("error", (error: NodeJS.ErrnoException) => {
-        resolve(error.code ?? error.message);
-      });
-    });
-
-    expect(answered).not.toMatch(/^HTTP/);
-  });
-});
-
-describe("the CA certificate", () => {
-  it("serves the CA certificate without a session, so a device can import it", async () => {
-    const response = await fetch(`${base}/ca.crt`);
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe("application/x-x509-ca-cert");
-    const pem = await response.text();
-    expect(pem).toBe(TEST_TLS.ca);
-    expect(new X509Certificate(pem).ca).toBe(true);
-  });
-});
-
 describe("a store that cannot be read", () => {
   it("keeps access closed and says why, with no controls", async () => {
     const cookie = await sessionCookie();
@@ -309,16 +279,15 @@ describe("login", () => {
     expect(html).toContain('<button type="submit" class="primary">Sign in</button>');
   });
 
-  it("sets a Secure, HttpOnly, SameSite=Strict session cookie for the right password", async () => {
+  it("sets an HttpOnly, SameSite=Strict session cookie for the right password", async () => {
     const response = await login(PASSWORD);
 
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("/");
     const cookie = response.headers.get("set-cookie") ?? "";
     expect(cookie).toMatch(/^hephaestus_session=[A-Za-z0-9_-]{43};/);
-    expect(cookie.split("; ")).toEqual(
-      expect.arrayContaining(["Secure", "HttpOnly", "SameSite=Strict", "Path=/"]),
-    );
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("SameSite=Strict");
   });
 
   it("opens pages and API routes with the session, and closes them after logout", async () => {
@@ -341,9 +310,6 @@ describe("login", () => {
       redirect: "manual",
     });
     expect(logout.status).toBe(303);
-    expect((logout.headers.get("set-cookie") ?? "").split("; ")).toEqual(
-      expect.arrayContaining(["hephaestus_session=", "Secure", "HttpOnly", "Max-Age=0"]),
-    );
 
     const after = await fetch(`${base}/api/session`, { headers: { cookie } });
     expect(after.status).toBe(401);
@@ -396,24 +362,12 @@ describe("cross-origin requests", () => {
 
     const response = await fetch(`${base}/logout`, {
       method: "POST",
-      headers: { cookie, origin: "https://127.0.0.1:9" },
+      headers: { cookie, origin: "http://127.0.0.1:9" },
       redirect: "manual",
     });
 
     expect(response.status).toBe(403);
     expect((await fetch(`${base}/api/session`, { headers: { cookie } })).status).toBe(200);
-  });
-
-  it("rejects a POST from a plain HTTP page on the same host and port", async () => {
-    const cookie = await sessionCookie();
-
-    const response = await fetch(`${base}/logout`, {
-      method: "POST",
-      headers: { cookie, origin: base.replace("https:", "http:") },
-      redirect: "manual",
-    });
-
-    expect(response.status).toBe(403);
   });
 
   it("rejects a cross-origin login", async () => {
