@@ -11,19 +11,23 @@ afterEach(async () => {
   dashboard = undefined;
 });
 
-/** One task in `repo` that opened a PR, merged, and finished 4 hours after it started. */
-function shipped(h: Harness, repo: string, issue: number): void {
+/** One task in `repo` that opened a PR, merged, and finished `hours` after it started. */
+function shipped(h: Harness, repo: string, issue: number, hours = 4): number {
   h.setClock(NOW - 2 * 86_400_000);
   const id = h.tasks.create({ repo, issueNumber: issue, title: `Work ${String(issue)}` }).id;
-  h.tasks.update(id, { startedAt: new Date(NOW - 2 * 86_400_000).toISOString() });
+  h.tasks.update(id, {
+    startedAt: new Date(NOW - 2 * 86_400_000).toISOString(),
+    prNumber: issue,
+  });
   h.tasks.transition(id, "Queued", "the lead queued the work");
   h.tasks.transition(id, "Implementing", "work started");
   h.tasks.transition(id, "Reviewing", `PR #${String(issue)} at abc`);
   h.tasks.transition(id, "Merging", "approved");
   h.tasks.recordMerge(repo, issue, "m", id, false);
   h.tasks.transition(id, "Validating", "merged");
-  h.setClock(NOW - 2 * 86_400_000 + 4 * 3_600_000);
+  h.setClock(NOW - 2 * 86_400_000 + hours * 3_600_000);
   h.tasks.transition(id, "Done", "checks passed");
+  return id;
 }
 
 /** The page's main region, so the sidebar's own links and forms do not match. */
@@ -476,5 +480,370 @@ describe("Analytics", () => {
     expect(page).toContain("The numbers could not be read.");
     expect(page).toContain('<a href="/analytics?days=7" aria-current="true">7 days</a>');
     expect(page).not.toContain('role="img"');
+  });
+});
+
+/** An engineer or reviewer thread of `taskId`, started two days ago, with its recorded cost. */
+function thread(
+  h: Harness,
+  o: { id: string; taskId: number; kind?: string; model?: string; cost?: number },
+): void {
+  h.setClock(NOW - 2 * 86_400_000);
+  h.events.recordThread({
+    environmentId: "w1",
+    threadId: o.id,
+    title: o.id,
+    providerInstanceId: "i",
+    model: o.model ?? "opus",
+    configVersion: 1,
+    taskId: String(o.taskId),
+    kind: o.kind ?? "implement",
+  });
+  if (o.cost !== undefined) h.events.setUsage("w1", o.id, { costUsd: o.cost });
+}
+
+/** The chart builder's section of the page. */
+function builder(page: string): string {
+  const start = page.indexOf('<section class="sec" id="builder">');
+  if (start < 0) throw new Error("no chart builder on the page");
+  return page.slice(start, page.indexOf("</section>", start));
+}
+
+/** Three tasks: 4 hours costing $0.75, 10 hours costing $2 + $1 in review, and 6 hours with no recorded cost. */
+function threeTasks(h: Harness): void {
+  const a = shipped(h, "octo/app", 1, 4);
+  const b = shipped(h, "octo/app", 2, 10);
+  shipped(h, "octo/app", 3, 6);
+  thread(h, { id: "a1", taskId: a, cost: 0.75 });
+  thread(h, { id: "b1", taskId: b, cost: 2, model: "gpt" });
+  thread(h, { id: "b2", taskId: b, cost: 1, kind: "review" });
+}
+
+describe("Analytics chart builder", () => {
+  it("offers the builder as a plain form that returns to the page, with no chart until one is asked for", async () => {
+    dashboard = await startDashboard();
+    shipped(dashboard.h, "octo/app", 1);
+
+    const section = builder(main((await dashboard.get("/analytics?days=7&bucket=week")).html));
+
+    expect(section).toContain("<h2>Chart builder</h2>");
+    expect(section).toContain('<form class="builder" method="get" action="/analytics#builder">');
+    // The page's period and bucket ride along, so drawing a chart keeps them.
+    expect(section).toContain('<input type="hidden" name="days" value="7">');
+    expect(section).toContain('<input type="hidden" name="bucket" value="week">');
+    for (const name of ["dataset", "x", "y", "mark", "series", "agg", "bins"]) {
+      expect(section).toContain(`<select name="${name}"`);
+    }
+    expect(section).toContain('<button type="submit">Draw</button>');
+    expect(section).not.toContain("<svg");
+  });
+
+  it("plots each task as one point for a scatter of cost against cycle time, and says how many were left out", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+
+    const section = builder(
+      main(
+        (
+          await dashboard.get(
+            "/analytics?days=7&dataset=tasks&x=cycle_time_hours&y=cost_usd&mark=point",
+          )
+        ).html,
+      ),
+    );
+
+    expect(section.match(/class="dot"/g)).toHaveLength(2);
+    expect(section).toContain('data-tip="cycle_time_hours 4\ncost_usd 0.75"');
+    expect(section).toContain('data-tip="cycle_time_hours 10\ncost_usd 3"');
+    // The task with no recorded cost is not drawn at zero; the page counts it instead.
+    expect(section).not.toContain('cost_usd 0"');
+    expect(section).toContain(
+      "1 row left out because it has no recorded cycle_time_hours or cost_usd.",
+    );
+    expect(section).toContain('<th scope="row">4</th><td class="r">0.75</td>');
+    expect(section).toContain('<option value="cost_usd" selected>');
+    expect(section).toContain('<option value="point" selected>');
+  });
+
+  it("draws a bar per category with the sum of a number field", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+
+    const section = builder(
+      main((await dashboard.get("/analytics?days=7&dataset=threads&x=role&y=cost_usd")).html),
+    );
+
+    expect(section.match(/class="bar"/g)).toHaveLength(2);
+    expect(section).toContain('data-tip="engineer\nsum of cost_usd 2.75"');
+    expect(section).toContain('data-tip="reviewer\nsum of cost_usd 1"');
+    expect(section).toContain('<th scope="row">engineer</th><td class="r">2.75</td>');
+  });
+
+  it("splits bars into series side by side, one per value of a category field, with a legend", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+
+    const section = builder(
+      main(
+        (await dashboard.get("/analytics?days=7&dataset=threads&x=role&y=cost_usd&series=model"))
+          .html,
+      ),
+    );
+
+    expect(section).toContain('<ul class="legend">');
+    expect(section).toContain("</span>gpt</li>");
+    expect(section).toContain("</span>opus</li>");
+    expect(section).toContain('data-tip="engineer\ngpt 2\nopus 0.75"');
+    // The reviewer ran only on opus, so gpt draws no bar there, and its tip sums no threads to 0.
+    expect(section).toContain('data-tip="reviewer\ngpt 0\nopus 1"');
+    expect(section.match(/class="bar"/g)).toHaveLength(3);
+    // The engineer's two bars stand side by side, not over each other.
+    const xs = [...section.matchAll(/<rect class="bar" x="([\d.]+)"/g)].map((m) => m[1]);
+    expect(new Set(xs).size).toBe(3);
+    expect(section).toContain('<th scope="col" class="r">gpt</th>');
+  });
+
+  it("gives a mean over no rows no reading, not zero", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+
+    const section = builder(
+      main(
+        (
+          await dashboard.get(
+            "/analytics?days=7&dataset=threads&x=role&y=cost_usd&series=model&agg=mean",
+          )
+        ).html,
+      ),
+    );
+
+    // No reviewer thread ran on gpt, so gpt has no mean there.
+    expect(section).toContain('data-tip="reviewer\ngpt no reading\nopus 1"');
+    expect(section).toContain(
+      '<th scope="row">reviewer</th><td class="r"></td><td class="r">1</td>',
+    );
+  });
+
+  it("draws a line chart as one line per series in its own color", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+
+    const byRole = builder(
+      main(
+        (
+          await dashboard.get(
+            "/analytics?days=7&dataset=threads&x=started_at&y=cost_usd&series=role&mark=line",
+          )
+        ).html,
+      ),
+    );
+    expect(byRole.match(/<path /g)).toHaveLength(2);
+    expect(byRole).toContain('fill="none" stroke="var(--series-1)"');
+    expect(byRole).toContain('fill="none" stroke="var(--series-2)"');
+
+    // Each task as a point on a number axis, joined in order of cycle time.
+    const raw = builder(
+      main(
+        (
+          await dashboard.get(
+            "/analytics?days=7&dataset=tasks&x=cycle_time_hours&y=cost_usd&agg=none&mark=line",
+          )
+        ).html,
+      ),
+    );
+    expect(raw.match(/<path /g)).toHaveLength(1);
+    expect(raw).toContain('fill="none" stroke="var(--series-1)"');
+    expect(raw.match(/class="dot"/g)).toHaveLength(2);
+  });
+
+  it("says a chart has too many points to draw, without the store banner", async () => {
+    dashboard = await startDashboard();
+    const h = dashboard.h;
+    const task = shipped(h, "octo/app", 1);
+    for (let i = 0; i < 2001; i++) thread(h, { id: `t${String(i)}`, taskId: task, cost: 1 });
+
+    const page = main(
+      (
+        await dashboard.get(
+          "/analytics?days=7&dataset=threads&x=started_at&y=cost_usd&agg=none&mark=point",
+        )
+      ).html,
+    );
+    const section = builder(page);
+
+    expect(section).toContain(
+      "That is 2001 points, more than a chart can show. Pick a shorter period or an aggregation.",
+    );
+    expect(section).not.toContain("<svg");
+    expect(page).not.toContain("Hephaestus could not read its store");
+  });
+
+  it("bins a number X field into a histogram", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+
+    const section = builder(
+      main((await dashboard.get("/analytics?days=7&dataset=tasks&x=cycle_time_hours&bins=5")).html),
+    );
+
+    // Cycle times 4, 6, and 10 hours in five bins from 4 to 10.
+    expect(section).toContain('<th scope="row">4-5.2</th><td class="r">1</td>');
+    expect(section).toContain('<th scope="row">5.2-6.4</th><td class="r">1</td>');
+    expect(section).toContain('<th scope="row">6.4-7.6</th><td class="r">0</td>');
+    expect(section).toContain('<th scope="row">8.8-10</th><td class="r">1</td>');
+    expect(section.match(/class="bar"/g)).toHaveLength(3);
+  });
+
+  it("groups a time X field by the page's bucket", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+
+    const daily = builder(
+      main((await dashboard.get("/analytics?days=7&dataset=merges&x=merged_at")).html),
+    );
+    expect(daily).toContain("count of merges by merged_at by UTC day");
+    expect(daily).toContain('<th scope="row">11-23</th><td class="r">3</td>');
+
+    const weekly = builder(
+      main((await dashboard.get("/analytics?days=30&bucket=week&dataset=merges&x=merged_at")).html),
+    );
+    expect(weekly).toContain("count of merges by merged_at by UTC week");
+    // Nov 23, 2026 is a Monday.
+    expect(weekly).toContain('<th scope="row">11-23</th><td class="r">3</td>');
+  });
+
+  it("charts the picker's project over the page's period", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+    shipped(dashboard.h, "octo/lib", 4);
+
+    const response = await fetch(`${dashboard.base}/analytics?days=all&dataset=tasks&x=project`, {
+      headers: { cookie: `${dashboard.cookie}; ${PROJECT_COOKIE}=octo%2Fapp` },
+    });
+    const section = builder(main(await response.text()));
+
+    expect(section).toContain("3 rows for octo/app over all time");
+    expect(section).toContain('<th scope="row">octo/app</th><td class="r">3</td>');
+    expect(section).not.toContain("octo/lib");
+  });
+
+  it("charts only the tasks done in the page's period", async () => {
+    dashboard = await startDashboard();
+    const h = dashboard.h;
+    shipped(h, "octo/app", 1);
+    // A second task that finished 10 days ago, outside a 7-day period but inside 30 days.
+    h.setClock(NOW - 10 * 86_400_000);
+    const old = h.tasks.create({ repo: "octo/app", issueNumber: 2, title: "Old work" }).id;
+    h.tasks.transition(old, "Queued", "the lead queued the work");
+    h.tasks.transition(old, "Implementing", "work started");
+    h.tasks.transition(old, "Reviewing", "PR #2 at abc");
+    h.tasks.transition(old, "Merging", "approved");
+    h.tasks.transition(old, "Validating", "merged");
+    h.tasks.transition(old, "Done", "checks passed");
+    const ask = async (days: string): Promise<string> =>
+      builder(
+        main((await dashboard?.get(`/analytics?days=${days}&dataset=tasks&x=project`))?.html ?? ""),
+      );
+
+    const week = await ask("7");
+    expect(week).toContain("1 row for all projects in the last 7 days");
+    expect(week).toContain('<th scope="row">octo/app</th><td class="r">1</td>');
+
+    const month = await ask("30");
+    expect(month).toContain("2 rows for all projects in the last 30 days");
+    expect(month).toContain('<th scope="row">octo/app</th><td class="r">2</td>');
+  });
+
+  it("keeps the chart's setup in the period and bucket links, so a chart can be linked", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+
+    const page = main(
+      (await dashboard.get("/analytics?days=7&dataset=threads&x=role&y=cost_usd&series=model"))
+        .html,
+    );
+
+    expect(page).toContain(
+      '<a href="/analytics?dataset=threads&amp;x=role&amp;y=cost_usd&amp;series=model">30 days</a>',
+    );
+    expect(page).toContain(
+      '<a href="/analytics?days=7&amp;bucket=week&amp;dataset=threads&amp;x=role&amp;y=cost_usd&amp;series=model">Week</a>',
+    );
+  });
+
+  it("names the fields and options that fit an invalid request instead of drawing a chart", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+    const ask = async (query: string): Promise<string> =>
+      builder(main((await dashboard?.get(`/analytics?days=7&${query}`))?.html ?? ""));
+
+    const unknownX = await ask("dataset=tasks&x=model");
+    expect(unknownX).toContain(
+      "Tasks have no field model. Pick one of done_at, started_at, merged_at, task, project, cycle_time_hours, review_rounds, cost_usd, tokens, and threads.",
+    );
+    expect(unknownX).not.toContain("<svg");
+
+    expect(await ask("dataset=tasks&x=project&y=project")).toContain(
+      "Y must be a number field. For tasks, pick one of cycle_time_hours, review_rounds, cost_usd, tokens, and threads, or leave it empty to count rows.",
+    );
+    expect(await ask("dataset=merges&x=merged_at&y=task")).toContain(
+      "Merges have no number fields, so leave Y empty to count rows.",
+    );
+    expect(await ask("dataset=tasks&x=project&series=cost_usd")).toContain(
+      "The series split must be a category field. For tasks, pick task or project.",
+    );
+    expect(await ask("dataset=tasks&x=project&mark=pie")).toContain(
+      "The chart type must be bar, line, or point.",
+    );
+    expect(await ask("dataset=tasks&x=project&agg=mean")).toContain(
+      "The mean aggregation needs a Y field. For tasks, pick one of cycle_time_hours, review_rounds, cost_usd, tokens, and threads.",
+    );
+    expect(await ask("dataset=tasks&x=project&bins=5")).toContain(
+      "Bins group a number X field. For tasks, pick one of cycle_time_hours, review_rounds, cost_usd, tokens, and threads.",
+    );
+    expect(await ask("dataset=tasks&x=cycle_time_hours&y=cost_usd&agg=none")).toContain(
+      "Plotting each row needs the point or line chart type, not bar.",
+    );
+    expect(await ask("dataset=tasks&x=project&y=cost_usd&agg=none&mark=point")).toContain(
+      "Plotting each row needs a number or time X field. For tasks, pick one of done_at, started_at, merged_at, cycle_time_hours, review_rounds, cost_usd, tokens, and threads.",
+    );
+    expect(await ask("dataset=pies&x=project")).toContain(
+      "Pick a dataset: tasks, merges, threads, or stage changes.",
+    );
+    const noX = await ask("dataset=tasks");
+    expect(noX).toContain("Pick an X field.");
+    expect(noX).not.toContain("<svg");
+  });
+
+  it("says a chart has too many day buckets to draw, without the store banner", async () => {
+    dashboard = await startDashboard();
+    const h = dashboard.h;
+    shipped(h, "octo/app", 1);
+    h.setClock(Date.parse("2024-03-01T12:00:00Z"));
+    const old = h.tasks.create({ repo: "octo/app", issueNumber: 9, title: "Old work" }).id;
+    h.tasks.transition(old, "Queued", "the lead queued the work");
+
+    const page = main((await dashboard.get("/analytics?days=all&dataset=stage_changes&x=at")).html);
+    const section = builder(page);
+
+    expect(section).toContain(
+      "Grouping by day gives more than the 400 bars a chart can show. Pick a shorter period or a longer Group by.",
+    );
+    expect(section).not.toContain("<svg");
+    expect(page).not.toContain("Hephaestus could not read its store");
+  });
+
+  it("says when nothing recorded fits the chart instead of drawing an empty one", async () => {
+    dashboard = await startDashboard();
+    shipped(dashboard.h, "octo/app", 1);
+
+    const section = builder(
+      main((await dashboard.get("/analytics?days=7&dataset=tasks&x=project&y=cost_usd")).html),
+    );
+
+    expect(section).toContain(
+      "No tasks in the last 7 days for all projects have a recorded project and cost_usd.",
+    );
+    expect(section).not.toContain("<svg");
   });
 });

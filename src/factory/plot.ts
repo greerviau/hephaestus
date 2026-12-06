@@ -76,7 +76,57 @@ export interface PlotSpec {
   repo?: string | undefined;
 }
 
-type PlotResult =
+/**
+ * A request that would draw more than a chart can show: more time buckets than
+ * `MAX_PLOT_CATEGORIES`, or more raw points than `MAX_RAW_POINTS`.
+ */
+export class PlotTooLargeError extends Error {
+  constructor(
+    message: string,
+    readonly limit: "buckets" | "points",
+    readonly count: number,
+  ) {
+    super(message);
+  }
+}
+
+/** The time a chart reads rows from, with how its title and sentences name it. */
+interface Span extends StatsWindow {
+  /** "last 7d" or "all time", after a comma in the title. */
+  title: string;
+  /** "in the last 7d" or "over all time", in a sentence. */
+  phrase: string;
+}
+
+/**
+ * The span a chat window names, or the dashboard's period in days. "all" reads
+ * every recorded row, so it has no start.
+ */
+function spanOf(spec: { window?: string | undefined; days?: number | "all"; now: Date }): Span {
+  if (spec.days === "all") {
+    return {
+      label: "all time",
+      since: "",
+      until: spec.now.toISOString(),
+      title: "all time",
+      phrase: "over all time",
+    };
+  }
+  if (spec.days !== undefined) {
+    const words = `${String(spec.days)} ${spec.days === 1 ? "day" : "days"}`;
+    return {
+      label: words,
+      since: new Date(spec.now.getTime() - spec.days * DAY).toISOString(),
+      until: spec.now.toISOString(),
+      title: `last ${words}`,
+      phrase: `in the last ${words}`,
+    };
+  }
+  const window = parseWindow(spec.window, spec.now);
+  return { ...window, title: `last ${window.label}`, phrase: `in the last ${window.label}` };
+}
+
+export type PlotResult =
   | { kind: "chart"; figure: PlotFigure; rows: number }
   /** Nothing recorded in the window fits the request, so there is nothing to draw. */
   | { kind: "no-data"; message: string };
@@ -143,12 +193,13 @@ function load(db: Database, dataset: PlotDataset, window: StatsWindow, repo: str
         tokens: tokenSum(row.input, row.output),
       }));
     case "stage_changes":
+      // A range on kind, unlike LIKE, lets the (kind, at) index find the stage changes.
       return (
         db
           .prepare(
             `SELECT e.at, SUBSTR(e.kind, 7) AS stage, c.id, c.repo
              FROM task_events e JOIN tasks c ON c.id = e.task_id
-             WHERE e.kind LIKE 'stage:%' AND e.at >= @since AND e.at <= @until
+             WHERE e.kind >= 'stage:' AND e.kind < 'stage;' AND e.at >= @since AND e.at <= @until
                AND (@repo IS NULL OR c.repo = @repo) ORDER BY e.id`,
           )
           .all(params) as { at: string; stage: string; id: number; repo: string }[]
@@ -202,14 +253,17 @@ function timeBuckets(
   by: PlotBucket,
   times: readonly number[],
 ): { keys: number[]; labels: string[] } {
-  const first = bucketStart(Math.min(Date.parse(window.since), ...times), by);
+  const starts = window.since === "" ? times : [Date.parse(window.since), ...times];
+  const first = bucketStart(Math.min(...starts), by);
   const last = bucketStart(Math.max(Date.parse(window.until), ...times), by);
   const keys: number[] = [];
   for (let t = first; t <= last; t = nextBucket(t, by)) {
     keys.push(t);
     if (keys.length > MAX_PLOT_CATEGORIES) {
-      throw new Error(
+      throw new PlotTooLargeError(
         `Grouping ${new Date(first).toISOString().slice(0, 10)} to ${new Date(last).toISOString().slice(0, 10)} by ${by} gives more than the ${String(MAX_PLOT_CATEGORIES)} bars a chart can show. Use a shorter window, a filter, or a longer x_bucket.`,
+        "buckets",
+        keys.length,
       );
     }
   }
@@ -259,8 +313,12 @@ const asNumber = (value: Value, kind: FieldKind): number =>
 /**
  * A chart of recorded factory data, described as data rather than code, because
  * factory profiles may not run code on the host. Nothing in the window gives `no-data`.
+ * `days`, the dashboard's period, takes the place of `window` when given.
  */
-export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotResult {
+export function plotData(
+  db: Database,
+  spec: PlotSpec & { now?: Date; days?: number | "all" },
+): PlotResult {
   const { dataset } = spec;
   const mark = spec.mark ?? "bar";
   const xKind = fieldKind(dataset, spec.x, "x");
@@ -303,7 +361,11 @@ export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotRes
     );
   }
 
-  const window = parseWindow(spec.window, spec.now ?? new Date());
+  const window = spanOf({
+    window: spec.window,
+    ...(spec.days === undefined ? {} : { days: spec.days }),
+    now: spec.now ?? new Date(),
+  });
   const repo = spec.repo ?? null;
   const where = repo ?? "all projects";
   const all = load(db, dataset, window, repo).filter((row) =>
@@ -313,7 +375,7 @@ export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotRes
   if (all.length === 0) {
     return {
       kind: "no-data",
-      message: `No ${dataset.replace("_", " ")}${filtered} are recorded in the last ${window.label} for ${where}.`,
+      message: `No ${dataset.replace("_", " ")}${filtered} are recorded ${window.phrase} for ${where}.`,
     };
   }
   const needed = [spec.x, ...(aggregate === "count" || spec.y === undefined ? [] : [spec.y])];
@@ -326,7 +388,7 @@ export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotRes
   if (rows.length === 0) {
     return {
       kind: "no-data",
-      message: `No ${dataset.replace("_", " ")}${filtered} in the last ${window.label} for ${where} have a recorded ${needed.join(" and ")}.`,
+      message: `No ${dataset.replace("_", " ")}${filtered} ${window.phrase} for ${where} have a recorded ${needed.join(" and ")}.`,
     };
   }
 
@@ -356,8 +418,10 @@ export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotRes
   if (aggregate === "none") {
     const values = rows.map((row) => asNumber(row[spec.x] ?? null, xKind));
     if (rows.length > MAX_RAW_POINTS) {
-      throw new Error(
+      throw new PlotTooLargeError(
         `That is ${String(rows.length)} points, more than the ${String(MAX_RAW_POINTS)} a chart can show. Use a shorter window, a filter, or an aggregate.`,
+        "points",
+        rows.length,
       );
     }
     axis = {
@@ -459,7 +523,7 @@ export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotRes
         : spec.x;
   const title =
     spec.title ??
-    `${yText[0]?.toUpperCase() ?? ""}${yText.slice(1)} by ${spec.x}, last ${window.label}${repo === null ? "" : `, ${repo}`}`;
+    `${yText[0]?.toUpperCase() ?? ""}${yText.slice(1)} by ${spec.x}, ${window.title}${repo === null ? "" : `, ${repo}`}`;
   const split =
     spec.series === undefined
       ? ""
@@ -470,7 +534,7 @@ export function plotData(db: Database, spec: PlotSpec & { now?: Date }): PlotRes
     figure: {
       title,
       caption:
-        `${plural(rows.length, "row")}${filtered} for ${where} in the last ${window.label}, each ${PLOT_DATASET_ROWS[dataset]}: ${yText} by ${xText}${split}.` +
+        `${plural(rows.length, "row")}${filtered} for ${where} ${window.phrase}, each ${PLOT_DATASET_ROWS[dataset]}: ${yText} by ${xText}${split}.` +
         leftOut +
         notes.join(""),
       mark,

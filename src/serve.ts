@@ -9,6 +9,7 @@ import { offerStarterSkills } from "./config/starter-skills.js";
 import { ConfigStore } from "./config/store.js";
 import { ROLE_NAMES } from "./config/document.js";
 import { analytics } from "./factory/analytics.js";
+import { plotData } from "./factory/plot.js";
 import type { Intake } from "./factory/intake.js";
 import type { Pipeline } from "./factory/pipeline.js";
 import { PullRequestEvidence } from "./factory/pr-evidence.js";
@@ -301,6 +302,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     mcp: engine.mcp,
     store,
     analytics: (query) => analytics(db, query),
+    plot: (spec) => plotData(db, spec),
     metrics: {
       settings: metricSettings,
       samples: (source, since, until) => readSamples(db, source, since, until),

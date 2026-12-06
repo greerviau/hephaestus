@@ -576,10 +576,10 @@ export interface Row {
   wholeRow?: boolean;
 }
 
-/** "A", "A and B", or "A, B, and C". */
-export function sentenceList(items: readonly string[]): string {
-  if (items.length <= 2) return items.join(" and ");
-  return `${items.slice(0, -1).join(", ")}, and ${items.at(-1) ?? ""}`;
+/** "A", "A and B", or "A, B, and C", or with "or" as the joining word, "A, B, or C". */
+export function sentenceList(items: readonly string[], word: "and" | "or" = "and"): string {
+  if (items.length <= 2) return items.join(` ${word} `);
+  return `${items.slice(0, -1).join(", ")}, ${word} ${items.at(-1) ?? ""}`;
 }
 
 /** A hairline list of rows: a title with a line under it, and content at the right. */

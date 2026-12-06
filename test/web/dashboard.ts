@@ -7,6 +7,7 @@ import { Sessions } from "../../src/auth.js";
 import { ROLE_NAMES } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { analytics } from "../../src/factory/analytics.js";
+import { plotData } from "../../src/factory/plot.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
 import { ScheduledReports } from "../../src/factory/reports.js";
 import { Screener } from "../../src/factory/screener.js";
@@ -167,6 +168,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     reports,
     scripts: new ScriptProposals({ ...h, now: () => new Date(NOW) }),
     analytics: (query) => analytics(h.db, { ...query, now: new Date(NOW) }),
+    plot: (spec) => plotData(h.db, { ...spec, now: new Date(NOW) }),
     metrics: {
       settings: () => DEFAULT_METRICS,
       samples: (source, since, until) => readSamples(h.db, source, since, until),

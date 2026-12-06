@@ -1,5 +1,7 @@
 import { BUCKETS, type Analytics, type Bucket } from "../factory/analytics.js";
+import { PlotTooLargeError } from "../factory/plot.js";
 import { MONTHS } from "../time.js";
+import { builderQuery, chartBuilder } from "./chart-builder.js";
 import { columns, legend, line, tableFold, type Series } from "./charts.js";
 import { CHART_TIP_SCRIPT_TAG } from "./chart-tip.js";
 import type { FactoryPages } from "./factory.js";
@@ -33,12 +35,17 @@ const BUCKET_WORDS: Record<Bucket, { name: string; per: string; numbers: string 
   month: { name: "Month", per: "month", numbers: "Monthly numbers" },
 };
 
-/** The page's address for a period and bucket, leaving out each one at its default. */
-function pageHref(span: string, bucket: Bucket): string {
-  const query = new URLSearchParams();
-  if (span !== DEFAULT_SPAN) query.set("days", span);
-  if (bucket !== "day") query.set("bucket", bucket);
-  const text = query.toString();
+/** The page's period and bucket as query parameters, leaving out each one at its default. */
+function spanQuery(span: string, bucket: Bucket): [string, string][] {
+  return [
+    ...(span === DEFAULT_SPAN ? [] : [["days", span] as [string, string]]),
+    ...(bucket === "day" ? [] : [["bucket", bucket] as [string, string]]),
+  ];
+}
+
+/** The page's address for a period and bucket, keeping the chart builder's choices. */
+function pageHref(span: string, bucket: Bucket, builder: [string, string][]): string {
+  const text = new URLSearchParams([...spanQuery(span, bucket), ...builder]).toString();
   return text === "" ? "/analytics" : `/analytics?${text}`;
 }
 
@@ -384,7 +391,7 @@ function sizeSection(data: Analytics, labels: string[], tips: string[]): string 
 
 /**
  * The Analytics page: totals, finished tasks per bucket, spend and tokens, PR size and review,
- * and trends, for the sidebar's project.
+ * trends, and a chart builder, for the sidebar's project.
  */
 export function analyticsRoutes(factory: FactoryPages): Route[] {
   return [
@@ -398,13 +405,14 @@ export function analyticsRoutes(factory: FactoryPages): Route[] {
         const bucket = BUCKETS.find((value) => value === url.searchParams.get("bucket")) ?? "day";
         const repo = shell?.project;
         const zone = zoneOf(request);
+        const builder = builderQuery(url.searchParams);
         const data = store.read("analytics", () =>
           factory.analytics({ ...(repo === undefined ? {} : { repo }), days, bucket, zone }),
         );
         const scale = segmented(
           "Group by",
           BUCKETS.map((value) => ({
-            href: pageHref(span, value),
+            href: pageHref(span, value, builder),
             label: BUCKET_WORDS[value].name,
             current: value === bucket,
           })),
@@ -412,7 +420,7 @@ export function analyticsRoutes(factory: FactoryPages): Route[] {
         const period = segmented(
           "Period",
           SPANS.map(({ value, label }) => ({
-            href: pageHref(value, bucket),
+            href: pageHref(value, bucket, builder),
             label,
             current: value === span,
           })),
@@ -434,7 +442,24 @@ export function analyticsRoutes(factory: FactoryPages): Route[] {
             data.value.usage.threads === 0;
           body = nothing
             ? empty("Nothing to chart yet.")
-            : `${totals(data.value)}${charts(data.value)}${CHART_TIP_SCRIPT_TAG}`;
+            : `${totals(data.value)}${charts(data.value)}${chartBuilder({
+                params: url.searchParams,
+                hidden: spanQuery(span, bucket),
+                bucket,
+                draw: (spec) =>
+                  store.read("chart builder", () => {
+                    try {
+                      return factory.plot({
+                        ...spec,
+                        ...(repo === undefined ? {} : { repo }),
+                        days,
+                      });
+                    } catch (error) {
+                      if (error instanceof PlotTooLargeError) return error;
+                      throw error;
+                    }
+                  }),
+              })}${CHART_TIP_SCRIPT_TAG}`;
         }
         render("Analytics", `${store.banner}${body}`, {
           section: "/analytics",

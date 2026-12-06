@@ -7,6 +7,7 @@ import type { FactoryModel } from "../hermes/factory-model.js";
 import type { Messaging } from "../messaging.js";
 import type { ConfigStore } from "../config/store.js";
 import type { Analytics, Bucket } from "../factory/analytics.js";
+import type { PlotResult, PlotSpec } from "../factory/plot.js";
 import type { Task, TaskStore } from "../factory/tasks.js";
 import type { FactoryMcp } from "../factory/mcp.js";
 import type { PullRequestEvidence } from "../factory/pr-evidence.js";
@@ -122,6 +123,8 @@ export interface FactoryPages {
     bucket: Bucket;
     zone: string;
   }) => Analytics;
+  /** A chart builder's chart over the dashboard's period. */
+  plot: (spec: PlotSpec & { days: number | "all" }) => PlotResult;
   workers?: Pick<WorkerManager, "views">;
   environments: EnvironmentSource;
   /** Deploys versions to every worker in the background; an approval starts one. */
