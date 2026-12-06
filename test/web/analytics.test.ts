@@ -597,7 +597,31 @@ describe("Analytics chart builder", () => {
     // The reviewer ran only on opus, so gpt draws no bar there, and its tip sums no threads to 0.
     expect(section).toContain('data-tip="reviewer\ngpt 0\nopus 1"');
     expect(section.match(/class="bar"/g)).toHaveLength(3);
+    // The engineer's two bars stand side by side, not over each other.
+    const xs = [...section.matchAll(/<rect class="bar" x="([\d.]+)"/g)].map((m) => m[1]);
+    expect(new Set(xs).size).toBe(3);
     expect(section).toContain('<th scope="col" class="r">gpt</th>');
+  });
+
+  it("gives a mean over no rows no reading, not zero", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+
+    const section = builder(
+      main(
+        (
+          await dashboard.get(
+            "/analytics?days=7&dataset=threads&x=role&y=cost_usd&series=model&agg=mean",
+          )
+        ).html,
+      ),
+    );
+
+    // No reviewer thread ran on gpt, so gpt has no mean there.
+    expect(section).toContain('data-tip="reviewer\ngpt no reading\nopus 1"');
+    expect(section).toContain(
+      '<th scope="row">reviewer</th><td class="r"></td><td class="r">1</td>',
+    );
   });
 
   it("bins a number X field into a histogram", async () => {

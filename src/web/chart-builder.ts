@@ -20,15 +20,9 @@ type Dataset = PlotSpec["dataset"];
 const PARAMS = ["dataset", "x", "y", "mark", "series", "agg", "bins"] as const;
 const BINS = ["5", "10", "20"] as const;
 
-/** "a or b", or "a, b, or c". */
-function orList(items: readonly string[]): string {
-  if (items.length <= 2) return items.join(" or ");
-  return `${items.slice(0, -1).join(", ")}, or ${items.at(-1) ?? ""}`;
-}
-
 /** "a or b" for two choices, or "one of a, b, and c" for more. */
 function pick(items: readonly string[]): string {
-  return items.length <= 2 ? items.join(" or ") : `one of ${sentenceList(items)}`;
+  return items.length <= 2 ? sentenceList(items, "or") : `one of ${sentenceList(items)}`;
 }
 
 const words = (dataset: Dataset): string => dataset.replace("_", " ");
@@ -58,7 +52,7 @@ function parse(choice: (name: string) => string, bucket: Bucket): Parsed {
   if (dataset === undefined) {
     return {
       kind: "invalid",
-      problems: [`Pick a dataset: ${orList(PLOT_DATASETS.map(words))}.`],
+      problems: [`Pick a dataset: ${sentenceList(PLOT_DATASETS.map(words), "or")}.`],
     };
   }
   const kinds = PLOT_FIELDS[dataset];
@@ -91,13 +85,14 @@ function parse(choice: (name: string) => string, bucket: Bucket): Parsed {
     );
   }
   const markValue = mark === "" ? "bar" : PLOT_MARKS.find((value) => value === mark);
-  if (markValue === undefined) problems.push(`The chart type must be ${orList(PLOT_MARKS)}.`);
+  if (markValue === undefined)
+    problems.push(`The chart type must be ${sentenceList(PLOT_MARKS, "or")}.`);
   const aggregate = agg === "" ? undefined : PLOT_AGGREGATES.find((value) => value === agg);
   if (agg !== "" && aggregate === undefined) {
-    problems.push(`The aggregation must be ${orList(PLOT_AGGREGATES)}.`);
+    problems.push(`The aggregation must be ${sentenceList(PLOT_AGGREGATES, "or")}.`);
   }
   if (bins !== "" && !BINS.some((value) => value === bins)) {
-    problems.push(`Bins must be ${orList(BINS)}.`);
+    problems.push(`Bins must be ${sentenceList(BINS, "or")}.`);
   }
   if (problems.length > 0 || markValue === undefined) return { kind: "invalid", problems };
 
