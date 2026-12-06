@@ -1,7 +1,6 @@
 import type { FactoryPages } from "../../src/web/factory.js";
 import type { HostReadings } from "../../src/host-health.js";
-import type { Server } from "node:https";
-import { TEST_TLS } from "../tls.js";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Sessions } from "../../src/auth.js";
 import { ROLE_NAMES } from "../../src/config/document.js";
@@ -194,7 +193,6 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
   const server: Server = createDashboardServer({
     db: sessions,
     instanceId: "test",
-    tls: TEST_TLS,
     shell: shellSource(factory),
     routes: [
       ...dashboardRoutes(factory),
@@ -215,7 +213,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     ],
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const base = `https://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
   return {
     base,
     cookie,

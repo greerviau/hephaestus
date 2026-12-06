@@ -5,10 +5,9 @@
 - Records baseline hashes of the owner's config before writing anything.
 - Creates `~/.hephaestus/` (mode 700) with `config.json`, `state.db`, and `baseline.json`.
 - Stores the dashboard password as a scrypt hash.
-- Creates the dashboard's local CA and HTTPS certificate in `~/.hephaestus/tls/`, with the keys mode 600, and prints the CA's path and SHA-256 fingerprint.
 - Writes `~/.config/systemd/user/hephaestus.service`, then enables and starts it.
 - Refuses a second install, passwords shorter than 12 or longer than 256 characters, and an existing unit file it did not write.
-- Waits until its own dashboard answers on the port over HTTPS with a certificate from its CA, and rolls back the service and `~/.hephaestus/` if it never does.
+- Waits until its own dashboard answers on the port, and rolls back the service and `~/.hephaestus/` if it never does.
 
 ## How to reach it
 

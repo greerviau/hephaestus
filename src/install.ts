@@ -20,7 +20,6 @@ import { ConfigStore } from "./config/store.js";
 import type { Paths } from "./paths.js";
 import { UnitExistsError, unitFile, type ServiceManager } from "./service.js";
 import { openStore } from "./store.js";
-import { dashboardNames, ensureDashboardCertificate } from "./tls.js";
 
 export class AlreadyInstalledError extends Error {
   constructor(root: string) {
@@ -58,8 +57,7 @@ interface InstallOptions {
 }
 
 /**
- * Records the baseline, creates ~/.hephaestus with the dashboard's local CA
- * and certificate, and starts the service. If any
+ * Records the baseline, creates ~/.hephaestus, and starts the service. If any
  * step fails, it removes what it created and rethrows.
  */
 export async function install(options: InstallOptions): Promise<void> {
@@ -111,7 +109,6 @@ export async function install(options: InstallOptions): Promise<void> {
     } finally {
       db.close();
     }
-    ensureDashboardCertificate(paths.tls, dashboardNames(config.host));
     serviceAttempted = true;
     service.install(unitFile(options.nodePath, options.cliPath));
     await options.waitForReady(config);

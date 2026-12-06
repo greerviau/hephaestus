@@ -41,7 +41,6 @@ function parts(): LoopParts {
     reports: { tick: vi.fn(done) },
     backups: { store: new ConfigStore(openStore(":memory:")), dir },
     checkpoint: vi.fn(done),
-    certificate: { renew: vi.fn() },
   };
 }
 
@@ -59,21 +58,6 @@ function hold(): { pass: () => Promise<void>; finish: () => void } {
 }
 
 describe("serviceLoops", () => {
-  it("checks the dashboard certificate for renewal every six hours while the service runs", async () => {
-    const renew = vi.fn();
-    const renewal = serviceLoops({ ...parts(), certificate: { renew } }).filter(
-      (loop) => loop.failure === "Renewing the dashboard certificate failed",
-    );
-    for (const loop of renewal) loops.start(loop);
-
-    await vi.advanceTimersByTimeAsync(6 * 60 * 60_000 - 1);
-    expect(renew).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(renew).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(6 * 60 * 60_000);
-    expect(renew).toHaveBeenCalledTimes(2);
-  });
-
   it("starts no worker tick while the last one runs", async () => {
     const slow = hold();
     const tick = vi.fn(slow.pass);

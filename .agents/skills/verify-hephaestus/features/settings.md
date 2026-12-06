@@ -25,7 +25,7 @@ printf '%s\n' 'correct horse battery' | test/container/as-owner.sh "$name" sh -c
 Sign in:
 
 ```sh
-cookie=$(test/container/as-owner.sh "$name" curl -s --cacert .hephaestus/tls/ca.pem -D - -o /dev/null --data-urlencode 'password=correct horse battery' https://127.0.0.1:7700/login \
+cookie=$(test/container/as-owner.sh "$name" curl -s -D - -o /dev/null --data-urlencode 'password=correct horse battery' http://127.0.0.1:7700/login \
   | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\);.*/\1/p')
 test -n "$cookie" && echo "signed in"
 ```
@@ -33,11 +33,11 @@ test -n "$cookie" && echo "signed in"
 Then drive the page:
 
 ```sh
-test/container/as-owner.sh "$name" curl -s --cacert .hephaestus/tls/ca.pem -H "cookie: $cookie" https://127.0.0.1:7700/config/versions
-test/container/as-owner.sh "$name" curl -s --cacert .hephaestus/tls/ca.pem -H "cookie: $cookie" https://127.0.0.1:7700/api/config/versions/1
-test/container/as-owner.sh "$name" sh -c "curl -s --cacert .hephaestus/tls/ca.pem -H 'cookie: $cookie' https://127.0.0.1:7700/api/config/versions/1 | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d).on(\"end\",()=>{const v=JSON.parse(s).version.document;v.roles.lead.persona=\"Lead carefully.\";process.stdout.write(JSON.stringify(v))})' > /tmp/edit.json"
-test/container/as-owner.sh "$name" sh -c "curl -s --cacert .hephaestus/tls/ca.pem -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'cookie: $cookie' --data-urlencode document@/tmp/edit.json --data-urlencode 'message=Tune the lead' --data-urlencode parentId=1 https://127.0.0.1:7700/config/json"
-test/container/as-owner.sh "$name" sh -c "curl -s --cacert .hephaestus/tls/ca.pem -o /dev/null -w '%{http_code}\n' -H 'cookie: $cookie' -X POST https://127.0.0.1:7700/config/versions/2/approve"
+test/container/as-owner.sh "$name" curl -s -H "cookie: $cookie" http://127.0.0.1:7700/config/versions
+test/container/as-owner.sh "$name" curl -s -H "cookie: $cookie" http://127.0.0.1:7700/api/config/versions/1
+test/container/as-owner.sh "$name" sh -c "curl -s -H 'cookie: $cookie' http://127.0.0.1:7700/api/config/versions/1 | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d).on(\"end\",()=>{const v=JSON.parse(s).version.document;v.roles.lead.persona=\"Lead carefully.\";process.stdout.write(JSON.stringify(v))})' > /tmp/edit.json"
+test/container/as-owner.sh "$name" sh -c "curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'cookie: $cookie' --data-urlencode document@/tmp/edit.json --data-urlencode 'message=Tune the lead' --data-urlencode parentId=1 http://127.0.0.1:7700/config/json"
+test/container/as-owner.sh "$name" sh -c "curl -s -o /dev/null -w '%{http_code}\n' -H 'cookie: $cookie' -X POST http://127.0.0.1:7700/config/versions/2/approve"
 ```
 
 The edit answers `303` with a redirect to `/config/versions/2`, and the approve answers `303`.

@@ -325,17 +325,6 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
-    name: "dashboard certificate made or read outside src/tls.ts",
-    fix: "Issue, check, and read the dashboard's CA and certificate through src/tls.ts.",
-    applies: (file) => inSrc(file) && file !== "src/tls.ts",
-    find: (source) =>
-      matches(
-        source,
-        /\bgenerateKeyPair(?:Sync)?\b|\bX509Certificate\b|\bcreateSign\b|BEGIN CERTIFICATE/g,
-      ),
-    baseline: {},
-  },
-  {
     name: "factory project resolved outside FactoryProjects",
     fix: "Resolve the repo with FactoryProjects.resolve from src/factory/projects.ts.",
     applies: inSrc,

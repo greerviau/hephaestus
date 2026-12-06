@@ -28,7 +28,6 @@ import { finalMessage } from "./workers/scripts.js";
 import type { Paths } from "./paths.js";
 import type { Config } from "./config.js";
 import { syncFactoryHermes } from "./hermes/setup.js";
-import { caFingerprint, tlsFiles } from "./tls.js";
 
 const USAGE = `Usage:
   hephaestus install [--port <port>] [--skill <folder>]...
@@ -208,18 +207,9 @@ async function main(argv: string[]): Promise<number> {
         ...optionalPath("gitPath", findExecutable("git", process.env.PATH)),
         ...optionalPath("ghPath", findExecutable("gh", process.env.PATH)),
         skills,
-        waitForReady: (config) => waitForDashboard({ ...config, caFile: tlsFiles(paths.tls).ca }),
+        waitForReady: (config) => waitForDashboard(config),
       });
-      const caFile = tlsFiles(paths.tls).ca;
-      console.log(
-        [
-          `Installed. The dashboard listens on port ${String(port)} over HTTPS only.`,
-          "Its certificate comes from a local CA that each device trusts once, as docs/install.md describes.",
-          `The CA certificate is ${caFile}, and the dashboard serves it at /ca.crt.`,
-          `Check that a device shows this SHA-256 fingerprint before trusting it:`,
-          `  ${caFingerprint(paths.tls)}`,
-        ].join("\n"),
-      );
+      console.log(`Installed. The dashboard listens on port ${String(port)}.`);
       return 0;
     }
     case "uninstall": {
@@ -370,10 +360,7 @@ async function main(argv: string[]): Promise<number> {
           restart: async () => {
             try {
               new SystemdUserService(unitPath).restart();
-              await waitForDashboard(
-                { ...config, caFile: tlsFiles(paths.tls).ca },
-                { timeoutMs: 30_000 },
-              );
+              await waitForDashboard(config, { timeoutMs: 30_000 });
               return true;
             } catch (error) {
               console.log(`The service did not come back: ${String(error)}`);
