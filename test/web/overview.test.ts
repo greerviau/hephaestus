@@ -201,8 +201,31 @@ describe("Home", () => {
     const { html } = await dashboard.get("/");
 
     expect(html).toContain(
-      `<a class="row" href="/work/${String(running)}"><div class="main"><span class="title">#8 Add a cache</span><span class="subline">octo/app<span class="line"><span class="at-spaces">Implement on <span class="nobr">mark-01,</span> Codex</span></span></span></div>`,
+      `<a class="row" href="/work/${String(running)}"><div class="main"><span class="title">#8 Add a cache</span><span class="subline">task ${String(running)} <span aria-hidden="true">&middot;</span> octo/app<span class="line"><span class="at-spaces">Implement on <span class="nobr">mark-01,</span> Codex</span></span></span></div>`,
     );
+  });
+
+  it("heads a progress row's second line with its task id and repo, as the Work page does", async () => {
+    dashboard = await startDashboard({
+      ...setUp(),
+      workers: [{ ...readyWorker(), label: "mark-01" }],
+    });
+    const running = runningTask(dashboard.h);
+    const head = `task ${String(running)} <span aria-hidden="true">&middot;</span> octo/app`;
+
+    const home = (await dashboard.get("/")).html;
+    const work = (await dashboard.get("/work?tab=active")).html;
+
+    expect(work).toContain(`<span class="subline">${head}`);
+    expect(home).toContain(
+      `<a class="row" href="/work/${String(running)}"><div class="main"><span class="title">#8 Add a cache</span><span class="subline">${head}<span class="line"><span class="at-spaces">Implement on <span class="nobr">mark-01,</span> Codex</span></span></span></div>`,
+    );
+    const progress = home.slice(
+      home.indexOf("<h2>In progress"),
+      home.indexOf("<h2>Recently finished"),
+    );
+    expect(progress.split("octo/app")).toHaveLength(2);
+    expect(progress).toContain(">Implementing<");
   });
 
   it("wraps a progress row's activity at spaces only, never inside a machine name", () => {
@@ -226,7 +249,7 @@ describe("Home", () => {
     const { html } = await dashboard.get("/");
 
     expect(html).toContain(
-      '<span class="subline">octo/other<span class="line">Stuck on a &lt;flaky&gt; test</span></span>',
+      `<span class="subline">task ${String(id)} <span aria-hidden="true">&middot;</span> octo/other<span class="line">Stuck on a &lt;flaky&gt; test</span></span>`,
     );
   });
 

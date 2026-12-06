@@ -11,6 +11,7 @@ import { ENDED_STATUSES, type Busy, type ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
 import { FACTORY_INSTANCES, type WorkerManager } from "../workers/manager.js";
 import type { UsageMonitor } from "./usage.js";
+import { waitsOnLead } from "./lead-runs.js";
 import { LIMIT_CONTINUED, LimitRecovery, NO_LIMIT, limitKey, type Selection } from "./limits.js";
 import {
   DELETION_CHECK,
@@ -1042,22 +1043,25 @@ export class Pipeline {
     });
   }
 
-  /** The lead's escalate tool: the task waits for the owner. */
-  escalateToOwner(taskId: number, reason: string): Promise<Task> {
+  /**
+   * The lead's escalate tool: the task waits for the owner. With question false it waits on a
+   * failure rather than a question for the owner to answer, such as the lead's failed runs.
+   */
+  escalateToOwner(taskId: number, reason: string, question = true): Promise<Task> {
     return this.withTask(taskId, async () => {
-      await this.toOwner(this.tasks.get(taskId), reason);
+      await this.toOwner(this.tasks.get(taskId), reason, question);
       return this.tasks.get(taskId);
     });
   }
 
-  /** Hands the task to the owner for their answer, which is what lets them park it. */
-  private async toOwner(task: Task, reason: string): Promise<void> {
+  /** Hands the task to the owner; only a question for their answer lets them park it. */
+  private async toOwner(task: Task, reason: string, question = true): Promise<void> {
     if (task.stage === "Escalated") {
       await this.changeStage(
         task.id,
         "Escalated",
         `to the owner: ${reason}`,
-        { escalatedTo: "owner", reason, ownerQuestion: true },
+        { escalatedTo: "owner", reason, ownerQuestion: question },
         {
           stays: true,
           alongside: () => {
@@ -1066,7 +1070,7 @@ export class Pipeline {
         },
       );
     } else {
-      await this.escalate(task, "owner", reason, { ownerQuestion: true });
+      await this.escalate(task, "owner", reason, { ownerQuestion: question });
     }
   }
 
@@ -1093,7 +1097,7 @@ export class Pipeline {
     if (now - this.parkedReadAt < PARKED_READ_MS) return;
     const held = this.tasks
       .list(["Admitted", "Escalated"])
-      .filter((task) => withLead(task) && task.hermesTaskId !== null);
+      .filter((task) => waitsOnLead(task) && task.hermesTaskId !== null);
     if (held.length === 0) return;
     this.parkedReadAt = now;
     let reasons: Map<string, BoardHold>;
@@ -1300,7 +1304,12 @@ export class Pipeline {
         ...triageFrom(this.now()),
         workerEnv: this.keptWorker(task),
       },
-      { board: "none" },
+      {
+        board: "none",
+        alongside: () => {
+          this.tasks.event(taskId, "answered", text);
+        },
+      },
     );
   }
 
@@ -3449,15 +3458,6 @@ function pendingRateLimit(events: readonly TaskEvent[], reason: string): boolean
   const limited = events.findLast((event) => event.kind === RATE_LIMITED_EVENT);
   if (limited === undefined || limited.detail !== reason) return false;
   return !events.some((event) => event.kind === RATE_LIMIT_RETRIED_EVENT && event.id > limited.id);
-}
-
-/** A task the lead has to act on: admitted and not yet started, or escalated to the lead. */
-function withLead(task: Task): boolean {
-  // A deferred task is parked by Hephaestus itself until its deferral ends.
-  return (
-    (task.stage === "Admitted" && task.deferReason === null) ||
-    (task.stage === "Escalated" && task.escalatedTo === "lead")
-  );
 }
 
 /** The launch request of a task's implement thread, the same on every retry of one launch. */

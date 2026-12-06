@@ -2872,6 +2872,22 @@ describe("Task page layout", () => {
     );
   });
 
+  it("names a failed planning run and the owner's answer in History, the failure marked as bad", async () => {
+    dashboard = await startDashboard();
+    const id = dashboard.h.tasks.create({ repo: "octo/app", issueNumber: 3, title: "New" }).id;
+    dashboard.h.tasks.event(id, "lead-run:failed", "The run took longer than 20 minutes.");
+    dashboard.h.tasks.event(id, "answered", "Call it --fast.");
+
+    const { html } = await dashboard.get(`/work/${String(id)}`);
+
+    expect(html).toMatch(
+      /<span class="what t-[a-z]+">Planning run failed<\/span><span class="note">The run took longer than 20 minutes.<\/span>/,
+    );
+    expect(html).toContain(
+      '<span class="what">Your answer</span><span class="note">Call it --fast.</span>',
+    );
+  });
+
   it("keeps the brief in one place: a fold, open as a section while the task runs, or a line before one exists", async () => {
     dashboard = await startDashboard();
     const waiting = escalatedTask(dashboard.h);

@@ -329,17 +329,92 @@ describe("Analytics", () => {
     expect(page).not.toContain("Nothing to chart yet.");
   });
 
-  it("offers the period as a segmented control in the page head", async () => {
+  it("offers the bucket and the period as segmented controls in the page head", async () => {
     dashboard = await startDashboard();
+    shipped(dashboard.h, "octo/app", 1);
 
     const page = main((await dashboard.get("/analytics?days=7")).html);
 
-    expect(page).toContain('<div class="acts"><div class="seg" role="group" aria-label="Period">');
+    expect(page).toContain(
+      '<div class="acts"><div class="seg" role="group" aria-label="Group by"><a href="/analytics?days=7" aria-current="true">Day</a><a href="/analytics?days=7&amp;bucket=week">Week</a><a href="/analytics?days=7&amp;bucket=month">Month</a></div><div class="seg" role="group" aria-label="Period">',
+    );
     expect(page).toContain('<a href="/analytics">30 days</a>');
     expect(page).toContain('<a href="/analytics?days=7" aria-current="true">7 days</a>');
     expect(page).toContain('<a href="/analytics?days=90">90 days</a>');
+    expect(page).toContain('<a href="/analytics?days=365">12 months</a>');
+    expect(page).toContain('<a href="/analytics?days=all">All time</a>');
     expect(page.indexOf("7 days</a>")).toBeLessThan(page.indexOf("30 days</a>"));
+    expect(page.indexOf("90 days</a>")).toBeLessThan(page.indexOf("12 months</a>"));
+    expect(page.indexOf("12 months</a>")).toBeLessThan(page.indexOf("All time</a>"));
     expect(page).not.toContain("UTC");
+
+    // Each control keeps the other's choice in its links.
+    const monthly = main((await dashboard.get("/analytics?days=all&bucket=month")).html);
+    // All time starts at the first recorded day, Nov 23, so its one month is partial.
+    expect(monthly).toContain('<th scope="row">Nov 2026 (partial)</th><td class="r">1</td>');
+    expect(monthly.match(/<th scope="row">/g)).toHaveLength(1);
+    expect(monthly).toContain(
+      '<a href="/analytics?days=all&amp;bucket=month" aria-current="true">Month</a>',
+    );
+    expect(monthly).toContain('<a href="/analytics?bucket=month">30 days</a>');
+    expect(monthly).toContain(
+      '<a href="/analytics?days=all&amp;bucket=month" aria-current="true">All time</a>',
+    );
+  });
+
+  it("groups every chart and the table by week, naming each week and its partial ends", async () => {
+    dashboard = await startDashboard();
+    shipped(dashboard.h, "octo/app", 1);
+
+    // Nov 19 to Nov 25: the end of the week of Nov 16 and the start of the week of Nov 23.
+    const page = main((await dashboard.get("/analytics?days=7&bucket=week")).html);
+
+    expect(page).toContain("<h2>Finished tasks per week</h2>");
+    expect(page).toContain('aria-label="Merged, reverted, and abandoned tasks per week: 1 merged');
+    expect(page).toContain(
+      'data-tip="Week of Nov 23 (partial)\nMerged 1\nReverted 0\nAbandoned 0"',
+    );
+    expect(page).toContain(
+      'data-tip="Week of Nov 16 (partial)\nMerged 0\nReverted 0\nAbandoned 0"',
+    );
+    expect(page).toContain('data-tip="Week of Nov 23 (partial)\nPRs 1"');
+    expect(page).toContain('data-tip="Week of Nov 23 (partial)\nMedian cycle time 4.0 h"');
+    expect(page).toContain('data-tip="Week of Nov 16 (partial)\nMedian cycle time: no reading"');
+    // Two weeks in each of seven charts, twice in the four with a narrow drawing.
+    expect(page.match(/<g class="hit"/g)).toHaveLength(22);
+    expect(page).toContain('aria-label="Weekly numbers"');
+    expect(page).toContain('<th scope="col">Week</th>');
+    expect(page).toContain(
+      '<tr><th scope="row">Week of Nov 23 (partial)</th><td class="r">1</td><td class="r">0</td><td class="r">0</td><td class="r">1</td><td class="r">1</td><td class="r">0</td><td class="r">4.0</td><td class="r">0.00</td><td class="r">0.00</td><td class="r">0</td><td class="r">0</td><td class="r"></td><td class="r"></td></tr>',
+    );
+    expect(page.match(/<th scope="row">/g)).toHaveLength(2);
+  });
+
+  it("groups by calendar month, naming the month and its year", async () => {
+    dashboard = await startDashboard();
+    shipped(dashboard.h, "octo/app", 1);
+
+    const page = main((await dashboard.get("/analytics?days=90&bucket=month")).html);
+
+    expect(page).toContain("<h2>Finished tasks per month</h2>");
+    expect(page).toContain('data-tip="Nov 2026 (partial)\nMerged 1\nReverted 0\nAbandoned 0"');
+    expect(page).toContain('data-tip="Oct 2026\nMerged 0\nReverted 0\nAbandoned 0"');
+    expect(page).toContain('data-tip="Aug 2026 (partial)\nMerged 0\nReverted 0\nAbandoned 0"');
+    expect(page).toContain('<th scope="row">Nov 2026 (partial)</th>');
+    expect(page.match(/<th scope="row">/g)).toHaveLength(4);
+  });
+
+  it("falls back to days for a bucket or period it does not offer", async () => {
+    dashboard = await startDashboard();
+    shipped(dashboard.h, "octo/app", 1);
+
+    const page = main((await dashboard.get("/analytics?bucket=year&days=12")).html);
+
+    expect(page).toContain('<a href="/analytics" aria-current="true">Day</a>');
+    expect(page).toContain('<a href="/analytics" aria-current="true">30 days</a>');
+    expect(page).toContain("<h2>Finished tasks per day</h2>");
+    expect(page).toContain('data-tip="Nov 23\nMerged 1\nReverted 0\nAbandoned 0"');
+    expect(page.match(/<th scope="row">/g)).toHaveLength(30);
   });
 
   it("charts the project the sidebar picker is set to", async () => {
