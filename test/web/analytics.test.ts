@@ -673,6 +673,33 @@ describe("Analytics chart builder", () => {
     expect(section).not.toContain("octo/lib");
   });
 
+  it("charts only the tasks done in the page's period", async () => {
+    dashboard = await startDashboard();
+    const h = dashboard.h;
+    shipped(h, "octo/app", 1);
+    // A second task that finished 10 days ago, outside a 7-day period but inside 30 days.
+    h.setClock(NOW - 10 * 86_400_000);
+    const old = h.tasks.create({ repo: "octo/app", issueNumber: 2, title: "Old work" }).id;
+    h.tasks.transition(old, "Queued", "the lead queued the work");
+    h.tasks.transition(old, "Implementing", "work started");
+    h.tasks.transition(old, "Reviewing", "PR #2 at abc");
+    h.tasks.transition(old, "Merging", "approved");
+    h.tasks.transition(old, "Validating", "merged");
+    h.tasks.transition(old, "Done", "checks passed");
+    const ask = async (days: string): Promise<string> =>
+      builder(
+        main((await dashboard?.get(`/analytics?days=${days}&dataset=tasks&x=project`))?.html ?? ""),
+      );
+
+    const week = await ask("7");
+    expect(week).toContain("1 row for all projects in the last 7 days");
+    expect(week).toContain('<th scope="row">octo/app</th><td class="r">1</td>');
+
+    const month = await ask("30");
+    expect(month).toContain("2 rows for all projects in the last 30 days");
+    expect(month).toContain('<th scope="row">octo/app</th><td class="r">2</td>');
+  });
+
   it("keeps the chart's setup in the period and bucket links, so a chart can be linked", async () => {
     dashboard = await startDashboard();
     threeTasks(dashboard.h);
