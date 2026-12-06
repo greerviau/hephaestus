@@ -4,7 +4,8 @@ set -eu
 
 cli="node /opt/hephaestus/dist/cli.js"
 port=7700
-base="http://127.0.0.1:$port"
+base="https://127.0.0.1:$port"
+ca="$HOME/.hephaestus/tls/ca.pem"
 password="correct horse battery"
 unit="$HOME/.config/systemd/user/hephaestus.service"
 
@@ -25,16 +26,21 @@ hash_of() {
   echo "sha256:$(sha256sum "$1" | cut -d' ' -f1)"
 }
 
+# The dashboard serves HTTPS with a certificate from the CA install made, as a device that trusts it sees it.
+web() {
+  curl --silent --cacert "$ca" "$@"
+}
+
 wait_for_dashboard() {
   for _ in $(seq 1 30); do
-    curl --silent --output /dev/null "$base/login" && return 0
+    web --output /dev/null "$base/login" && return 0
     sleep 1
   done
   fail "dashboard did not start"
 }
 
 status() {
-  curl --silent --output /dev/null --write-out '%{http_code}' "$@"
+  web --output /dev/null --write-out '%{http_code}' "$@"
 }
 
 # Stand-in personal config that install must record and uninstall must check:
@@ -57,6 +63,9 @@ printf '%s\n' "$password" | $cli install --port "$port" --skill "$HOME/factory-s
 test -d "$HOME/.hephaestus" || fail "~/.hephaestus missing"
 test "$(stat -c %a "$HOME/.hephaestus")" = 700 || fail "~/.hephaestus is not mode 700"
 ls -la "$HOME/.hephaestus"
+for key in ca-key.pem server-key.pem; do
+  test "$(stat -c %a "$HOME/.hephaestus/tls/$key")" = 600 || fail "$key is not mode 600"
+done
 cat "$unit"
 for file in .hermes/config.yaml .hermes/profiles/work/config.yaml .claude/CLAUDE.md \
   .claude/skills/review/SKILL.md .codex/config.toml .t3/userdata/settings.json; do
@@ -72,6 +81,10 @@ echo "== reinstall is refused"
 run sh -c "printf '%s\n' '$password' | $cli install --port $port"
 test "$code" != 0 || fail "second install succeeded"
 
+echo "== HTTPS only"
+if curl --silent --output /dev/null "http://127.0.0.1:$port/login"; then fail "plain HTTP answered"; fi
+web "$base/ca.crt" | cmp -s - "$ca" || fail "the dashboard does not serve the CA certificate"
+
 echo "== no session"
 test "$(status "$base/")" = 303 || fail "/ without a session did not redirect"
 test "$(status "$base/api/session")" = 401 || fail "/api/session without a session was not 401"
@@ -81,26 +94,28 @@ test "$(status --header 'cookie: hephaestus_session=forged' "$base/api/session")
 echo "== login"
 test "$(status --data-urlencode 'password=wrong horse battery' "$base/login")" = 401 \
   || fail "wrong password accepted"
-headers=$(curl --silent --output /dev/null --dump-header - --data-urlencode "password=$password" "$base/login")
+headers=$(web --output /dev/null --dump-header - --data-urlencode "password=$password" "$base/login")
 echo "$headers" | sed -n 's/^\([Ss]et-[Cc]ookie: hephaestus_session=\)[^;]*/\1<redacted>/p'
 cookie=$(echo "$headers" | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\);.*/\1/p')
 test -n "$cookie" || fail "login set no cookie"
+echo "$headers" | grep -qi '^set-cookie: hephaestus_session=[^;]*; Secure; HttpOnly; SameSite=Strict;' \
+  || fail "the session cookie lacks Secure, HttpOnly, or SameSite=Strict"
 test "$(status --header "cookie: $cookie" "$base/")" = 200 || fail "/ with a session was not 200"
 test "$(status --header "cookie: $cookie" "$base/api/session")" = 200 \
   || fail "/api/session with a session was not 200"
 
 echo "== config"
-versions=$(curl --silent --header "cookie: $cookie" "$base/settings/versions")
+versions=$(web --header "cookie: $cookie" "$base/settings/versions")
 echo "$versions" | grep -q 'href="/settings/versions/1"' || fail "settings do not list version 1"
-curl --silent --header "cookie: $cookie" "$base/settings/versions/1" | grep -q '&quot;triage&quot;' \
+web --header "cookie: $cookie" "$base/settings/versions/1" | grep -q '&quot;triage&quot;' \
   || fail "first version lacks the imported skill"
 test "$(status "$base/settings")" = 303 || fail "/settings without a session did not redirect"
-moved=$(curl --silent --output /dev/null --write-out '%{redirect_url}' --header "cookie: $cookie" "$base/config/versions")
+moved=$(web --output /dev/null --write-out '%{redirect_url}' --header "cookie: $cookie" "$base/config/versions")
 test "$moved" = "$base/settings/versions" || fail "/config/versions did not redirect to /settings/versions"
 
 echo "== machines (no T3 in this container)"
 test "$(status --header "cookie: $cookie" "$base/machines")" = 502 || fail "/machines did not report T3 unreachable"
-curl --silent --header "cookie: $cookie" "$base/" | grep -q "Name the config repo" || fail "Home did not show the setup steps"
+web --header "cookie: $cookie" "$base/" | grep -q "Name the config repo" || fail "Home did not show the setup steps"
 test "$(status "$base/api/environments")" = 401 || fail "/api/environments without a session was not 401"
 
 echo "== the session survives a service restart"
@@ -124,7 +139,7 @@ echo "$report" | grep -q "No Hephaestus install found" || fail "second uninstall
 test ! -e "$HOME/.hephaestus" || fail "~/.hephaestus still exists"
 test ! -e "$unit" || fail "unit file still exists"
 if systemctl --user is-active hephaestus.service >/dev/null 2>&1; then fail "service still active"; fi
-if curl --silent --output /dev/null "$base/login"; then fail "dashboard still answers"; fi
+if curl --silent --insecure --output /dev/null "$base/login"; then fail "dashboard still answers"; fi
 
 echo "== the drift report names exactly the changed files"
 printf '%s\n' "$password" | $cli install --port "$port"
@@ -251,7 +266,7 @@ wait_for_dashboard
 echo "== the dashboard runs an update that outlives the service's restart"
 pid=$(main_pid)
 push "add a second marker" 'echo "export const MARK2 = 2;" > "$0/src/mark2.ts"'
-cookie=$(curl --silent --output /dev/null --dump-header - --data-urlencode "password=$password" "$base/login" \
+cookie=$(web --output /dev/null --dump-header - --data-urlencode "password=$password" "$base/login" \
   | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\);.*/\1/p')
 test -n "$cookie" || fail "login set no cookie"
 test "$(status --header "cookie: $cookie" --data '' "$base/update")" = 303 || fail "the update did not start"
@@ -265,7 +280,7 @@ grep -q "Update finished with exit code 0" "$HOME/.hephaestus/update.log" \
 test -f "$co/dist/mark2.js" || fail "the dashboard's update did not build the new commit"
 test "$(main_pid)" != "$pid" || fail "the dashboard's update did not restart the service"
 wait_for_dashboard
-curl --silent --header "cookie: $cookie" "$base/update" | grep -q ">Finished</span>" \
+web --header "cookie: $cookie" "$base/update" | grep -q ">Finished</span>" \
   || fail "the update page does not show the finished update"
 
 echo "== a build that fails is rolled back, and the old build keeps running"
@@ -283,6 +298,45 @@ test "$(systemctl --user is-active hephaestus.service)" = active || fail "servic
 systemctl --user restart hephaestus.service
 wait_for_dashboard
 run node "$co/dist/cli.js" uninstall
+test ! -e "$HOME/.hephaestus" || fail "~/.hephaestus still exists"
+
+echo "== an install of a plain HTTP build reaches this build by the steps in docs/install.md"
+old="$HOME/plain-checkout"
+old_origin="$HOME/plain-origin.git"
+old_work="$HOME/plain-work"
+mkdir -p "$old"
+cp -r /opt/pre-https/. "$old/"
+printf 'node_modules/\ndist/\n' > "$old/.gitignore"
+git -C "$old" init --quiet --initial-branch=main
+commit "$old" "a build that serves plain HTTP"
+git clone --quiet --bare "$old" "$old_origin"
+git -C "$old" remote add origin "$old_origin"
+git -C "$old" fetch --quiet origin
+(cd "$old" && npm ci --silent && npm run build --silent)
+printf '%s\n' "$password" | node "$old/dist/cli.js" install --port "$port"
+curl --silent --output /dev/null "http://127.0.0.1:$port/login" || fail "the plain HTTP build did not answer"
+git clone --quiet "$old_origin" "$old_work"
+for part in package.json package-lock.json tsconfig.json tsconfig.build.json src templates assets; do
+  rm -rf "${old_work:?}/$part"
+  cp -r "/opt/hephaestus/$part" "$old_work/"
+done
+commit "$old_work" "serve the dashboard over HTTPS"
+git -C "$old_work" push --quiet origin main
+plain=$(git -C "$old" rev-parse HEAD)
+set +e
+out=$(node "$old/dist/cli.js" update 2>&1)
+code=$?
+set -e
+echo "$out"
+test "$code" != 0 || fail "the plain HTTP build's update reported success"
+echo "$out" | grep -q "rolled back" || fail "the plain HTTP build's update did not roll back"
+test "$(git -C "$old" rev-parse HEAD)" = "$plain" || fail "the checkout was not rolled back"
+(cd "$old" && git pull --quiet --ff-only origin main && npm ci --silent && npm run build --silent)
+systemctl --user restart hephaestus.service
+wait_for_dashboard
+if curl --silent --output /dev/null "http://127.0.0.1:$port/login"; then fail "plain HTTP answered after the update"; fi
+test "$(status --data-urlencode "password=$password" "$base/login")" = 303 || fail "sign-in failed after the update"
+run node "$old/dist/cli.js" uninstall
 test ! -e "$HOME/.hephaestus" || fail "~/.hephaestus still exists"
 
 echo "PASS"

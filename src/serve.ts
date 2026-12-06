@@ -32,6 +32,7 @@ import { RequestThreads } from "./request-threads.js";
 import { ResourceAlerts } from "./resource-alerts.js";
 import { SelfUpdate } from "./self-update.js";
 import { createDashboardServer } from "./server.js";
+import { DashboardCertificate, dashboardNames } from "./tls.js";
 import { SystemdUserService, runCommand } from "./service.js";
 import { CONFIG_REPO_KEY, factoryEngine, t3Client, workerManager } from "./services.js";
 import { CHECKPOINT_INTERVAL_MS, checkpoint, openStore } from "./store.js";
@@ -71,6 +72,7 @@ export interface LoopParts {
   requests?: Pick<RequestThreads, "tick"> | undefined;
   backups: { store: ConfigStore; dir: string };
   checkpoint: () => Promise<unknown>;
+  certificate: { renew: () => void };
 }
 
 /** Every loop the service runs. */
@@ -169,6 +171,14 @@ export function serviceLoops(parts: LoopParts): Loop[] {
       every: CHECKPOINT_INTERVAL_MS,
       pass: parts.checkpoint,
     },
+    // Renewed well inside the 30 days ensureDashboardCertificate leaves, and loaded without a restart.
+    {
+      failure: "Renewing the dashboard certificate failed",
+      every: 6 * 60 * 60_000,
+      pass: () => {
+        parts.certificate.renew();
+      },
+    },
   ];
 }
 
@@ -263,39 +273,6 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
           github: engine.github,
           dashboardUrl: () => dashboardUrl(config.host, config.port),
         });
-  const loops = new LoopRunner();
-  for (const loop of serviceLoops({
-    sampler,
-    applyShipped:
-      hermesPath === undefined
-        ? undefined
-        : () =>
-            applyShippedInstructions({
-              db,
-              store,
-              hermesRoot: paths.hermes,
-              sync: () => workers.resyncHermes(),
-            }),
-    offerStarters: () => {
-      offerStarterSkills({ db, store });
-    },
-    versionCheck,
-    usage: engine.usage,
-    pipeline: engine.pipeline,
-    intake: engine.intake,
-    suggestions: engine.suggestions,
-    audits: engine.audits,
-    leadRuns: engine.leadRuns,
-    resourceAlerts,
-    workers,
-    reports: engine.reports,
-    messaging,
-    requests,
-    backups: { store, dir: paths.backups },
-    checkpoint: () => checkpoint(db),
-  })) {
-    loops.start(loop);
-  }
   const pages: FactoryPages = {
     // Update runs as a unit of its own, so it outlives this service's restart.
     updater: new SelfUpdate({
@@ -344,9 +321,11 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
     ...(messaging === undefined ? {} : { messaging }),
     ...(factoryModel === undefined ? {} : { model: factoryModel }),
   };
+  const certificate = new DashboardCertificate(paths.tls, () => dashboardNames(config.host));
   const server = createDashboardServer({
     db,
     instanceId: config.instanceId,
+    tls: certificate.tls,
     shell: shellSource(pages),
     routes: [
       ...dashboardRoutes(pages),
@@ -361,6 +340,44 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
       }),
     ],
   });
+  const loops = new LoopRunner();
+  for (const loop of serviceLoops({
+    sampler,
+    applyShipped:
+      hermesPath === undefined
+        ? undefined
+        : () =>
+            applyShippedInstructions({
+              db,
+              store,
+              hermesRoot: paths.hermes,
+              sync: () => workers.resyncHermes(),
+            }),
+    offerStarters: () => {
+      offerStarterSkills({ db, store });
+    },
+    versionCheck,
+    usage: engine.usage,
+    pipeline: engine.pipeline,
+    intake: engine.intake,
+    suggestions: engine.suggestions,
+    audits: engine.audits,
+    leadRuns: engine.leadRuns,
+    resourceAlerts,
+    workers,
+    reports: engine.reports,
+    messaging,
+    requests,
+    backups: { store, dir: paths.backups },
+    checkpoint: () => checkpoint(db),
+    certificate: {
+      renew: () => {
+        certificate.renew(server);
+      },
+    },
+  })) {
+    loops.start(loop);
+  }
   server.listen(config.port, config.host, () => {
     console.log(`Dashboard listening on ${config.host}:${String(config.port)}`);
   });
@@ -419,5 +436,5 @@ function dashboardUrl(host: string, port: number): string {
       .find((entry) => entry !== undefined && entry.family === "IPv4" && !entry.internal);
     address = lan?.address ?? "localhost";
   }
-  return `http://${address}:${String(port)}/`;
+  return `https://${address}:${String(port)}/`;
 }

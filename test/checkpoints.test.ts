@@ -1,5 +1,6 @@
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import type { Server } from "node:http";
+import type { Server } from "node:https";
+import { TEST_TLS } from "./tls.js";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,9 +43,14 @@ describe("checkpoint", () => {
     const path = storePath();
     const db = openStore(path);
     writeMegabytes(db, 8);
-    const server: Server = createDashboardServer({ db, instanceId: "test-instance", routes: [] });
+    const server: Server = createDashboardServer({
+      db,
+      instanceId: "test-instance",
+      tls: TEST_TLS,
+      routes: [],
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+    const base = `https://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
     const hold = new Int32Array(new SharedArrayBuffer(8));
     hold[0] = 1;
     let finished: Checkpoint | undefined;
