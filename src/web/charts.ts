@@ -1,4 +1,7 @@
-import { escapeHtml, fold } from "./html.js";
+import type { PlotFigure } from "../factory/chart-image.js";
+import { dayLabel, escapeHtml, fold } from "./html.js";
+
+const DAY_MS = 86_400_000;
 
 /**
  * Charts drawn on the server as SVG: one value axis, a recessive grid, and
@@ -353,4 +356,212 @@ export function tableFold(
 ${body}
 </tbody></table></div>`,
   );
+}
+
+/** A reading short enough for an axis or a tip, exact to three significant digits. */
+function reading(value: number): string {
+  return String(Number(value.toPrecision(Math.abs(value) >= 1000 ? 6 : 3)));
+}
+
+const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+/** A gridline's value short enough for the axis's left margin, such as "100K". */
+function tick(value: number): string {
+  return Math.abs(value) >= 1000 ? COMPACT.format(value) : reading(value);
+}
+
+/** A time on the axis as its UTC day, such as "Nov 23". */
+function timeReading(ms: number): string {
+  return dayLabel(new Date(ms).toISOString().slice(0, 10));
+}
+
+/**
+ * A builder chart: bars side by side per category, lines, or points, on a
+ * category, number, or time axis, with a legend when it has more than one
+ * series and a folded table of its numbers. A null reading draws nothing.
+ */
+export function plot(figure: PlotFigure): string {
+  const width = 860;
+  const height = 260;
+  const left = 48;
+  const right = 16;
+  const top = 8;
+  const bottom = 28;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const split = figure.series.length > 1;
+  const color = (index: number): string => `var(--series-${String(index + 1)})`;
+  const yName = figure.yLabel ?? "";
+  const readings = figure.series.flatMap((series) =>
+    series.points.flatMap((point) => (point.y === null ? [] : [point.y])),
+  );
+  const scale = axis(
+    Math.max(0, ...readings),
+    readings.every((value) => Number.isInteger(value)),
+  );
+  const y = (value: number): number => top + plotHeight - (value / scale.max) * plotHeight;
+  const parts: string[] = [];
+  for (let value = 0; value <= scale.max + 1e-9; value += scale.step) {
+    parts.push(gridline(left, width - right, y(value), value, tick));
+  }
+  const dot = (cx: number, cy: number, index: number, tip: readonly string[]): string =>
+    `<g class="hit" data-tip="${escapeHtml(tip.join("\n"))}"><circle class="dot" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4" fill="${color(index)}" stroke="var(--bg)" stroke-width="2"/></g>`;
+  const path = (points: readonly { x: number; y: number | null }[], index: number): string => {
+    let d = "";
+    let pen = "M";
+    for (const point of points) {
+      if (point.y === null) {
+        pen = "M";
+        continue;
+      }
+      d += `${pen}${point.x.toFixed(1)},${y(point.y).toFixed(1)}`;
+      pen = "L";
+    }
+    return d === ""
+      ? ""
+      : `<path d="${d}" fill="none" stroke="${color(index)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  };
+  let table: string;
+
+  if (figure.x.kind === "category") {
+    const labels = figure.x.labels;
+    const band = plotWidth / Math.max(1, labels.length);
+    const center = (index: number): number => left + band * (index + 0.5);
+    const valueAt = (series: number, index: number): number | null =>
+      figure.series[series]?.points.find((point) => point.x === index)?.y ?? null;
+    if (figure.mark === "bar") {
+      const group = Math.min(band * 0.8, 40 * figure.series.length);
+      const barWidth = group / Math.max(1, figure.series.length);
+      labels.forEach((_, index) => {
+        figure.series.forEach((_series, at) => {
+          const value = valueAt(at, index);
+          if (value === null || value <= 0) return;
+          const x = center(index) - group / 2 + barWidth * at;
+          // A 2px gap keeps neighbouring bars apart without leaning on their colors.
+          parts.push(
+            `<rect class="bar" x="${(x + 1).toFixed(1)}" y="${y(value).toFixed(1)}" width="${Math.max(1, barWidth - 2).toFixed(1)}" height="${(top + plotHeight - y(value)).toFixed(1)}" rx="2" fill="${color(at)}"/>`,
+          );
+        });
+      });
+    } else {
+      figure.series.forEach((series, at) => {
+        if (figure.mark === "line") {
+          parts.push(
+            path(
+              series.points.map((point) => ({ x: center(point.x), y: point.y })),
+              at,
+            ),
+          );
+        }
+        for (const point of series.points) {
+          if (point.y !== null) {
+            parts.push(
+              `<circle cx="${center(point.x).toFixed(1)}" cy="${y(point.y).toFixed(1)}" r="${figure.mark === "point" ? "4" : "2"}" fill="${color(at)}"/>`,
+            );
+          }
+        }
+      });
+    }
+    const shown = labelIndexes(
+      labels.length,
+      plotWidth,
+      Math.max(56, 8 * Math.max(0, ...labels.map((label) => label.length))),
+    );
+    labels.forEach((label, index) => {
+      if (shown.has(index)) {
+        parts.push(
+          `<text x="${center(index).toFixed(1)}" y="${String(height - 8)}" text-anchor="middle">${escapeHtml(label)}</text>`,
+        );
+      }
+    });
+    const rowsOf = (index: number): string[] =>
+      figure.series.map((series, at) => {
+        const value = valueAt(at, index);
+        return `${split ? series.name : yName} ${value === null ? "no reading" : reading(value)}`;
+      });
+    labels.forEach((label, index) => {
+      parts.push(
+        hit({ x: left + band * index, y: top, width: band, height: plotHeight }, [
+          label,
+          ...rowsOf(index),
+        ]),
+      );
+    });
+    table = tableFold(
+      "Show as a table",
+      figure.title,
+      [figure.xLabel ?? "", ...(split ? figure.series.map((series) => series.name) : [yName])],
+      labels.map((label, index) => [
+        label,
+        ...figure.series.map((_, at) => {
+          const value = valueAt(at, index);
+          return value === null ? "" : reading(value);
+        }),
+      ]),
+    );
+  } else {
+    const { min, max } = figure.x;
+    const time = figure.x.kind === "time";
+    // One value alone sits in the middle of a span around it.
+    const pad = max > min ? 0 : time ? DAY_MS : 1;
+    const from = min - pad;
+    const span = max + pad - from;
+    const x = (value: number): number => left + ((value - from) / span) * plotWidth;
+    const format = time ? timeReading : reading;
+    for (let step = 0; step <= 4; step++) {
+      const value = from + (span * step) / 4;
+      parts.push(
+        `<text x="${x(value).toFixed(1)}" y="${String(height - 8)}" text-anchor="${step === 0 ? "start" : step === 4 ? "end" : "middle"}">${escapeHtml(time ? timeReading(value) : tick(value))}</text>`,
+      );
+    }
+    const xName = figure.xLabel ?? "";
+    figure.series.forEach((series, at) => {
+      const points = [...series.points].sort((a, b) => a.x - b.x);
+      if (figure.mark === "line") {
+        parts.push(
+          path(
+            points.map((point) => ({ x: x(point.x), y: point.y })),
+            at,
+          ),
+        );
+      }
+      for (const point of points) {
+        if (point.y === null) continue;
+        parts.push(
+          dot(x(point.x), y(point.y), at, [
+            ...(split ? [series.name] : []),
+            `${xName} ${format(point.x)}`,
+            `${yName} ${reading(point.y)}`,
+          ]),
+        );
+      }
+    });
+    const rows = figure.series
+      .flatMap((series) =>
+        series.points.flatMap((point) =>
+          point.y === null ? [] : [{ series: series.name, x: point.x, y: point.y }],
+        ),
+      )
+      .sort((a, b) => a.x - b.x);
+    table = tableFold(
+      "Show as a table",
+      figure.title,
+      [xName, yName, ...(split ? ["Series"] : [])],
+      rows.map((row) => [
+        time ? new Date(row.x).toISOString().slice(0, 16).replace("T", " ") : reading(row.x),
+        reading(row.y),
+        ...(split ? [row.series] : []),
+      ]),
+    );
+  }
+
+  const key = split
+    ? `<ul class="legend">${figure.series
+        .map(
+          (series, at) =>
+            `<li><span class="key" style="background:${color(at)}"></span>${escapeHtml(series.name)}</li>`,
+        )
+        .join("")}</ul>`
+    : "";
+  return `<h3>${escapeHtml(figure.title)}</h3><p class="hint">${escapeHtml(figure.caption)}</p>${key}<div class="chart plot" tabindex="0" role="region" aria-label="${escapeHtml(figure.title)}"><svg viewBox="0 0 ${String(width)} ${String(height)}" role="img" aria-label="${escapeHtml(`${figure.title}. ${figure.caption}`)}">${parts.join("")}</svg></div>${table}`;
 }

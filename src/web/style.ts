@@ -10,6 +10,7 @@ const DARK = `    color-scheme: dark;
     --accent: #6da7ec; --accent-ink: #0b0b0b; --wash: rgba(109,167,236,0.10);
     --good: #4fc16a; --warn: #e5b045; --crit: #f07a7a; --crit-ink: #0b0b0b;
     --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #a07ee8; --series-muted: #8a8984;
+    --series-5: #d6488f; --series-6: #b8860b; --series-7: #1a9bb0; --series-8: #7d9a2e;
     --grid: #232423; --axis: #3a3b39;
     --add: #12301a; --del: #3a1717;
     --shadow: 0 16px 48px rgba(0,0,0,0.6);`;
@@ -26,6 +27,7 @@ export const STYLESHEET = `:root {
   --accent: #1c5cab; --accent-ink: #ffffff; --wash: rgba(28,92,171,0.08);
   --good: #006300; --warn: #8a5a00; --crit: #b42e2e; --crit-ink: #ffffff;
   --series-1: #2a78d6; --series-2: #eb6834; --series-3: #12996a; --series-4: #7c52c7; --series-muted: #8a8984;
+  --series-5: #c4458a; --series-6: #a87a00; --series-7: #1795a8; --series-8: #6b7f2a;
   --grid: #e6e5df; --axis: #c3c2b7;
   --add: #e3f1e3; --del: #f8e3e1;
   --shadow: 0 16px 48px rgba(0,0,0,0.18);
@@ -510,6 +512,11 @@ textarea.config.short { min-height: 144px; }
 .chart .hit rect { fill: var(--ink); fill-opacity: 0; }
 .chart .hit:hover rect { fill-opacity: 0.06; }
 .chart .hit .pt { opacity: 0; }
+.builder { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; margin: 8px 0; }
+.builder + .hint { margin-bottom: 16px; }
+/* Below its own width a builder chart scrolls in its box, so its text keeps a readable size. */
+.chart.plot { overflow-x: auto; }
+.chart.plot svg { min-width: 600px; }
 .chart .hit:hover .pt { opacity: 1; }
 .chart-tip { position: fixed; z-index: 60; pointer-events: none; max-width: 240px; background: var(--panel); color: var(--ink); border: 1px solid var(--ctl); border-radius: var(--r); box-shadow: var(--shadow); padding: 8px 12px; font-size: 13px; display: grid; gap: 2px; }
 .chart-tip[hidden] { display: none; }
