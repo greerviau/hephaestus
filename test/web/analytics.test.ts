@@ -624,6 +624,60 @@ describe("Analytics chart builder", () => {
     );
   });
 
+  it("draws a line chart as one line per series in its own color", async () => {
+    dashboard = await startDashboard();
+    threeTasks(dashboard.h);
+
+    const byRole = builder(
+      main(
+        (
+          await dashboard.get(
+            "/analytics?days=7&dataset=threads&x=started_at&y=cost_usd&series=role&mark=line",
+          )
+        ).html,
+      ),
+    );
+    expect(byRole.match(/<path /g)).toHaveLength(2);
+    expect(byRole).toContain('fill="none" stroke="var(--series-1)"');
+    expect(byRole).toContain('fill="none" stroke="var(--series-2)"');
+
+    // Each task as a point on a number axis, joined in order of cycle time.
+    const raw = builder(
+      main(
+        (
+          await dashboard.get(
+            "/analytics?days=7&dataset=tasks&x=cycle_time_hours&y=cost_usd&agg=none&mark=line",
+          )
+        ).html,
+      ),
+    );
+    expect(raw.match(/<path /g)).toHaveLength(1);
+    expect(raw).toContain('fill="none" stroke="var(--series-1)"');
+    expect(raw.match(/class="dot"/g)).toHaveLength(2);
+  });
+
+  it("says a chart has too many points to draw, without the store banner", async () => {
+    dashboard = await startDashboard();
+    const h = dashboard.h;
+    const task = shipped(h, "octo/app", 1);
+    for (let i = 0; i < 2001; i++) thread(h, { id: `t${String(i)}`, taskId: task, cost: 1 });
+
+    const page = main(
+      (
+        await dashboard.get(
+          "/analytics?days=7&dataset=threads&x=started_at&y=cost_usd&agg=none&mark=point",
+        )
+      ).html,
+    );
+    const section = builder(page);
+
+    expect(section).toContain(
+      "That is 2001 points, more than a chart can show. Pick a shorter period or an aggregation.",
+    );
+    expect(section).not.toContain("<svg");
+    expect(page).not.toContain("Hephaestus could not read its store");
+  });
+
   it("bins a number X field into a histogram", async () => {
     dashboard = await startDashboard();
     threeTasks(dashboard.h);
