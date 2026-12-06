@@ -16,8 +16,8 @@ Sign in, then follow Workers in the sidebar (`/workers`).
 The test container has no T3, so the page answers 502 there with "T3 could not be reached". That proves the route is wired and behind the session check:
 
 ```sh
-test/container/as-owner.sh "$name" curl -s -o /dev/null -w '%{http_code}\n' -H "cookie: $cookie" http://127.0.0.1:7700/workers
-test/container/as-owner.sh "$name" curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7700/api/environments
+test/container/as-owner.sh "$name" curl -s --cacert .hephaestus/tls/ca.pem -o /dev/null -w '%{http_code}\n' -H "cookie: $cookie" https://127.0.0.1:7700/workers
+test/container/as-owner.sh "$name" curl -s --cacert .hephaestus/tls/ca.pem -o /dev/null -w '%{http_code}\n' https://127.0.0.1:7700/api/environments
 ```
 
 Expect `502`, then `401`.
