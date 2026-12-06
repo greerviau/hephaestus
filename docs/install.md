@@ -61,6 +61,19 @@ The sidebar shows the commit the service runs. When the service can update itsel
 
 The Branch section holds the update branch. Its Save branch button stays off while the name is unchanged or blank. Saving trims the name, refuses one that is not a valid branch name or that starts with `-`, and asks `origin` whether it has the branch: when it does not, the page says so and keeps the old branch. Once saved, the service checks the new branch at once, so the page shows whether it has an update. Below that the page shows the last run's output, which goes to `~/.hephaestus/update.log`, with whether the run is running, finished, failed, or stopped, and reloads every few seconds while it runs.
 
+### From a build that serves plain HTTP
+
+A build whose dashboard serves plain HTTP checks the restarted service over plain HTTP, which a build that serves HTTPS never answers. So its `update`, and its Update now button, treat the restart as failed and roll back. To move such an install to a build that serves HTTPS, run these once on the Hephaestus host, in the checkout the service runs from:
+
+```sh
+git pull --ff-only origin main
+npm ci
+npm run build
+systemctl --user restart hephaestus.service
+```
+
+Use the update branch in place of `main` when the owner saved another, and run `npx -y npm@11.6.2 ci` in place of `npm ci` when npm is older than 11. The service makes the local CA when it starts. Trust it on each device, as [Trust the CA on each device](#trust-the-ca-on-each-device) describes, then open the dashboard at `https://<host>:7700`. From then on, `update` and Update now work as above.
+
 ## Uninstall
 
 ```sh

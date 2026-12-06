@@ -300,4 +300,43 @@ wait_for_dashboard
 run node "$co/dist/cli.js" uninstall
 test ! -e "$HOME/.hephaestus" || fail "~/.hephaestus still exists"
 
+echo "== an install of a plain HTTP build reaches this build by the steps in docs/install.md"
+old="$HOME/plain-checkout"
+old_origin="$HOME/plain-origin.git"
+old_work="$HOME/plain-work"
+mkdir -p "$old"
+cp -r /opt/pre-https/. "$old/"
+printf 'node_modules/\ndist/\n' > "$old/.gitignore"
+git -C "$old" init --quiet --initial-branch=main
+commit "$old" "a build that serves plain HTTP"
+git clone --quiet --bare "$old" "$old_origin"
+git -C "$old" remote add origin "$old_origin"
+git -C "$old" fetch --quiet origin
+(cd "$old" && npm ci --silent && npm run build --silent)
+printf '%s\n' "$password" | node "$old/dist/cli.js" install --port "$port"
+curl --silent --output /dev/null "http://127.0.0.1:$port/login" || fail "the plain HTTP build did not answer"
+git clone --quiet "$old_origin" "$old_work"
+for part in package.json package-lock.json tsconfig.json tsconfig.build.json src templates assets; do
+  rm -rf "${old_work:?}/$part"
+  cp -r "/opt/hephaestus/$part" "$old_work/"
+done
+commit "$old_work" "serve the dashboard over HTTPS"
+git -C "$old_work" push --quiet origin main
+plain=$(git -C "$old" rev-parse HEAD)
+set +e
+out=$(node "$old/dist/cli.js" update 2>&1)
+code=$?
+set -e
+echo "$out"
+test "$code" != 0 || fail "the plain HTTP build's update reported success"
+echo "$out" | grep -q "rolled back" || fail "the plain HTTP build's update did not roll back"
+test "$(git -C "$old" rev-parse HEAD)" = "$plain" || fail "the checkout was not rolled back"
+(cd "$old" && git pull --quiet --ff-only origin main && npm ci --silent && npm run build --silent)
+systemctl --user restart hephaestus.service
+wait_for_dashboard
+if curl --silent --output /dev/null "http://127.0.0.1:$port/login"; then fail "plain HTTP answered after the update"; fi
+test "$(status --data-urlencode "password=$password" "$base/login")" = 303 || fail "sign-in failed after the update"
+run node "$old/dist/cli.js" uninstall
+test ! -e "$HOME/.hephaestus" || fail "~/.hephaestus still exists"
+
 echo "PASS"
