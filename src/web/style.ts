@@ -512,12 +512,12 @@ textarea.config.short { min-height: 144px; }
 .chart .hit rect { fill: var(--ink); fill-opacity: 0; }
 .chart .hit:hover rect { fill-opacity: 0.06; }
 .chart .hit .pt { opacity: 0; }
+.chart .hit:hover .pt { opacity: 1; }
 .builder { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; margin: 8px 0; }
 .builder + .hint { margin-bottom: 16px; }
 /* Below its own width a builder chart scrolls in its box, so its text keeps a readable size. */
 .chart.plot { overflow-x: auto; }
 .chart.plot svg { min-width: 600px; }
-.chart .hit:hover .pt { opacity: 1; }
 .chart-tip { position: fixed; z-index: 60; pointer-events: none; max-width: 240px; background: var(--panel); color: var(--ink); border: 1px solid var(--ctl); border-radius: var(--r); box-shadow: var(--shadow); padding: 8px 12px; font-size: 13px; display: grid; gap: 2px; }
 .chart-tip[hidden] { display: none; }
 .chart-tip b { font-weight: 500; }

@@ -594,7 +594,7 @@ describe("Analytics chart builder", () => {
     expect(section).toContain("</span>gpt</li>");
     expect(section).toContain("</span>opus</li>");
     expect(section).toContain('data-tip="engineer\ngpt 2\nopus 0.75"');
-    // The reviewer ran only on opus, so gpt has nothing there rather than a zero bar.
+    // The reviewer ran only on opus, so gpt draws no bar there, and its tip sums no threads to 0.
     expect(section).toContain('data-tip="reviewer\ngpt 0\nopus 1"');
     expect(section.match(/class="bar"/g)).toHaveLength(3);
     expect(section).toContain('<th scope="col" class="r">gpt</th>');
@@ -708,6 +708,24 @@ describe("Analytics chart builder", () => {
     const noX = await ask("dataset=tasks");
     expect(noX).toContain("Pick an X field.");
     expect(noX).not.toContain("<svg");
+  });
+
+  it("says a chart has too many day buckets to draw, without the store banner", async () => {
+    dashboard = await startDashboard();
+    const h = dashboard.h;
+    shipped(h, "octo/app", 1);
+    h.setClock(Date.parse("2024-03-01T12:00:00Z"));
+    const old = h.tasks.create({ repo: "octo/app", issueNumber: 9, title: "Old work" }).id;
+    h.tasks.transition(old, "Queued", "the lead queued the work");
+
+    const page = main((await dashboard.get("/analytics?days=all&dataset=stage_changes&x=at")).html);
+    const section = builder(page);
+
+    expect(section).toContain(
+      "Grouping by day gives more than the 400 bars a chart can show. Pick a shorter period or a longer Group by.",
+    );
+    expect(section).not.toContain("<svg");
+    expect(page).not.toContain("Hephaestus could not read its store");
   });
 
   it("says when nothing recorded fits the chart instead of drawing an empty one", async () => {

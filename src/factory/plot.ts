@@ -193,12 +193,13 @@ function load(db: Database, dataset: PlotDataset, window: StatsWindow, repo: str
         tokens: tokenSum(row.input, row.output),
       }));
     case "stage_changes":
+      // A range on kind, unlike LIKE, lets the (kind, at) index find the stage changes.
       return (
         db
           .prepare(
             `SELECT e.at, SUBSTR(e.kind, 7) AS stage, c.id, c.repo
              FROM task_events e JOIN tasks c ON c.id = e.task_id
-             WHERE e.kind LIKE 'stage:%' AND e.at >= @since AND e.at <= @until
+             WHERE e.kind >= 'stage:' AND e.kind < 'stage;' AND e.at >= @since AND e.at <= @until
                AND (@repo IS NULL OR c.repo = @repo) ORDER BY e.id`,
           )
           .all(params) as { at: string; stage: string; id: number; repo: string }[]
