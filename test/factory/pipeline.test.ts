@@ -21,6 +21,7 @@ import {
 } from "../../src/config/shipped.js";
 import { starterSkills } from "../../src/config/starter-skills.js";
 import { CHECKS_POLL_MS, RATE_LIMIT_NOTE } from "../../src/factory/pipeline.js";
+import { analytics } from "../../src/factory/analytics.js";
 import { changedIssueText, issueTextDigest, totalRounds } from "../../src/factory/tasks.js";
 import type { FactoryConfig } from "../../src/config/document.js";
 import {
@@ -1443,6 +1444,46 @@ describe("Pipeline", () => {
     expect(h.github.merged).toEqual([5]);
   });
 
+  it("counts a PR approved at its first review as one round and first-pass on Analytics", async () => {
+    const h = harness((config) => {
+      config.projects["octo/app"] = { policy: { preset: "yolo", overrides: {} } };
+    });
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    expect(h.github.merged).toEqual([5]);
+
+    const data = analytics(h.db, { days: 7, now: new Date("2026-11-25T12:00:00Z") });
+    expect(data.reviews).toEqual({ merged: 1, firstPass: 100, averageRounds: 1 });
+  });
+
+  it("counts a PR approved after one change request as two rounds and not first-pass", async () => {
+    const h = harness((config) => {
+      config.projects["octo/app"] = { policy: { preset: "yolo", overrides: {} } };
+    });
+    const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.github.prs.set(5, pr(5, SHA));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    h.finish("t2", reviewResult("changes", SHA, "1. src/app.ts:3 handle the empty case"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).stage).toBe("Implementing");
+    h.github.prs.set(5, pr(5, SHA2));
+    h.finish("t1", implementResult(5, SHA2));
+    await h.pipeline.tick();
+    h.finish("t3", reviewResult("approve", SHA2));
+    await h.pipeline.tick();
+    expect(h.github.merged).toEqual([5]);
+
+    const data = analytics(h.db, { days: 7, now: new Date("2026-11-25T12:00:00Z") });
+    expect(data.reviews).toEqual({ merged: 1, firstPass: 0, averageRounds: 2 });
+  });
+
   it("merges without review when a project turns review off, under any preset", async () => {
     for (const preset of ["standard", "yolo"] as const) {
       const h = harness((config) => {
@@ -1457,6 +1498,27 @@ describe("Pipeline", () => {
       expect(h.tasks.events(id).some((event) => event.kind === "stage:Reviewing")).toBe(false);
       expect(h.github.merged).toEqual([5]);
     }
+  });
+
+  it("keeps the size GitHub gave a PR it merges with the merge", async () => {
+    const h = harness((config) => {
+      config.projects["octo/app"] = {
+        policy: { preset: "yolo", overrides: { requireReview: false } },
+      };
+    });
+    const sized = admitted(h);
+    await h.pipeline.queue(sized, "brief");
+    h.github.prs.set(5, pr(5, SHA, { size: { additions: 40, deletions: 12, files: 3 } }));
+    h.finish("t1", implementResult(5, SHA));
+    await h.pipeline.tick();
+    expect(h.github.merged).toEqual([5]);
+
+    const merges = h.db.prepare(
+      "SELECT pr_number, additions, deletions, changed_files FROM merges ORDER BY pr_number",
+    );
+    expect(merges.all()).toEqual([
+      { pr_number: 5, additions: 40, deletions: 12, changed_files: 3 },
+    ]);
   });
 
   it("waits for running checks and escalates failing ones", async () => {

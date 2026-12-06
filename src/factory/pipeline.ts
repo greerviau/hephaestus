@@ -2692,7 +2692,10 @@ export class Pipeline {
       { mergeSha, expectedChecks: [...new Set([...pr.checkNames, ...required])], waiting: null },
       {
         alongside: () => {
-          this.tasks.recordMerge(task.repo, pr.number, mergeSha, task.id, false, false, pr.title);
+          this.tasks.recordMerge(task.repo, pr.number, mergeSha, task.id, false, false, {
+            title: pr.title,
+            size: pr.size,
+          });
         },
       },
     );

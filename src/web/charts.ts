@@ -30,8 +30,14 @@ function axis(max: number, integer: boolean): { max: number; step: number } {
   return { max: Math.ceil(max / step) * step, step };
 }
 
-function gridline(left: number, width: number, y: number, value: number): string {
-  return `<line x1="${String(left)}" x2="${String(width)}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${value === 0 ? "var(--axis)" : "var(--grid)"}"/><text x="${String(left - 8)}" y="${(y + 4).toFixed(1)}" text-anchor="end">${plain(Number(value.toFixed(2)))}</text>`;
+function gridline(
+  left: number,
+  width: number,
+  y: number,
+  value: number,
+  format: (value: number) => string = plain,
+): string {
+  return `<line x1="${String(left)}" x2="${String(width)}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${value === 0 ? "var(--axis)" : "var(--grid)"}"/><text x="${String(left - 8)}" y="${(y + 4).toFixed(1)}" text-anchor="end">${escapeHtml(format(Number(value.toFixed(2))))}</text>`;
 }
 
 /** Which labels to print so they do not collide: evenly spaced, always the last. */
@@ -70,10 +76,16 @@ interface ColumnsOptions {
   labels: string[];
   /** Each label's first line in its hover tip, when it says more than the axis does. */
   tips?: string[];
-  /** Whole-number counts, stacked from the first series up. */
+  /** Readings stacked from the first series up; whole-number counts unless a format is given. */
   series: Series[];
   /** What the chart shows, for screen readers. */
   aria: string;
+  /** How the hover tip prints a reading that is not a count. */
+  format?: (value: number) => string;
+  /** How the axis prints a gridline's value, short enough for the narrow drawing's padding. */
+  tick?: (value: number) => string;
+  /** Rows a label's hover tip shows in place of its readings, for a label they would misstate. */
+  rows?: (readonly string[] | undefined)[];
 }
 
 /** A percentage of the narrow drawing's width, fine enough that 90 bands meet without gaps. */
@@ -99,7 +111,9 @@ export function columns(options: ColumnsOptions): string {
   const totals = options.labels.map((_, index) =>
     options.series.reduce((sum, series) => sum + (series.values[index] ?? 0), 0),
   );
-  const scale = axis(Math.max(0, ...totals), true);
+  const format = options.format ?? plain;
+  const tick = options.tick ?? format;
+  const scale = axis(Math.max(0, ...totals), options.format === undefined);
   const hatched = options.series.find((series) => series.hatch === true);
   const pattern = (id: string): string =>
     hatched === undefined
@@ -107,7 +121,8 @@ export function columns(options: ColumnsOptions): string {
       : `<defs><pattern id="${escapeHtml(id)}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="${hatched.color}"/><rect width="2" height="6" fill="var(--bg)"/></pattern></defs>`;
   const tip = (label: string, index: number): string[] => [
     options.tips?.[index] ?? label,
-    ...options.series.map((series) => `${series.name} ${plain(series.values[index] ?? 0)}`),
+    ...(options.rows?.[index] ??
+      options.series.map((series) => `${series.name} ${format(series.values[index] ?? 0)}`)),
   ];
   /** Each column's segments as rectangles, given how to write a band's x and the bar's width. */
   const stacks = (
@@ -143,7 +158,7 @@ export function columns(options: ColumnsOptions): string {
   const wide: string[] = [
     pattern(wideHatch),
     ...ticks.map((value) =>
-      gridline(left, width, top + plotHeight - (value / scale.max) * plotHeight, value),
+      gridline(left, width, top + plotHeight - (value / scale.max) * plotHeight, value, tick),
     ),
     ...stacks(wideHatch, (index) => ({
       x: barX(index).toFixed(1),
@@ -175,7 +190,7 @@ export function columns(options: ColumnsOptions): string {
     pattern(narrowHatch),
     ...ticks.map((value) => {
       const y = (top + plotHeight - (value / scale.max) * plotHeight).toFixed(1);
-      return `<line x1="0" x2="100%" y1="${y}" y2="${y}" stroke="${value === 0 ? "var(--axis)" : "var(--grid)"}"/><text x="-8" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end">${plain(Number(value.toFixed(2)))}</text>`;
+      return `<line x1="0" x2="100%" y1="${y}" y2="${y}" stroke="${value === 0 ? "var(--axis)" : "var(--grid)"}"/><text x="-8" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end">${escapeHtml(tick(Number(value.toFixed(2))))}</text>`;
     }),
     ...stacks(narrowHatch, (index) => ({ x: pct(shareX(index)), width: pct(shareBar) })),
   ];
@@ -291,12 +306,15 @@ export function line(options: LineOptions): string {
   return `<div class="chart"><svg viewBox="0 0 ${String(width)} ${String(height)}" role="img" aria-label="${escapeHtml(options.aria)}">${parts.join("")}</svg></div>`;
 }
 
-/** The chart's key: each series' swatch, its name, and its total. */
-export function legend(series: readonly (Series & { total: number })[]): string {
+/** The chart's key: each series' swatch, its name, and its total as the format prints it. */
+export function legend(
+  series: readonly (Series & { total: number })[],
+  format: (value: number) => string = String,
+): string {
   return `<ul class="legend">${series
     .map(
       (item) =>
-        `<li><span class="key" style="background:${item.hatch === true ? hatchFill(item.color) : item.color}"></span>${escapeHtml(item.name)} ${String(item.total)}</li>`,
+        `<li><span class="key" style="background:${item.hatch === true ? hatchFill(item.color) : item.color}"></span>${escapeHtml(item.name)} ${escapeHtml(format(item.total))}</li>`,
     )
     .join("")}</ul>`;
 }
