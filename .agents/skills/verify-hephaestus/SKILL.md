@@ -1,11 +1,11 @@
 ---
 name: verify-hephaestus
-description: Launch and drive Hephaestus (a Node CLI that installs a systemd user service and a password-gated HTTP dashboard) in a disposable systemd container. Use to prove a change to install, uninstall, the service, login, or dashboard routes works the way the owner uses it.
+description: Launch and drive Hephaestus (a Node CLI that installs a systemd user service and a password-gated HTTPS dashboard) in a disposable systemd container. Use to prove a change to install, uninstall, the service, login, or dashboard routes works the way the owner uses it.
 ---
 
 # verify-hephaestus
 
-Hephaestus's surfaces are the `hephaestus` CLI (`install`, `uninstall`, `serve`) and the dashboard it serves over HTTP.
+Hephaestus's surfaces are the `hephaestus` CLI (`install`, `uninstall`, `serve`) and the dashboard it serves over HTTPS only.
 `install` and `uninstall` drive a real systemd user manager, so every journey runs inside a privileged container with systemd as PID 1, as the unprivileged user `owner`.
 Never run `install` or `uninstall` on a machine whose systemd user manager someone uses.
 
@@ -43,10 +43,10 @@ test/container/as-owner.sh "$name" node /opt/hephaestus/dist/cli.js uninstall
 
 Quote any command that uses `~` or `$HOME` with `sh -c '...'`, so the container's shell expands it, not the host's.
 
-Drive the dashboard with `curl` inside the container. Routes and handles: `GET /login` (form field `name="password"`), `POST /login`, `POST /logout`, `GET /`, `GET /api/session`, and the cookie `hephaestus_session`.
+Drive the dashboard with `curl` inside the container, trusting the local CA install made with `--cacert .hephaestus/tls/ca.pem` (`as-owner.sh` runs in the owner's home folder). Plain HTTP gets no answer. Routes and handles: `GET /login` (form field `name="password"`), `POST /login`, `POST /logout`, `GET /`, `GET /api/session`, and the cookie `hephaestus_session`.
 
 ```sh
-test/container/as-owner.sh "$name" curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7700/api/session
+test/container/as-owner.sh "$name" curl -s --cacert .hephaestus/tls/ca.pem -o /dev/null -w '%{http_code}\n' https://127.0.0.1:7700/api/session
 ```
 
 `scripts/journey.sh` runs the whole install, login, and uninstall journey and saves a transcript.
