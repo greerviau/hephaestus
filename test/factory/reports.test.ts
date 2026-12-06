@@ -638,15 +638,9 @@ describe("changelog reports", () => {
       tasks.transition(id, "Queued", "queued");
       tasks.transition(id, "Implementing", "work started");
       if (o.merged ?? true) {
-        tasks.recordMerge(
-          repo,
-          o.pr,
-          "sha",
-          id,
-          false,
-          false,
-          o.prTitle ?? `fix: PR ${String(o.pr)}`,
-        );
+        tasks.recordMerge(repo, o.pr, "sha", id, false, false, {
+          title: o.prTitle ?? `fix: PR ${String(o.pr)}`,
+        });
       }
       tasks.transition(id, "Done", "merged");
       return id;
@@ -767,7 +761,7 @@ describe("changelog reports", () => {
     const id = done({ pr: 30, at: "2026-11-29T10:00:00Z" });
     revert("octo/app", 31, id, "2026-11-29T14:00:00Z");
     clock.now = Date.parse("2026-11-29T16:00:00Z");
-    tasks.recordMerge("octo/app", 32, "sha2", id, false, false, "fix: PR 32");
+    tasks.recordMerge("octo/app", 32, "sha2", id, false, false, { title: "fix: PR 32" });
     done({ pr: 33, at: "2026-11-29T17:00:00Z" });
     // Another task's revert in the window marks only that task's merge, listed the day before.
     const earlier = done({ pr: 35, at: "2026-11-28T12:00:00Z" });
@@ -789,7 +783,7 @@ describe("changelog reports", () => {
     const { tasks, done, revert } = factory(db, clock);
     const id = done({ pr: 30, at: "2026-11-29T10:00:00Z" });
     clock.now = Date.parse("2026-11-29T12:00:00Z");
-    tasks.recordMerge("octo/app", 32, "sha2", id, false, false, "fix: PR 32");
+    tasks.recordMerge("octo/app", 32, "sha2", id, false, false, { title: "fix: PR 32" });
     revert("octo/app", 34, id, "2026-11-29T14:00:00Z");
     await runAt(reports, clock);
     expect(sent.map((each) => each.text.split("\n").slice(1))).toEqual([

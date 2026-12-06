@@ -1,7 +1,7 @@
 import type { Database } from "../store.js";
 import { ThreadEvents } from "../t3/events.js";
 import { SERIES_COLORS, type PlotFigure, type PlotPoint } from "./chart-image.js";
-import { doneTasks, parseWindow, type StatsWindow } from "./stats.js";
+import { doneTasks, parseWindow, ROLE_LABELS, type StatsWindow } from "./stats.js";
 
 export const PLOT_DATASETS = ["tasks", "merges", "threads", "stage_changes"] as const;
 type PlotDataset = (typeof PLOT_DATASETS)[number];
@@ -80,8 +80,6 @@ type PlotResult =
   | { kind: "chart"; figure: PlotFigure; rows: number }
   /** Nothing recorded in the window fits the request, so there is nothing to draw. */
   | { kind: "no-data"; message: string };
-
-const ROLE_LABELS: Record<string, string> = { implement: "engineer", review: "reviewer" };
 
 const plural = (n: number, one: string, many = `${one}s`): string =>
   `${String(n)} ${n === 1 ? one : many}`;

@@ -751,6 +751,13 @@ const MIGRATIONS: string[] = [
    CREATE INDEX IF NOT EXISTS lead_runs_by_outcome ON lead_runs (task_id, outcome, id);
    CREATE INDEX lead_runs_open ON lead_runs (ended_at);
    CREATE INDEX task_events_by_task_kind ON task_events (task_id, kind, id);`,
+  // The merged PR's size as GitHub counted it when Hephaestus merged it. NULL on a revert and on a
+  // merge recorded without one, which Analytics shows as not recorded rather than as zero.
+  `ALTER TABLE merges ADD COLUMN additions INTEGER;
+   ALTER TABLE merges ADD COLUMN deletions INTEGER;
+   ALTER TABLE merges ADD COLUMN changed_files INTEGER;`,
+  // The thread usage reads of stats, plots, and Analytics read the threads started in a window.
+  "CREATE INDEX factory_threads_by_created ON factory_threads (created_at);",
 ];
 
 const depths = new WeakMap<Database, number>();

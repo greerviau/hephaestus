@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { installPrefix } from "../config.js";
 import type { PolicySettings } from "../config/policy.js";
+import type { PrSize } from "./github.js";
 import { type Database, transaction } from "../store.js";
 import { threadsSettledSql } from "../t3/events.js";
 import type { Stage } from "../hermes/board.js";
@@ -826,6 +827,21 @@ export class TaskStore {
       .all(id, limit) as TaskEvent[];
   }
 
+  /**
+   * How many times each of the tasks entered review over its life, by task id. Unlike the rounds
+   * the policy caps, an approval at the first review counts.
+   */
+  reviewEntries(taskIds: readonly number[]): Map<number, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT j.value AS taskId, (SELECT COUNT(*) FROM task_events e
+           WHERE e.task_id = j.value AND e.kind = 'stage:Reviewing') AS entries
+         FROM json_each(?) j`,
+      )
+      .all(JSON.stringify(taskIds)) as { taskId: number; entries: number }[];
+    return new Map(rows.map((row) => [row.taskId, row.entries]));
+  }
+
   /** A task's events before event `id` that moved it into one of `stages`, oldest first. */
   stageEventsBefore(taskId: number, id: number, stages: readonly Stage[]): TaskEvent[] {
     if (stages.length === 0) return [];
@@ -975,13 +991,15 @@ export class TaskStore {
     revert: boolean,
     /** Merged by someone else; recorded so a revert still counts, never as Hephaestus's merge. */
     foreign = false,
-    /** The PR's title, which the changelog report lists. */
-    title: string | null = null,
+    /** The PR's title, which the changelog report lists, and its size, which Analytics sums. */
+    pr: { title?: string; size?: PrSize | null } = {},
   ): void {
+    const size = pr.size ?? null;
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO merges (repo, pr_number, merge_sha, task_id, revert, foreign_merge, title, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO merges (repo, pr_number, merge_sha, task_id, revert, foreign_merge, title,
+           additions, deletions, changed_files, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         repo,
@@ -990,7 +1008,10 @@ export class TaskStore {
         taskId,
         revert ? 1 : 0,
         foreign ? 1 : 0,
-        title,
+        pr.title ?? null,
+        size?.additions ?? null,
+        size?.deletions ?? null,
+        size?.files ?? null,
         this.now().toISOString(),
       );
   }

@@ -1,9 +1,15 @@
 import type { Database } from "../store.js";
+import { ThreadEvents } from "../t3/events.js";
 import { dayIn } from "../time.js";
+import { ROLE_LABELS } from "./stats.js";
+import { TaskStore } from "./tasks.js";
 
 /** The time scales the numbers group by, in the order the page offers them. */
 export const BUCKETS = ["day", "week", "month"] as const;
 export type Bucket = (typeof BUCKETS)[number];
+
+/** The roles of the coding threads Analytics counts, as ROLE_LABELS names them. */
+type Role = "engineer" | "reviewer";
 
 interface BucketCounts {
   /** The bucket's first calendar day, as YYYY-MM-DD, in the zone the numbers were asked for: the day itself, a Monday, or the 1st. */
@@ -20,6 +26,28 @@ interface BucketCounts {
   abandoned: number;
   /** Median hours from first thread to Done for tasks done in the bucket, or null when none were. */
   cycleHours: number | null;
+  /** Recorded cost, in US dollars, of the threads each role started in the bucket. */
+  spend: Record<Role, number>;
+  /** Recorded input and output tokens of the threads each role started in the bucket. */
+  tokens: Record<Role, number>;
+  /** Lines added and deleted by the PRs merged in the bucket whose size was recorded. */
+  added: number;
+  deleted: number;
+  /** PRs merged in the bucket whose size was not recorded, which added and deleted leave out. */
+  unsized: number;
+}
+
+/** What the engineer and reviewer threads started in the period used, as far as it was recorded. */
+interface Usage {
+  threads: number;
+  /** Threads with no recorded cost, which spend leaves out. */
+  unpriced: number;
+  /** Threads with no recorded tokens, which tokens leaves out. */
+  uncounted: number;
+  /** Null when no thread had a recorded cost. */
+  spend: number | null;
+  /** Null when no thread had recorded tokens. */
+  tokens: number | null;
 }
 
 export interface Analytics {
@@ -35,14 +63,56 @@ export interface Analytics {
   };
   /** Hours from a task's first thread to Done, for tasks done in the period. */
   cycleHours: { median: number | null; p90: number | null; count: number };
+  usage: Usage & { byModel: (Usage & { model: string })[] };
+  /**
+   * What the engineer and reviewer threads of each task with a PR merged in the period cost over
+   * the task's life. A task with a thread whose cost was not recorded is left out and counted.
+   */
+  taskCost: { average: number | null; median: number | null; count: number; unpriced: number };
+  /** Lines changed, added plus deleted, of the PRs merged in the period whose size was recorded. */
+  prSize: {
+    merged: number;
+    /** Merged PRs whose size was not recorded, which every other figure here leaves out. */
+    unrecorded: number;
+    added: number;
+    deleted: number;
+    average: number | null;
+    median: number | null;
+  };
+  /**
+   * Review rounds of the tasks whose PRs merged in the period, each round one entry into review
+   * over the task's life.
+   */
+  reviews: {
+    merged: number;
+    /** The percentage of merged PRs with exactly one review round, or null when none merged. */
+    firstPass: number | null;
+    averageRounds: number | null;
+  };
 }
 
 const DAY_MS = 86_400_000;
+
+function emptyUsage(): Usage {
+  return { threads: 0, unpriced: 0, uncounted: 0, spend: null, tokens: null };
+}
+
+function average(values: readonly number[]): number | null {
+  return values.length === 0 ? null : values.reduce((a, b) => a + b, 0) / values.length;
+}
 
 function percentile(sorted: number[], p: number): number | null {
   if (sorted.length === 0) return null;
   const index = Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1);
   return sorted[Math.max(0, index)] ?? null;
+}
+
+/** The middle value of a sorted list, or the mean of the two middle values when its length is even. */
+function median(sorted: readonly number[]): number | null {
+  if (sorted.length === 0) return null;
+  const middle = Math.floor(sorted.length / 2);
+  const upper = sorted[middle] ?? 0;
+  return sorted.length % 2 === 1 ? upper : ((sorted[middle - 1] ?? 0) + upper) / 2;
 }
 
 // Calendar days step in UTC from a date in the zone, so a zone's DST change moves no day.
@@ -71,10 +141,11 @@ function nextStart(start: string, bucket: Bucket): string {
 }
 
 /**
- * Throughput, merges, reverts, cycle time, and escalations over the last
- * so many days, or since the first recorded one with "all", grouped by day,
- * Monday-start week, or calendar month in the given zone (UTC by default), for one
- * factory project or all of them, read from the task log and the merge record.
+ * Throughput, merges, reverts, cycle time, escalations, thread spend and tokens, PR size, and
+ * review rounds over the last so many days, or since the first recorded one with "all", grouped
+ * by day, Monday-start week, or calendar month in the given zone (UTC by default), for one
+ * factory project or all of them, read from the task log, the merge record, and the recorded
+ * thread usage.
  */
 export function analytics(
   db: Database,
@@ -107,10 +178,17 @@ export function analytics(
     .all(since, ...repoArgs) as { kind: string; at: string; detail: string; repo: string }[];
   const merges = db
     .prepare(
-      `SELECT m.at, m.revert FROM merges m JOIN tasks c ON c.id = m.task_id
+      `SELECT m.at, m.revert, m.task_id AS taskId, m.additions, m.deletions
+       FROM merges m JOIN tasks c ON c.id = m.task_id
        WHERE m.at >= ?${repoFilter}`,
     )
-    .all(since, ...repoArgs) as { at: string; revert: number }[];
+    .all(since, ...repoArgs) as {
+    at: string;
+    revert: number;
+    taskId: number;
+    additions: number | null;
+    deletions: number | null;
+  }[];
   const done = db
     .prepare(
       `SELECT c.started_at AS startedAt, e.at AS doneAt FROM tasks c
@@ -118,9 +196,14 @@ export function analytics(
        WHERE e.at >= ? AND c.started_at IS NOT NULL${repoFilter}`,
     )
     .all(since, ...repoArgs) as { startedAt: string; doneAt: string }[];
+  const threads = new ThreadEvents(db);
+  // No zone is more than 12 hours behind UTC, so reading to two days after today covers today.
+  const until = new Date(dayMs(today) + 2 * DAY_MS).toISOString();
+  const used = threads.threadUse({ since, until }, options.repo ?? null);
 
   const eventDays = events.map((event) => dayOf(event.at));
   const mergeDays = merges.map((merge) => dayOf(merge.at));
+  const threadDays = used.map((row) => dayOf(row.createdAt));
   const cycles = done
     .map((row) => ({
       day: dayOf(row.doneAt),
@@ -130,7 +213,7 @@ export function analytics(
   // All time starts on the first day anything was recorded, or today when nothing was.
   const first =
     spanFirst ??
-    [...eventDays, ...mergeDays, ...cycles.map((cycle) => cycle.day)].reduce(
+    [...eventDays, ...mergeDays, ...threadDays, ...cycles.map((cycle) => cycle.day)].reduce(
       (least, day) => (day < least ? day : least),
       today,
     );
@@ -149,6 +232,11 @@ export function analytics(
       escalations: 0,
       abandoned: 0,
       cycleHours: null,
+      spend: { engineer: 0, reviewer: 0 },
+      tokens: { engineer: 0, reviewer: 0 },
+      added: 0,
+      deleted: 0,
+      unsized: 0,
     };
     buckets.push(counts);
     byStart.set(start, counts);
@@ -177,13 +265,61 @@ export function analytics(
     else if (event.kind === "stage:Abandoned") counts.abandoned += 1;
   });
 
+  const merged: typeof merges = [];
+  const sizes: number[] = [];
   // A revert counts when its revert PR merged, so a task that re-enters Reverting counts once.
   merges.forEach((merge, index) => {
     const counts = bucketOf(mergeDays[index] ?? "");
     if (counts === undefined) return;
-    if (merge.revert === 1) counts.reverts += 1;
-    else counts.merges += 1;
+    if (merge.revert === 1) {
+      counts.reverts += 1;
+      return;
+    }
+    counts.merges += 1;
+    merged.push(merge);
+    if (merge.additions !== null && merge.deletions !== null) {
+      counts.added += merge.additions;
+      counts.deleted += merge.deletions;
+      sizes.push(merge.additions + merge.deletions);
+    } else counts.unsized += 1;
   });
+  sizes.sort((a, b) => a - b);
+  const mergedTasks = [...new Set(merged.map((merge) => merge.taskId))];
+  const entries = new TaskStore(db).reviewEntries(mergedTasks);
+  const rounds = merged.map((merge) => entries.get(merge.taskId) ?? 0);
+
+  const usage = { ...emptyUsage(), byModel: new Map<string, Usage>() };
+  const use = (into: Usage, cost: number | null, tokens: number | null): void => {
+    into.threads += 1;
+    if (cost === null) into.unpriced += 1;
+    else into.spend = (into.spend ?? 0) + cost;
+    if (tokens === null) into.uncounted += 1;
+    else into.tokens = (into.tokens ?? 0) + tokens;
+  };
+  used.forEach((row, index) => {
+    const counts = bucketOf(threadDays[index] ?? "");
+    if (counts === undefined) return;
+    const role = ROLE_LABELS[row.kind] as Role;
+    const tokens =
+      row.input === null && row.output === null ? null : (row.input ?? 0) + (row.output ?? 0);
+    if (row.cost !== null) counts.spend[role] += row.cost;
+    if (tokens !== null) counts.tokens[role] += tokens;
+    use(usage, row.cost, tokens);
+    let model = usage.byModel.get(row.model);
+    if (model === undefined) {
+      model = emptyUsage();
+      usage.byModel.set(row.model, model);
+    }
+    use(model, row.cost, tokens);
+  });
+
+  const taskUse = new Map(threads.taskThreadUse(mergedTasks).map((row) => [row.taskId, row]));
+  const costs: number[] = [];
+  for (const id of mergedTasks) {
+    const task = taskUse.get(String(id));
+    if (task !== undefined && task.priced === task.threads) costs.push(task.cost ?? 0);
+  }
+  costs.sort((a, b) => a - b);
 
   const all: number[] = [];
   const perBucket = new Map<BucketCounts, number[]>();
@@ -204,7 +340,8 @@ export function analytics(
   all.sort((a, b) => a - b);
 
   const sum = (
-    key: "prs" | "reviews" | "merges" | "reverts" | "escalations" | "abandoned",
+    key:
+      "prs" | "reviews" | "merges" | "reverts" | "escalations" | "abandoned" | "added" | "deleted",
   ): number => buckets.reduce((total, counts) => total + counts[key], 0);
   return {
     bucket,
@@ -221,6 +358,38 @@ export function analytics(
       median: percentile(all, 0.5),
       p90: percentile(all, 0.9),
       count: all.length,
+    },
+    usage: {
+      threads: usage.threads,
+      unpriced: usage.unpriced,
+      uncounted: usage.uncounted,
+      spend: usage.spend,
+      tokens: usage.tokens,
+      byModel: [...usage.byModel]
+        .map(([model, modelUse]) => ({ model, ...modelUse }))
+        .sort((a, b) => (b.spend ?? 0) - (a.spend ?? 0) || a.model.localeCompare(b.model)),
+    },
+    taskCost: {
+      average: average(costs),
+      median: median(costs),
+      count: costs.length,
+      unpriced: mergedTasks.length - costs.length,
+    },
+    prSize: {
+      merged: merged.length,
+      unrecorded: merged.length - sizes.length,
+      added: sum("added"),
+      deleted: sum("deleted"),
+      average: average(sizes),
+      median: median(sizes),
+    },
+    reviews: {
+      merged: merged.length,
+      firstPass:
+        merged.length === 0
+          ? null
+          : (rounds.filter((count) => count === 1).length / merged.length) * 100,
+      averageRounds: average(rounds),
     },
   };
 }
