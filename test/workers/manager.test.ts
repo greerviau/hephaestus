@@ -2249,15 +2249,70 @@ describe("WorkerManager setup thread reuse", () => {
   it("gives a held job up with a reason once it waited longer than the job may run", async () => {
     await makeReady();
     await manager.startUsageRead("env-1");
-    await manager.startTests("env-1");
-    // The Claude test waits for the read in Claude's setup thread.
-    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({ threadId: null });
+    const { id } = new TaskStore(db, () => new Date(clock)).create({
+      repo: "octo/app",
+      issueNumber: null,
+      title: "done",
+    });
+    db.prepare(
+      "UPDATE tasks SET stage = 'Done', worker_env = 'env-1', branch = ?, head_sha = ? WHERE id = ?",
+    ).run(`factory/x-task-${String(id)}`, SHA, id);
+    await manager.tick();
+    // The worktree cleanup waits for the read in Claude's setup thread, which T3 keeps running.
+    expect(manager.latestTask("env-1", "worktrees")).toMatchObject({ threadId: null });
+    events.setStatus("env-1", "t2", "running");
     clock += 16 * 60_000;
     await manager.tick();
-    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({
+    expect(manager.latestTask("env-1", "worktrees")).toMatchObject({
       status: "failed",
       detail: { reason: "its setup thread stayed busy with other jobs; try again" },
     });
+  });
+
+  it("times a check from when its turn was sent, so waiting behind a hung read does not fail it", async () => {
+    await makeReady();
+    await manager.startUsageRead("env-1");
+    events.setStatus("env-1", "t2", "running");
+    clock += 60_000;
+    await manager.startTests("env-1");
+    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({ threadId: null });
+    // Codex's setup thread is free, so its check runs and passes at once.
+    passOpenTests();
+    await manager.tick();
+    expect(viewOf("env-1").codex).toBe("signed-in");
+    // The read hangs until its 15-minute timeout, which frees Claude's setup for the check.
+    clock += 14 * 60_000 + 30_000;
+    await manager.tick();
+    expect(manager.latestTask("env-1", "usage")?.status).toBe("failed");
+    const check = t3.launches.at(-1);
+    expect(check).toMatchObject({ job: "Hephaestus: check Claude" });
+    expect(viewOf("env-1").claude).toBe("checking");
+    // A pass a minute after the send, past 15 minutes from the check's creation, keeps it running.
+    clock += 60_000;
+    await manager.tick();
+    expect(manager.latestTask("env-1", "test-claude")?.status).toBe("running");
+    // The check replies 90 seconds after it was sent.
+    clock += 30_000;
+    finishThread(`t${String(t3.launches.length)}`, "FACTORY-READY");
+    await passTests();
+    expect(manager.latestTask("env-1", "test-claude")?.status).toBe("succeeded");
+    expect(viewOf("env-1")).toMatchObject({ claude: "signed-in", ready: true });
+  });
+
+  it("keeps a check waiting for its setup thread instead of failing it, since it never ran", async () => {
+    await makeReady();
+    await manager.deploy("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({ job: "Hephaestus: deploy config", threadId: "t2" });
+    events.setStatus("env-1", "t2", "running");
+    await manager.startTests("env-1");
+    // The deploy may run 30 minutes, past the check's own run time.
+    clock += 16 * 60_000;
+    await manager.tick();
+    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+    expect(viewOf("env-1").claude).toBe("checking");
   });
 
   it("starts a fresh setup thread once the current one is four hours old", async () => {

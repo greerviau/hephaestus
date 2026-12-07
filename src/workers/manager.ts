@@ -1436,8 +1436,10 @@ export class WorkerManager {
       if (turn?.sent === true && turn.threadId !== null) {
         this.update(task.id, { threadId: turn.threadId });
       } else if (turn === undefined && launch === undefined) {
-        // Nothing was sent: the job waits for its setup thread to finish another turn.
-        if (age > TIMEOUTS[task.kind]) {
+        // Nothing was sent: the job waits for its setup thread to finish another turn. A check
+        // that never ran says nothing about the sign-in, so it waits, as the turn ahead of it ends.
+        const check = task.kind === "test-claude" || task.kind === "test-codex";
+        if (!check && age > TIMEOUTS[task.kind]) {
           this.fail(task, "its setup thread stayed busy with other jobs; try again");
         } else await this.launch(task.id);
       } else if (turn === undefined && launch?.status === "launched" && launch.threadId !== null) {
@@ -1455,9 +1457,12 @@ export class WorkerManager {
       }
       return;
     }
+    // A turn's run time counts from when it was sent, not from its wait for the setup thread.
+    const sentAt = this.setup.turnOf(task.clientRequestId)?.sentAt ?? task.createdAt;
+    const running = this.now().getTime() - Date.parse(sentAt);
     const thread = this.options.events.thread(task.environmentId, task.threadId);
     if (thread === undefined) {
-      if (age > TIMEOUTS[task.kind]) this.fail(task, "it took too long; try again", true);
+      if (running > TIMEOUTS[task.kind]) this.fail(task, "it took too long; try again", true);
       return;
     }
     const items = this.setup.items(task.clientRequestId, task.environmentId, task.threadId);
@@ -1466,7 +1471,7 @@ export class WorkerManager {
       if (device !== undefined) this.update(task.id, { detail: { ...task.detail, ...device } });
     }
     if (!this.setup.ended(task.clientRequestId, thread)) {
-      if (age > TIMEOUTS[task.kind]) this.fail(task, "it took too long; try again", true);
+      if (running > TIMEOUTS[task.kind]) this.fail(task, "it took too long; try again", true);
       return;
     }
     await this.finish(task, thread.status, finalMessage(items) ?? "", usageLimit(items));

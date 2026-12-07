@@ -101,10 +101,14 @@ export class SetupThreads {
     return before === null || thread.latestRunId !== before;
   }
 
-  /** The job's turn under way: its thread, if known, and whether T3 confirmed it. */
-  turnOf(clientRequestId: string): { threadId: string | null; sent: boolean } | undefined {
+  /** The job's turn under way: its thread, if known, whether T3 confirmed it, and when it was sent. */
+  turnOf(
+    clientRequestId: string,
+  ): { threadId: string | null; sent: boolean; sentAt: string } | undefined {
     const row = this.turn(clientRequestId);
-    return row === undefined ? undefined : { threadId: row.thread_id, sent: row.sent === 1 };
+    return row === undefined
+      ? undefined
+      : { threadId: row.thread_id, sent: row.sent === 1, sentAt: row.created_at };
   }
 
   /**
