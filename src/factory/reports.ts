@@ -1,6 +1,6 @@
 import type { Database } from "../store.js";
 import { PLATFORMS, PLATFORM_NAMES, type PlatformName } from "../messaging.js";
-import { utcMinute } from "../time.js";
+import { canonicalZone, fromWall, utcMinute, wallClock } from "../time.js";
 import { CHART_METRICS, chartData, type ChartMetric } from "./chart.js";
 import { barFigure, CHART_DIR, deliverChart } from "./chart-image.js";
 import { sentenceList } from "../web/html.js";
@@ -125,9 +125,9 @@ export function makeSchedule(input: {
       `"${input.time}" is not a time of day. Give it as HH:MM on a 24-hour clock, such as 09:00 or 17:30.`,
     );
   }
-  const timeZone = input.timeZone?.trim() || hostTimeZone();
+  let timeZone = input.timeZone?.trim() || hostTimeZone();
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone });
+    timeZone = canonicalZone(timeZone);
   } catch {
     throw new Error(
       `"${timeZone}" is not a time zone. Give an IANA time zone such as Europe/Berlin or America/New_York, or leave it out for the Hephaestus host's.`,
@@ -139,81 +139,25 @@ export function makeSchedule(input: {
   return {
     days: WEEKDAYS.filter((day) => given.has(day)),
     time: `${match[1]?.padStart(2, "0") ?? "00"}:${match[2] ?? "00"}`,
-    // Intl names the zone the way it was given, so "utc" and "UTC" are one zone.
-    timeZone: new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions().timeZone,
-  };
-}
-
-/** A zone's wall clock at an instant. */
-function wallClock(
-  ms: number,
-  timeZone: string,
-): { y: number; m: number; d: number; h: number; mi: number } {
-  const parts = new Intl.DateTimeFormat("en-US", {
     timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    hour: "numeric",
-    minute: "numeric",
-  }).formatToParts(ms);
-  const part = (type: string): number => Number(parts.find((each) => each.type === type)?.value);
-  return {
-    y: part("year"),
-    m: part("month") - 1,
-    d: part("day"),
-    h: part("hour"),
-    mi: part("minute"),
   };
-}
-
-/** How far a zone's wall clock is ahead of UTC at an instant. */
-function offset(ms: number, timeZone: string): number {
-  const wall = wallClock(ms, timeZone);
-  return Date.UTC(wall.y, wall.m, wall.d, wall.h, wall.mi) - Math.floor(ms / 60_000) * 60_000;
-}
-
-/**
- * The instant a zone's wall clock shows a date and time. A time the clock shows twice is its
- * first pass; a time a clock change skips runs that much later.
- */
-function instantOf(
-  y: number,
-  m: number,
-  d: number,
-  h: number,
-  mi: number,
-  timeZone: string,
-): number {
-  const asUtc = Date.UTC(y, m, d, h, mi);
-  // No zone changes its offset twice within two days, so these are the offsets on either side.
-  const earlier = asUtc - offset(asUtc - 86_400_000, timeZone);
-  const later = asUtc - offset(asUtc + 86_400_000, timeZone);
-  const shows = (at: number): boolean => {
-    const wall = wallClock(at, timeZone);
-    return wall.y === y && wall.m === m && wall.d === d && wall.h === h && wall.mi === mi;
-  };
-  const matches = [earlier, later].filter(shows);
-  return matches.length > 0 ? Math.min(...matches) : earlier;
 }
 
 /** The first time after `afterMs` that a schedule runs. */
 export function nextRun(schedule: ReportSchedule, afterMs: number): number {
   const [hour = 0, minute = 0] = schedule.time.split(":").map(Number);
-  const today = wallClock(afterMs, schedule.timeZone);
+  const today = new Date(wallClock(afterMs, schedule.timeZone));
   for (let ahead = 0; ahead <= 8; ahead += 1) {
-    const date = new Date(Date.UTC(today.y, today.m, today.d + ahead));
-    const day = WEEKDAYS[date.getUTCDay()];
-    if (day === undefined || !schedule.days.includes(day)) continue;
-    const at = instantOf(
-      date.getUTCFullYear(),
-      date.getUTCMonth(),
-      date.getUTCDate(),
+    const wall = Date.UTC(
+      today.getUTCFullYear(),
+      today.getUTCMonth(),
+      today.getUTCDate() + ahead,
       hour,
       minute,
-      schedule.timeZone,
     );
+    const day = WEEKDAYS[new Date(wall).getUTCDay()];
+    if (day === undefined || !schedule.days.includes(day)) continue;
+    const at = fromWall(wall, schedule.timeZone);
     if (at > afterMs) return at;
   }
   throw new Error("The schedule has no day to run on.");
