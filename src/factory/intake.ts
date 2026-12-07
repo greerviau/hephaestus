@@ -457,7 +457,7 @@ export class Intake {
       const issues = await this.options.github.openIssues(repo);
       // Before the title check, which would refuse the issue the lost filing created.
       if (this.pendingTitle(repo, title)) {
-        const found = await this.settlePending(repo, issues, title);
+        const { found } = await this.settlePending(repo, issues, title);
         const earlier = found === undefined ? undefined : this.issue(repo, found);
         if (earlier !== undefined) return earlier;
       }
@@ -505,10 +505,17 @@ export class Intake {
     // An earlier filing of this title whose reply was lost may have created the issue already.
     if (this.pendingTitle(repo, title)) {
       const open = listed ?? (await this.options.github.openIssues(repo));
-      const found = await this.settlePending(repo, open, title);
-      if (found !== undefined) {
-        const earlier = this.issue(repo, found);
-        if (earlier !== undefined) return earlier;
+      const { found, parts } = await this.settlePending(repo, open, title);
+      const earlier = found === undefined ? undefined : this.issue(repo, found);
+      if (earlier !== undefined) {
+        if (parent === undefined) return earlier;
+        const above = { repo, number: parent };
+        if (earlier.parent === null || issueKey(earlier.parent) !== issueKey(above)) {
+          return { ...earlier, linked: false };
+        }
+        const count =
+          parts.get(issueKey(above)) ?? (await this.applySplits([above])).get(issueKey(above));
+        return { ...earlier, linked: true, split: (count ?? 0) >= SPLIT_PARTS };
       }
     }
     // Kept until the issue is recorded, so one GitHub creates though its reply is lost is
@@ -890,7 +897,8 @@ export class Intake {
   /**
    * Records as factory-filed each open issue that matches a pending filing by title and
    * body, the oldest such issue first, and admits it as filing would have. A filing that
-   * stays unmatched for a week is dropped. Returns the issue found for `title`, if any.
+   * stays unmatched for a week is dropped. Returns the issue found for title, if any, and the
+   * open sub-issue count of each parent an issue was put under, from {@link applySplits}.
    */
   private async settlePending(
     repo: string,
@@ -898,7 +906,7 @@ export class Intake {
     title?: string,
     /** Gets each issue put under its parent here, and that parent. */
     linked = new Set<number>(),
-  ): Promise<number | undefined> {
+  ): Promise<{ found: number | undefined; parts: Map<string, number> }> {
     const rows = this.db
       .prepare("SELECT * FROM pending_issues WHERE repo = ? COLLATE NOCASE")
       .all(repo) as PendingRow[];
@@ -960,8 +968,7 @@ export class Intake {
       await this.admitFiled(repo, match.number, { title: row.title, body: row.body });
       if (row.title === title) found = match.number;
     }
-    await this.applySplits(parents);
-    return found;
+    return { found, parts: await this.applySplits(parents) };
   }
 
   /**

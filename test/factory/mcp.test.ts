@@ -674,6 +674,26 @@ describe("FactoryMcp", () => {
     expect(h.tasks.get(original?.id ?? 0).stage).toBe("Admitted");
   });
 
+  it("tells the lead a one-part split is not applied when it retries a filing whose reply was lost", async () => {
+    const { h, url } = await start();
+    h.github.add({ number: 1, title: "Too big", body: "Everything." });
+    await h.intake.poll();
+    const [original] = await h.intake.approve("octo/app", 1);
+    h.github.createIssueLostReplies = 1;
+    const c = await client(url, TOKENS.lead);
+    const call = { repo: "octo/app", title: "Only part", body: "One PR.", parent: 1 };
+
+    const lost = await c.callTool({ name: "file_issue", arguments: call });
+    expect(lost.isError).toBe(true);
+    const result = json(await c.callTool({ name: "file_issue", arguments: call }));
+    await c.close();
+
+    expect(result).toMatchObject({ parent: 1, linked: true, split: false });
+    expect(result.split_note).toContain("the split is not applied");
+    expect(h.github.subIssueLinks).toEqual([{ parent: 1, child: result.issue }]);
+    expect(h.tasks.get(original?.id ?? 0).stage).toBe("Admitted");
+  });
+
   it("answers linked: false with a note and no split when GitHub does not link the part", async () => {
     const { h, url } = await start();
     h.github.add({ number: 1, title: "Too big", body: "Everything." });
