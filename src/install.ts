@@ -34,7 +34,7 @@ export class NotInstalledError extends Error {
   }
 }
 
-/** The absolute path of the `hermes` CLI on `path`. The factory cannot run without Hermes. */
+/** Install stops here without Hermes, because the factory cannot run without it. */
 export function requireHermes(path: string | undefined): string {
   const hermes = findExecutable("hermes", path);
   if (hermes === undefined) {
