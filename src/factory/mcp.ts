@@ -123,7 +123,7 @@ const FACTORY_TOOLS = [
   tool({
     name: "file_issue",
     description:
-      "File a GitHub issue on a factory project. Hephaestus admits it and creates a task when it is filed. To hand files from the request to the engineer, such as an attached image, pass their absolute paths, as the chat gave them to you, in attachments: at most 10 files, 10 MB each, any type. Only files the requester sent in the chat can be attached, not other files on the host or URLs. Hephaestus stores each file in the project's repo and links it in the issue, and the engineer can commit it. If any file is missing, unreadable, or too large, no issue is filed and the error names the file. Set hold_merge only when the person asks that the work's PR wait for the owner's merge approval. Pass parent, the number of an issue of the same repo, to file the issue as its sub-issue; a parent that does not exist or is a pull request is refused before anything is filed.",
+      "File a GitHub issue on a factory project. Hephaestus admits it and creates a task when it is filed. To hand files from the request to the engineer, such as an attached image, pass their absolute paths, as the chat gave them to you, in attachments: at most 10 files, 10 MB each, any type. Only files the requester sent in the chat can be attached, not other files on the host or URLs. Hephaestus stores each file in the project's repo and links it in the issue, and the engineer can commit it. If any file is missing, unreadable, or too large, no issue is filed and the error names the file. Set hold_merge only when the person asks that the work's PR wait for the owner's merge approval. Pass parent, the number of an issue of the same repo, to file the issue as its sub-issue; a parent that does not exist or is a pull request is refused before anything is filed. The parent's own task is abandoned only once the parent has at least two open sub-issues; until then the result says the split is not applied.",
     shape: {
       repo,
       title: z.string().min(1),
@@ -180,11 +180,16 @@ const FACTORY_TOOLS = [
           : {
               parent,
               linked: issue.linked,
-              ...(issue.linked
-                ? {}
-                : {
+              ...(!issue.linked
+                ? {
                     link_note: `The issue was filed, but GitHub did not put it under #${String(parent)} yet. Hephaestus tries again on each poll for a week; until then the parent's task is not abandoned.`,
-                  }),
+                  }
+                : { split: issue.split }),
+              ...(issue.split === false
+                ? {
+                    split_note: `The issue was filed and put under #${String(parent)}, but it is the only open sub-issue of #${String(parent)}, so the split is not applied: the parent's task keeps its stage and is not abandoned. A split needs at least two parts. File the remaining parts under #${String(parent)}, which abandons the parent's task once two are linked, or queue the original task.`,
+                  }
+                : {}),
             }),
         // Hephaestus finds the request's thread by this line and posts the work's progress there.
         tracking: trackingLine(issue.repo, issue.number),

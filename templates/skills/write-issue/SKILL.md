@@ -12,7 +12,7 @@ An issue is the whole specification a factory engineer gets, and a reviewer chec
 - Ask the requester when the goal, the scope, or who it is for is unclear. Do not guess.
 - Check `get_status` and `list_tasks` for work that already covers the request, and say so instead of filing a second issue.
 - Split the request into issues that each deliver one thing a user can see or a test can check, and that can merge on their own. When one depends on another, file the first one first and name it in the second.
-- When you split an issue that already exists, file each part with `file_issue` and `parent` set to that issue's number, so each part is its sub-issue. Hephaestus then gives each part its own task, and closes the original issue once every part is closed when the original is admitted.
+- When you split an issue that already exists, file at least two parts together, each with `file_issue` and `parent` set to that issue's number, so each part is its sub-issue. A split with one part leaves the original issue's task in place. Hephaestus then gives each part its own task, and closes the original issue once every part is closed when the original is admitted.
 
 ## The issue
 

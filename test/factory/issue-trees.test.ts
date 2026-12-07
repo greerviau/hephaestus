@@ -271,6 +271,18 @@ describe("Container issue admission", () => {
     ).toEqual([2, 3]);
   });
 
+  it("keeps an unstarted task whose issue gains one sub-issue", async () => {
+    const h = harness();
+    h.github.add({ number: 1, title: "Big" });
+    await h.intake.poll();
+    const [task] = await h.intake.approve("octo/app", 1);
+
+    h.github.add({ number: 2, title: "Only part", parent: 1 });
+    await h.intake.poll();
+    expect(h.intake.issue("octo/app", 1)?.container).toBe(true);
+    expect(h.tasks.get(task?.id ?? 0).stage).toBe("Admitted");
+  });
+
   it("keeps a started task running when its issue gains sub-issues, and tells the lead", async () => {
     const h = harness();
     const { intake, created } = withBoard(h);
@@ -324,6 +336,7 @@ describe("Container issue admission", () => {
     const launched = pendingLaunch(h, task?.id ?? 0);
 
     h.github.add({ number: 2, title: "Half", parent: 1 });
+    h.github.add({ number: 3, title: "Other half", parent: 1 });
     await h.intake.poll();
     expect(h.tasks.get(task?.id ?? 0).stage).toBe("Admitted");
     expect(h.intake.issue("octo/app", 2)?.state).toBe("awaiting-owner");
@@ -1206,7 +1219,7 @@ describe("Filing sub-issues", () => {
     return (await only(h.intake.approve("octo/app", 1))).id;
   }
 
-  it("files an issue under a parent, admits it with the parent's text, and abandons the parent's task on the next poll", async () => {
+  it("files an issue under a parent and admits it with the parent's text, keeping the parent's task while it is the only part", async () => {
     const h = harness();
     const task = await original(h);
 
@@ -1226,24 +1239,95 @@ describe("Filing sub-issues", () => {
       state: "admitted",
       parent: { repo: "octo/app", number: 1 },
       linked: true,
+      split: false,
     });
     const partTask = h.tasks.get(part.taskId ?? 0);
     expect(partTask.issueAncestors).toMatchObject([{ number: 1, title: "Big change" }]);
 
     await h.intake.poll();
 
-    expect(h.tasks.get(task).stage).toBe("Abandoned");
+    expect(h.tasks.get(task).stage).toBe("Admitted");
     expect(h.tasks.get(part.taskId ?? 0).stage).toBe("Admitted");
-    expect(h.tasks.notifications().filter((note) => note.kind === "escalation")).toEqual([]);
   });
 
-  it("abandons the original's queued task as soon as a part is linked, before any poll", async () => {
+  it("abandons the original's queued task when the second part is linked, before any poll", async () => {
     const h = harness();
     const task = await original(h);
     h.pipeline.setPaused(true);
     await h.pipeline.queue(task, "brief");
 
+    const first = await h.intake.fileIssue(
+      "lead",
+      "octo/app",
+      "First part",
+      "Do A.",
+      [],
+      [],
+      false,
+      1,
+    );
+    expect(first.split).toBe(false);
+    expect(h.tasks.get(task).stage).toBe("Queued");
+
+    const second = await h.intake.fileIssue(
+      "lead",
+      "octo/app",
+      "Second part",
+      "Do B.",
+      [],
+      [],
+      false,
+      1,
+    );
+
+    expect(second.split).toBe(true);
+    expect(h.tasks.get(task).stage).toBe("Abandoned");
+    expect(h.tasks.notifications().filter((note) => note.kind === "escalation")).toEqual([]);
+  });
+
+  it("counts the parent's sub-issues on GitHub, not only the ones the factory filed", async () => {
+    const h = harness();
+    const task = await original(h);
+    h.github.add({ number: 5, title: "Linked by hand", parent: 1 });
+
+    const part = await h.intake.fileIssue("lead", "octo/app", "Part", "Do A.", [], [], false, 1);
+
+    expect(part.split).toBe(true);
+    expect(h.tasks.get(task).stage).toBe("Abandoned");
+  });
+
+  it("counts the sub-issues intake recorded when GitHub cannot list them", async () => {
+    const h = harness();
+    const task = await original(h);
+    h.github.subIssueLists = () => Promise.reject(new Error("GitHub is down"));
+
+    const first = await h.intake.fileIssue("lead", "octo/app", "First", "Do A.", [], [], false, 1);
+    expect(first.split).toBe(false);
+    expect(h.tasks.get(task).stage).toBe("Admitted");
+    const second = await h.intake.fileIssue(
+      "lead",
+      "octo/app",
+      "Second",
+      "Do B.",
+      [],
+      [],
+      false,
+      1,
+    );
+
+    expect(second.split).toBe(true);
+    expect(h.tasks.get(task).stage).toBe("Abandoned");
+  });
+
+  it("abandons the original's task when a second part is linked later, and not before", async () => {
+    const h = harness();
+    const task = await original(h);
     await h.intake.fileIssue("lead", "octo/app", "First part", "Do A.", [], [], false, 1);
+    await h.intake.poll();
+    expect(h.tasks.get(task).stage).toBe("Admitted");
+
+    h.github.add({ number: 9, title: "Second part", parent: 1 });
+    await h.intake.poll();
 
     expect(h.tasks.get(task).stage).toBe("Abandoned");
   });

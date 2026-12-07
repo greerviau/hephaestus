@@ -634,7 +634,13 @@ describe("FactoryMcp", () => {
           arguments: { repo: "octo/app", title, body: "One PR.", parent: 1 },
         }),
       );
-      expect(result).toMatchObject({ state: "admitted", parent: 1, linked: true });
+      expect(result).toMatchObject({
+        state: "admitted",
+        parent: 1,
+        linked: true,
+        split: parts.length > 0,
+      });
+      expect(result.split_note === undefined).toBe(parts.length > 0);
       parts.push(result.issue as number);
     }
     await c.close();
@@ -645,6 +651,49 @@ describe("FactoryMcp", () => {
     expect(h.tasks.get(original?.id ?? 0)).toMatchObject({ stage: "Abandoned", escalatedTo: null });
     expect(h.intake.issue("octo/app", 1)?.container).toBe(true);
     expect(h.tasks.notifications().filter((note) => note.kind === "escalation")).toEqual([]);
+  });
+
+  it("tells the lead a split with one part is not applied, and keeps the original's task", async () => {
+    const { h, url } = await start();
+    h.github.add({ number: 1, title: "Too big", body: "Everything." });
+    await h.intake.poll();
+    const [original] = await h.intake.approve("octo/app", 1);
+    const c = await client(url, TOKENS.lead);
+
+    const result = json(
+      await c.callTool({
+        name: "file_issue",
+        arguments: { repo: "octo/app", title: "Only part", body: "One PR.", parent: 1 },
+      }),
+    );
+    await c.close();
+
+    expect(result).toMatchObject({ parent: 1, linked: true, split: false });
+    expect(result.split_note).toContain("the split is not applied");
+    expect(result.split_note).toContain("at least two parts");
+    expect(h.tasks.get(original?.id ?? 0).stage).toBe("Admitted");
+  });
+
+  it("answers linked: false with a note and no split when GitHub does not link the part", async () => {
+    const { h, url } = await start();
+    h.github.add({ number: 1, title: "Too big", body: "Everything." });
+    await h.intake.poll();
+    await h.intake.approve("octo/app", 1);
+    h.github.linkFailures = 1;
+    const c = await client(url, TOKENS.lead);
+
+    const result = json(
+      await c.callTool({
+        name: "file_issue",
+        arguments: { repo: "octo/app", title: "Part", body: "One PR.", parent: 1 },
+      }),
+    );
+    await c.close();
+
+    expect(result).toMatchObject({ parent: 1, linked: false });
+    expect(result.link_note).toContain("did not put it under #1");
+    expect(result).not.toHaveProperty("split");
+    expect(result).not.toHaveProperty("split_note");
   });
 
   describe("comment_issue", () => {
