@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { countdown, zoneDayStarts, zoneLabel, zoneOffsetMs } from "../src/time.js";
+import { describe, expect, it, vi } from "vitest";
+import { makeSchedule, nextRun as reportNextRun } from "../src/factory/reports.js";
+import {
+  canonicalZone,
+  countdown,
+  fromWall,
+  wallClock,
+  zoneDayStarts,
+  zoneLabel,
+  zoneOffsetMs,
+} from "../src/time.js";
+import { nextRun as cronNextRun, parseCron } from "../src/web/schedule-time.js";
 
 describe("chart labels in a zone", () => {
   it("writes a time as the zone's clock shows it, with or without the time of day", () => {
@@ -93,5 +103,75 @@ describe("countdown", () => {
     expect(countdown(59_999)).toBe("<1m");
     expect(countdown(0)).toBe("<1m");
     expect(countdown(-3 * HOUR)).toBe("<1m");
+  });
+});
+
+describe("fromWall", () => {
+  it("reads a skipped time with the offset from before the skip, and a repeated one at its first pass", () => {
+    expect(fromWall(Date.UTC(2026, 2, 8, 2, 30), "America/New_York")).toBe(
+      Date.parse("2026-03-08T07:30:00Z"),
+    );
+    expect(fromWall(Date.UTC(2026, 9, 25, 2, 30), "Europe/Berlin")).toBe(
+      Date.parse("2026-10-25T00:30:00Z"),
+    );
+    expect(fromWall(Date.UTC(2026, 10, 1, 1, 30), "America/New_York")).toBe(
+      Date.parse("2026-11-01T05:30:00Z"),
+    );
+  });
+
+  it("runs a report and a cron job set for the same wall time at the same instant", () => {
+    const zone = "America/New_York";
+    const cases = [
+      ["02:30", "30 2 * * *", "2026-03-08T05:00:00Z", "2026-03-08T07:30:00.000Z"],
+      ["01:30", "30 1 * * *", "2026-11-01T04:00:00Z", "2026-11-01T05:30:00.000Z"],
+    ] as const;
+    for (const [time, schedule, now, expected] of cases) {
+      const report = reportNextRun(makeSchedule({ time, timeZone: zone }), Date.parse(now));
+      const cron = parseCron(schedule);
+      if (cron === undefined) throw new Error(`unreadable: ${schedule}`);
+      const job = cronNextRun(cron, zone, Date.parse(now));
+      expect(new Date(report).toISOString()).toBe(expected);
+      expect(job).toBe(report);
+    }
+  });
+});
+
+describe("day starts where the clock skips midnight", () => {
+  it("starts the day when its clock first reads it, not an hour before midnight", () => {
+    expect(
+      zoneDayStarts(
+        Date.parse("2026-09-05T12:00:00Z"),
+        Date.parse("2026-09-06T12:00:00Z"),
+        "America/Santiago",
+      ).map((ms) => new Date(ms).toISOString()),
+    ).toEqual(["2026-09-05T04:00:00.000Z", "2026-09-06T04:00:00.000Z", "2026-09-07T03:00:00.000Z"]);
+  });
+});
+
+describe("wallClock", () => {
+  it("reads the zone's clock to the second as if it were UTC", () => {
+    expect(wallClock(Date.parse("2026-11-29T12:00:30.500Z"), "Asia/Kolkata")).toBe(
+      Date.parse("2026-11-29T17:30:30Z"),
+    );
+  });
+});
+
+describe("canonicalZone", () => {
+  it("gives a zone as Intl names it, and refuses one it does not know", () => {
+    expect(canonicalZone("utc")).toBe("UTC");
+    expect(() => canonicalZone("Mars/Olympus")).toThrow(RangeError);
+  });
+});
+
+describe("zone formatters", () => {
+  it("builds one formatter per zone however many runs a report schedule computes", () => {
+    const built = vi.spyOn(Intl, "DateTimeFormat");
+    const schedule = makeSchedule({ time: "02:30", timeZone: "Pacific/Chatham" });
+    built.mockClear();
+    for (let day = 1; day <= 5; day += 1) {
+      reportNextRun(schedule, Date.UTC(2026, 8, day));
+    }
+    expect(built.mock.calls.length).toBeLessThanOrEqual(1);
+    built.mockRestore();
   });
 });

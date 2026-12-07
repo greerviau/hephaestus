@@ -222,6 +222,14 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "zone clock read outside src/time.ts",
+    fix: "Read a zone's clock, offset, or name with wallClock, zoneOffsetMs, fromWall, or canonicalZone from src/time.ts.",
+    applies: (file) => inSrc(file) && file !== "src/time.ts",
+    find: (source) =>
+      matches(source, /\b(?:new\s+)?Intl\.DateTimeFormat\([^)]*?\b(?:timeZone|hourCycle)\b/g),
+    baseline: {},
+  },
+  {
     name: "list phrase outside sentenceList",
     fix: "Join the items with sentenceList from src/web/html.ts.",
     applies: (file) => inSrc(file) && file !== "src/web/html.ts",
@@ -547,6 +555,28 @@ describe("architecture ratchet", () => {
         expect(measure(rule, new Map([[file, imported]])).size).toBe(0);
       }
       expect(measure(rule, new Map([["src/factory/stats.ts", mapping]])).size).toBe(0);
+    });
+
+    it("catches a zone's clock read with its own formatter outside src/time.ts", () => {
+      const rule = RULES.find((item) => item.name === "zone clock read outside src/time.ts");
+      if (rule === undefined) throw new Error("no rule");
+      const file = "src/factory/reports.ts";
+      for (const code of [
+        'new Intl.DateTimeFormat("en-US", { timeZone });',
+        'new Intl.DateTimeFormat("en-US", {\n  timeZone: zone,\n  hour: "numeric",\n});',
+        'Intl.DateTimeFormat("en-US", { hourCycle: "h23", hour: "numeric" }).format(at);',
+      ])
+        expect([...measure(rule, new Map([[file, code]])).keys()], code).toEqual([file]);
+      for (const code of [
+        "Intl.DateTimeFormat().resolvedOptions().timeZone;",
+        'new Intl.DateTimeFormat("en-US", { timeZoneName: "short" });',
+        "const at = fromWall(wall, timeZone);",
+      ])
+        expect(measure(rule, new Map([[file, code]])).size, code).toBe(0);
+      expect(
+        measure(rule, new Map([["src/time.ts", 'new Intl.DateTimeFormat("en-US", { timeZone });']]))
+          .size,
+      ).toBe(0);
     });
 
     it("catches schedule wording and a schedule field written outside their owner", () => {

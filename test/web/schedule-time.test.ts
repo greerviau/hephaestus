@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { keepsUtc, nextRun, parseCron, runAt } from "../../src/web/schedule-time.js";
+import { keepsUtc, nextRun, parseCron } from "../../src/web/schedule-time.js";
 
 /** The next run of `schedule` after `now`, as an ISO string. */
 function next(schedule: string, timeZone: string, now: string): string | undefined {
@@ -186,17 +186,6 @@ describe("nextRun", () => {
   it("finds an every-minute run within a minute", () => {
     expect(next("* * * * *", "Asia/Kolkata", "2026-11-29T12:00:30Z")).toBe(
       "2026-11-29T12:01:00.000Z",
-    );
-  });
-});
-
-describe("runAt", () => {
-  it("reads a skipped time with the offset from before the skip, and a repeated one at its first pass", () => {
-    expect(runAt(Date.UTC(2026, 2, 8, 2, 30), "America/New_York")).toBe(
-      Date.parse("2026-03-08T07:30:00Z"),
-    );
-    expect(runAt(Date.UTC(2026, 9, 25, 2, 30), "Europe/Berlin")).toBe(
-      Date.parse("2026-10-25T00:30:00Z"),
     );
   });
 });

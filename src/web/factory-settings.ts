@@ -1,4 +1,5 @@
-import { nextRun, parseCron, wallClock } from "./schedule-time.js";
+import { wallClock } from "../time.js";
+import { nextRun, parseCron } from "./schedule-time.js";
 import { describeCron, hhmm } from "./schedule-words.js";
 import {
   ROLE_NAMES,
