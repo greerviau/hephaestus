@@ -58,7 +58,7 @@ class NotPrivateError extends Error {
 
 /**
  * Hephaestus's private config repo: one tag per deployed config version,
- * which deploy threads fetch on each worker. Only Hephaestus writes to it,
+ * which deploys fetch on each worker. Only Hephaestus writes to it,
  * from a clone under ~/.hephaestus. Git authenticates through `gh`. Tags
  * carry this install's prefix, so a reinstall that starts again at version 1
  * cannot reuse an older install's tags.

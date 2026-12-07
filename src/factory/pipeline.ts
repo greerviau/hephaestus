@@ -121,7 +121,7 @@ interface PipelineOptions {
     | "reopenIssue"
     | "rateLimitedAt"
   >;
-  workers: Pick<WorkerManager, "readyWorkers" | "worker">;
+  workers: Pick<WorkerManager, "readyWorkers" | "worker" | "heldThreads">;
   t3: Pick<T3Adapter, "cloneProject" | "projects" | "threadState" | "configure" | "selection">;
   threads: FactoryThreads;
   events: ThreadEvents;
@@ -2964,7 +2964,8 @@ export class Pipeline {
 
   /**
    * Settles ended threads that no active task still uses, so finished work
-   * leaves the T3 sidebar: setup threads once they end, and a task's threads
+   * leaves the T3 sidebar: setup threads once they end and no longer take setup jobs as turns,
+   * which is once a newer setup thread replaces them or they are 4 hours old, and a task's threads
    * once it is done or abandoned, or once a newer thread replaces them. An
    * escalated task keeps its threads, which the owner or the lead may need.
    */
@@ -3014,7 +3015,7 @@ export class Pipeline {
   ): { environmentId: string; threadId: string } | undefined {
     const at = this.now().getTime();
     // Read afresh before each call, since a pass can run while a task picks a thread up again.
-    const held = this.tasks.activeThreadIds();
+    const held = new Set([...this.tasks.activeThreadIds(), ...this.options.workers.heldThreads()]);
     let best: { environmentId: string; threadId: string; last: number } | undefined;
     for (const thread of this.options.events.unsettledEnded()) {
       if (tried.has(thread.threadId) || held.has(thread.threadId)) continue;

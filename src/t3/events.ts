@@ -367,13 +367,14 @@ export class ThreadEvents {
     });
   }
 
-  items(environmentId: string, threadId: string): ThreadItem[] {
+  /** A thread's items after `afterPosition`, or all of them, oldest first. */
+  items(environmentId: string, threadId: string, afterPosition = -1): ThreadItem[] {
     return this.db
       .prepare(
         `SELECT item_id AS itemId, position, type, status, text, run_id AS runId FROM thread_items
-         WHERE environment_id = ? AND thread_id = ? ORDER BY position, item_id`,
+         WHERE environment_id = ? AND thread_id = ? AND position > ? ORDER BY position, item_id`,
       )
-      .all(environmentId, threadId) as ThreadItem[];
+      .all(environmentId, threadId, afterPosition) as ThreadItem[];
   }
 
   /**
@@ -556,17 +557,17 @@ export class ThreadEvents {
     ];
   }
 
-  /** Whether a running thread of the kind and title exists on the worker. */
-  runningWithTitle(environmentId: string, kind: string, title: string): boolean {
+  /** The threads of the kind on the worker that have not ended. */
+  running(environmentId: string, kind: string): string[] {
     const ended = [...ENDED_STATUSES];
     return (
       this.db
         .prepare(
-          `SELECT 1 FROM factory_threads WHERE environment_id = ? AND kind = ? AND title = ?
-           AND status NOT IN (${ended.map(() => "?").join(", ")}) LIMIT 1`,
+          `SELECT thread_id FROM factory_threads WHERE environment_id = ? AND kind = ?
+           AND status NOT IN (${ended.map(() => "?").join(", ")})`,
         )
-        .get(environmentId, kind, title, ...ended) !== undefined
-    );
+        .all(environmentId, kind, ...ended) as { thread_id: string }[]
+    ).map((row) => row.thread_id);
   }
 
   /** Whether any launch was ever sent for the task. */
