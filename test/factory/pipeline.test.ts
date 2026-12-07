@@ -4303,6 +4303,7 @@ describe("the issue text the engineer gets", () => {
       "The filed goal.",
     );
     h.github.add({ number: 50, title: "Step", body: "Do it.", parent: filed.number });
+    h.github.add({ number: 51, title: "Other step", parent: filed.number });
     await h.intake.poll();
     await h.intake.poll();
 
