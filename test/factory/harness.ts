@@ -597,6 +597,8 @@ export interface Harness {
     /** The providers the worker runs; both when a test sets none. */
     runnable?: Provider[];
   }[];
+  /** The setup threads the worker manager holds, which the pipeline does not settle. */
+  setupThreads: Set<string>;
   /** Each board change the pipeline mirrors, in order, for tasks with a Hermes task id. */
   board: string[];
   /** The Hermes board as the lead and Hermes leave it, which the pipeline reads. */
@@ -638,6 +640,7 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
   config.factory.triageAlertMinutes = 0;
   configure(config);
   const ready: Harness["ready"] = [{ environmentId: "w1", label: "w1", home: "/home/w" }];
+  const setupThreads = new Set<string>();
   const workers = {
     // A worker without jobs of its own runs each job where the config says, as one with both
     // providers signed in does.
@@ -652,7 +655,8 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
       })),
     worker: (environmentId: string) =>
       ready.find((worker) => worker.environmentId === environmentId),
-  } as unknown as Pick<WorkerManager, "readyWorkers" | "worker">;
+    heldThreads: () => setupThreads,
+  } as unknown as Pick<WorkerManager, "readyWorkers" | "worker" | "heldThreads">;
   const threads = new FactoryThreads(t3 as unknown as T3Adapter, events);
   const intake = new Intake({ db, tasks, github, config: () => config, now });
   const board: string[] = [];
@@ -727,6 +731,7 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
     pipeline,
     config,
     ready,
+    setupThreads,
     board,
     hermes,
     hermesBoard: recordingBoard,

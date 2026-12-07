@@ -121,7 +121,7 @@ interface PipelineOptions {
     | "reopenIssue"
     | "rateLimitedAt"
   >;
-  workers: Pick<WorkerManager, "readyWorkers" | "worker">;
+  workers: Pick<WorkerManager, "readyWorkers" | "worker" | "heldThreads">;
   t3: Pick<T3Adapter, "cloneProject" | "projects" | "threadState" | "configure" | "selection">;
   threads: FactoryThreads;
   events: ThreadEvents;
@@ -3014,7 +3014,7 @@ export class Pipeline {
   ): { environmentId: string; threadId: string } | undefined {
     const at = this.now().getTime();
     // Read afresh before each call, since a pass can run while a task picks a thread up again.
-    const held = this.tasks.activeThreadIds();
+    const held = new Set([...this.tasks.activeThreadIds(), ...this.options.workers.heldThreads()]);
     let best: { environmentId: string; threadId: string; last: number } | undefined;
     for (const thread of this.options.events.unsettledEnded()) {
       if (tried.has(thread.threadId) || held.has(thread.threadId)) continue;

@@ -2737,6 +2737,15 @@ describe("Pipeline", () => {
     expect(h.t3.settled.sort()).toEqual(["setup-1", "t2"]);
   });
 
+  it("does not settle a setup thread that still takes setup jobs as turns", async () => {
+    const h = harness();
+    setupThread(h, "setup-1");
+    setupThread(h, "setup-2");
+    h.setupThreads.add("setup-2");
+    await h.pipeline.settleThreads();
+    expect(h.t3.settled).toEqual(["setup-1"]);
+  });
+
   it("keeps ticking while a settle call hangs", async () => {
     const h = harness();
     setupThread(h, "setup-1");

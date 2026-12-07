@@ -20,31 +20,99 @@ import type { Stage } from "../../src/hermes/board.js";
 const SHA = "a".repeat(40);
 const SHA2 = "b".repeat(40);
 
+/**
+ * A job T3 ran: a launch, or with `turn`, a message to a thread it started earlier. `job` names
+ * the job by its message, as the thread title a job of its own would have.
+ */
+type Run = LaunchOptions & { threadId: string; job: string; turn?: boolean };
+
+function jobOf(message: string, providerInstanceId: string): string {
+  if (message.startsWith("Hephaestus deploy thread")) return "Hephaestus: deploy config";
+  if (message.startsWith("Hephaestus sign-in thread for the factory's Claude"))
+    return "Hephaestus: sign in Claude";
+  if (message.startsWith("Hephaestus sign-in thread for the factory's Codex"))
+    return "Hephaestus: sign in Codex";
+  if (message.startsWith("Hephaestus sign-in check"))
+    return providerInstanceId === FACTORY_CODEX
+      ? "Hephaestus: check Codex"
+      : "Hephaestus: check Claude";
+  if (message.startsWith("Hephaestus usage read thread")) return "Hephaestus: read usage";
+  if (message.startsWith("Hephaestus cleanup thread")) return "Hephaestus: remove factory setup";
+  if (message.startsWith("Hephaestus worktree cleanup thread"))
+    return "Hephaestus: remove finished worktrees";
+  return message;
+}
+
 class FakeT3 {
-  launches: LaunchOptions[] = [];
+  /** Every job run, in order: launches, and turns sent to their threads. */
+  launches: Run[] = [];
+  /** The instance and model each thread was moved to, by thread id. */
+  selections: Record<string, Pick<LaunchOptions, "providerInstanceId" | "model" | "options">> = {};
   refuse = false;
   hang = false;
+  refuseSend = false;
+  hangSend = false;
   /** The threads this fake started with exactly `title` on the environment, newest first. */
   threadsTitled(environmentId: string, title: string): Promise<string[]> {
     return Promise.resolve(
       this.launches
-        .flatMap((launch, index) =>
-          launch.environmentId === environmentId && launch.title === title
-            ? [`t${String(index + 1)}`]
+        .flatMap((launch) =>
+          launch.environmentId === environmentId && launch.title === title && launch.turn !== true
+            ? [launch.threadId]
             : [],
         )
         .reverse(),
     );
   }
+  send(
+    environmentId: string,
+    threadId: string,
+    message: string,
+    clientRequestId: string,
+  ): Promise<void> {
+    if (this.refuseSend) {
+      return Promise.reject(new T3ToolError("t3_thread_send", "invalid_request", "refused"));
+    }
+    if (this.hangSend) return Promise.reject(new Error("socket hang up"));
+    const first = this.launches.find(
+      (launch) => launch.threadId === threadId && launch.turn !== true,
+    );
+    if (first === undefined) throw new Error(`no thread ${threadId}`);
+    // A thread moved to another model runs with that selection's options alone.
+    const base: Run = { ...first };
+    delete base.options;
+    const selection = this.selections[threadId] ?? first;
+    this.launches.push({
+      ...base,
+      ...selection,
+      environmentId,
+      message,
+      clientRequestId,
+      threadId,
+      job: jobOf(message, selection.providerInstanceId),
+      turn: true,
+    });
+    return Promise.resolve();
+  }
+  configure(
+    _environmentId: string,
+    threadId: string,
+    selection: Pick<LaunchOptions, "providerInstanceId" | "model" | "options">,
+  ): Promise<void> {
+    this.selections[threadId] = selection;
+    return Promise.resolve();
+  }
   /** When T3 wakes each snoozed thread, by thread id. */
   snoozes: Record<string, string> = {};
+  /** The run T3 reports each thread on, by thread id; none when unset. */
+  runs: Record<string, string> = {};
   threadState(
     _environmentId: string,
     threadId: string,
-  ): Promise<{ status: string; latestRunId: null; snoozedUntil: string | null }> {
+  ): Promise<{ status: string; latestRunId: string | null; snoozedUntil: string | null }> {
     return Promise.resolve({
       status: "failed",
-      latestRunId: null,
+      latestRunId: this.runs[threadId] ?? null,
       snoozedUntil: this.snoozes[threadId] ?? null,
     });
   }
@@ -55,12 +123,13 @@ class FakeT3 {
       return Promise.reject(new T3ToolError("t3_thread_launch", "invalid_request", "refused"));
     }
     if (this.hang) return Promise.reject(new Error("socket hang up"));
-    this.launches.push(options);
-    return Promise.resolve({
-      threadId: `t${String(this.launches.length)}`,
-      runId: null,
-      projectId: "p",
+    const threadId = `t${String(this.launches.length + 1)}`;
+    this.launches.push({
+      ...options,
+      threadId,
+      job: jobOf(options.message, options.providerInstanceId),
     });
+    return Promise.resolve({ threadId, runId: null, projectId: "p" });
   }
 }
 
@@ -93,19 +162,42 @@ let reports: InstanceReport[] | undefined;
 let probe: (() => Promise<InstanceReport[] | undefined>) | undefined;
 let active: string[];
 
-function finishThread(threadId: string, text: string, status = "completed"): void {
-  const launch = t3.launches[Number(threadId.slice(1)) - 1];
-  if (launch === undefined) throw new Error(`no launch for ${threadId}`);
-  events.upsertItems(launch.environmentId, threadId, [
+/** Passes every test turn whose thread has not ended, so the setup threads take the next job. */
+function passOpenTests(): void {
+  const latest = new Map<string, number>();
+  t3.launches.forEach((launch, index) => latest.set(launch.threadId, index));
+  for (const index of latest.values()) {
+    const launch = t3.launches[index];
+    if (launch === undefined || !launch.job.startsWith("Hephaestus: check ")) continue;
+    const status = events.thread(launch.environmentId, launch.threadId)?.status;
+    if (status === "starting") finishThread(`t${String(index + 1)}`, "FACTORY-READY");
+  }
+}
+
+/** Passes test turns until none runs, as when a test that began before a sign-in runs again. */
+async function passTests(): Promise<void> {
+  while (manager.runningTasks().some((task) => task.kind.startsWith("test-"))) {
+    passOpenTests();
+    await manager.tick();
+  }
+}
+
+/** Ends job run `run`, as `t<n>` for the nth launch or turn, with its reply in its thread. */
+function finishThread(run: string, text: string, status = "completed"): void {
+  const launch = t3.launches[Number(run.slice(1)) - 1];
+  if (launch === undefined) throw new Error(`no run ${run}`);
+  const { environmentId, threadId } = launch;
+  const last = events.items(environmentId, threadId).at(-1)?.position ?? 0;
+  events.upsertItems(environmentId, threadId, [
     {
-      itemId: `final-${threadId}`,
-      position: 99,
+      itemId: `final-${run}`,
+      position: last + 1,
       type: "assistant_message",
       status: "completed",
       text,
     },
   ]);
-  events.setStatus(launch.environmentId, threadId, status);
+  events.setStatus(environmentId, threadId, status);
 }
 
 function deployed(version: number, sha: string): string {
@@ -132,7 +224,7 @@ async function makeReady(): Promise<void> {
 async function finishRepair(): Promise<void> {
   await manager.tick();
   const deploy = t3.launches.length;
-  expect(t3.launches[deploy - 1]?.title).toBe("Hephaestus: deploy config");
+  expect(t3.launches[deploy - 1]?.job).toBe("Hephaestus: deploy config");
   finishThread(`t${String(deploy)}`, deployed(1, SHA));
   await manager.tick();
   finishThread(`t${String(deploy + 1)}`, "FACTORY-READY");
@@ -386,6 +478,8 @@ describe("WorkerManager", () => {
     store.approve(next.id);
     await manager.deployVersion(next.id);
     expect(viewOf("env-1").tasks.deploy?.status).toBe("running");
+    // T3 runs the deploy, which hangs.
+    events.setStatus("env-1", t3.launches.at(-1)?.threadId ?? "", "running");
     clock += 31 * 60_000;
     const launches = t3.launches.length;
     await manager.tick();
@@ -497,8 +591,10 @@ describe("WorkerManager", () => {
 
     finishThread(`t${String(running)}`, deployed(1, SHA));
     await manager.tick();
+    // The new deploy waits for the test turn the finished deploy started on the same instance.
+    await passTests();
 
-    const deploys = t3.launches.filter((launch) => launch.title === "Hephaestus: deploy config");
+    const deploys = t3.launches.filter((launch) => launch.job === "Hephaestus: deploy config");
     expect(deploys.at(-1)?.message).toContain(`bash deploy.sh 2 ${SHA2}`);
     expect(viewOf("env-1").blocker).toBe("A deploy is running.");
   });
@@ -620,7 +716,7 @@ describe("WorkerManager", () => {
     clock += 60_000;
     await manager.tick();
     const deploy = t3.launches.length;
-    expect(t3.launches[deploy - 1]?.title).toBe("Hephaestus: deploy config");
+    expect(t3.launches[deploy - 1]?.job).toBe("Hephaestus: deploy config");
     finishThread(`t${String(deploy)}`, deployed(1, SHA));
     await manager.tick();
     expect(viewOf("env-1").blocker ?? "").not.toMatch(/cloned/);
@@ -686,7 +782,7 @@ describe("WorkerManager", () => {
     const launched = t3.launches.length;
     await manager.tick();
     expect(t3.launches).toHaveLength(launched + 1);
-    expect(t3.launches.at(-1)?.title).toBe("Hephaestus: deploy config");
+    expect(t3.launches.at(-1)?.job).toBe("Hephaestus: deploy config");
   });
 
   it("does not repair again when T3 words or orders the same broken instance's problems differently", async () => {
@@ -1265,8 +1361,8 @@ describe("WorkerManager", () => {
 
 describe("WorkerManager setup threads", () => {
   const FACTORY = [FACTORY_CLAUDE, FACTORY_CODEX];
-  const setupLaunches = (from: number): LaunchOptions[] =>
-    t3.launches.slice(from).filter((launch) => !launch.title.startsWith("Hephaestus: check "));
+  const setupLaunches = (from: number): Run[] =>
+    t3.launches.slice(from).filter((launch) => !launch.job.startsWith("Hephaestus: check "));
 
   /** Deploys version 1 to env-1 and finishes the test turns with the given replies. */
   async function deployWith(claude: string, codex: string): Promise<void> {
@@ -1290,11 +1386,12 @@ describe("WorkerManager setup threads", () => {
     await manager.startCodexSignIn("env-1");
     finishThread(`t${String(t3.launches.length)}`, "CODEX-SIGNED-IN");
     await manager.tick();
+    await passTests();
     await manager.startUsageRead("env-1");
     await manager.startCleanup("env-1");
 
     const setup = setupLaunches(from);
-    expect(new Set(setup.map((launch) => launch.title))).toEqual(
+    expect(new Set(setup.map((launch) => launch.job))).toEqual(
       new Set([
         "Hephaestus: deploy config",
         "Hephaestus: sign in Claude",
@@ -1305,15 +1402,15 @@ describe("WorkerManager setup threads", () => {
     );
     for (const launch of setup) expect(FACTORY).toContain(launch.providerInstanceId);
     // A sign-in runs on the other provider, which it does not sign out, and so does a cleanup.
-    expect(setup.find((launch) => launch.title === "Hephaestus: sign in Claude")).toMatchObject({
+    expect(setup.find((launch) => launch.job === "Hephaestus: sign in Claude")).toMatchObject({
       providerInstanceId: FACTORY_CODEX,
     });
-    expect(setup.find((launch) => launch.title === "Hephaestus: sign in Codex")).toMatchObject({
+    expect(setup.find((launch) => launch.job === "Hephaestus: sign in Codex")).toMatchObject({
       providerInstanceId: FACTORY_CLAUDE,
     });
-    expect(
-      setup.find((launch) => launch.title === "Hephaestus: remove factory setup"),
-    ).toMatchObject({ providerInstanceId: FACTORY_CLAUDE });
+    expect(setup.find((launch) => launch.job === "Hephaestus: remove factory setup")).toMatchObject(
+      { providerInstanceId: FACTORY_CLAUDE },
+    );
   });
 
   it("reads both providers' usage on the factory Claude when the owner's own Claude is signed out", async () => {
@@ -1329,7 +1426,7 @@ describe("WorkerManager setup threads", () => {
     const read = t3.launches.at(-1);
     expect(t3.launches).toHaveLength(from + 1);
     expect(read).toMatchObject({
-      title: "Hephaestus: read usage",
+      job: "Hephaestus: read usage",
       providerInstanceId: FACTORY_CLAUDE,
       model: "claude-sonnet-5-5",
     });
@@ -1409,7 +1506,7 @@ describe("WorkerManager setup threads", () => {
     await manager.startCodexSignIn("env-1");
 
     expect(t3.launches.at(-1)).toMatchObject({
-      title: "Hephaestus: sign in Codex",
+      job: "Hephaestus: sign in Codex",
       providerInstanceId: FACTORY_CODEX,
     });
   });
@@ -1455,7 +1552,7 @@ describe("WorkerManager setup threads", () => {
     await manager.tick();
     await manager.startClaudeSignIn("env-1");
 
-    expect(setupLaunches(from).map((launch) => [launch.title, launch.providerInstanceId])).toEqual([
+    expect(setupLaunches(from).map((launch) => [launch.job, launch.providerInstanceId])).toEqual([
       ["Hephaestus: deploy config", FACTORY_CLAUDE],
       ["Hephaestus: sign in Claude", FACTORY_CLAUDE],
     ]);
@@ -1475,7 +1572,7 @@ describe("WorkerManager setup threads", () => {
     await manager.startUsageRead("env-1");
 
     expect(t3.launches.at(-1)).toMatchObject({
-      title: "Hephaestus: read usage",
+      job: "Hephaestus: read usage",
       providerInstanceId: FACTORY_CODEX,
     });
   });
@@ -1497,7 +1594,7 @@ describe("WorkerManager setup threads", () => {
     await manager.startUsageRead("env-1");
     await manager.startCleanup("env-1");
 
-    expect(setupLaunches(from).map((launch) => [launch.title, launch.providerInstanceId])).toEqual([
+    expect(setupLaunches(from).map((launch) => [launch.job, launch.providerInstanceId])).toEqual([
       ["Hephaestus: read usage", FACTORY_CODEX],
       ["Hephaestus: remove factory setup", FACTORY_CLAUDE],
     ]);
@@ -1523,13 +1620,21 @@ describe("WorkerManager setup threads", () => {
 
     await manager.startUsageRead("env-1");
 
+    // The read waits for Codex's setup thread to end its check, though Claude's thread is free.
+    expect(setupLaunches(from)).toEqual([]);
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+    finishThread(`t${String(deploy + 2)}`, "FACTORY-READY");
+    await manager.tick();
     expect(setupLaunches(from).map((launch) => launch.providerInstanceId)).toEqual([FACTORY_CODEX]);
   });
 
   it("uses the Housekeeping instance only for a worker's first deploy and first sign-in", async () => {
     await manager.deployVersion(1);
     expect(t3.launches[0]).toMatchObject({
-      title: "Hephaestus: deploy config",
+      job: "Hephaestus: deploy config",
       providerInstanceId: "claudeAgent",
     });
     finishThread("t1", deployed(1, SHA));
@@ -1539,7 +1644,7 @@ describe("WorkerManager setup threads", () => {
     await manager.tick();
     await manager.startClaudeSignIn("env-1");
     expect(t3.launches.at(-1)).toMatchObject({
-      title: "Hephaestus: sign in Claude",
+      job: "Hephaestus: sign in Claude",
       providerInstanceId: "claudeAgent",
     });
     finishThread(`t${String(t3.launches.length)}`, "TOKEN-FAILED no token was given");
@@ -1606,11 +1711,11 @@ describe("WorkerManager usage reads", () => {
     expect(t3.launches).toHaveLength(before + 1);
     const read = t3.launches.at(-1);
     expect(read).toMatchObject({
-      title: "Hephaestus: read usage",
+      job: "Hephaestus: read usage",
       providerInstanceId: FACTORY_CLAUDE,
     });
     expect(read?.message).toContain("bash read-usage.sh '");
-    expect(events.thread("env-1", `t${String(before + 1)}`)?.kind).toBe("setup");
+    expect(events.thread("env-1", read?.threadId ?? "")?.kind).toBe("setup");
 
     // A read under way is not started twice, and the disabled worker is never read.
     await manager.startUsageRead("env-1");
@@ -1658,7 +1763,7 @@ describe("WorkerManager usage reads", () => {
     const launches = t3.launches.length;
     await manager.startUsageRead("env-1");
     expect(t3.launches).toHaveLength(launches + 1);
-    expect(t3.launches.at(-1)?.title).toBe("Hephaestus: read usage");
+    expect(t3.launches.at(-1)?.job).toBe("Hephaestus: read usage");
   });
 
   it("names the failed read as the reason both providers' usage is unknown", async () => {
@@ -1708,7 +1813,7 @@ describe("WorkerManager worktree cleanup", () => {
     return id;
   }
 
-  const cleanups = (): LaunchOptions[] => t3.launches.filter((launch) => launch.title === TITLE);
+  const cleanups = (): LaunchOptions[] => t3.launches.filter((launch) => launch.job === TITLE);
   const arg = (id: number): string =>
     `'/home/w/.hephaestus/projects/octo__app' 'x-task-${String(id)}' '${HEAD}'`;
   const lastThread = (): string => `t${String(t3.launches.length)}`;
@@ -1730,7 +1835,7 @@ describe("WorkerManager worktree cleanup", () => {
     for (const id of [escalated, parked, unsettled]) {
       expect(message).not.toContain(`x-task-${String(id)}'`);
     }
-    expect(events.thread("env-1", lastThread())?.kind).toBe("setup");
+    expect(events.thread("env-1", t3.launches.at(-1)?.threadId ?? "")?.kind).toBe("setup");
 
     finishThread(
       lastThread(),
@@ -1876,16 +1981,14 @@ describe("WorkerManager worktree cleanup", () => {
   it("tries again later, without an error, when the worker cannot be reached or the cleanup fails", async () => {
     await makeReady();
     const id = task("Done");
-    t3.hang = true;
+    t3.hangSend = true;
     await expect(manager.tick()).resolves.toBeUndefined();
-    t3.hang = false;
-    // The lost launch is replayed, and once T3 gives up on it the cleanup waits for its next turn.
+    // The lost turn is replayed, and once T3 gives up on it the cleanup waits for its next turn.
     for (let i = 0; i < 3; i += 1) {
       clock += 3 * 60_000;
-      t3.hang = true;
       await manager.tick();
-      t3.hang = false;
     }
+    t3.hangSend = false;
     expect(viewOf("env-1").tasks.worktrees?.status).toBe("failed");
     expect(cleanups()).toHaveLength(0);
 
@@ -1991,5 +2094,427 @@ describe("WorkerManager machine facts and labels", () => {
     expect(() => {
       manager.addLabel("env-9", "gpu");
     }).toThrow("Use the machine as a worker first.");
+  });
+});
+
+describe("WorkerManager setup thread reuse", () => {
+  const usageReply = (percent: number): string =>
+    `\`\`\`\nUSAGE claude-usage ${JSON.stringify({ five_hour: { utilization: percent, resets_at: "2026-11-25T15:00:00Z" } })}\n\`\`\``;
+  const lastRun = (): string => `t${String(t3.launches.length)}`;
+
+  it("starts one setup thread per factory instance and runs later setup jobs as turns in it", async () => {
+    await makeReady();
+    // The test turns each started their instance's setup thread.
+    expect(t3.launches[1]).toMatchObject({
+      threadId: "t2",
+      title: "Hephaestus: setup (Claude)",
+      providerInstanceId: FACTORY_CLAUDE,
+    });
+    expect(t3.launches[2]).toMatchObject({
+      threadId: "t3",
+      title: "Hephaestus: setup (Codex)",
+      providerInstanceId: FACTORY_CODEX,
+    });
+
+    await manager.startUsageRead("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: read usage",
+      threadId: "t2",
+      turn: true,
+    });
+    finishThread(lastRun(), usageReply(42));
+    await manager.tick();
+    // Only the turn's own reply counts, not the test turn's FACTORY-READY before it.
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "succeeded",
+      threadId: "t2",
+    });
+    expect(manager.usageRead("env-1")?.claude).toMatchObject({
+      windows: [{ usedPercent: 42 }],
+    });
+
+    await manager.deploy("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({ job: "Hephaestus: deploy config", turn: true });
+    finishThread(lastRun(), deployed(1, SHA));
+    await manager.tick();
+    await passTests();
+    clock += 30 * 60_000;
+    await manager.startUsageRead("env-1");
+    finishThread(lastRun(), usageReply(43));
+    await manager.tick();
+
+    // Every job after the first two ran as a turn, and the worker has one setup thread per instance.
+    expect(t3.launches.filter((launch) => launch.turn !== true).map((l) => l.threadId)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+    ]);
+    expect(manager.heldThreads()).toEqual(new Set(["t2", "t3"]));
+    for (const launch of t3.launches.slice(1)) {
+      const instance = launch.threadId === "t2" ? FACTORY_CLAUDE : FACTORY_CODEX;
+      expect(launch.providerInstanceId).toBe(instance);
+    }
+  });
+
+  it("runs each job in a thread on the provider it chose, and moves the thread to the job's model", async () => {
+    const document = sampleConfig();
+    document.factory.setup = { instanceId: "codex", model: "gpt-6.2-sol", effort: "max" };
+    const second = store.createVersion({
+      document,
+      author: "t",
+      message: "housekeeping on codex",
+      parentId: 1,
+    });
+    store.approve(second.id);
+    await manager.deployVersion(second.id);
+    finishThread("t1", deployed(second.id, SHA2));
+    await manager.tick();
+    finishThread("t2", "FACTORY-READY");
+    finishThread("t3", "FACTORY-READY");
+    await manager.tick();
+
+    // Housekeeping names Codex, so the read runs in Codex's setup thread on the Housekeeping model.
+    await manager.startUsageRead("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: read usage",
+      threadId: "t3",
+      providerInstanceId: FACTORY_CODEX,
+      model: "gpt-6.2-sol",
+    });
+    expect(t3.selections.t3).toMatchObject({
+      providerInstanceId: FACTORY_CODEX,
+      model: "gpt-6.2-sol",
+    });
+    expect(events.thread("env-1", "t3")).toMatchObject({ model: "gpt-6.2-sol", effort: "max" });
+    finishThread(lastRun(), usageReply(10));
+    await manager.tick();
+
+    // The next test turn on Codex goes back to the model a coding job runs, in the same thread.
+    await manager.startTests("env-1");
+    const tests = t3.launches.slice(-2);
+    expect(tests.map((launch) => [launch.job, launch.threadId, launch.providerInstanceId])).toEqual(
+      [
+        ["Hephaestus: check Claude", "t2", FACTORY_CLAUDE],
+        ["Hephaestus: check Codex", "t3", FACTORY_CODEX],
+      ],
+    );
+    // The coding job's model is the same here, at no effort, so the thread drops Housekeeping's.
+    expect(events.thread("env-1", "t3")).toMatchObject({ effort: null });
+    expect(t3.selections.t3?.options).toBeUndefined();
+  });
+
+  it("holds a job while its instance's setup thread runs another turn, then sends it", async () => {
+    await makeReady();
+    await manager.startUsageRead("env-1");
+    const runs = t3.launches.length;
+    const { id } = new TaskStore(db, () => new Date(clock)).create({
+      repo: "octo/app",
+      issueNumber: null,
+      title: "done",
+    });
+    db.prepare(
+      "UPDATE tasks SET stage = 'Done', worker_env = 'env-1', branch = ?, head_sha = ? WHERE id = ?",
+    ).run(`factory/x-task-${String(id)}`, SHA, id);
+
+    await manager.tick();
+    // The worktree cleanup runs on Claude too, whose thread is reading usage.
+    expect(t3.launches).toHaveLength(runs);
+    expect(manager.latestTask("env-1", "worktrees")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+    expect(manager.heldThreads()).toEqual(new Set(["t2", "t3"]));
+
+    finishThread(lastRun(), usageReply(5));
+    await manager.tick();
+    await manager.tick();
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: remove finished worktrees",
+      threadId: "t2",
+      turn: true,
+    });
+  });
+
+  it("gives a held job up with a reason once it waited longer than the job may run", async () => {
+    await makeReady();
+    await manager.startUsageRead("env-1");
+    await manager.startTests("env-1");
+    // The Claude test waits for the read in Claude's setup thread.
+    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({ threadId: null });
+    clock += 16 * 60_000;
+    await manager.tick();
+    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({
+      status: "failed",
+      detail: { reason: "its setup thread stayed busy with other jobs; try again" },
+    });
+  });
+
+  it("starts a fresh setup thread once the current one is four hours old", async () => {
+    await makeReady();
+    clock += 4 * 60 * 60_000 - 60_000;
+    await manager.startUsageRead("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({ threadId: "t2", turn: true });
+    finishThread(lastRun(), usageReply(1));
+    await manager.tick();
+
+    clock += 60_000;
+    await manager.deploy("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: deploy config",
+      threadId: lastRun(),
+      title: "Hephaestus: setup (Claude)",
+      providerInstanceId: FACTORY_CLAUDE,
+    });
+    expect(t3.launches.at(-1)?.turn).toBeUndefined();
+    const fresh = lastRun();
+    // Threads four hours old, the Codex one included, are no longer held, so they are settled.
+    expect(manager.heldThreads()).toEqual(new Set([fresh]));
+  });
+
+  it("starts a new thread for the next job after a turn that failed, and shows why the turn failed", async () => {
+    await makeReady();
+    await manager.startUsageRead("env-1");
+    finishThread(lastRun(), "", "failed");
+    await manager.tick();
+    expect(viewOf("env-1").tasks.usage).toMatchObject({
+      status: "failed",
+      detail: { reason: "the thread ended failed" },
+    });
+
+    clock += 30 * 60_000;
+    await manager.startUsageRead("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: read usage",
+      threadId: lastRun(),
+      providerInstanceId: FACTORY_CLAUDE,
+    });
+    expect(t3.launches.at(-1)?.turn).toBeUndefined();
+    expect(manager.heldThreads()).toEqual(new Set([lastRun(), "t3"]));
+  });
+
+  it("keeps the thread after a turn whose script reported a failure, since the thread still works", async () => {
+    await makeReady();
+    await manager.deploy("env-1");
+    finishThread(lastRun(), "DEPLOY-FAILED network");
+    await manager.tick();
+    expect(viewOf("env-1").blocker).toBe("The last deploy failed: network");
+
+    await manager.startUsageRead("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({ threadId: "t2", turn: true });
+  });
+
+  it("starts a new thread after a turn that hung, and the hung thread no longer takes turns", async () => {
+    await makeReady();
+    await manager.startUsageRead("env-1");
+    events.setStatus("env-1", "t2", "running");
+    clock += 16 * 60_000;
+    await manager.tick();
+    expect(viewOf("env-1").tasks.usage).toMatchObject({
+      status: "failed",
+      detail: { reason: "it took too long; try again" },
+    });
+    // T3 still runs the hung turn, so its thread is left alone and a new one takes the next job.
+    expect(events.thread("env-1", "t2")?.status).toBe("running");
+    expect(manager.heldThreads()).toEqual(new Set(["t3"]));
+
+    clock += 30 * 60_000;
+    await manager.startUsageRead("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({
+      title: "Hephaestus: setup (Claude)",
+      threadId: lastRun(),
+    });
+    expect(t3.launches.at(-1)?.turn).toBeUndefined();
+  });
+
+  it("starts a new thread after a test turn that hit a usage limit, which T3 may run again later", async () => {
+    await manager.deployVersion(1);
+    finishThread("t1", deployed(1, SHA));
+    await manager.tick();
+    finishThread("t2", "FACTORY-READY");
+    finishThread("t3", "You've hit your usage limit.");
+    await manager.tick();
+    expect(viewOf("env-1").tasks["test-codex"]?.detail).toMatchObject({ limited: true });
+    expect(manager.heldThreads()).toEqual(new Set(["t2"]));
+  });
+
+  it("starts a new thread with the job when T3 refuses a turn to the current one", async () => {
+    await makeReady();
+    t3.refuseSend = true;
+    await manager.startUsageRead("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: read usage",
+      title: "Hephaestus: setup (Claude)",
+      threadId: lastRun(),
+    });
+    expect(t3.launches.at(-1)?.turn).toBeUndefined();
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({ threadId: lastRun() });
+    expect(manager.heldThreads()).toEqual(new Set([lastRun(), "t3"]));
+  });
+
+  it("does not send a turn again when T3 ran it but its reply was lost", async () => {
+    await makeReady();
+    t3.hangSend = true;
+    await manager.startUsageRead("env-1");
+    t3.hangSend = false;
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+    // T3 ran the message under a session the request id no longer reaches: a new run shows it.
+    t3.runs.t2 = "run-after";
+    const runs = t3.launches.length;
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(t3.launches).toHaveLength(runs);
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "running",
+      threadId: "t2",
+    });
+  });
+
+  it("stops following a thread whose turn T3 never answered once the job gives up", async () => {
+    await makeReady();
+    t3.hangSend = true;
+    await manager.deploy("env-1");
+    for (let i = 0; i < 3; i += 1) {
+      clock += 3 * 60_000;
+      await manager.tick();
+    }
+    t3.hangSend = false;
+    expect(manager.latestTask("env-1", "deploy")).toMatchObject({
+      status: "failed",
+      detail: { reason: "T3 did not answer the launch; check the worker's link" },
+    });
+    expect(events.thread("env-1", "t2")?.status).toBe("completed");
+    expect(manager.heldThreads()).toEqual(new Set(["t3"]));
+    expect(viewOf("env-1").blocker).toBe(
+      "The last deploy failed: T3 did not answer the launch; check the worker's link",
+    );
+  });
+
+  it("sends a turn again, with the same request id, when T3 shows no run for it", async () => {
+    await makeReady();
+    t3.hangSend = true;
+    await manager.startUsageRead("env-1");
+    t3.hangSend = false;
+    const task = manager.latestTask("env-1", "usage");
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: read usage",
+      threadId: "t2",
+      clientRequestId: task?.clientRequestId,
+    });
+    expect(t3.launches.filter((launch) => launch.job === "Hephaestus: read usage")).toHaveLength(1);
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({ threadId: "t2" });
+  });
+
+  it("adopts a setup thread whose launch reply was lost instead of starting another", async () => {
+    await manager.deployVersion(1);
+    finishThread("t1", deployed(1, SHA));
+    // The tests' launches reach T3, but their replies are lost.
+    const launchThread = t3.launchThread.bind(t3);
+    t3.launchThread = async (options) => {
+      await launchThread(options);
+      throw new Error("socket hang up");
+    };
+    await manager.tick();
+    t3.launchThread = launchThread;
+    expect(t3.launches).toHaveLength(3);
+    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({ threadId: null });
+
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(t3.launches).toHaveLength(3);
+    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({ threadId: "t2" });
+    expect(manager.latestTask("env-1", "test-codex")).toMatchObject({ threadId: "t3" });
+    expect(manager.heldThreads()).toEqual(new Set(["t2", "t3"]));
+  });
+
+  it("takes up a setup thread the startup reconcile adopted without launching it again", async () => {
+    await manager.deployVersion(1);
+    finishThread("t1", deployed(1, SHA));
+    const launchThread = t3.launchThread.bind(t3);
+    t3.launchThread = async (options) => {
+      await launchThread(options);
+      throw new Error("socket hang up");
+    };
+    await manager.tick();
+    t3.launchThread = launchThread;
+
+    // A restart settles the unanswered launches before the next pass.
+    clock += 3 * 60_000;
+    await new FactoryThreads(t3 as unknown as T3Adapter, events).reconcile();
+    await manager.tick();
+    expect(t3.launches).toHaveLength(3);
+    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({ threadId: "t2" });
+    finishThread("t2", "FACTORY-READY");
+    finishThread("t3", "FACTORY-READY");
+    await manager.tick();
+    await manager.startUsageRead("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({ threadId: "t2", turn: true });
+  });
+
+  it("keeps running a sign-in, with its secret prompt, in a thread of its own", async () => {
+    await makeReady();
+    await manager.startClaudeSignIn("env-1");
+    const signIn = t3.launches.at(-1);
+    expect(signIn).toMatchObject({
+      title: "Hephaestus: sign in Claude",
+      providerInstanceId: FACTORY_CODEX,
+      threadId: lastRun(),
+    });
+    expect(signIn?.turn).toBeUndefined();
+    expect(signIn?.message).toContain("request_secret");
+    // Waiting on the owner's token is not an end, and the setup threads stay as they were.
+    events.setStatus("env-1", signIn?.threadId ?? "", "waiting");
+    await manager.tick();
+    expect(manager.latestTask("env-1", "claude-sign-in")?.status).toBe("running");
+    expect(manager.heldThreads()).toEqual(new Set(["t2", "t3"]));
+    finishThread(lastRun(), "TOKEN-SET length=108");
+    await manager.tick();
+    expect(manager.latestTask("env-1", "claude-sign-in")?.status).toBe("succeeded");
+    expect(t3.launches.at(-1)).toMatchObject({ job: "Hephaestus: check Claude", threadId: "t2" });
+  });
+
+  it("cleans up in a thread of its own when the worker's only threads are its setup threads", async () => {
+    await makeReady();
+    await manager.startUsageRead("env-1");
+    finishThread(lastRun(), usageReply(3));
+    await manager.tick();
+
+    const task = await manager.startCleanup("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({
+      title: "Hephaestus: remove factory setup",
+      providerInstanceId: FACTORY_CLAUDE,
+      threadId: lastRun(),
+    });
+    expect(task.threadId).toBe(lastRun());
+    // Uninstall reads the cleanup thread's own items and finishes the task with them.
+    await manager.finish(task, "completed", "CLEANED instances=removed hephaestus=removed");
+    expect(manager.task(task.id)?.status).toBe("succeeded");
+  });
+
+  it("waits to deploy while T3 runs a setup thread whose last job was a deploy, but not another job", async () => {
+    await makeReady();
+    await manager.deploy("env-1");
+    events.setStatus("env-1", "t2", "running");
+    clock += 31 * 60_000;
+    await manager.tick();
+    expect(manager.latestTask("env-1", "deploy")?.status).toBe("failed");
+    // The timed-out deploy still runs in T3 in the retired Claude thread.
+    expect(viewOf("env-1").blocker).toBe(
+      "An earlier deploy thread is still running; waiting for it to end.",
+    );
+    active = ["t2"];
+    await expect(manager.deploy("env-1")).rejects.toThrow("earlier deploy thread");
+
+    events.setStatus("env-1", "t2", "completed");
+    // A running read in a setup thread does not hold a deploy back.
+    await manager.startUsageRead("env-1");
+    const read = t3.launches.at(-1)?.threadId ?? "";
+    active = [read];
+    clock += 31 * 60_000;
+    await expect(manager.deploy("env-1")).resolves.toMatchObject({ kind: "deploy" });
   });
 });

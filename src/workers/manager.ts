@@ -15,10 +15,11 @@ import type { T3Adapter } from "../t3/adapter.js";
 import { TaskStore } from "../factory/tasks.js";
 import { parseUsageRead, type WorkerUsage } from "../factory/usage.js";
 import { utcMinute } from "../time.js";
-import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
+import type { ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
 import type { ConfigRepo } from "./config-repo.js";
 import { normalizeLabels, parseFacts, type WorkerFacts } from "./facts.js";
+import { SetupThreads } from "./setup-threads.js";
 import {
   TEST_REPLY,
   claudeSignInMessage,
@@ -250,15 +251,37 @@ interface WorkerManagerOptions {
   now?: () => Date;
 }
 
-const KIND_TITLES: Record<TaskKind, string> = {
-  deploy: "Hephaestus: deploy config",
-  "claude-sign-in": "Hephaestus: sign in Claude",
-  "codex-sign-in": "Hephaestus: sign in Codex",
-  "test-claude": "Hephaestus: check Claude",
-  "test-codex": "Hephaestus: check Codex",
-  usage: "Hephaestus: read usage",
-  cleanup: "Hephaestus: remove factory setup",
-  worktrees: "Hephaestus: remove finished worktrees",
+const TASK_KINDS: readonly TaskKind[] = [
+  "deploy",
+  "claude-sign-in",
+  "codex-sign-in",
+  "test-claude",
+  "test-codex",
+  "usage",
+  "cleanup",
+  "worktrees",
+];
+/** What every setup thread's title starts with. */
+const SETUP_TITLE = "Hephaestus:";
+/** The threads of the jobs that run in a thread of their own, such as a sign-in with its secret prompt. */
+const OWN_THREAD_TITLES: Partial<Record<TaskKind, string>> = {
+  deploy: `${SETUP_TITLE} deploy config`,
+  "claude-sign-in": `${SETUP_TITLE} sign in Claude`,
+  "codex-sign-in": `${SETUP_TITLE} sign in Codex`,
+  cleanup: `${SETUP_TITLE} remove factory setup`,
+};
+/** The jobs that run as turns in the setup thread of the factory instance they run on. */
+const TURN_KINDS: ReadonlySet<TaskKind> = new Set([
+  "deploy",
+  "test-claude",
+  "test-codex",
+  "usage",
+  "worktrees",
+]);
+/** The title of each factory instance's setup thread. */
+const SETUP_THREAD_TITLES: Record<Provider, string> = {
+  claude: `${SETUP_TITLE} setup (Claude)`,
+  codex: `${SETUP_TITLE} setup (Codex)`,
 };
 
 const MINUTE = 60_000;
@@ -299,20 +322,33 @@ const WORKTREES_PER_THREAD = 20;
 const WORKTREE_ATTEMPTS = 5;
 
 /**
- * Sets up workers and keeps them on the deployed config version. Every step
- * on a worker is a short T3 thread: a deploy thread runs a fixed script that
- * installs the version and the two factory provider instances, sign-in
- * threads take the owner's credentials, and a test turn on each instance
- * proves it is signed in.
+ * Sets up workers and keeps them on the deployed config version. Each step on
+ * a worker runs in T3: a deploy runs a fixed script that installs the version
+ * and the two factory provider instances, sign-in threads take the owner's
+ * credentials, and a test turn on each instance proves it is signed in. Jobs
+ * on a factory instance run as turns in its setup thread, through SetupThreads.
  */
 export class WorkerManager {
   private readonly now: () => Date;
   private readonly tasks: TaskStore;
+  private readonly setup: SetupThreads;
   private deploying: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: WorkerManagerOptions) {
     this.now = options.now ?? (() => new Date());
     this.tasks = new TaskStore(options.db, this.now);
+    this.setup = new SetupThreads(
+      options.db,
+      options.t3,
+      options.threads,
+      options.events,
+      this.now,
+    );
+  }
+
+  /** The setup threads that take setup jobs as turns, which are not settled while they do. */
+  heldThreads(): Set<string> {
+    return this.setup.held();
   }
 
   private get db(): Database {
@@ -564,7 +600,7 @@ export class WorkerManager {
     before?: number,
   ): Partial<Record<TaskKind, WorkerTask>> {
     const tasks: Partial<Record<TaskKind, WorkerTask>> = {};
-    for (const kind of Object.keys(KIND_TITLES) as TaskKind[]) {
+    for (const kind of TASK_KINDS) {
       const task =
         before === undefined
           ? this.latestTask(environmentId, kind)
@@ -673,9 +709,24 @@ export class WorkerManager {
     return next;
   }
 
-  /** Whether a deploy thread T3 is still running exists on the worker, such as one that timed out here. */
+  /**
+   * Whether a thread T3 is still running on the worker last ran a deploy, such as a deploy that
+   * timed out here.
+   */
   private deployThreadRunning(environmentId: string): boolean {
-    return this.options.events.runningWithTitle(environmentId, "setup", KIND_TITLES.deploy);
+    return this.options.events
+      .running(environmentId, "setup")
+      .some((threadId) => this.lastKindOn(environmentId, threadId) === "deploy");
+  }
+
+  /** The kind of the latest task that ran in a thread, or undefined for a thread no task names. */
+  private lastKindOn(environmentId: string, threadId: string): TaskKind | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT kind FROM worker_tasks WHERE environment_id = ? AND thread_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(environmentId, threadId) as { kind: TaskKind } | undefined;
+    return row?.kind;
   }
 
   /**
@@ -747,15 +798,19 @@ export class WorkerManager {
   }
 
   /**
-   * Starts a deploy unless T3 lists a deploy thread still running on the
-   * worker, such as one whose launch reply never reached Hephaestus.
+   * Starts a deploy unless T3 lists a setup thread running on the worker that may run a deploy:
+   * one whose latest task was a deploy, or one no task names, such as one whose launch reply
+   * never reached Hephaestus.
    */
   private async startDeploy(
     environmentId: string,
     desired: DesiredDeploy,
   ): Promise<WorkerTask | undefined> {
-    const active = await this.options.activeThreads?.(environmentId, KIND_TITLES.deploy);
-    if (active !== undefined && active.length > 0) return undefined;
+    const active = await this.options.activeThreads?.(environmentId, SETUP_TITLE);
+    const deploying = (active ?? []).some(
+      (threadId) => (this.lastKindOn(environmentId, threadId) ?? "deploy") === "deploy",
+    );
+    if (deploying) return undefined;
     const worker = this.worker(environmentId);
     const repair = worker === undefined ? [] : broken(worker);
     return this.start(
@@ -944,11 +999,42 @@ export class WorkerManager {
       this.update(id, { status: "failed", detail: { reason: NO_SETUP_INSTANCE } });
       return;
     }
+    const configVersion = row.version ?? this.desired()?.version ?? 0;
+    const provider = PROVIDERS.find(
+      (each) => FACTORY_INSTANCES[each] === choice.providerInstanceId,
+    );
+    if (TURN_KINDS.has(kind) && provider !== undefined) {
+      let outcome;
+      try {
+        outcome = await this.setup.run({
+          environmentId,
+          providerInstanceId: choice.providerInstanceId,
+          title: SETUP_THREAD_TITLES[provider],
+          model: choice.model,
+          ...(choice.options === undefined ? {} : { options: choice.options }),
+          message: row.message,
+          clientRequestId,
+          configVersion,
+        });
+      } catch (error) {
+        console.error(`Running ${kind} on ${environmentId} got no reply from T3`, error);
+        return;
+      }
+      if ("threadId" in outcome) this.update(id, { threadId: outcome.threadId });
+      else if ("refused" in outcome) {
+        this.update(id, {
+          status: "failed",
+          detail: { reason: `T3 would not start the thread: ${outcome.refused}` },
+        });
+      }
+      return;
+    }
+    const title = OWN_THREAD_TITLES[kind] ?? SETUP_TITLE;
     try {
       const threadId = await this.options.threads.launch(
         {
           environmentId,
-          title: KIND_TITLES[kind],
+          title,
           providerInstanceId: choice.providerInstanceId,
           model: choice.model,
           ...(choice.options === undefined ? {} : { options: choice.options }),
@@ -956,11 +1042,7 @@ export class WorkerManager {
           message: row.message,
           clientRequestId,
         },
-        {
-          configVersion: row.version ?? this.desired()?.version ?? 0,
-          taskId: null,
-          kind: "setup",
-        },
+        { configVersion, taskId: null, kind: "setup" },
       );
       this.update(id, { threadId });
     } catch (error) {
@@ -1125,14 +1207,24 @@ export class WorkerManager {
     return version.document;
   }
 
+  /**
+   * Changes a task. A task that ends lets its setup thread take the next turn, or, with
+   * `retire`, leaves the next job a fresh thread, as after a turn that hung or hit a limit.
+   */
   private update(
     id: number,
-    fields: { threadId?: string; status?: TaskStatus; detail?: Record<string, unknown> },
+    fields: {
+      threadId?: string;
+      status?: TaskStatus;
+      detail?: Record<string, unknown>;
+      retire?: boolean;
+    },
   ): void {
     const task = this.task(id);
     if (task === undefined) return;
     const ends =
       fields.status !== undefined && fields.status !== "running" && task.status === "running";
+    if (ends) this.setup.end(task.clientRequestId, fields.retire === true);
     const status = fields.status ?? task.status;
     // A settled task is never launched again, so its script is dropped.
     this.db
@@ -1160,9 +1252,9 @@ export class WorkerManager {
     });
   }
 
-  private fail(task: WorkerTask, reason: string): void {
+  private fail(task: WorkerTask, reason: string, retire = false): void {
     const current = this.task(task.id) ?? task;
-    this.update(task.id, { status: "failed", detail: { ...current.detail, reason } });
+    this.update(task.id, { status: "failed", detail: { ...current.detail, reason }, retire });
   }
 
   /** Moves running tasks forward, deploys where needed, and checks the factory instances. */
@@ -1259,6 +1351,7 @@ export class WorkerManager {
     const now = this.now().getTime();
     const fallback = new Date(now + LIMIT_RECHECK_MS).toISOString();
     // Settled before T3 is read, so a pass that overlaps this one finds the check no longer running.
+    // T3 may wake a thread snoozed on the limit and run the turn again, so it takes no more.
     this.update(task.id, {
       status: "failed",
       detail: {
@@ -1267,6 +1360,7 @@ export class WorkerManager {
         limited: true,
         recheckAt: fallback,
       },
+      retire: true,
     });
     const reset = await this.limitReset(task);
     const latest = this.task(task.id);
@@ -1325,15 +1419,23 @@ export class WorkerManager {
   private async advance(task: WorkerTask): Promise<void> {
     const age = this.now().getTime() - Date.parse(task.createdAt);
     if (task.threadId === null) {
+      const turn = this.setup.turnOf(task.clientRequestId);
       const launch = this.options.events.launch(task.clientRequestId);
-      if (launch?.status === "launched" && launch.threadId !== null) {
+      if (turn?.sent === true && turn.threadId !== null) {
+        this.update(task.id, { threadId: turn.threadId });
+      } else if (turn === undefined && launch === undefined) {
+        // Nothing was sent: the job waits for its setup thread to finish another turn.
+        if (age > TIMEOUTS[task.kind]) {
+          this.fail(task, "its setup thread stayed busy with other jobs; try again");
+        } else await this.launch(task.id);
+      } else if (turn === undefined && launch?.status === "launched" && launch.threadId !== null) {
         this.update(task.id, { threadId: launch.threadId });
-      } else if (launch?.status === "failed") {
+      } else if (turn === undefined && launch?.status === "failed") {
         this.fail(task, "T3 would not start the thread");
       } else if (this.now().getTime() - Date.parse(task.updatedAt) > LAUNCH_GRACE_MS) {
         const attempts = typeof task.detail.attempts === "number" ? task.detail.attempts : 1;
         if (attempts >= LAUNCH_ATTEMPTS) {
-          this.fail(task, "T3 did not answer the launch; check the worker's link");
+          this.fail(task, "T3 did not answer the launch; check the worker's link", true);
         } else {
           this.update(task.id, { detail: { ...task.detail, attempts: attempts + 1 } });
           await this.launch(task.id);
@@ -1343,16 +1445,16 @@ export class WorkerManager {
     }
     const thread = this.options.events.thread(task.environmentId, task.threadId);
     if (thread === undefined) {
-      if (age > TIMEOUTS[task.kind]) this.fail(task, "it took too long; try again");
+      if (age > TIMEOUTS[task.kind]) this.fail(task, "it took too long; try again", true);
       return;
     }
-    const items = this.options.events.items(task.environmentId, task.threadId);
+    const items = this.setup.items(task.clientRequestId, task.environmentId, task.threadId);
     if (task.kind === "codex-sign-in" && task.detail.code === undefined) {
       const device = parseDeviceCode(items);
       if (device !== undefined) this.update(task.id, { detail: { ...task.detail, ...device } });
     }
-    if (!ENDED_STATUSES.has(thread.status)) {
-      if (age > TIMEOUTS[task.kind]) this.fail(task, "it took too long; try again");
+    if (!this.setup.ended(task.clientRequestId, thread)) {
+      if (age > TIMEOUTS[task.kind]) this.fail(task, "it took too long; try again", true);
       return;
     }
     await this.finish(task, thread.status, finalMessage(items) ?? "", usageLimit(items));
@@ -1370,7 +1472,7 @@ export class WorkerManager {
         await this.failLimited(current, limit);
         return;
       }
-      this.fail(task, `the thread ended ${status}`);
+      this.fail(task, `the thread ended ${status}`, true);
       return;
     }
     if (task.kind === "deploy" || task.kind === "usage") this.recordFacts(task.environmentId, text);
