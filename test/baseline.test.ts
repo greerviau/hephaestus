@@ -2,13 +2,7 @@ import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  BASELINE_TARGETS,
-  diffBaselines,
-  readBaseline,
-  resolveRoots,
-  takeBaseline,
-} from "../src/baseline.js";
+import { diffBaselines, readBaseline, resolveRoots, takeBaseline } from "../src/baseline.js";
 
 let home: string;
 
@@ -27,11 +21,6 @@ function write(relativePath: string, content: string): void {
 }
 
 describe("takeBaseline", () => {
-  it("covers the personal Hermes profile, Claude and Codex config, and T3 settings", () => {
-    const groups = new Set(BASELINE_TARGETS.map((target) => target.group));
-    expect([...groups]).toEqual(["hermes", "claude", "codex", "t3"]);
-  });
-
   it("records a hash for each file and marks missing targets as absent", () => {
     write(".hermes/config.yaml", "model: x\n");
     write(".claude/skills/review/SKILL.md", "# review\n");

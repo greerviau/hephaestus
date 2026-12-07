@@ -69,7 +69,7 @@ function isHermesSkillBookkeeping(path: string): boolean {
  * rewrites on every session. Named Hermes profiles under `profiles/` are added
  * when the baseline is taken.
  */
-export const BASELINE_TARGETS = [
+const BASELINE_TARGETS = [
   { group: "hermes", root: "hermes", paths: HERMES_PROFILE_PATHS },
   {
     group: "claude",
