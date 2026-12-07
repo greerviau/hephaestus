@@ -90,10 +90,11 @@ export class SetupThreads {
 
   /**
    * Whether the job's turn has ended in the thread: the thread ended on a run other than the one
-   * before the turn was sent.
+   * before the turn was sent, or T3 no longer has the thread, which no run of the turn can follow.
    */
   ended(clientRequestId: string, thread: StoredThread): boolean {
     if (!ENDED_STATUSES.has(thread.status)) return false;
+    if (thread.status === "unavailable") return true;
     // A second guard beside the follower, which keeps a sent thread off ended until a new run
     // shows: a status written by anything else must not end the turn on the earlier run.
     const before = this.turn(clientRequestId)?.run_before ?? null;

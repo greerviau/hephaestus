@@ -166,6 +166,8 @@ let reports: InstanceReport[] | undefined;
 /** Answers the next provider list check in place of `reports`, such as one T3 answers late. */
 let probe: (() => Promise<InstanceReport[] | undefined>) | undefined;
 let active: string[];
+/** The titles each check of T3's running threads asked for. */
+let asked: string[];
 
 /** Passes every test turn whose thread has not ended, so the setup threads take the next job. */
 function passOpenTests(): void {
@@ -250,6 +252,7 @@ beforeEach(() => {
   reports = undefined;
   probe = undefined;
   active = [];
+  asked = [];
   manager = new WorkerManager({
     db,
     store,
@@ -262,7 +265,10 @@ beforeEach(() => {
       return Promise.resolve();
     },
     instances: () => probe?.() ?? Promise.resolve(reports),
-    activeThreads: () => Promise.resolve(active),
+    activeThreads: (_environmentId, title) => {
+      asked.push(title);
+      return Promise.resolve(active);
+    },
     now,
   });
   manager.setEnabled("env-1", "worker-1", true);
@@ -2395,6 +2401,54 @@ describe("WorkerManager setup thread reuse", () => {
     expect(viewOf("env-1").blocker).toBe(
       "The last deploy failed: T3 did not answer the launch; check the worker's link",
     );
+  });
+
+  it("fails a turn at once, and replaces its thread, when T3 no longer has the thread", async () => {
+    await makeReady();
+    events.setStatusIf("env-1", "t2", "completed", "completed", "run-1");
+    await manager.startUsageRead("env-1");
+    // The follower finds the thread gone while the turn runs; no new run was seen.
+    events.setStatus("env-1", "t2", "unavailable");
+    clock += 60_000;
+    await manager.tick();
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "failed",
+      detail: { reason: "the thread ended unavailable" },
+    });
+    expect(manager.heldThreads()).toEqual(new Set(["t3"]));
+    await manager.startTests("env-1");
+    const check = t3.launches.at(-2);
+    expect(check).toMatchObject({
+      job: "Hephaestus: check Claude",
+      title: "Hephaestus: setup (Claude)",
+    });
+    expect(check?.turn).toBeUndefined();
+    expect(check?.threadId).not.toBe("t2");
+  });
+
+  it("does not end a turn on the run its thread had before the turn", async () => {
+    await makeReady();
+    events.setStatusIf("env-1", "t2", "completed", "completed", "run-1");
+    await manager.startUsageRead("env-1");
+    // A status written on the earlier run, before T3 started the turn's run.
+    events.setStatus("env-1", "t2", "completed");
+    await manager.tick();
+    expect(manager.latestTask("env-1", "usage")?.status).toBe("running");
+    events.setStatusIf("env-1", "t2", "completed", "completed", "run-2");
+    finishThread(`t${String(t3.launches.length)}`, "USAGE-FAILED claude not signed in");
+    await manager.tick();
+    expect(manager.latestTask("env-1", "usage")?.status).toBe("succeeded");
+  });
+
+  it("asks T3 only for the threads a deploy runs in before it deploys", async () => {
+    await makeReady();
+    asked = [];
+    await manager.deploy("env-1");
+    expect(asked.sort()).toEqual([
+      "Hephaestus: deploy config",
+      "Hephaestus: setup (Claude)",
+      "Hephaestus: setup (Codex)",
+    ]);
   });
 
   it("counts only a turn's own reply, not one an earlier turn left in the thread", async () => {

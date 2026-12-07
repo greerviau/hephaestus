@@ -263,9 +263,11 @@ const TASK_KINDS: readonly TaskKind[] = [
 ];
 /** What every setup thread's title starts with. */
 const SETUP_TITLE = "Hephaestus:";
+/** The title of a deploy that runs in a thread of its own, on the owner's instance. */
+const DEPLOY_THREAD_TITLE = `${SETUP_TITLE} deploy config`;
 /** The threads of the jobs that run in a thread of their own, such as a sign-in with its secret prompt. */
 const OWN_THREAD_TITLES: Partial<Record<TaskKind, string>> = {
-  deploy: `${SETUP_TITLE} deploy config`,
+  deploy: DEPLOY_THREAD_TITLE,
   "claude-sign-in": `${SETUP_TITLE} sign in Claude`,
   "codex-sign-in": `${SETUP_TITLE} sign in Codex`,
   cleanup: `${SETUP_TITLE} remove factory setup`,
@@ -802,15 +804,22 @@ export class WorkerManager {
   }
 
   /**
-   * Starts a deploy unless T3 lists a setup thread running on the worker that may run a deploy:
-   * one whose latest task was a deploy, or one no task names, such as one whose launch reply
+   * Starts a deploy unless T3 lists a thread running on the worker, under a title a deploy runs
+   * under, whose latest task was a deploy, or that no task names, such as one whose launch reply
    * never reached Hephaestus.
    */
   private async startDeploy(
     environmentId: string,
     desired: DesiredDeploy,
   ): Promise<WorkerTask | undefined> {
-    const active = (await this.options.activeThreads?.(environmentId, SETUP_TITLE)) ?? [];
+    // Only these titles, so an owner's own thread that names Hephaestus holds nothing back.
+    const titles = [DEPLOY_THREAD_TITLE, ...Object.values(SETUP_THREAD_TITLES)];
+    const list = this.options.activeThreads;
+    const listed =
+      list === undefined
+        ? []
+        : await Promise.all(titles.map((title) => list(environmentId, title)));
+    const active = [...new Set(listed.flat())];
     const kinds = this.lastKinds(environmentId, active);
     const deploying = active.some((threadId) => (kinds.get(threadId) ?? "deploy") === "deploy");
     if (deploying) return undefined;

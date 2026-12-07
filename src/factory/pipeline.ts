@@ -2964,7 +2964,8 @@ export class Pipeline {
 
   /**
    * Settles ended threads that no active task still uses, so finished work
-   * leaves the T3 sidebar: setup threads once they end, and a task's threads
+   * leaves the T3 sidebar: setup threads once they end and no longer take setup jobs as turns,
+   * which is once a newer setup thread replaces them or they are 4 hours old, and a task's threads
    * once it is done or abandoned, or once a newer thread replaces them. An
    * escalated task keeps its threads, which the owner or the lead may need.
    */
