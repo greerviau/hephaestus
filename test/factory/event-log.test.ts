@@ -16,7 +16,7 @@ import { openStore } from "../../src/store.js";
 const NOW = new Date("2026-11-25T12:00:00Z");
 
 /**
- * The shortest way from Admitted to `to` along TRANSITIONS, Admitted itself left out. It goes
+ * The shortest way from Admitted to the stage along TRANSITIONS, Admitted itself left out. It goes
  * through Escalated only on the way to Parked, so each walk is the plain run into its stage.
  */
 function pathTo(to: Stage): Stage[] {
@@ -39,7 +39,7 @@ function pathTo(to: Stage): Stage[] {
   return path;
 }
 
-/** The detail the pipeline writes when it moves a task into `stage`. */
+/** The detail the pipeline writes when it moves a task into the stage. */
 function detailFor(stage: Stage): string {
   if (stage === "Reviewing") return gateDetail(5, "abc123", true);
   if (stage === "Merging") return gateDetail(5, "abc123", false);

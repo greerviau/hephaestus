@@ -181,7 +181,7 @@ export function stageKind(stage: Stage): string {
   return `${STAGE_PREFIX}${stage}`;
 }
 
-/** The kinds of the events that move a task into any of `stages`, to bind as query parameters. */
+/** The kinds of the events that move a task into any of the stages, to bind as query parameters. */
 export function stageKinds(stages: readonly Stage[]): string[] {
   return stages.map(stageKind);
 }
@@ -192,7 +192,7 @@ export function kindStage(kind: string): Stage | undefined {
 }
 
 /**
- * SQL that holds when `column` is a stage change's kind. A range, unlike LIKE, can use the kind
+ * SQL that holds when the column is a stage change's kind. A range, unlike LIKE, can use the kind
  * index; ';' is the character after ':'.
  */
 export function stageEventSql(column: string): string {
@@ -204,17 +204,17 @@ const FINISHED_STAGES = ["Done", "Abandoned"] as const satisfies readonly Stage[
 
 const FINISHED_LIST = `(${FINISHED_STAGES.map((stage) => `'${stage}'`).join(", ")})`;
 
-/** SQL that holds when the stage in `column` is finished. */
+/** SQL that holds when the stage in the column is finished. */
 export function finishedSql(column = "stage"): string {
   return `${column} IN ${FINISHED_LIST}`;
 }
 
-/** SQL that holds when the stage in `column` is not finished. */
+/** SQL that holds when the stage in the column is not finished. */
 export function unfinishedSql(column = "stage"): string {
   return `${column} NOT IN ${FINISHED_LIST}`;
 }
 
-/** The detail of the stage event that escalates a task to `to`. */
+/** The detail of the stage event that escalates a task to the owner or the lead. */
 export function escalationDetail(to: EscalationTarget, reason: string): string {
   return `to the ${to}: ${reason}`;
 }
@@ -237,8 +237,8 @@ export function escalationReason(detail: string): string {
 const NO_REVIEW = "; the policy needs no review";
 
 /**
- * The detail of the stage event that takes a task's PR at `headSha` to the merge gate: into
- * Reviewing, or straight into Merging when `reviewed` is false because the policy needs no review.
+ * The detail of the stage event that takes a task's PR at a head commit to the merge gate: into
+ * Reviewing, or straight into Merging when it is not reviewed because the policy needs no review.
  */
 export function gateDetail(prNumber: number, headSha: string, reviewed: boolean): string {
   return `PR #${String(prNumber)} at ${headSha}${reviewed ? "" : NO_REVIEW}`;
