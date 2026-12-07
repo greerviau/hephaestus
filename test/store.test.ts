@@ -39,7 +39,8 @@ function backToCardSchema(db: Database): void {
 function backToBeforeSetupThreads(db: Database): void {
   db.exec(`DROP TABLE setup_threads;
     DROP TABLE setup_turns;
-    DROP INDEX worker_tasks_by_thread;`);
+    DROP INDEX worker_tasks_by_thread;
+    DROP INDEX thread_items_by_position;`);
 }
 
 /** Puts a current database back into the shape it had before threads were indexed by start. */
@@ -1286,9 +1287,18 @@ describe("schema indexes", () => {
       "factory_threads",
     ],
     [
-      "the setup job a thread on a worker last ran",
-      "SELECT kind FROM worker_tasks WHERE environment_id = ? AND thread_id = ? ORDER BY id DESC LIMIT 1",
-      "worker_tasks",
+      "the setup job each of some threads on a worker last ran",
+      `SELECT w.thread_id AS threadId, w.kind FROM worker_tasks w
+       WHERE w.environment_id = ? AND w.thread_id IN (SELECT value FROM json_each(?))
+         AND w.id = (SELECT MAX(n.id) FROM worker_tasks n
+           WHERE n.environment_id = w.environment_id AND n.thread_id = w.thread_id)`,
+      "w",
+    ],
+    [
+      "a thread's items after a position",
+      `SELECT item_id AS itemId, position, type, status, text, run_id AS runId FROM thread_items
+       WHERE environment_id = ? AND thread_id = ? AND position > ? ORDER BY position, item_id`,
+      "thread_items",
     ],
     [
       "the setup turns under way on a worker's factory instance",

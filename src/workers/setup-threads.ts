@@ -10,7 +10,8 @@ const MINUTE = 60_000;
 const SETUP_THREAD_MAX_AGE_MS = 4 * 60 * MINUTE;
 /**
  * A turn still under way this long after it was sent is taken as hung: its thread takes no more
- * turns, and the next setup job starts a new one. It is the longest a reused setup job may run.
+ * turns, and the next setup job starts a new one. A job's own timeout ends its turn sooner; this
+ * clears a turn whose job never ended it, such as one cut short by a crash.
  */
 const STUCK_MS = 30 * MINUTE;
 
@@ -84,7 +85,7 @@ export class SetupThreads {
   /** The items of a job's turn: those after the thread's items before it, or all for a turn with no record. */
   items(clientRequestId: string, environmentId: string, threadId: string): ThreadItem[] {
     const after = this.turn(clientRequestId)?.after_position ?? -1;
-    return this.events.items(environmentId, threadId).filter((item) => item.position > after);
+    return this.events.items(environmentId, threadId, after);
   }
 
   /**
@@ -93,6 +94,8 @@ export class SetupThreads {
    */
   ended(clientRequestId: string, thread: StoredThread): boolean {
     if (!ENDED_STATUSES.has(thread.status)) return false;
+    // A second guard beside the follower, which keeps a sent thread off ended until a new run
+    // shows: a status written by anything else must not end the turn on the earlier run.
     const before = this.turn(clientRequestId)?.run_before ?? null;
     return before === null || thread.latestRunId !== before;
   }

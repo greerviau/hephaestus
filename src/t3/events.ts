@@ -367,13 +367,14 @@ export class ThreadEvents {
     });
   }
 
-  items(environmentId: string, threadId: string): ThreadItem[] {
+  /** A thread's items after `afterPosition`, or all of them, oldest first. */
+  items(environmentId: string, threadId: string, afterPosition = -1): ThreadItem[] {
     return this.db
       .prepare(
         `SELECT item_id AS itemId, position, type, status, text, run_id AS runId FROM thread_items
-         WHERE environment_id = ? AND thread_id = ? ORDER BY position, item_id`,
+         WHERE environment_id = ? AND thread_id = ? AND position > ? ORDER BY position, item_id`,
       )
-      .all(environmentId, threadId) as ThreadItem[];
+      .all(environmentId, threadId, afterPosition) as ThreadItem[];
   }
 
   /**

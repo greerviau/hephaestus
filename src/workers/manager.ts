@@ -714,19 +714,23 @@ export class WorkerManager {
    * timed out here.
    */
   private deployThreadRunning(environmentId: string): boolean {
-    return this.options.events
-      .running(environmentId, "setup")
-      .some((threadId) => this.lastKindOn(environmentId, threadId) === "deploy");
+    const running = this.options.events.running(environmentId, "setup");
+    const kinds = this.lastKinds(environmentId, running);
+    return running.some((threadId) => kinds.get(threadId) === "deploy");
   }
 
-  /** The kind of the latest task that ran in a thread, or undefined for a thread no task names. */
-  private lastKindOn(environmentId: string, threadId: string): TaskKind | undefined {
-    const row = this.db
+  /** The kind of the latest task that ran in each of the threads; a thread no task names has none. */
+  private lastKinds(environmentId: string, threadIds: readonly string[]): Map<string, TaskKind> {
+    if (threadIds.length === 0) return new Map();
+    const rows = this.db
       .prepare(
-        "SELECT kind FROM worker_tasks WHERE environment_id = ? AND thread_id = ? ORDER BY id DESC LIMIT 1",
+        `SELECT w.thread_id AS threadId, w.kind FROM worker_tasks w
+         WHERE w.environment_id = ? AND w.thread_id IN (SELECT value FROM json_each(?))
+           AND w.id = (SELECT MAX(n.id) FROM worker_tasks n
+             WHERE n.environment_id = w.environment_id AND n.thread_id = w.thread_id)`,
       )
-      .get(environmentId, threadId) as { kind: TaskKind } | undefined;
-    return row?.kind;
+      .all(environmentId, JSON.stringify(threadIds)) as { threadId: string; kind: TaskKind }[];
+    return new Map(rows.map((row) => [row.threadId, row.kind]));
   }
 
   /**
@@ -806,10 +810,9 @@ export class WorkerManager {
     environmentId: string,
     desired: DesiredDeploy,
   ): Promise<WorkerTask | undefined> {
-    const active = await this.options.activeThreads?.(environmentId, SETUP_TITLE);
-    const deploying = (active ?? []).some(
-      (threadId) => (this.lastKindOn(environmentId, threadId) ?? "deploy") === "deploy",
-    );
+    const active = (await this.options.activeThreads?.(environmentId, SETUP_TITLE)) ?? [];
+    const kinds = this.lastKinds(environmentId, active);
+    const deploying = active.some((threadId) => (kinds.get(threadId) ?? "deploy") === "deploy");
     if (deploying) return undefined;
     const worker = this.worker(environmentId);
     const repair = worker === undefined ? [] : broken(worker);

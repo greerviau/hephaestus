@@ -759,7 +759,8 @@ const MIGRATIONS: string[] = [
   // The thread usage reads of stats, plots, and Analytics read the threads started in a window.
   "CREATE INDEX factory_threads_by_created ON factory_threads (created_at);",
   // The setup thread on each worker's factory instance that takes its setup jobs as turns, each
-  // turn under way with where its reply starts, and the lookup of the setup job a thread last ran.
+  // turn under way with where its reply starts, the lookup of the setup job a thread last ran, and
+  // the read of a thread's items after the position a turn's reply starts at.
   `CREATE TABLE setup_threads (
      environment_id TEXT NOT NULL,
      provider_instance_id TEXT NOT NULL,
@@ -778,7 +779,8 @@ const MIGRATIONS: string[] = [
      created_at TEXT NOT NULL
    );
    CREATE INDEX setup_turns_by_instance ON setup_turns (environment_id, provider_instance_id);
-   CREATE INDEX worker_tasks_by_thread ON worker_tasks (environment_id, thread_id, id);`,
+   CREATE INDEX worker_tasks_by_thread ON worker_tasks (environment_id, thread_id, id);
+   CREATE INDEX thread_items_by_position ON thread_items (environment_id, thread_id, position, item_id);`,
 ];
 
 const depths = new WeakMap<Database, number>();

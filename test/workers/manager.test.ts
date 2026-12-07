@@ -106,10 +106,15 @@ class FakeT3 {
   snoozes: Record<string, string> = {};
   /** The run T3 reports each thread on, by thread id; none when unset. */
   runs: Record<string, string> = {};
+  /** Threads T3 no longer has. */
+  gone = new Set<string>();
   threadState(
     _environmentId: string,
     threadId: string,
   ): Promise<{ status: string; latestRunId: string | null; snoozedUntil: string | null }> {
+    if (this.gone.has(threadId)) {
+      return Promise.reject(new T3ToolError("t3_thread_read", "thread_not_found", "gone"));
+    }
     return Promise.resolve({
       status: "failed",
       latestRunId: this.runs[threadId] ?? null,
@@ -2390,6 +2395,58 @@ describe("WorkerManager setup thread reuse", () => {
     expect(viewOf("env-1").blocker).toBe(
       "The last deploy failed: T3 did not answer the launch; check the worker's link",
     );
+  });
+
+  it("counts only a turn's own reply, not one an earlier turn left in the thread", async () => {
+    await makeReady();
+    await manager.startTests("env-1");
+    expect(t3.launches.slice(-2).map((launch) => launch.threadId)).toEqual(["t2", "t3"]);
+    // Both turns end with no reply of their own; the threads still hold the earlier FACTORY-READY.
+    events.setStatus("env-1", "t2", "completed");
+    events.setStatus("env-1", "t3", "completed");
+    await manager.tick();
+    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({
+      status: "failed",
+      detail: { reason: "no reply" },
+    });
+    expect(viewOf("env-1").claude).toBe("signed-out");
+  });
+
+  it("holds a job while T3 runs its setup thread with no turn of Hephaestus's under way", async () => {
+    await makeReady();
+    // T3 runs the thread on its own, as after waking it from a snooze.
+    events.setStatus("env-1", "t2", "running");
+    const runs = t3.launches.length;
+    await manager.startUsageRead("env-1");
+    expect(t3.launches).toHaveLength(runs);
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+    expect(manager.heldThreads()).toEqual(new Set(["t2", "t3"]));
+
+    events.setStatus("env-1", "t2", "completed");
+    await manager.tick();
+    expect(t3.launches.at(-1)).toMatchObject({ job: "Hephaestus: read usage", threadId: "t2" });
+  });
+
+  it("starts a new thread with a turn whose reply was lost when T3 no longer has the thread", async () => {
+    await makeReady();
+    t3.hangSend = true;
+    await manager.startUsageRead("env-1");
+    t3.hangSend = false;
+    t3.gone.add("t2");
+    clock += 3 * 60_000;
+    await manager.tick();
+    const fresh = t3.launches.at(-1);
+    expect(fresh).toMatchObject({
+      job: "Hephaestus: read usage",
+      title: "Hephaestus: setup (Claude)",
+      providerInstanceId: FACTORY_CLAUDE,
+    });
+    expect(fresh?.turn).toBeUndefined();
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({ threadId: fresh?.threadId });
+    expect(manager.heldThreads()).toEqual(new Set([fresh?.threadId, "t3"]));
   });
 
   it("sends a turn again, with the same request id, when T3 shows no run for it", async () => {
