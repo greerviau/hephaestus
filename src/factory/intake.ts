@@ -744,8 +744,8 @@ export class Intake {
   }
 
   /**
-   * Abandons the unstarted task of each parent that has {@link SPLIT_PARTS} open sub-issues, as
-   * one read of their sub-issue lists on GitHub counts them, so the task cannot launch before the
+   * Abandons the unstarted task of each parent that has {@link SPLIT_PARTS} open sub-issues in
+   * factory projects, as one read of their sub-issue lists on GitHub counts them, so the task cannot launch before the
    * next poll. When GitHub cannot list them, the open sub-issues intake recorded count instead.
    * Returns each parent's count by its issue key.
    */
@@ -755,8 +755,13 @@ export class Intake {
     if (unique.length === 0) return counts;
     try {
       const lists = await this.options.github.subIssueLists(unique);
+      const projects = this.options.config()?.projects;
       for (const [key, list] of lists) {
-        counts.set(key, list.filter((sub) => sub.state === "OPEN").length);
+        counts.set(
+          key,
+          list.filter((sub) => sub.state === "OPEN" && projectFor(projects, sub.repo) !== undefined)
+            .length,
+        );
       }
     } catch (error) {
       console.error("Listing the sub-issues of split parents failed", error);

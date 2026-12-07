@@ -1296,6 +1296,18 @@ describe("Filing sub-issues", () => {
     expect(h.tasks.get(task).stage).toBe("Abandoned");
   });
 
+  it("does not count an open sub-issue in a repo that is not a factory project as a part", async () => {
+    const h = harness();
+    const task = await original(h);
+    h.github.addIn("octo/other", { number: 6, title: "Elsewhere", parent: 1 });
+
+    const part = await h.intake.fileIssue("lead", "octo/app", "Part", "Do A.", [], [], false, 1);
+    await h.intake.poll();
+
+    expect(part.split).toBe(false);
+    expect(h.tasks.get(task).stage).toBe("Admitted");
+  });
+
   it("counts the sub-issues intake recorded when GitHub cannot list them", async () => {
     const h = harness();
     const task = await original(h);
