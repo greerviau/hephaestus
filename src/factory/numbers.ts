@@ -8,11 +8,12 @@ export function round(value: number, places = 1): number {
   return Math.round(value * factor) / factor;
 }
 
-/** The nearest-rank percentile `p`, from 0 to 1, of values in any order; null for no values or `p` above 1. */
+/** The nearest-rank percentile `p`, from 0 to 1, of values in any order, or null for none. */
 export function percentile(values: readonly number[], p: number): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)] ?? null;
+  const index = Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1);
+  return sorted[Math.max(0, index)] ?? null;
 }
 
 /**

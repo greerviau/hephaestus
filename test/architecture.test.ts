@@ -243,7 +243,7 @@ const RULES: Rule[] = [
     find: (source) =>
       matches(
         source,
-        /\b(?:function|const) (?:plural|round|percentile|median)\b|\bMath\.ceil\(\w+ \* \w+\.length\)|\.length % 2 === 1 \?|\$\{\w+ === 1 \? "" : "s"\}/g,
+        /\b(?:function|const) (?:plural|round|percentile|median)\b|\bMath\.ceil\(\w+ \* \w+\.length\)|\.length % 2 === 1 \?|\$\{\w+ === 1 \? "" : "s"\}|\$\{\w+ === 1 \? \w+ : \w+\}/g,
       ),
     baseline: {},
   },
@@ -577,6 +577,7 @@ describe("architecture ratchet", () => {
         "const plural = (n: number, one: string): string => `${String(n)} ${one}`;",
         "function plural(count: number, noun: string): string {",
         'return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;',
+        "return `${String(n)} ${n === 1 ? one : many}`;",
         "function percentile(sorted: number[], p: number): number | null {",
         "const index = Math.ceil(p * sorted.length) - 1;",
         "function median(values: number[]): number | null {",

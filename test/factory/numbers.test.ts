@@ -33,10 +33,10 @@ describe("percentile", () => {
     expect(values).toEqual([10, 1, 3, 2]);
   });
 
-  it("takes the lowest value at 0, and is null for no values or above 1", () => {
+  it("takes the lowest value at 0 and the highest above 1, and is null for no values", () => {
     expect(percentile([5, 2], 0)).toBe(2);
     expect(percentile([], 0.5)).toBeNull();
-    expect(percentile([5, 2], 1.5)).toBeNull();
+    expect(percentile([5, 2], 1.5)).toBe(5);
   });
 });
 
