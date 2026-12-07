@@ -145,7 +145,6 @@ export interface TaskEvent {
   detail: string;
 }
 
-/** Review findings that do not block, as one review gave them at one head. */
 /** One review of a task's PR: the head commit it read, its verdict, and when it ended. */
 export interface ReviewResult {
   headSha: string;
@@ -153,6 +152,7 @@ export interface ReviewResult {
   at: string;
 }
 
+/** Review findings that do not block, as one review gave them at one head. */
 export interface AdvisoryFindings {
   taskId: number;
   headSha: string;
@@ -174,15 +174,15 @@ type OpenNote<T> = T & { repo: string; title: string };
 /** An event with the task it belongs to, as the Activity page lists it. */
 export type RecentEvent = TaskEvent & { title: string; repo: string; issueNumber: number | null };
 
-/**
- * Every stage change the pipeline may make. Tests walk this table, and
- * {@link TaskStore.transition} refuses any change it does not list.
- */
 /** The kind of the event that moves a task into a stage. */
 function stageKind(stage: Stage): string {
   return `stage:${stage}`;
 }
 
+/**
+ * Every stage change the pipeline may make. Tests walk this table, and
+ * {@link TaskStore.transition} refuses any change it does not list.
+ */
 export const TRANSITIONS: Record<Stage, readonly Stage[]> = {
   Admitted: ["Queued", "Escalated", "Abandoned"],
   // Implementing only once the implement thread launches; back to Admitted when the lead defers it.
