@@ -122,8 +122,8 @@ export interface TrackedIssue {
 }
 
 /**
- * An issue a role filed. With a parent, `linked` says whether it is under that parent yet, and
- * `split` whether the parent has enough open sub-issues that its own task gives way to them.
+ * An issue a role filed. With a parent, linked says whether it is under that parent yet, and
+ * split whether the parent has enough open sub-issues that its own task gives way to them.
  */
 type FiledIssue = TrackedIssue & { linked?: boolean; split?: boolean };
 

@@ -1258,6 +1258,12 @@ describe("schema indexes", () => {
       "script_evidence",
     ],
     [
+      "the open sub-issues recorded under an issue",
+      `SELECT COUNT(*) AS n FROM issues
+       WHERE parent_repo = ? COLLATE NOCASE AND parent_number = ? AND closed = 0`,
+      "issues",
+    ],
+    [
       "an issue by repo, in any case, and number",
       "SELECT blocked_by FROM issues WHERE repo = ? COLLATE NOCASE AND number = ?",
       "issues",
