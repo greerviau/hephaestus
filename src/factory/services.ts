@@ -36,7 +36,7 @@ export interface FactoryServicesOptions {
   events: ThreadEvents;
   /** Publishes and deploys a config version, for changes agreed in chat. */
   deploy?: Deploy;
-  /** Where chart PNGs are written; defaults to a folder in the system's temp folder. At most `MAX_CHARTS` stay. */
+  /** Where chart PNGs are written; defaults to a folder in the system's temp folder. At most MAX_CHARTS stay. */
   chartDir?: string;
   now?: () => Date;
   /** Reads each project's README and docs from GitHub; without it, project context is unavailable. */
@@ -53,9 +53,9 @@ export interface FactoryServicesOptions {
   chatTokens?: (platform: SearchPlatform) => string | undefined;
   /** Reaches Slack and Discord; defaults to the global fetch. Tests supply their own. */
   chatFetch?: Fetch;
-  /** The largest file whose text the chat agent may read; `MAX_CHAT_FILE_BYTES` by default. */
+  /** The largest file whose text the chat agent may read; MAX_CHAT_FILE_BYTES by default. */
   maxChatFileBytes?: number;
-  /** The chat's scheduled reports; defaults to ones kept in `db`, which nothing posts. */
+  /** The chat's scheduled reports; defaults to ones kept in the database, which nothing posts. */
   reports?: ScheduledReports;
   /** Reaches the web for research; defaults to Node's HTTP client. Tests supply their own. */
   researchTransport?: ResearchTransport;
@@ -243,12 +243,12 @@ export class FactoryServices {
     };
   }
 
-  /** The guard every call of `role` goes through. */
+  /** The guard every call of the role goes through. */
   guard(role: RoleName): RoleGuard {
     return this.guards[role] ?? UNGUARDED;
   }
 
-  /** The chat reads of a role whose chat files may come only from `roots`. */
+  /** The chat reads of a role whose chat files may come only from the given folders. */
   chat(roots: readonly string[]): ChatReaders {
     return {
       readFile: (path) => readChatFile(path, roots, this.maxChatFileBytes),
