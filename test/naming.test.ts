@@ -19,17 +19,26 @@ function files(dir: string): string[] {
     .map((entry) => join(entry.parentPath, entry.name));
 }
 
+/** Every shipped template is read whatever its extension; elsewhere only text sources are. */
 function sources(): string[] {
-  const roots = ["src", "templates", "docs", ".agents"].flatMap((dir) => files(join(ROOT, dir)));
-  const text = roots.filter((path) => /\.(ts|md|py|yaml|yml|sh|json)$/.test(path));
-  return [...text, join(ROOT, "README.md"), join(ROOT, "AGENTS.md")].filter(
-    (path) => !ALLOWED.has(relative(ROOT, path)),
-  );
+  const text = ["src", "docs", ".agents"]
+    .flatMap((dir) => files(join(ROOT, dir)))
+    .filter((path) => /\.(ts|md|py|yaml|yml|sh|json)$/.test(path));
+  return [
+    ...text,
+    ...files(join(ROOT, "templates")),
+    join(ROOT, "README.md"),
+    join(ROOT, "AGENTS.md"),
+  ].filter((path) => !ALLOWED.has(relative(ROOT, path)));
 }
 
 describe("naming", () => {
   it("never calls a unit of work a card in prompts, skills, tool definitions, or code", () => {
-    const found = sources().flatMap((path) =>
+    const paths = sources();
+    const templates = files(join(ROOT, "templates"));
+    expect(templates).not.toEqual([]);
+    expect(paths).toEqual(expect.arrayContaining(templates));
+    const found = paths.flatMap((path) =>
       readFileSync(path, "utf8")
         .split("\n")
         .flatMap((line, index) =>
@@ -39,11 +48,5 @@ describe("naming", () => {
         ),
     );
     expect(found).toEqual([]);
-  });
-
-  it("keeps the old name out of the shipped roles and starter skills", () => {
-    for (const path of files(join(ROOT, "templates"))) {
-      expect(readFileSync(path, "utf8"), relative(ROOT, path)).not.toMatch(OLD_NAME);
-    }
   });
 });
