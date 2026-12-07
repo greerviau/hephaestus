@@ -1,6 +1,7 @@
 import type { Database } from "../store.js";
 import { plural } from "./numbers.js";
 import { doneTasks, parseWindow, type StatsWindow } from "./stats.js";
+import { kindStage, stageEventSql } from "./tasks.js";
 
 export const CHART_METRICS = ["merges_per_day", "tasks_by_stage", "review_rounds"] as const;
 export type ChartMetric = (typeof CHART_METRICS)[number];
@@ -84,14 +85,14 @@ function tasksByStage(db: Database, scope: Scope): ChartResult {
   // The log holds every stage change with its time, so this is history, not today's stage.
   const rows = db
     .prepare(
-      `SELECT SUBSTR(e.kind, 7) AS stage, COUNT(DISTINCT e.task_id) AS n
+      `SELECT e.kind, COUNT(DISTINCT e.task_id) AS n
        FROM task_events e JOIN tasks c ON c.id = e.task_id
-       WHERE e.kind LIKE 'stage:%' AND e.at >= @since AND e.at <= @until
+       WHERE ${stageEventSql("e.kind")} AND e.at >= @since AND e.at <= @until
          AND (@repo IS NULL OR c.repo = @repo)
        GROUP BY e.kind ORDER BY MIN(e.id)`,
     )
     .all({ repo: scope.repo, since: scope.window.since, until: scope.window.until }) as {
-    stage: string;
+    kind: string;
     n: number;
   }[];
   if (rows.length === 0) {
@@ -106,7 +107,7 @@ function tasksByStage(db: Database, scope: Scope): ChartResult {
     metric: "tasks_by_stage",
     title: `Tasks by stage, last ${scope.window.label}${scope.suffix}`,
     caption: `Tasks that entered each stage in the window for ${scope.where}, from recorded stage changes. A task that passed through several stages counts once in each.`,
-    bars: rows.map((row) => ({ label: row.stage, value: row.n })),
+    bars: rows.map((row) => ({ label: kindStage(row.kind) ?? row.kind, value: row.n })),
   };
 }
 

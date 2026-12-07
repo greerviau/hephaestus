@@ -3,6 +3,7 @@ import { ThreadEvents } from "../t3/events.js";
 import { SERIES_COLORS, type PlotFigure, type PlotPoint } from "./chart-image.js";
 import { median, plural } from "./numbers.js";
 import { doneTasks, parseWindow, ROLE_LABELS, type StatsWindow } from "./stats.js";
+import { kindStage, stageEventSql } from "./tasks.js";
 
 export const PLOT_DATASETS = ["tasks", "merges", "threads", "stage_changes"] as const;
 type PlotDataset = (typeof PLOT_DATASETS)[number];
@@ -191,21 +192,20 @@ function load(db: Database, dataset: PlotDataset, window: StatsWindow, repo: str
         tokens: tokenSum(row.input, row.output),
       }));
     case "stage_changes":
-      // A range on kind, unlike LIKE, lets the (kind, at) index find the stage changes.
       return (
         db
           .prepare(
-            `SELECT e.at, SUBSTR(e.kind, 7) AS stage, c.id, c.repo
+            `SELECT e.at, e.kind, c.id, c.repo
              FROM task_events e JOIN tasks c ON c.id = e.task_id
-             WHERE e.kind >= 'stage:' AND e.kind < 'stage;' AND e.at >= @since AND e.at <= @until
+             WHERE ${stageEventSql("e.kind")} AND e.at >= @since AND e.at <= @until
                AND (@repo IS NULL OR c.repo = @repo) ORDER BY e.id`,
           )
-          .all(params) as { at: string; stage: string; id: number; repo: string }[]
+          .all(params) as { at: string; kind: string; id: number; repo: string }[]
       ).map((row) => ({
         at: row.at,
         task: `#${String(row.id)}`,
         project: row.repo,
-        stage: row.stage,
+        stage: kindStage(row.kind) ?? row.kind,
       }));
   }
 }

@@ -1,5 +1,5 @@
 import { ROLE_NAMES } from "../config/document.js";
-import type { RecentEvent } from "../factory/tasks.js";
+import { kindStage, readEscalation, type RecentEvent } from "../factory/tasks.js";
 import { notice, stageName, REPLANNING, type FactoryPages } from "./factory.js";
 import { dayLabel, empty, escapeHtml, segmented, statusText, tabSelect, when } from "./html.js";
 import type { Route } from "./http.js";
@@ -261,19 +261,18 @@ function rowHtml(row: Row, now: number): string {
 
 /** What an event did, as a step name: the stage it moved to, or what happened. */
 function step(event: RecentEvent): string {
-  if (event.kind === "stage:Escalated") {
-    return event.detail.startsWith("to the owner: ") ? "Needs you" : REPLANNING;
+  const stage = kindStage(event.kind);
+  if (stage === "Escalated") {
+    return readEscalation(event.detail)?.to === "owner" ? "Needs you" : REPLANNING;
   }
-  if (event.kind.startsWith("stage:") && eventTitle(event).startsWith("Moved to ")) {
-    return stageName(event.kind.slice("stage:".length));
-  }
+  if (stage !== undefined && eventTitle(event).startsWith("Moved to ")) return stageName(stage);
   return eventTitle(event);
 }
 
 /** An event after its task's name: "to <b>Reviewing</b>: PR #5", or what happened and its detail. */
 function trail(event: RecentEvent): string {
   const detail = eventDetail(event);
-  const moved = event.kind.startsWith("stage:") && eventTitle(event).startsWith("Moved to ");
+  const moved = kindStage(event.kind) !== undefined && eventTitle(event).startsWith("Moved to ");
   const head = moved ? `to <b>${escapeHtml(step(event))}</b>` : escapeHtml(lowerFirst(step(event)));
   return detail === "" ? head : `${head}: ${escapeHtml(detail)}`;
 }
@@ -327,7 +326,7 @@ function callError(result: string): string {
 function describe(event: RecentEvent): { name: string; what: string; detail: string } {
   const issue = event.issueNumber;
   const what =
-    event.kind.startsWith("stage:") && eventTitle(event).startsWith("Moved to ")
+    kindStage(event.kind) !== undefined && eventTitle(event).startsWith("Moved to ")
       ? `to ${step(event)}`
       : lowerFirst(step(event));
   return {

@@ -1,6 +1,7 @@
 import type { Database } from "../store.js";
 import { ThreadEvents, type ThreadUse } from "../t3/events.js";
 import { median, percentile, plural, round } from "./numbers.js";
+import { readEscalation, stageKind } from "./tasks.js";
 
 /** The longest window a stats call may ask for. */
 const MAX_WINDOW_DAYS = 365;
@@ -57,14 +58,14 @@ export function doneTasks(db: Database, window: StatsWindow, repo: string | null
     .prepare(
       `SELECT c.id, c.repo, c.pr_number AS prNumber, c.started_at AS startedAt, d.doneAt,
          c.rounds + c.earlier_rounds AS rounds, m.at AS mergedAt
-       FROM (SELECT task_id, MIN(at) AS doneAt FROM task_events WHERE kind = 'stage:Done'
+       FROM (SELECT task_id, MIN(at) AS doneAt FROM task_events WHERE kind = @done
              GROUP BY task_id) d
        JOIN tasks c ON c.id = d.task_id
        LEFT JOIN merges m ON m.repo = c.repo AND m.pr_number = c.pr_number
        WHERE (@repo IS NULL OR c.repo = @repo) AND d.doneAt >= @since AND d.doneAt <= @until
        ORDER BY d.doneAt, c.id`,
     )
-    .all({ repo, since: window.since, until: window.until }) as DoneTask[];
+    .all({ repo, since: window.since, until: window.until, done: stageKind("Done") }) as DoneTask[];
 }
 
 /** A task's PR that Hephaestus merged in a window, as the changelog report lists it. */
@@ -153,23 +154,27 @@ export function factoryStats(
   const escalationRows = db
     .prepare(
       `SELECT e.task_id AS taskId, c.repo, e.at, e.detail FROM task_events e JOIN tasks c ON c.id = e.task_id
-       WHERE e.kind = 'stage:Escalated' AND e.at >= @since AND e.at <= @until
+       WHERE e.kind = @escalated AND e.at >= @since AND e.at <= @until
          AND (@repo IS NULL OR c.repo = @repo) ORDER BY e.id`,
     )
-    .all({ repo, since: window.since, until: window.until }) as {
+    .all({
+      repo,
+      since: window.since,
+      until: window.until,
+      escalated: stageKind("Escalated"),
+    }) as {
     taskId: number;
     repo: string;
     at: string;
     detail: string;
   }[];
   const reasons = escalationRows.map((row): EscalationReason => {
-    // The pipeline records an escalation as "to the <target>: <reason>".
-    const match = /^to the (\S+?):\s*([\s\S]*)$/.exec(row.detail);
+    const escalation = readEscalation(row.detail);
     return {
       taskId: row.taskId,
       repo: row.repo,
-      to: match?.[1] ?? "owner",
-      reason: (match?.[2] ?? row.detail).trim(),
+      to: escalation?.to ?? "owner",
+      reason: (escalation?.reason ?? row.detail).trim(),
       at: row.at,
     };
   });

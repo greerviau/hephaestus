@@ -174,9 +174,88 @@ type OpenNote<T> = T & { repo: string; title: string };
 /** An event with the task it belongs to, as the Activity page lists it. */
 export type RecentEvent = TaskEvent & { title: string; repo: string; issueNumber: number | null };
 
+const STAGE_PREFIX = "stage:";
+
 /** The kind of the event that moves a task into a stage. */
-function stageKind(stage: Stage): string {
-  return `stage:${stage}`;
+export function stageKind(stage: Stage): string {
+  return `${STAGE_PREFIX}${stage}`;
+}
+
+/** The kinds of the events that move a task into any of the stages, to bind as query parameters. */
+export function stageKinds(stages: readonly Stage[]): string[] {
+  return stages.map(stageKind);
+}
+
+/** The stage an event moved its task into, as stored, or undefined for an event that is no stage change. */
+export function kindStage(kind: string): Stage | undefined {
+  return kind.startsWith(STAGE_PREFIX) ? (kind.slice(STAGE_PREFIX.length) as Stage) : undefined;
+}
+
+/**
+ * SQL that holds when the column is a stage change's kind. A range, unlike LIKE, can use the kind
+ * index; ';' is the character after ':'.
+ */
+export function stageEventSql(column: string): string {
+  return `${column} >= 'stage:' AND ${column} < 'stage;'`;
+}
+
+/** The stages a task never leaves. */
+const FINISHED_STAGES = ["Done", "Abandoned"] as const satisfies readonly Stage[];
+
+const FINISHED_LIST = `(${FINISHED_STAGES.map((stage) => `'${stage}'`).join(", ")})`;
+
+/** SQL that holds when the stage in the column is finished. */
+export function finishedSql(column = "stage"): string {
+  return `${column} IN ${FINISHED_LIST}`;
+}
+
+/** SQL that holds when the stage in the column is not finished. */
+export function unfinishedSql(column = "stage"): string {
+  return `${column} NOT IN ${FINISHED_LIST}`;
+}
+
+/** The detail of the stage event that escalates a task to the owner or the lead. */
+export function escalationDetail(to: EscalationTarget, reason: string): string {
+  return `to the ${to}: ${reason}`;
+}
+
+/** Who an escalation's stage event sent the task to, and why; undefined for any other detail. */
+export function readEscalation(
+  detail: string,
+): { to: EscalationTarget; reason: string } | undefined {
+  const match = /^to the (owner|lead): ([\s\S]*)$/.exec(detail);
+  return match?.[1] === undefined || match[2] === undefined
+    ? undefined
+    : { to: match[1] as EscalationTarget, reason: match[2] };
+}
+
+/** The reason an escalation recorded, from the detail of its stage event. */
+export function escalationReason(detail: string): string {
+  return readEscalation(detail)?.reason ?? detail;
+}
+
+const NO_REVIEW = "; the policy needs no review";
+
+/**
+ * The detail of the stage event that takes a task's PR at a head commit to the merge gate: into
+ * Reviewing, or straight into Merging when it is not reviewed because the policy needs no review.
+ */
+export function gateDetail(prNumber: number, headSha: string, reviewed: boolean): string {
+  return `PR #${String(prNumber)} at ${headSha}${reviewed ? "" : NO_REVIEW}`;
+}
+
+/** The PR and head a stage event's detail names, and whether it skipped review; undefined when it names none. */
+export function readGateDetail(
+  detail: string,
+): { prNumber: number; headSha: string; reviewed: boolean } | undefined {
+  const match = /^PR #(\d+) at ([^\s;]+)/.exec(detail);
+  return match?.[1] === undefined || match[2] === undefined
+    ? undefined
+    : {
+        prNumber: Number(match[1]),
+        headSha: match[2],
+        reviewed: !detail.endsWith(NO_REVIEW),
+      };
 }
 
 /**
@@ -500,7 +579,7 @@ export class TaskStore {
     const rows = this.db
       .prepare(
         `SELECT implement_thread AS i, review_thread AS r FROM tasks
-         WHERE stage NOT IN ('Done', 'Abandoned') AND (implement_thread IS NOT NULL OR review_thread IS NOT NULL)`,
+         WHERE ${unfinishedSql()} AND (implement_thread IS NOT NULL OR review_thread IS NOT NULL)`,
       )
       .all() as { i: string | null; r: string | null }[];
     const ids = new Set<string>();
@@ -524,7 +603,7 @@ export class TaskStore {
     return this.db
       .prepare(
         `SELECT id, repo, branch, head_sha AS headSha FROM tasks t
-         WHERE stage IN ('Done', 'Abandoned') AND worker_env = ? AND branch IS NOT NULL
+         WHERE ${finishedSql()} AND worker_env = ? AND branch IS NOT NULL
          AND worktrees_removed_at IS NULL
          AND ${threadsSettledSql("t")}
          ORDER BY worktrees_failed_at IS NOT NULL, worktrees_failed_at, id LIMIT ?`,
@@ -686,7 +765,7 @@ export class TaskStore {
     const links = JSON.parse(row.blocked_by) as { repo: string; number: number; state: string }[];
     const unfinished = this.db.prepare(
       `SELECT id FROM tasks WHERE repo = ? COLLATE NOCASE AND issue_number = ? AND id <> ?
-         AND stage NOT IN ('Done', 'Abandoned') ORDER BY id LIMIT 1`,
+         AND ${unfinishedSql()} ORDER BY id LIMIT 1`,
     );
     const found: Blocker[] = [];
     for (const link of links) {
@@ -719,9 +798,9 @@ export class TaskStore {
       this.db
         .prepare(
           `SELECT 1 FROM task_events WHERE id > ? AND task_id != ?
-           AND kind IN ('stage:Done', 'stage:Abandoned') LIMIT 1`,
+           AND kind IN (${FINISHED_STAGES.map(() => "?").join(", ")}) LIMIT 1`,
         )
-        .get(mark, except) !== undefined
+        .get(mark, except, ...stageKinds(FINISHED_STAGES)) !== undefined
     );
   }
 
@@ -744,7 +823,7 @@ export class TaskStore {
   recordGitHubText(repo: string, issues: readonly (IssueText & { number: number })[]): void {
     const write = this.db.prepare(
       `UPDATE tasks SET github_title = ?, github_body = ?
-       WHERE repo = ? COLLATE NOCASE AND issue_number = ? AND stage NOT IN ('Done', 'Abandoned')
+       WHERE repo = ? COLLATE NOCASE AND issue_number = ? AND ${unfinishedSql()}
          AND issue_body IS NOT NULL
          AND (github_title IS NOT ? OR github_body IS NOT ?)`,
     );
@@ -835,10 +914,13 @@ export class TaskStore {
     const rows = this.db
       .prepare(
         `SELECT j.value AS taskId, (SELECT COUNT(*) FROM task_events e
-           WHERE e.task_id = j.value AND e.kind = 'stage:Reviewing') AS entries
+           WHERE e.task_id = j.value AND e.kind = ?) AS entries
          FROM json_each(?) j`,
       )
-      .all(JSON.stringify(taskIds)) as { taskId: number; entries: number }[];
+      .all(stageKind("Reviewing"), JSON.stringify(taskIds)) as {
+      taskId: number;
+      entries: number;
+    }[];
     return new Map(rows.map((row) => [row.taskId, row.entries]));
   }
 
@@ -850,7 +932,7 @@ export class TaskStore {
         `SELECT id, task_id AS taskId, at, kind, detail FROM task_events
          WHERE task_id = ? AND id < ? AND kind IN (${stages.map(() => "?").join(", ")}) ORDER BY id`,
       )
-      .all(taskId, id, ...stages.map(stageKind)) as TaskEvent[];
+      .all(taskId, id, ...stageKinds(stages)) as TaskEvent[];
   }
 
   /**

@@ -7,7 +7,9 @@ import { projectAudits, type AuditAdmission } from "../config/audit.js";
 import type { CreatedTask, FactoryBoard } from "../hermes/board.js";
 import {
   deferralNote,
+  finishedSql,
   sameText,
+  unfinishedSql,
   type IssueAncestor,
   type IssueText,
   type Task,
@@ -913,7 +915,7 @@ export class Intake {
     const rows = this.db
       .prepare(
         `SELECT i.number, i.state, i.closed, i.task_id AS taskId, c.started_at AS startedAt, c.stage,
-           (c.issue_body IS NOT NULL AND c.stage NOT IN ('Done', 'Abandoned')) AS keeps, i.container
+           (c.issue_body IS NOT NULL AND ${unfinishedSql("c.stage")}) AS keeps, i.container
          FROM issues i LEFT JOIN tasks c ON c.id = i.task_id WHERE i.repo = ? COLLATE NOCASE
          AND i.state IN ('admitted', 'awaiting-owner') ORDER BY i.read_order`,
       )
@@ -1036,7 +1038,7 @@ export class Intake {
       .prepare(
         `SELECT i.repo, i.number, i.task_id AS taskId FROM issues i JOIN tasks c ON c.id = i.task_id
          WHERE i.state = 'admitted' AND i.container = 1 AND c.started_at IS NULL
-           AND c.stage NOT IN ('Done', 'Abandoned')
+           AND ${unfinishedSql("c.stage")}
            AND EXISTS (SELECT 1 FROM issues s
              WHERE s.parent_repo = i.repo COLLATE NOCASE AND s.parent_number = i.number
                AND s.closed = 0 AND s.state IN ('awaiting-owner', 'admitted'))`,
@@ -1084,7 +1086,7 @@ export class Intake {
            WHERE c.closed = 0
              AND (c.state = 'awaiting-owner' OR (c.state = 'admitted' AND c.task_id IS NULL AND c.container = 0))
              AND p.state = 'admitted' AND p.container = 1 AND p.closed = 0
-             AND NOT (t.id IS NOT NULL AND t.started_at IS NULL AND t.stage NOT IN ('Done', 'Abandoned'))
+             AND NOT (t.id IS NOT NULL AND t.started_at IS NULL AND ${unfinishedSql("t.stage")})
            ORDER BY c.created_at, c.number`,
         )
         .all() as Row[];
@@ -1237,7 +1239,7 @@ export class Intake {
             `SELECT i.repo, i.number, i.closed_list AS closedList FROM issues i
              LEFT JOIN tasks c ON c.id = i.task_id
              WHERE i.state = 'admitted' AND i.container = 1 AND i.closed = 0
-               AND (c.id IS NULL OR c.stage IN ('Done', 'Abandoned'))
+               AND (c.id IS NULL OR ${finishedSql("c.stage")})
              ORDER BY i.read_order`,
           )
           .all() as (IssueRef & { closedList: string | null })[]
@@ -1708,7 +1710,7 @@ export class Intake {
            WHERE repo = ? COLLATE NOCASE AND audit = ? AND ${WAITING_SQL}`
         : `SELECT COUNT(*) AS n FROM issues i JOIN tasks c ON c.id = i.task_id
            WHERE i.repo = ? COLLATE NOCASE AND i.audit = ? AND i.provenance = 'factory'
-             AND i.filed_by = '${AUDIT_FILER}' AND c.stage NOT IN ('Done', 'Abandoned')`;
+             AND i.filed_by = '${AUDIT_FILER}' AND ${unfinishedSql("c.stage")}`;
     return (this.db.prepare(sql).get(repo, audit) as { n: number }).n;
   }
 
@@ -1853,7 +1855,7 @@ export class Intake {
          )
          SELECT up.task_id AS taskId, up.depth, up.repo, up.number, t.id AS aboveTask
          FROM up CROSS JOIN tasks t ON t.id = up.above_task
-         WHERE t.started_at IS NOT NULL AND t.stage NOT IN ('Done', 'Abandoned')`,
+         WHERE t.started_at IS NOT NULL AND ${unfinishedSql("t.stage")}`,
       )
       .all(MAX_TREE_DEPTH) as (IssueRef & { taskId: number; depth: number; aboveTask: number })[];
     const closest = new Map<number, (typeof started)[number]>();

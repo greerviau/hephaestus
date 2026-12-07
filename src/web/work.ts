@@ -3,6 +3,10 @@ import {
   MERGE_CONFLICT_DETAIL,
   ROUNDS_RAN_OUT,
   changedIssueText,
+  escalationReason,
+  kindStage,
+  readEscalation,
+  stageKind,
   issueTextDigest,
   type AdvisoryFindings,
   type NotFixed,
@@ -16,7 +20,6 @@ import {
   VALIDATION_FAILED,
   checksPassedAtGate,
   MergeSettledError,
-  escalationReason,
   OWNER_ABANDONED,
   parkRefusal,
 } from "../factory/pipeline.js";
@@ -124,7 +127,7 @@ const SENT_BACK: Record<string, string> = {
 };
 
 function isSentBack(event: TaskEvent): boolean {
-  return event.kind === "stage:Implementing" && lookup(SENT_BACK, event.detail) !== undefined;
+  return event.kind === stageKind("Implementing") && lookup(SENT_BACK, event.detail) !== undefined;
 }
 
 const EVENT_TITLES: Record<string, string> = {
@@ -156,20 +159,19 @@ export function eventTitle(event: TaskEvent): string {
   if (event.kind === "hold-merge") {
     return event.detail === "on" ? "Merge held for your approval" : "Merge hold cleared";
   }
-  if (event.kind === "stage:Escalated") {
-    return event.detail.startsWith("to the owner: ") ? NEEDS_DECISION : "Sent for replanning";
+  const stage = kindStage(event.kind);
+  if (stage === "Escalated") {
+    return readEscalation(event.detail)?.to === "owner" ? NEEDS_DECISION : "Sent for replanning";
   }
-  if (event.kind.startsWith("stage:")) {
-    return `Moved to ${stageName(event.kind.slice("stage:".length))}`;
-  }
+  if (stage !== undefined) return `Moved to ${stageName(stage)}`;
   return lookup(EVENT_TITLES, event.kind) ?? event.kind;
 }
 
 export function isBad(event: TaskEvent): boolean {
   return (
     event.kind === "error" ||
-    event.kind === "stage:Escalated" ||
-    event.kind === "stage:Reverting" ||
+    event.kind === stageKind("Escalated") ||
+    event.kind === stageKind("Reverting") ||
     event.kind === "escalated:owner" ||
     event.kind === "lead-run:failed" ||
     isSentBack(event)
@@ -180,7 +182,7 @@ export function isBad(event: TaskEvent): boolean {
 export function eventDetail(event: TaskEvent): string {
   if (event.kind === "error") return "A step failed; the service log has the error.";
   // The title already says where the escalation went.
-  return event.kind === "stage:Escalated" ? escalationReason(event.detail) : event.detail;
+  return event.kind === stageKind("Escalated") ? escalationReason(event.detail) : event.detail;
 }
 
 function sha(value: string): string {
@@ -195,13 +197,13 @@ function withShortShas(text: string): string {
 /** What a History line names an event: the stage it moved to, or what happened, and its tone. */
 function historyWhat(event: TaskEvent): { what: string; tone: string } {
   if (isSentBack(event)) return { what: "Sent back", tone: "bad" };
-  if (event.kind === "stage:Escalated") {
-    return event.detail.startsWith("to the owner: ")
+  const stage = kindStage(event.kind);
+  if (stage === "Escalated") {
+    return readEscalation(event.detail)?.to === "owner"
       ? { what: "Needs you", tone: "you" }
       : { what: REPLANNING, tone: "" };
   }
-  if (event.kind.startsWith("stage:")) {
-    const stage = event.kind.slice("stage:".length);
+  if (stage !== undefined) {
     const tone =
       stage === "Reverting" ? "bad" : stage === "Abandoned" || stage === "Parked" ? "off" : "";
     return { what: stageName(stage), tone };
@@ -622,9 +624,8 @@ function heldStage(item: Task, events: TaskEvent[] | undefined): Stage | undefin
   if (!HOLDS.includes(item.stage)) return item.stage;
   if (events === undefined) return undefined;
   for (const event of [...events].reverse()) {
-    if (!event.kind.startsWith("stage:")) continue;
-    const stage = event.kind.slice("stage:".length) as Stage;
-    if (!HOLDS.includes(stage)) return stage;
+    const stage = kindStage(event.kind);
+    if (stage !== undefined && !HOLDS.includes(stage)) return stage;
   }
   return "Admitted";
 }
@@ -638,9 +639,9 @@ function heldStage(item: Task, events: TaskEvent[] | undefined): Stage | undefin
 function pastChecks(item: Task, events: TaskEvent[]): boolean {
   if (item.stage === "Merging") return checksPassedAtGate(item.waiting);
   const left = events.findLast(
-    (event) => event.kind.startsWith("stage:") && event.kind !== "stage:Abandoned",
+    (event) => kindStage(event.kind) !== undefined && event.kind !== stageKind("Abandoned"),
   );
-  return left?.kind === "stage:Escalated"
+  return left?.kind === stageKind("Escalated")
     ? checksPassedAtGate(escalationReason(left.detail))
     : checksPassedAtGate(item.waiting);
 }
@@ -676,7 +677,7 @@ const AFTER_REVIEW: readonly Stage[] = ["Merging", "Validating", "Reverting", "D
 function showsReview(item: Task, held: Stage, events: TaskEvent[] | undefined): boolean {
   if (held === "Reviewing" || item.reviewThread !== null) return true;
   if (events === undefined) return item.policy?.requireReview !== false;
-  if (events.some((event) => event.kind === "stage:Reviewing")) return true;
+  if (events.some((event) => event.kind === stageKind("Reviewing"))) return true;
   return !AFTER_REVIEW.includes(held) && item.policy?.requireReview !== false;
 }
 
@@ -783,7 +784,7 @@ function facts(item: Task, labels: Map<string, string>, events: TaskEvent[], now
     ]);
   }
   if (item.stage === "Done") {
-    const done = events.findLast((event) => event.kind === "stage:Done");
+    const done = events.findLast((event) => event.kind === stageKind("Done"));
     const took =
       done === undefined || item.startedAt === null ? "" : elapsed(item.startedAt, done.at);
     if (took !== "") parts.push(["cycle", took]);
@@ -823,13 +824,13 @@ function roundRows(
   const last = sentBack.at(-1)?.at ?? "";
   const ranOut = events.findLast(
     (event) =>
-      event.kind === "stage:Escalated" &&
+      event.kind === stageKind("Escalated") &&
       event.at >= last &&
       escalationReason(event.detail).startsWith(ROUNDS_RAN_OUT),
   );
   const restarted =
     ranOut !== undefined &&
-    events.some((event) => event.kind === "stage:Implementing" && event.at > ranOut.at);
+    events.some((event) => event.kind === stageKind("Implementing") && event.at > ranOut.at);
   const final = ranOut === undefined || restarted ? undefined : reviewBefore(ranOut.at);
   if (final !== undefined && final.at >= last) {
     rounds.push({
@@ -867,13 +868,15 @@ function checksAfterMerge(item: Task, events: TaskEvent[]): string {
   if (item.mergeSha === null) return statusText("off", "Not started");
   if (item.stage === "Done") return statusText("done", "Passed");
   if (item.stage === "Validating") return statusText("run", "Running");
-  const since = events.slice(events.findLastIndex((event) => event.kind === "stage:Validating"));
+  const since = events.slice(
+    events.findLastIndex((event) => event.kind === stageKind("Validating")),
+  );
   const failed =
     item.reverting ||
     since.some(
       (event) =>
-        event.kind === "stage:Reverting" ||
-        (event.kind === "stage:Escalated" &&
+        event.kind === stageKind("Reverting") ||
+        (event.kind === stageKind("Escalated") &&
           escalationReason(event.detail).startsWith(VALIDATION_FAILED)),
     );
   return failed ? statusText("bad", "Failed") : statusText("off", "Not finished");
