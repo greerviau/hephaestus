@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,6 +17,7 @@ import {
   NotInstalledError,
   install,
   installedUnitPath,
+  requireHermes,
   uninstall,
 } from "../src/install.js";
 import { resolvePaths, type Paths } from "../src/paths.js";
@@ -52,6 +54,7 @@ const options = () => ({
   port: 7700,
   nodePath: "/usr/bin/node",
   cliPath: "/opt/hephaestus/dist/cli.js",
+  hermesPath: "/usr/local/bin/hermes",
   skills: [{ name: "review", files: { "SKILL.md": "# Review\n" } }],
   waitForReady: () => {
     readyChecks += 1;
@@ -124,6 +127,23 @@ describe("install", () => {
       t3Path: "/opt/t3/bin/t3",
       t3Home: "/data/t3",
     });
+  });
+
+  it("records the hermes CLI it was given, for the service", async () => {
+    await install({ ...options(), hermesPath: "/opt/hermes/bin/hermes" });
+
+    expect(JSON.parse(readFileSync(paths.config, "utf8"))).toMatchObject({
+      hermesPath: "/opt/hermes/bin/hermes",
+    });
+  });
+
+  it("finds the hermes CLI on PATH, and refuses when it is not there", () => {
+    write("bin/hermes", "#!/bin/sh\n");
+    chmodSync(join(home, "bin/hermes"), 0o755);
+
+    expect(requireHermes(`/nowhere:${join(home, "bin")}`)).toBe(join(home, "bin/hermes"));
+    expect(() => requireHermes("/nowhere")).toThrow(/hermes CLI is not on PATH/);
+    expect(() => requireHermes(undefined)).toThrow(/hermes CLI is not on PATH/);
   });
 
   it("refuses to install over an existing install", async () => {

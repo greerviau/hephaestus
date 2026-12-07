@@ -11,6 +11,10 @@ RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/ap
   && npm install -g npm@11.6.2 \
   && useradd --create-home --shell /bin/bash owner
 
+# Install needs a hermes on PATH. This one only fails, so no journey can rely on Hermes.
+RUN printf '#!/bin/sh\necho "no Hermes in this container" >&2\nexit 1\n' > /usr/local/bin/hermes \
+  && chmod 755 /usr/local/bin/hermes
+
 WORKDIR /opt/hephaestus
 COPY package.json package-lock.json ./
 RUN npm ci

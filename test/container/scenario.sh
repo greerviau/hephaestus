@@ -52,6 +52,18 @@ echo "{}" > "$HOME/.t3/userdata/settings.json"
 mkdir -p "$HOME/factory-skills/triage"
 echo "# Triage" > "$HOME/factory-skills/triage/SKILL.md"
 
+echo "== install is refused when hermes is not on PATH"
+node=$(command -v node)
+set +e
+out=$(printf '%s\n' "$password" | PATH=/usr/bin:/bin "$node" /opt/hephaestus/dist/cli.js install --port "$port" 2>&1)
+code=$?
+set -e
+echo "$out"
+test "$code" != 0 || fail "install succeeded without hermes"
+echo "$out" | grep -q "hermes CLI is not on PATH" || fail "install did not name the missing hermes"
+test ! -e "$HOME/.hephaestus" || fail "~/.hephaestus created without hermes"
+test ! -e "$unit" || fail "unit file created without hermes"
+
 echo "== install"
 printf '%s\n' "$password" | $cli install --port "$port" --skill "$HOME/factory-skills/triage"
 test -d "$HOME/.hephaestus" || fail "~/.hephaestus missing"
