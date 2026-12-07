@@ -33,10 +33,6 @@ export const ALLOWED_SCANS = new Map<string, string>([
   ],
   ["SELECT * FROM tasks ORDER BY id DESC", "The task list with no stage filter shows every task."],
   [
-    "SELECT SUBSTR(e.kind, 7) AS stage, COUNT(DISTINCT e.task_id) AS n FROM task_events e JOIN tasks c ON c.id = e.task_id WHERE e.kind LIKE 'stage:%' AND e.at >= @since AND e.at <= @until AND (@repo IS NULL OR c.repo = @repo) GROUP BY e.kind ORDER BY MIN(e.id)",
-    "A chart of stage changes over a time range; LIKE cannot use the kind index.",
-  ],
-  [
     "SELECT e.id, e.task_id AS taskId, e.at, e.kind, e.detail, c.title, c.repo, c.issue_number AS issueNumber FROM task_events e JOIN tasks c ON c.id = e.task_id WHERE @repo IS NULL OR c.repo = @repo ORDER BY e.id DESC LIMIT @limit",
     "The Activity page reads events newest first and stops at the limit.",
   ],

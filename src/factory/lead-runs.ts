@@ -2,7 +2,7 @@ import type { Database } from "../store.js";
 import { ROLE_NAMES } from "../config/document.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
 import type { Pipeline } from "./pipeline.js";
-import type { Task, TaskEvent, TaskStore } from "./tasks.js";
+import { stageKind, type Task, type TaskEvent, type TaskStore } from "./tasks.js";
 
 /**
  * The most lead runs in progress at once. Each run reads GitHub through Hephaestus, so an
@@ -26,12 +26,12 @@ type Outcome = "decided" | "failed" | "stopped";
 
 /** How the lead's prompt names each task event it gives, by the event's kind. */
 const HISTORY: Record<string, string> = {
-  "stage:Admitted": "Back to planning",
-  "stage:Queued": "Queued",
+  [stageKind("Admitted")]: "Back to planning",
+  [stageKind("Queued")]: "Queued",
   "queue:moved": "Moved in the queue",
   deferred: "Deferred",
   undeferred: "No longer deferred",
-  "stage:Escalated": "Escalated",
+  [stageKind("Escalated")]: "Escalated",
   "escalated:owner": "Escalated to the owner",
   "escalated:lead": "The owner sent it back to you",
   answered: "The owner answered",

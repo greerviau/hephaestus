@@ -3,7 +3,10 @@ import { ThreadEvents } from "../t3/events.js";
 import { dayIn } from "../time.js";
 import { median, percentile } from "./numbers.js";
 import { ROLE_LABELS } from "./stats.js";
-import { TaskStore } from "./tasks.js";
+import { kindStage, readGateDetail, stageKind, stageKinds, TaskStore } from "./tasks.js";
+
+/** The stage changes Analytics counts. */
+const COUNTED = stageKinds(["Reviewing", "Merging", "Escalated", "Reverting", "Abandoned"]);
 
 /** The time scales the numbers group by, in the order the page offers them. */
 export const BUCKETS = ["day", "week", "month"] as const;
@@ -159,10 +162,15 @@ export function analytics(
   const events = db
     .prepare(
       `SELECT e.kind, e.at, e.detail, c.repo FROM task_events e JOIN tasks c ON c.id = e.task_id
-       WHERE e.at >= ? AND e.kind IN ('stage:Reviewing', 'stage:Merging', 'stage:Escalated', 'stage:Reverting', 'stage:Abandoned')${repoFilter}
+       WHERE e.at >= ? AND e.kind IN (${COUNTED.map(() => "?").join(", ")})${repoFilter}
        ORDER BY e.at, e.id`,
     )
-    .all(since, ...repoArgs) as { kind: string; at: string; detail: string; repo: string }[];
+    .all(since, ...COUNTED, ...repoArgs) as {
+    kind: string;
+    at: string;
+    detail: string;
+    repo: string;
+  }[];
   const merges = db
     .prepare(
       `SELECT m.at, m.revert, m.task_id AS taskId, m.additions, m.deletions
@@ -179,10 +187,10 @@ export function analytics(
   const done = db
     .prepare(
       `SELECT c.started_at AS startedAt, e.at AS doneAt FROM tasks c
-       JOIN task_events e ON e.task_id = c.id AND e.kind = 'stage:Done'
+       JOIN task_events e ON e.task_id = c.id AND e.kind = ?
        WHERE e.at >= ? AND c.started_at IS NOT NULL${repoFilter}`,
     )
-    .all(since, ...repoArgs) as { startedAt: string; doneAt: string }[];
+    .all(stageKind("Done"), since, ...repoArgs) as { startedAt: string; doneAt: string }[];
   const threads = new ThreadEvents(db);
   // No zone is more than 12 hours behind UTC, so reading to two days after today covers today.
   const until = new Date(dayMs(today) + 2 * DAY_MS).toISOString();
@@ -235,21 +243,19 @@ export function analytics(
   events.forEach((event, index) => {
     const counts = bucketOf(eventDays[index] ?? "");
     if (counts === undefined) return;
-    const pr = /^PR #(\d+)/.exec(event.detail)?.[1];
+    const stage = kindStage(event.kind);
+    const gate = readGateDetail(event.detail);
     // A PR reaches the gate through review, or straight to Merging when the policy needs none.
-    if (
-      event.kind === "stage:Reviewing" ||
-      (event.kind === "stage:Merging" && event.detail.includes("needs no review"))
-    ) {
-      if (pr === undefined) return;
-      if (event.kind === "stage:Reviewing") counts.reviews += 1;
-      const key = `${event.repo}#${pr}`;
+    if (stage === "Reviewing" || (stage === "Merging" && gate?.reviewed === false)) {
+      if (gate === undefined) return;
+      if (stage === "Reviewing") counts.reviews += 1;
+      const key = `${event.repo}#${String(gate.prNumber)}`;
       if (!gated.has(key)) {
         gated.add(key);
         counts.prs += 1;
       }
-    } else if (event.kind === "stage:Escalated") counts.escalations += 1;
-    else if (event.kind === "stage:Abandoned") counts.abandoned += 1;
+    } else if (stage === "Escalated") counts.escalations += 1;
+    else if (stage === "Abandoned") counts.abandoned += 1;
   });
 
   const merged: typeof merges = [];

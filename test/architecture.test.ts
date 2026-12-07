@@ -386,6 +386,13 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "task event kind or finished stages spelled outside TaskStore",
+    fix: "Build event kinds with stageKind, stageKinds, or kindStage, and the finished stages with finishedSql or unfinishedSql, from src/factory/tasks.ts.",
+    applies: (file) => inSrc(file) && file !== "src/factory/tasks.ts" && file !== "src/store.ts",
+    find: (source) => matches(source, /["'`]stage:|'Done', 'Abandoned'/g),
+    baseline: {},
+  },
+  {
     name: "export with no importer",
     fix: "Remove the export keyword, or delete the code if nothing uses it.",
     applies: inSrc,

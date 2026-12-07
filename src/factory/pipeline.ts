@@ -34,6 +34,11 @@ import {
   MERGE_CONFLICT_DETAIL,
   UNPARKED_DETAIL,
   taskRef,
+  escalationDetail,
+  escalationReason,
+  gateDetail,
+  kindStage,
+  stageKind,
   evidenceRef,
   freshRounds,
   triageFrom,
@@ -273,11 +278,6 @@ interface StageChange {
   before?: number | undefined;
   /** Writes that land in the same transaction as the stage change. */
   alongside?: (task: Task) => void;
-}
-
-/** The reason an escalation recorded, from the detail of its stage event. */
-export function escalationReason(detail: string): string {
-  return detail.replace(/^to the (?:owner|lead): /, "");
 }
 
 /** How the reason of a task the owner abandoned starts, before the owner's own words. */
@@ -931,9 +931,11 @@ export class Pipeline {
     if (task.stage !== "Implementing" || task.brief !== brief) return false;
     const last = this.tasks
       .events(task.id)
-      .filter((event) => event.kind.startsWith("stage:"))
+      .filter((event) => kindStage(event.kind) !== undefined)
       .at(-1);
-    return last?.kind === "stage:Implementing" && last.detail === "the lead restarted the work";
+    return (
+      last?.kind === stageKind("Implementing") && last.detail === "the lead restarted the work"
+    );
   }
 
   /** The owner's approval on the dashboard of the merge the task waits for, at the head shown there. */
@@ -990,7 +992,7 @@ export class Pipeline {
         await this.changeStage(
           taskId,
           "Escalated",
-          `to the owner: ${PAST_CHECKS.held}`,
+          escalationDetail("owner", PAST_CHECKS.held),
           { reason: PAST_CHECKS.held },
           {
             stays: true,
@@ -1060,7 +1062,7 @@ export class Pipeline {
       await this.changeStage(
         task.id,
         "Escalated",
-        `to the owner: ${reason}`,
+        escalationDetail("owner", reason),
         { escalatedTo: "owner", reason, ownerQuestion: question },
         {
           stays: true,
@@ -1328,7 +1330,7 @@ export class Pipeline {
   private async realert(task: Task): Promise<void> {
     if (task.deferUntil !== null && Date.parse(task.deferUntil) > this.now().getTime()) return;
     const reason = task.reason ?? "it was parked and its time is up";
-    await this.changeStage(task.id, "Escalated", `to the owner: ${reason}`, {
+    await this.changeStage(task.id, "Escalated", escalationDetail("owner", reason), {
       escalatedTo: "owner",
       ...NOT_PARKED,
       waiting: null,
@@ -2268,7 +2270,7 @@ export class Pipeline {
       const next = await this.changeStage(
         task.id,
         "Reviewing",
-        `PR #${String(pr.number)} at ${pr.headSha}`,
+        gateDetail(pr.number, pr.headSha, true),
         fields,
         { board: "none" },
       );
@@ -2277,7 +2279,7 @@ export class Pipeline {
       const next = await this.changeStage(
         task.id,
         "Merging",
-        `PR #${String(pr.number)} at ${pr.headSha}; the policy needs no review`,
+        gateDetail(pr.number, pr.headSha, false),
         fields,
       );
       await this.gate(next);
@@ -3132,7 +3134,7 @@ export class Pipeline {
     reason: string,
     extra: Partial<Task> = {},
   ): Promise<void> {
-    await this.changeStage(task.id, "Escalated", `to the ${to}: ${reason}`, {
+    await this.changeStage(task.id, "Escalated", escalationDetail(to, reason), {
       ownerQuestion: false,
       ...extra,
       escalatedTo: to,

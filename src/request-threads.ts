@@ -12,6 +12,9 @@ import {
   type TaskEvent,
   type TaskStore,
   evidenceRef,
+  kindStage,
+  readEscalation,
+  readGateDetail,
 } from "./factory/tasks.js";
 import { prUrl, type GitHub } from "./factory/github.js";
 import { trackedIssue } from "./factory/intake.js";
@@ -31,14 +34,6 @@ const TRACKING = /^[ \t>*_-]*`?Tracking ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)
 const CURSOR_KEY = "request_threads_event";
 /** Stages whose PR is open or merged, where a late thread is shown the evidence. */
 const EVIDENCE_STAGES = new Set<Task["stage"]>(["Reviewing", "Merging", "Validating", "Done"]);
-
-/** The PR and head an event names, as the pipeline writes them: `PR #N at <sha>`. */
-function namedPr(detail: string): { number: number; head: string } | undefined {
-  const match = /^PR #(\d+) at ([0-9a-f]+)/.exec(detail);
-  return match?.[1] === undefined || match[2] === undefined
-    ? undefined
-    : { number: Number(match[1]), head: match[2] };
-}
 
 /** Whether a PR an event names was put up before: never, at another head, or at this head. */
 type PrHistory = "new" | "updated" | "same";
@@ -351,9 +346,9 @@ export class RequestThreads {
       // Saved before the evidence, so a failure there cannot hold the feed on this event.
       setMeta(this.db, CURSOR_KEY, String(event.id));
       const opened =
-        event.kind === "stage:Reviewing" ||
-        (event.kind === "stage:Merging" && event.detail.includes("needs no review"));
-      if (thread !== undefined && text !== undefined && (opened || event.kind === "stage:Done")) {
+        stage === "Reviewing" ||
+        (stage === "Merging" && readGateDetail(event.detail)?.reviewed === false);
+      if (thread !== undefined && text !== undefined && (opened || stage === "Done")) {
         await this.postEvidence(thread, task);
       }
     }
@@ -393,18 +388,18 @@ export class RequestThreads {
 
   /** Whether an earlier event of the task put up the PR this event names, and at which head. */
   private prHistory(event: TaskEvent): PrHistory {
-    const named = namedPr(event.detail);
+    const named = readGateDetail(event.detail);
     if (named === undefined) return "new";
     const earlier = this.options.tasks.stageEventsBefore(event.taskId, event.id, [
       "Reviewing",
       "Merging",
     ]);
     const heads = earlier
-      .map((row) => namedPr(row.detail))
-      .filter((pr) => pr?.number === named.number)
-      .map((pr) => pr?.head);
+      .map((row) => readGateDetail(row.detail))
+      .filter((pr) => pr?.prNumber === named.prNumber)
+      .map((pr) => pr?.headSha);
     if (heads.length === 0) return "new";
-    return heads.includes(named.head) ? "same" : "updated";
+    return heads.includes(named.headSha) ? "same" : "updated";
   }
 
   /** The thread following an issue, and the last event its catch-up covered. */
@@ -472,7 +467,7 @@ export class RequestThreads {
 /** The stage an event moves its task to; a new task's `admitted` event puts it in Admitted. */
 function stageOf(event: TaskEvent): Stage | undefined {
   if (event.kind === "admitted") return "Admitted";
-  return event.kind.startsWith("stage:") ? (event.kind.slice("stage:".length) as Stage) : undefined;
+  return kindStage(event.kind);
 }
 
 /** A reason as a clause: trimmed, kept short, and without its final stop, which the caller adds. */
@@ -529,9 +524,13 @@ export function milestone(
     number === null ? "the PR" : prUrl(task.repo, number);
   const detail = event.detail;
   // The PR the event names, which may be older than the task's current one in a backlog.
-  const named = namedPr(detail)?.number ?? task.prNumber;
-  switch (event.kind) {
-    case "stage:Implementing":
+  const named = readGateDetail(detail)?.prNumber ?? task.prNumber;
+  // The lead handing a task it was given on to the owner.
+  if (event.kind === "escalated:owner") {
+    return `This needs you: ${sentence(detail)}.\n${dashboard}work/${String(task.id)}`;
+  }
+  switch (kindStage(event.kind)) {
+    case "Implementing":
       if (detail === "work started" || detail === "the lead restarted the work") {
         return "Work started.";
       }
@@ -546,14 +545,14 @@ export function milestone(
         return "The revert merged. Work on the issue starts again.";
       }
       return undefined;
-    case "stage:Reviewing":
+    case "Reviewing":
       return {
         new: `PR opened, now in review: ${pr(named)}`,
         updated: `The PR is updated and back in review: ${pr(named)}`,
         same: `The PR is back in review: ${pr(named)}`,
       }[history];
-    case "stage:Merging":
-      if (detail.includes("needs no review")) {
+    case "Merging":
+      if (readGateDetail(detail)?.reviewed === false) {
         return {
           new: `PR opened; it merges once its checks pass: ${pr(named)}`,
           updated: `The PR is updated; it merges once its checks pass: ${pr(named)}`,
@@ -561,31 +560,30 @@ export function milestone(
         }[history];
       }
       return detail.startsWith("approved") ? "The review approved it." : undefined;
-    case "stage:Validating":
+    case "Validating":
       return "Merged. Checks are running on the default branch.";
-    case "stage:Done":
+    case "Done":
       return detail === "merged outside Hephaestus"
         ? "It was merged outside Hephaestus."
         : "Done: checks passed on the default branch.";
-    case "stage:Reverting": {
+    case "Reverting": {
       // Only the step that opens the revert; the owner's approval and its merge say nothing new.
       const revert = /opened revert PR #(\d+)$/.exec(detail)?.[1];
       return revert === undefined
         ? undefined
         : `Checks failed on the default branch after the merge, so it is being reverted with ${pr(Number(revert))}.`;
     }
-    case "stage:Escalated":
-      return detail.startsWith("to the owner")
-        ? `This needs you: ${sentence(detail.replace(/^to the owner:\s*/, ""))}.\n${dashboard}work/${String(task.id)}`
+    case "Escalated": {
+      const escalation = readEscalation(detail);
+      return escalation?.to === "owner"
+        ? `This needs you: ${sentence(escalation.reason)}.\n${dashboard}work/${String(task.id)}`
         : undefined;
-    // The lead handing a task it was given on to the owner.
-    case "escalated:owner":
-      return `This needs you: ${sentence(detail)}.\n${dashboard}work/${String(task.id)}`;
-    case "stage:Parked": {
+    }
+    case "Parked": {
       const until = /^parked until (\d{4}-\d\d-\d\d \d\d:\d\d UTC)/.exec(detail)?.[1];
       return `Set aside. It comes back to you ${until === undefined ? "later" : `at ${until}`}.`;
     }
-    case "stage:Abandoned":
+    case "Abandoned":
       return `Stopped: ${task.reason ?? detail}.`;
     default:
       return undefined;
