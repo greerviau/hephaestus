@@ -1319,6 +1319,30 @@ describe("Filing sub-issues", () => {
     expect(h.tasks.get(task).stage).toBe("Abandoned");
   });
 
+  it("counts the parents of the links a poll makes again in one read of their sub-issues", async () => {
+    const h = harness();
+    const task = await original(h);
+    h.github.linkFailures = 3;
+    for (const title of ["First", "Second", "Third"]) {
+      const part = await h.intake.fileIssue("lead", "octo/app", title, "Do it.", [], [], false, 1);
+      expect(part.linked).toBe(false);
+    }
+    expect(h.tasks.get(task).stage).toBe("Admitted");
+    const reads: number[][] = [];
+    const list = h.github.subIssueLists.bind(h.github);
+    h.github.subIssueLists = (issues) => {
+      reads.push(issues.map((issue) => issue.number));
+      return list(issues);
+    };
+
+    await h.intake.poll();
+
+    expect(h.github.subIssueLinks).toHaveLength(3);
+    expect(h.tasks.get(task).stage).toBe("Abandoned");
+    // One read counts the parent's parts, and one reads the container issues' lists.
+    expect(reads).toEqual([[1], [1]]);
+  });
+
   it("abandons the original's task when a second part is linked later, and not before", async () => {
     const h = harness();
     const task = await original(h);

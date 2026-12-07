@@ -555,14 +555,20 @@ export class Intake {
       this.dropPending(repo, title);
     });
     // Before admission, so the task gets the parent's text.
-    const link = await this.linkParent(repo, number);
+    const linkedTo = await this.linkParent(repo, number);
+    const parts =
+      linkedTo === undefined
+        ? undefined
+        : (await this.applySplits([{ repo, number: linkedTo }])).get(
+            issueKey({ repo, number: linkedTo }),
+          );
     await this.admitFiled(repo, number, { title, body });
     const issue = this.issue(repo, number);
     if (issue === undefined) throw new Error(`Issue ${repo}#${String(number)} was not recorded.`);
     if (parent === undefined) return issue;
-    return link === undefined
+    return parts === undefined
       ? { ...issue, linked: false }
-      : { ...issue, linked: true, split: link.parts >= SPLIT_PARTS };
+      : { ...issue, linked: true, split: parts >= SPLIT_PARTS };
   }
 
   /**
@@ -695,15 +701,10 @@ export class Intake {
    * Puts a filed issue under the parent its filing named, and records the link and the parent as
    * a container issue at once, as the next poll would read them. An issue that already has a
    * parent is left as it is, since GitHub gives an issue one parent. A failure is logged and
-   * tried again on the next poll. Once the parent has {@link SPLIT_PARTS} open sub-issues on
-   * GitHub, its own task, when no thread has started it, is abandoned at once, since each
-   * sub-issue gets its own task and the parent's could otherwise launch before the next poll.
-   * Returns the parent's number and its count of open sub-issues when it linked the issue.
+   * tried again on the next poll. Returns the parent's number when it linked the issue; the
+   * caller passes it to {@link applySplits}.
    */
-  private async linkParent(
-    repo: string,
-    number: number,
-  ): Promise<{ parent: number; parts: number } | undefined> {
+  private async linkParent(repo: string, number: number): Promise<number | undefined> {
     const row = this.db
       .prepare(
         `SELECT link_parent AS link, parent_number AS current FROM issues
@@ -739,9 +740,45 @@ export class Intake {
         .prepare("UPDATE issues SET container = 1 WHERE repo = ? COLLATE NOCASE AND number = ?")
         .run(repo, parent);
     });
-    const parts = await this.openSubIssues(repo, parent);
-    const above = this.issue(repo, parent);
-    if (parts >= SPLIT_PARTS && above?.state === "admitted" && above.taskId !== null) {
+    return parent;
+  }
+
+  /**
+   * Abandons the unstarted task of each parent that has {@link SPLIT_PARTS} open sub-issues, as
+   * one read of their sub-issue lists on GitHub counts them, so the task cannot launch before the
+   * next poll. When GitHub cannot list them, the open sub-issues intake recorded count instead.
+   * Returns each parent's count by its issue key.
+   */
+  private async applySplits(parents: readonly IssueRef[]): Promise<Map<string, number>> {
+    const unique = [...new Map(parents.map((ref) => [issueKey(ref), ref])).values()];
+    const counts = new Map<string, number>();
+    if (unique.length === 0) return counts;
+    try {
+      const lists = await this.options.github.subIssueLists(unique);
+      for (const [key, list] of lists) {
+        counts.set(key, list.filter((sub) => sub.state === "OPEN").length);
+      }
+    } catch (error) {
+      console.error("Listing the sub-issues of split parents failed", error);
+    }
+    const unread = unique.filter((ref) => !counts.has(issueKey(ref)));
+    if (unread.length > 0) {
+      const rows = this.db
+        .prepare(
+          `SELECT i.parent_repo AS repo, i.parent_number AS number
+           FROM json_each(?) p JOIN issues i
+             ON i.parent_repo = p.value ->> '$.repo' COLLATE NOCASE
+             AND i.parent_number = p.value ->> '$.number'
+           WHERE i.closed = 0`,
+        )
+        .all(JSON.stringify(unread)) as IssueRef[];
+      for (const ref of unread) counts.set(issueKey(ref), 0);
+      for (const row of rows) counts.set(issueKey(row), (counts.get(issueKey(row)) ?? 0) + 1);
+    }
+    for (const ref of unique) {
+      if ((counts.get(issueKey(ref)) ?? 0) < SPLIT_PARTS) continue;
+      const above = this.issue(ref.repo, ref.number);
+      if (above?.state !== "admitted" || above.taskId === null) continue;
       try {
         await this.abandonUnstarted(
           above.taskId,
@@ -749,31 +786,10 @@ export class Intake {
         );
       } catch (error) {
         // settleTrees tries again on the next poll.
-        console.error(`Abandoning the task of ${repo}#${String(parent)} failed`, error);
+        console.error(`Abandoning the task of ${ref.repo}#${String(ref.number)} failed`, error);
       }
     }
-    return { parent, parts };
-  }
-
-  /**
-   * How many open sub-issues an issue has on GitHub, so ones linked outside the factory count.
-   * When GitHub cannot list them, the open sub-issues intake has recorded count instead.
-   */
-  private async openSubIssues(repo: string, number: number): Promise<number> {
-    try {
-      const lists = await this.options.github.subIssueLists([{ repo, number }]);
-      const list = lists.get(issueKey({ repo, number }));
-      if (list !== undefined) return list.filter((sub) => sub.state === "OPEN").length;
-    } catch (error) {
-      console.error(`Listing the sub-issues of ${repo}#${String(number)} failed`, error);
-    }
-    const row = this.db
-      .prepare(
-        `SELECT COUNT(*) AS n FROM issues
-         WHERE parent_repo = ? COLLATE NOCASE AND parent_number = ? AND closed = 0`,
-      )
-      .get(repo, number) as { n: number };
-    return row.n;
+    return counts;
   }
 
   /**
@@ -789,6 +805,7 @@ export class Intake {
       )
       .all() as (IssueRef & { createdAt: string })[];
     const projects = this.options.config()?.projects;
+    const parents: IssueRef[] = [];
     for (const row of rows) {
       if (projectFor(projects, row.repo) === undefined) continue;
       if (this.now().getTime() - Date.parse(row.createdAt) > PENDING_FILING_MS) {
@@ -802,8 +819,10 @@ export class Intake {
           .run(row.repo, row.number);
         continue;
       }
-      await this.linkParent(row.repo, row.number);
+      const parent = await this.linkParent(row.repo, row.number);
+      if (parent !== undefined) parents.push({ repo: row.repo, number: parent });
     }
+    await this.applySplits(parents);
   }
 
   /**
@@ -879,6 +898,7 @@ export class Intake {
       .prepare("SELECT * FROM pending_issues WHERE repo = ? COLLATE NOCASE")
       .all(repo) as PendingRow[];
     let found: number | undefined;
+    const parents: IssueRef[] = [];
     for (const row of rows) {
       const match = open
         .filter(
@@ -926,14 +946,16 @@ export class Intake {
         // The links as GitHub has them, so a link made before the reply was lost is not made again.
         this.recordLinks(repo, [match]);
       });
-      const link = await this.linkParent(repo, match.number);
-      if (link !== undefined) {
+      const parent = await this.linkParent(repo, match.number);
+      if (parent !== undefined) {
         linked.add(match.number);
-        linked.add(link.parent);
+        linked.add(parent);
+        parents.push({ repo, number: parent });
       }
       await this.admitFiled(repo, match.number, { title: row.title, body: row.body });
       if (row.title === title) found = match.number;
     }
+    await this.applySplits(parents);
     return found;
   }
 

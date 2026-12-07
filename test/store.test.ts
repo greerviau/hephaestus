@@ -1258,10 +1258,13 @@ describe("schema indexes", () => {
       "script_evidence",
     ],
     [
-      "the open sub-issues recorded under an issue",
-      `SELECT COUNT(*) AS n FROM issues
-       WHERE parent_repo = ? COLLATE NOCASE AND parent_number = ? AND closed = 0`,
-      "issues",
+      "the open sub-issues recorded under some issues",
+      `SELECT i.parent_repo AS repo, i.parent_number AS number
+       FROM json_each(?) p JOIN issues i
+         ON i.parent_repo = p.value ->> '$.repo' COLLATE NOCASE
+         AND i.parent_number = p.value ->> '$.number'
+       WHERE i.closed = 0`,
+      "i",
     ],
     [
       "an issue by repo, in any case, and number",
