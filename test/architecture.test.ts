@@ -237,6 +237,17 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "count, rounding, percentile, or median written outside numbers",
+    fix: "Import plural, round, percentile, or median from src/factory/numbers.ts.",
+    applies: (file) => inSrc(file) && file !== "src/factory/numbers.ts",
+    find: (source) =>
+      matches(
+        source,
+        /\b(?:function|const) (?:plural|round|percentile|median)\b|\bMath\.ceil\(\w+ \* \w+\.length\)|\.length % 2 === 1 \?|\$\{\w+ === 1 \? "" : "s"\}|\$\{\w+ === 1 \? \w+ : \w+\}/g,
+      ),
+    baseline: {},
+  },
+  {
     name: "schedule put into words outside describeCron",
     fix: "Put the cron schedule into words with describeCron from src/web/schedule-words.ts.",
     applies: (file) => inSrc(file) && file !== "src/web/schedule-words.ts",
@@ -555,6 +566,37 @@ describe("architecture ratchet", () => {
         expect(measure(rule, new Map([[file, imported]])).size).toBe(0);
       }
       expect(measure(rule, new Map([["src/factory/stats.ts", mapping]])).size).toBe(0);
+    });
+
+    it("catches a copy of a numbers helper outside its owner", () => {
+      const rule = RULES.find(
+        (item) => item.name === "count, rounding, percentile, or median written outside numbers",
+      );
+      if (rule === undefined) throw new Error("no rule");
+      for (const code of [
+        "const plural = (n: number, one: string): string => `${String(n)} ${one}`;",
+        "function plural(count: number, noun: string): string {",
+        'return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;',
+        "return `${String(n)} ${n === 1 ? one : many}`;",
+        "function percentile(sorted: number[], p: number): number | null {",
+        "const index = Math.ceil(p * sorted.length) - 1;",
+        "function median(values: number[]): number | null {",
+        "return sorted.length % 2 === 1 ? upper : (lower + upper) / 2;",
+        "function round(value: number, places = 1): number {",
+      ])
+        expect([...measure(rule, new Map([["src/factory/stats.ts", code]])).keys()], code).toEqual([
+          "src/factory/stats.ts",
+        ]);
+      for (const code of [
+        'import { median, percentile, plural, round } from "./numbers.js";',
+        "const rounds = done.map((row) => row.rounds);",
+        "const middle = median(values);",
+      ])
+        expect(measure(rule, new Map([["src/factory/stats.ts", code]])).size, code).toBe(0);
+      expect(
+        measure(rule, new Map([["src/factory/numbers.ts", "function median(v: number[]) {}"]]))
+          .size,
+      ).toBe(0);
     });
 
     it("catches a zone's clock read with its own formatter outside src/time.ts", () => {

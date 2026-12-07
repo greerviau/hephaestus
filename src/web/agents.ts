@@ -66,6 +66,7 @@ import {
 } from "./html.js";
 import { PLANNING_PATH } from "./model.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
+import { plural } from "../factory/numbers.js";
 
 const SETS: Record<InstructionSetName, { title: string; does: string }> = {
   ...ROLES,
@@ -120,10 +121,6 @@ const SKILL_FILE = "SKILL.md";
 const TEXT_LIMIT = `${String(MAX_SKILL_FILE_BYTES / 1024)} KB`;
 const TEXT_TOO_LARGE = `The text is larger than ${TEXT_LIMIT}, the most one file holds.`;
 
-function count(n: number, one: string): string {
-  return `${String(n)} ${one}${n === 1 ? "" : "s"}`;
-}
-
 /** What loads a skill: each instruction set, then each project's threads. */
 function loadedBy(config: FactoryConfig, skill: string): string[] {
   return [
@@ -172,7 +169,7 @@ function shippedPart(name: InstructionSetName, text: string): string {
     : "The role gets these first, then yours.";
   const lines = shipped.split("\n").length;
   return `${fold(
-    `Shipped with Hephaestus (read-only, ${count(lines, "line")})`,
+    `Shipped with Hephaestus (read-only, ${plural(lines, "line")})`,
     `<p class="hint">${order} Read-only; they change when Hephaestus updates.</p><pre class="block">${escapeHtml(shipped)}</pre>`,
   )}${repeated}`;
 }
@@ -567,7 +564,7 @@ export function agentsRoutes(factory: FactoryPages): Route[] {
       dialog({
         id: "delete-skill",
         title: `Delete ${name}`,
-        body: `<p>Delete the skill ${escapeHtml(name)} and its ${count(Object.keys(files).length, "file")}? ${
+        body: `<p>Delete the skill ${escapeHtml(name)} and its ${plural(Object.keys(files).length, "file")}? ${
           users.length === 0
             ? "No instruction set loads it."
             : `${escapeHtml(sentenceList(users))} ${users.length === 1 ? "loads" : "load"} it; deleting it unloads it from ${users.length === 1 ? escapeHtml(users[0] ?? "") : "them"}.`

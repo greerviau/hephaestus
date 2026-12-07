@@ -544,10 +544,10 @@ describe("analytics", () => {
     const days = analytics(db, { days: 30, now });
     expect(days.buckets.find((day) => day.start === "2026-11-16")?.cycleHours).toBe(10);
     expect(days.buckets.find((day) => day.start === "2026-11-17")?.cycleHours).toBe(2);
-    // The daily medians average 6; the week's four tasks have a median of 2.
+    // The daily medians average 6; the week's four tasks have a median of 2.5, the mean of 2 and 3.
     const weeks = analytics(db, { days: 30, bucket: "week", now });
-    expect(weeks.buckets.find((week) => week.start === "2026-11-16")?.cycleHours).toBe(2);
-    expect(weeks.cycleHours).toEqual({ median: 2, p90: 10, count: 4 });
+    expect(weeks.buckets.find((week) => week.start === "2026-11-16")?.cycleHours).toBe(2.5);
+    expect(weeks.cycleHours).toEqual({ median: 2.5, p90: 10, count: 4 });
   });
 
   it("covers all time from the first recorded day", () => {

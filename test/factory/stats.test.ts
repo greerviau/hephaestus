@@ -85,7 +85,7 @@ describe("factoryStats", () => {
     expect(all.tasksByStage).toEqual({ Done: 3, Escalated: 1 });
     expect(all.completed).toBe(2);
     expect(all.perDay).toBe(0.29);
-    expect(all.cycleHours).toEqual({ median: 4, p90: 24, count: 2 });
+    expect(all.cycleHours).toEqual({ median: 14, p90: 24, count: 2 });
     expect(all.reviewRounds).toEqual({ average: 1, max: 2, count: 2 });
     expect(all.escalations.total).toBe(1);
     expect(all.escalations.byTarget).toEqual({ owner: 1 });

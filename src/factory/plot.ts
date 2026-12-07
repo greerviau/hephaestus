@@ -1,6 +1,7 @@
 import type { Database } from "../store.js";
 import { ThreadEvents } from "../t3/events.js";
 import { SERIES_COLORS, type PlotFigure, type PlotPoint } from "./chart-image.js";
+import { median, plural } from "./numbers.js";
 import { doneTasks, parseWindow, ROLE_LABELS, type StatsWindow } from "./stats.js";
 
 export const PLOT_DATASETS = ["tasks", "merges", "threads", "stage_changes"] as const;
@@ -130,9 +131,6 @@ export type PlotResult =
   | { kind: "chart"; figure: PlotFigure; rows: number }
   /** Nothing recorded in the window fits the request, so there is nothing to draw. */
   | { kind: "no-data"; message: string };
-
-const plural = (n: number, one: string, many = `${one}s`): string =>
-  `${String(n)} ${n === 1 ? one : many}`;
 
 const hoursBetween = (from: string | null, to: string | null): number | null => {
   if (from === null || to === null) return null;
@@ -285,11 +283,7 @@ function aggregateOf(values: number[], how: PlotAggregate): number | null {
   if (how === "mean") return values.reduce((a, b) => a + b, 0) / values.length;
   if (how === "min") return Math.min(...values);
   if (how === "max") return Math.max(...values);
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1
-    ? (sorted[mid] ?? 0)
-    : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
+  return median(values);
 }
 
 function matches(row: Row, filter: NonNullable<PlotSpec["filters"]>[number]): boolean {

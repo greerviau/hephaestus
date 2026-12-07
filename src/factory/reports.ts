@@ -3,7 +3,9 @@ import { PLATFORMS, PLATFORM_NAMES, type PlatformName } from "../messaging.js";
 import { canonicalZone, fromWall, utcMinute, wallClock } from "../time.js";
 import { CHART_METRICS, chartData, type ChartMetric } from "./chart.js";
 import { barFigure, CHART_DIR, deliverChart } from "./chart-image.js";
+import { sentenceList } from "../web/html.js";
 import { prUrl } from "./github.js";
+import { plural } from "./numbers.js";
 import {
   doneTasks,
   factoryStats,
@@ -171,13 +173,6 @@ const DAY_NAMES: Record<Weekday, string> = {
   sat: "Saturday",
 };
 
-/** Names as "A", "A and B", or "A, B and C". */
-function listed(names: string[]): string {
-  return names.length <= 1
-    ? names.join("")
-    : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}`;
-}
-
 /** When a schedule runs, without its time zone, such as "every weekday (Monday to Friday) at 09:00". */
 export function describeWhen(schedule: ReportSchedule): string {
   const days = schedule.days.join(",");
@@ -188,7 +183,7 @@ export function describeWhen(schedule: ReportSchedule): string {
         ? "every weekday (Monday to Friday)"
         : days === "sun,sat"
           ? "every Saturday and Sunday"
-          : `every ${listed(schedule.days.map((day) => DAY_NAMES[day]))}`;
+          : `every ${sentenceList(schedule.days.map((day) => DAY_NAMES[day]))}`;
   return `${when} at ${schedule.time}`;
 }
 
@@ -221,9 +216,6 @@ export function describeScope(request: ReportRequest): string | undefined {
   if (request.kind !== "changelog") return undefined;
   return request.repo ?? "every factory project";
 }
-
-const plural = (n: number, one: string, many = `${one}s`): string =>
-  `${String(n)} ${n === 1 ? one : many}`;
 
 function changelogEntry(pr: MergedPr): string {
   const issue = pr.issueNumber === null ? "" : `, issue #${String(pr.issueNumber)}`;

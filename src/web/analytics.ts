@@ -8,6 +8,7 @@ import type { FactoryPages } from "./factory.js";
 import { dayLabel, empty, escapeHtml, section, segmented } from "./html.js";
 import type { Route } from "./http.js";
 import { zoneOf } from "./times.js";
+import { plural } from "../factory/numbers.js";
 
 type Counts = Analytics["buckets"][number];
 type Role = keyof Counts["spend"];
@@ -84,10 +85,6 @@ function axisDollars(value: number): string {
 
 function lines(value: number): string {
   return `${String(Math.round(value))} ${Math.round(value) === 1 ? "line" : "lines"}`;
-}
-
-function count(n: number, one: string, many = `${one}s`): string {
-  return `${String(n)} ${n === 1 ? one : many}`;
 }
 
 function total(value: string, label: string, sub?: string): string {
@@ -247,7 +244,7 @@ function spendSection(data: Analytics, labels: string[], tips: string[]): string
   const { usage, taskCost, buckets } = data;
   const per = BUCKET_WORDS[data.bucket].per;
   const left = (n: number, what: string): string | undefined =>
-    n === 0 ? undefined : `${count(n, "thread")} with no recorded ${what} left out`;
+    n === 0 ? undefined : `${plural(n, "thread")} with no recorded ${what} left out`;
   const sums = (pick: (counts: Counts) => number): number =>
     buckets.reduce((sum, counts) => sum + pick(counts), 0);
   const byRole = (pick: (counts: Counts) => Record<Role, number>) =>
@@ -262,7 +259,7 @@ function spendSection(data: Analytics, labels: string[], tips: string[]): string
   const used = byRole((counts) => counts.tokens);
   const costSub = [
     taskCost.median === null ? undefined : `median ${dollars(taskCost.median)}`,
-    count(taskCost.count, "task"),
+    plural(taskCost.count, "task"),
     taskCost.unpriced === 0 ? undefined : `${String(taskCost.unpriced)} with no full cost left out`,
   ]
     .filter((part) => part !== undefined)
@@ -338,7 +335,7 @@ function sizeSection(data: Analytics, labels: string[], tips: string[]): string 
   ];
   // Merged PRs whose sizes were all left unrecorded have no line count, which zero would misstate.
   const noSizes = prSize.merged > 0 && prSize.merged === prSize.unrecorded;
-  const unrecorded = (n: number): string => `${count(n, "merged PR")} with no recorded size`;
+  const unrecorded = (n: number): string => `${plural(n, "merged PR")} with no recorded size`;
   const rows = buckets.map((counts) =>
     counts.unsized === 0
       ? undefined
@@ -351,11 +348,11 @@ function sizeSection(data: Analytics, labels: string[], tips: string[]): string 
           ],
   );
   const aria = noSizes
-    ? `not recorded for any of the ${count(prSize.merged, "merged PR")}`
+    ? `not recorded for any of the ${plural(prSize.merged, "merged PR")}`
     : `${String(prSize.added)} added, ${String(prSize.deleted)} deleted${prSize.unrecorded === 0 ? "" : `, ${unrecorded(prSize.unrecorded)}`}`;
   const sizeSub = [
     prSize.median === null ? undefined : `median ${lines(prSize.median)}`,
-    count(prSize.merged - prSize.unrecorded, "PR"),
+    plural(prSize.merged - prSize.unrecorded, "PR"),
     prSize.unrecorded === 0 ? undefined : `${String(prSize.unrecorded)} not recorded`,
   ]
     .filter((part) => part !== undefined)
@@ -369,7 +366,7 @@ function sizeSection(data: Analytics, labels: string[], tips: string[]): string 
       total(
         reviews.firstPass === null ? "-" : `${String(Math.round(reviews.firstPass))}%`,
         "First-pass approval",
-        reviews.merged === 0 ? undefined : `of ${count(reviews.merged, "merged PR")}`,
+        reviews.merged === 0 ? undefined : `of ${plural(reviews.merged, "merged PR")}`,
       ),
       total(
         reviews.averageRounds === null ? "-" : reviews.averageRounds.toFixed(1),

@@ -52,6 +52,7 @@ import {
 } from "./history.js";
 import { zoneOf } from "./times.js";
 import { accountsSection } from "./usage.js";
+import { plural } from "../factory/numbers.js";
 
 export interface EnvironmentSource {
   environments(): Promise<Environments>;
@@ -456,10 +457,6 @@ export function workersRoutes(options: MachinesOptions): Route[] {
       },
     },
   ];
-}
-
-function plural(count: number, noun: string): string {
-  return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 /** A bar turns amber this many points under its resource alert. */
