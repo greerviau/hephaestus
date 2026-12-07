@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { ProjectCode } from "./project-code.js";
 import { repo } from "./projects.js";
 import { tool } from "./tool.js";
 
@@ -7,12 +6,6 @@ const ROLES = ["communicator", "lead", "improver", "screener", "auditor"] as con
 
 const ONLY_READS =
   "It reads only, and cannot change a repo or run its code. When it gives an error, say what it says and do not guess what the code holds.";
-
-/** The code reader, which is undefined when Hephaestus has no GitHub reader. */
-function reader(code: ProjectCode | undefined): ProjectCode {
-  if (code === undefined) throw new Error("Project code is not available.");
-  return code;
-}
 
 /** The read-only tools for a factory project's code. Their logic is in {@link ProjectCode}. */
 export const CODE_TOOLS = [
@@ -28,7 +21,7 @@ export const CODE_TOOLS = [
     },
     roles: ROLES,
     readOnly: true,
-    run: ({ repo, path }, { projectCode }) => reader(projectCode).list(repo, path),
+    run: ({ repo, path }, context) => context.require("projectCode").list(repo, path),
   }),
   tool({
     name: "read_project_file",
@@ -53,8 +46,8 @@ export const CODE_TOOLS = [
     },
     roles: ROLES,
     readOnly: true,
-    run: ({ repo, path, start_line, start_column }, { projectCode }) =>
-      reader(projectCode).read(repo, path, start_line, start_column),
+    run: ({ repo, path, start_line, start_column }, context) =>
+      context.require("projectCode").read(repo, path, start_line, start_column),
   }),
   tool({
     name: "search_project_code",
@@ -65,6 +58,6 @@ export const CODE_TOOLS = [
     },
     roles: ROLES,
     readOnly: true,
-    run: ({ repo, query }, { projectCode }) => reader(projectCode).search(repo, query),
+    run: ({ repo, query }, context) => context.require("projectCode").search(repo, query),
   }),
 ];
