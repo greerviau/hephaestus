@@ -6,6 +6,7 @@
 - Creates `~/.hephaestus/` (mode 700) with `config.json`, `state.db`, and `baseline.json`.
 - Stores the dashboard password as a scrypt hash.
 - Writes `~/.config/systemd/user/hephaestus.service`, then enables and starts it.
+- Refuses to run when `hermes` is not on `PATH`, before it asks for the password.
 - Refuses a second install, passwords shorter than 12 or longer than 256 characters, and an existing unit file it did not write.
 - Waits until its own dashboard answers on the port, and rolls back the service and `~/.hephaestus/` if it never does.
 
@@ -35,4 +36,5 @@ docker exec -it --user owner --workdir /home/owner \
 
 ## Gotchas
 
+- The container's `hermes` is a stub that always fails, there so install finds one on `PATH`.
 - Without a user manager (`loginctl enable-linger owner`), `systemctl --user` fails. `up.sh` sets this up.

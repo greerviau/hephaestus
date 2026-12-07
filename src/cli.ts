@@ -12,7 +12,13 @@ import { serve } from "./serve.js";
 import { t3Client, workerManager } from "./services.js";
 import { importSkill } from "./config/defaults.js";
 import { ConfigStore } from "./config/store.js";
-import { AlreadyInstalledError, install, installedUnitPath, uninstall } from "./install.js";
+import {
+  AlreadyInstalledError,
+  install,
+  installedUnitPath,
+  requireHermes,
+  uninstall,
+} from "./install.js";
 import { GATEWAY_SERVICE_NAME, resolvePaths } from "./paths.js";
 import { readPassword } from "./prompt.js";
 import { waitForDashboard } from "./ready.js";
@@ -34,7 +40,7 @@ const USAGE = `Usage:
                                        Create ~/.hephaestus, set the dashboard password, start the service.
                                        Each --skill folder (one with a SKILL.md) goes into the first
                                        config version. Reads the password from stdin when stdin is not
-                                       a terminal.
+                                       a terminal. Needs the hermes CLI on PATH.
   hephaestus hermes sync [--hermes <path>]
                                        Set up or update the factory Hermes root, board, and profiles from
                                        the current config version, and start the factory gateway.
@@ -189,8 +195,9 @@ async function main(argv: string[]): Promise<number> {
       const port = values.port === undefined ? DEFAULT_PORT : Number(values.port);
       if (!Number.isInteger(port) || port < 1 || port > 65535)
         throw new Error(`Invalid port: ${String(values.port)}`);
-      // Refuse, and read the skills, before asking for a password that would not be used.
+      // Refuse, find hermes, and read the skills, before asking for a password that would not be used.
       if (existsSync(paths.root)) throw new AlreadyInstalledError(paths.root);
+      const hermesPath = requireHermes(process.env.PATH);
       const skills = (values.skill ?? []).map((folder) => importSkill(resolve(folder)));
       const password = await readPassword("Dashboard password: ");
       await install({
@@ -203,7 +210,7 @@ async function main(argv: string[]): Promise<number> {
         roots: resolveRoots(process.env, paths.home),
         ...t3PathOption(findExecutable("t3", process.env.PATH)),
         ...t3HomeOption(process.env.T3CODE_HOME),
-        ...hermesPathOption(findExecutable("hermes", process.env.PATH)),
+        hermesPath,
         ...optionalPath("gitPath", findExecutable("git", process.env.PATH)),
         ...optionalPath("ghPath", findExecutable("gh", process.env.PATH)),
         skills,
@@ -408,10 +415,6 @@ function optionalPath<K extends string>(
   path: string | undefined,
 ): Partial<Record<K, string>> {
   return path === undefined ? {} : ({ [key]: path } as Record<K, string>);
-}
-
-function hermesPathOption(path: string | undefined): { hermesPath?: string } {
-  return path === undefined ? {} : { hermesPath: path };
 }
 
 /** An absolute path to an executable file, since systemd needs one for ExecStart. */

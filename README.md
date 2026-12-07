@@ -23,7 +23,7 @@ On the host that runs Hephaestus:
 - Linux with a systemd user session
 - Node.js 22.13 or newer
 - [T3 Code](https://github.com/pingdotgg/t3code), with your worker machines linked to it
-- [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+- [Hermes Agent](https://github.com/NousResearch/hermes-agent), with `hermes` on your `PATH`. Hephaestus runs it with its own Hermes home and does not touch `~/.hermes`.
 - The GitHub CLI (`gh`), signed in
 
 On each worker: T3 Code, Claude Code or the Codex CLI, `git`, `python3`, and `gh` signed in to an account that can read your repos. One provider is enough: Implement and Review both run on whichever one the worker has signed in.

@@ -20,6 +20,7 @@ import { ConfigStore } from "./config/store.js";
 import type { Paths } from "./paths.js";
 import { UnitExistsError, unitFile, type ServiceManager } from "./service.js";
 import { openStore } from "./store.js";
+import { findExecutable } from "./t3/origin.js";
 
 export class AlreadyInstalledError extends Error {
   constructor(root: string) {
@@ -31,6 +32,17 @@ export class NotInstalledError extends Error {
   constructor(root: string) {
     super(`No Hephaestus install found: ${root} has no config.json written by install.`);
   }
+}
+
+/** The absolute path of the `hermes` CLI on `path`. The factory cannot run without Hermes. */
+export function requireHermes(path: string | undefined): string {
+  const hermes = findExecutable("hermes", path);
+  if (hermes === undefined) {
+    throw new Error(
+      "The hermes CLI is not on PATH. Install Hermes Agent (https://github.com/NousResearch/hermes-agent), then run install again.",
+    );
+  }
+  return hermes;
 }
 
 interface InstallOptions {
@@ -47,7 +59,7 @@ interface InstallOptions {
   /** T3's data directory, when it is not the default. */
   t3Home?: string;
   /** The absolute path of the `hermes` CLI, for the factory gateway. */
-  hermesPath?: string;
+  hermesPath: string;
   gitPath?: string;
   ghPath?: string;
   /** Skills the owner chose to import into the first config version. */
@@ -83,7 +95,7 @@ export async function install(options: InstallOptions): Promise<void> {
     unitPath: paths.unit,
     ...(options.t3Path === undefined ? {} : { t3Path: options.t3Path }),
     ...(options.t3Home === undefined ? {} : { t3Home: options.t3Home }),
-    ...(options.hermesPath === undefined ? {} : { hermesPath: options.hermesPath }),
+    hermesPath: options.hermesPath,
     ...(options.gitPath === undefined ? {} : { gitPath: options.gitPath }),
     ...(options.ghPath === undefined ? {} : { ghPath: options.ghPath }),
   };
