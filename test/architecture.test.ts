@@ -144,6 +144,12 @@ const THREAD_ROLE =
   /\b(?:implement|review)["']?\s*:\s*["'](?:engineer|reviewer)["']|["'](?:implement|review)["']\s*\)?\s*\?\s*["'](?:engineer|reviewer)["']/g;
 
 /** A chat endpoint that lists messages, named in a read. */
+/**
+ * Event log text TaskStore owns: a stage kind, the finished stages, an escalation's "to the"
+ * prefix, a merge gate's "PR #N at" prefix, and its no-review marker.
+ */
+const TASK_EVENT_TEXT =
+  /["'`]stage:|'Done', 'Abandoned'|["'`]to the (?:owner|lead|\$\{)|\/\^to the |PR #(?:\$\{[^}]*\}|\(\\d\+\)) at |needs no review/g;
 const CHAT_READ = /\bconversations\.(?:history|replies)\b|\/messages\?/g;
 
 const RULES: Rule[] = [
@@ -386,10 +392,10 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
-    name: "task event kind or finished stages spelled outside TaskStore",
-    fix: "Build event kinds with stageKind, stageKinds, or kindStage, and the finished stages with finishedSql or unfinishedSql, from src/factory/tasks.ts.",
+    name: "task event kind, finished stages, or event detail spelled outside TaskStore",
+    fix: "Build event kinds with stageKind, stageKinds, or kindStage, the finished stages with finishedSql or unfinishedSql, and the escalation and merge gate details with escalationDetail, readEscalation, gateDetail, or readGateDetail, from src/factory/tasks.ts.",
     applies: (file) => inSrc(file) && file !== "src/factory/tasks.ts" && file !== "src/store.ts",
-    find: (source) => matches(source, /["'`]stage:|'Done', 'Abandoned'/g),
+    find: (source) => matches(source, TASK_EVENT_TEXT),
     baseline: {},
   },
   {
@@ -573,6 +579,37 @@ describe("architecture ratchet", () => {
         expect(measure(rule, new Map([[file, imported]])).size).toBe(0);
       }
       expect(measure(rule, new Map([["src/factory/stats.ts", mapping]])).size).toBe(0);
+    });
+
+    it("catches a stage kind, finished stages, or event detail spelled outside TaskStore", () => {
+      const rule = RULES.find((item) => item.name.startsWith("task event kind"));
+      if (rule === undefined) throw new Error("no rule");
+      for (const code of [
+        'if (event.kind === "stage:Done") return;',
+        "WHERE e.kind IN ('stage:Reviewing', 'stage:Merging')",
+        "WHERE stage NOT IN ('Done', 'Abandoned')",
+        "const match = /^to the (\\S+?):\\s*([\\s\\S]*)$/.exec(row.detail);",
+        'return detail.startsWith("to the owner") ? reason : undefined;',
+        'await this.changeStage(task.id, "Escalated", `to the ${to}: ${reason}`);',
+        "const pr = /^PR #(\\d+) at ([0-9a-f]+)/.exec(event.detail)?.[1];",
+        "const detail = `PR #${String(pr.number)} at ${pr.headSha}`;",
+        'const skipped = event.detail.includes("needs no review");',
+      ])
+        expect([...measure(rule, new Map([["src/factory/stats.ts", code]])).keys()], code).toEqual([
+          "src/factory/stats.ts",
+        ]);
+      for (const code of [
+        'if (event.kind === stageKind("Done")) return;',
+        "WHERE ${unfinishedSql()}",
+        "const escalation = readEscalation(row.detail);",
+        'await this.changeStage(task.id, "Escalated", escalationDetail(to, reason));',
+        "const gate = readGateDetail(event.detail);",
+        "return `PR #${String(task.prNumber ?? 0)} is in review.`;",
+        "await board.handBack(id, `Escalated to the lead: ${note}`);",
+      ])
+        expect(measure(rule, new Map([["src/factory/stats.ts", code]])).size, code).toBe(0);
+      const owned = "const match = /^to the (owner|lead): ([\\s\\S]*)$/.exec(detail);";
+      expect(measure(rule, new Map([["src/factory/tasks.ts", owned]])).size).toBe(0);
     });
 
     it("catches a copy of a numbers helper outside its owner", () => {
