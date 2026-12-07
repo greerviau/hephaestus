@@ -45,6 +45,7 @@ import { savedNotice, shownVersion, versionSaveBar, type SavedChange } from "./c
 import { SUGGEST_SCRIPT_TAG } from "./suggest.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
+import { plural } from "../factory/numbers.js";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
@@ -696,10 +697,6 @@ function projectsPage(context: RouteContext, status: number, body: string, actio
 /** The edit page of a project. A repo name holds only characters a path can carry as they are. */
 function projectPath(repo: string): string {
   return `/projects/${repo}`;
-}
-
-function plural(count: number, noun: string): string {
-  return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 function savingHint(parentId: number | undefined): string {

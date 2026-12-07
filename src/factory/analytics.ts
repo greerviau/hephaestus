@@ -1,6 +1,7 @@
 import type { Database } from "../store.js";
 import { ThreadEvents } from "../t3/events.js";
 import { dayIn } from "../time.js";
+import { median, percentile } from "./numbers.js";
 import { ROLE_LABELS } from "./stats.js";
 import { TaskStore } from "./tasks.js";
 
@@ -99,20 +100,6 @@ function emptyUsage(): Usage {
 
 function average(values: readonly number[]): number | null {
   return values.length === 0 ? null : values.reduce((a, b) => a + b, 0) / values.length;
-}
-
-function percentile(sorted: number[], p: number): number | null {
-  if (sorted.length === 0) return null;
-  const index = Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1);
-  return sorted[Math.max(0, index)] ?? null;
-}
-
-/** The middle value of a sorted list, or the mean of the two middle values when its length is even. */
-function median(sorted: readonly number[]): number | null {
-  if (sorted.length === 0) return null;
-  const middle = Math.floor(sorted.length / 2);
-  const upper = sorted[middle] ?? 0;
-  return sorted.length % 2 === 1 ? upper : ((sorted[middle - 1] ?? 0) + upper) / 2;
 }
 
 // Calendar days step in UTC from a date in the zone, so a zone's DST change moves no day.
@@ -283,7 +270,6 @@ export function analytics(
       sizes.push(merge.additions + merge.deletions);
     } else counts.unsized += 1;
   });
-  sizes.sort((a, b) => a - b);
   const mergedTasks = [...new Set(merged.map((merge) => merge.taskId))];
   const entries = new TaskStore(db).reviewEntries(mergedTasks);
   const rounds = merged.map((merge) => entries.get(merge.taskId) ?? 0);
@@ -319,7 +305,6 @@ export function analytics(
     const task = taskUse.get(String(id));
     if (task !== undefined && task.priced === task.threads) costs.push(task.cost ?? 0);
   }
-  costs.sort((a, b) => a - b);
 
   const all: number[] = [];
   const perBucket = new Map<BucketCounts, number[]>();
@@ -332,12 +317,8 @@ export function analytics(
     perBucket.set(counts, hours);
   }
   for (const [counts, hours] of perBucket) {
-    counts.cycleHours = percentile(
-      hours.sort((a, b) => a - b),
-      0.5,
-    );
+    counts.cycleHours = median(hours);
   }
-  all.sort((a, b) => a - b);
 
   const sum = (
     key:
@@ -355,7 +336,7 @@ export function analytics(
       abandoned: sum("abandoned"),
     },
     cycleHours: {
-      median: percentile(all, 0.5),
+      median: median(all),
       p90: percentile(all, 0.9),
       count: all.length,
     },

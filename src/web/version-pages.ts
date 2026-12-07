@@ -20,6 +20,7 @@ import {
 import { changeDiffs, description, diffBlocks } from "./version-diff.js";
 import { scriptRow } from "./script-pages.js";
 import { redirect, sendJson, type Route, type RouteContext } from "./http.js";
+import { plural } from "../factory/numbers.js";
 
 const STATES: Record<ConfigVersion["state"], readonly [StatusTone, string]> = {
   draft: ["you", "Waiting for you"],
@@ -53,10 +54,6 @@ function origin(version: ConfigVersion): string {
 /** Whether a version is the improver's proposal, the one kind that cites threads as evidence. */
 function citesThreads(version: ConfigVersion): boolean {
   return version.author === "improver";
-}
-
-function count(n: number, one: string): string {
-  return `${String(n)} ${one}${n === 1 ? "" : "s"}`;
 }
 
 function facts(parts: readonly string[]): string {
@@ -172,8 +169,8 @@ export function versionRoutes(factory: FactoryPages): Route[] {
                   origin(version),
                   when(version.createdAt, now()),
                   [
-                    count(changes, "change"),
-                    ...(evidence === undefined ? [] : [count(evidence, "evidence thread")]),
+                    plural(changes, "change"),
+                    ...(evidence === undefined ? [] : [plural(evidence, "evidence thread")]),
                   ].join(", "),
                 ].join(SEP),
                 aside: `<a class="btn" href="${href(version.id)}">Review</a>`,

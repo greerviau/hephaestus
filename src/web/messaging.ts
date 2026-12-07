@@ -32,6 +32,7 @@ import {
   type Row,
 } from "./html.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
+import { plural } from "../factory/numbers.js";
 
 /** The platform names as a regex group, so each route takes every platform. */
 const NAMES = `(${PLATFORM_NAMES.join("|")})`;
@@ -572,7 +573,7 @@ function readsLine(state: PlatformState): string {
       state.request === undefined ? "your direct chat" : `${where} ${shortId(state.request)}`;
     return state.reads.length === 0
       ? `reads ${first}`
-      : `reads ${first} and ${count(state.reads.length, `other ${where}`)}`;
+      : `reads ${first} and ${plural(state.reads.length, `other ${where}`)}`;
   }
   const mentioned = state.readAll
     ? `reads every ${where} it can see when mentioned`
@@ -580,7 +581,7 @@ function readsLine(state: PlatformState): string {
       ? state.request === undefined
         ? `reads no ${where}`
         : undefined
-      : `reads ${count(state.reads.length, where)} when mentioned`;
+      : `reads ${plural(state.reads.length, where)} when mentioned`;
   return [
     mentioned,
     state.request === undefined
@@ -589,10 +590,6 @@ function readsLine(state: PlatformState): string {
   ]
     .filter((part) => part !== undefined)
     .join(SEP);
-}
-
-function count(n: number, one: string): string {
-  return `${String(n)} ${one}${n === 1 ? "" : "s"}`;
 }
 
 function platformRow(state: PlatformState): Row {
@@ -626,7 +623,7 @@ function platformRow(state: PlatformState): Row {
     title: state.label,
     sub: [
       `bot ...${escapeHtml(state.tokenEnd ?? "")}`,
-      `answers ${count(state.users.length, "user")}`,
+      `answers ${plural(state.users.length, "user")}`,
       readsLine(state),
       ...posts,
     ].join(SEP),

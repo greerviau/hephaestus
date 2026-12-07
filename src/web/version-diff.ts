@@ -2,10 +2,7 @@ import { diffValues, type Change } from "../config/diff.js";
 import type { ConfigVersion } from "../config/store.js";
 import { edits, type Op } from "../config/text-diff.js";
 import { empty, escapeHtml, section } from "./html.js";
-
-function count(n: number, one: string): string {
-  return `${String(n)} ${one}${n === 1 ? "" : "s"}`;
-}
+import { plural } from "../factory/numbers.js";
 
 /** A value as the lines a diff shows: text by its own lines, anything else as JSON. */
 function lines(value: unknown): string[] {
@@ -66,7 +63,7 @@ export function changeDiffs(changes: readonly Change[]): string {
           if (run[0]?.kind === " ") {
             const edge = index === 0 || index === runs.length - 1;
             if (edge || run.length > SHOWN_RUN) {
-              return `<div class="ln ctx">  ${count(run.length, "unchanged line")}</div>`;
+              return `<div class="ln ctx">  ${plural(run.length, "unchanged line")}</div>`;
             }
             return run.map((op) => `<div class="ln">  ${escapeHtml(op.text)}</div>`).join("");
           }

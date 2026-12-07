@@ -597,6 +597,7 @@ describe("nextRun", () => {
       [undefined, "every day at 09:00"],
       [["sat", "sun"], "every Saturday and Sunday at 09:00"],
       [["fri", "mon"], "every Monday and Friday at 09:00"],
+      [["fri", "wed", "mon"], "every Monday, Wednesday, and Friday at 09:00"],
     ] as const;
     for (const [days, words] of schedules) {
       const { body } = await call("schedule_report", { ...WEEKDAY_STATS, days });

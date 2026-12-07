@@ -14,6 +14,7 @@ import {
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import type { FactoryPages } from "./factory.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
+import { plural } from "../factory/numbers.js";
 
 const PATH = "/update";
 const BRANCH_PATH = "/update/branch";
@@ -95,7 +96,7 @@ export function updateRoutes(factory: FactoryPages): Route[] {
     }${
       commits.length === 0 || older <= 0
         ? ""
-        : `<p class="note">And ${String(older)} older commit${older === 1 ? "" : "s"}.</p>`
+        : `<p class="note">And ${plural(older, "older commit")}.</p>`
     }${recovery}`;
     const missing =
       version?.missing === true

@@ -1,4 +1,5 @@
 import type { Database } from "../store.js";
+import { plural } from "./numbers.js";
 import { doneTasks, parseWindow, type StatsWindow } from "./stats.js";
 
 export const CHART_METRICS = ["merges_per_day", "tasks_by_stage", "review_rounds"] as const;
@@ -13,9 +14,6 @@ type ChartResult =
   | { kind: "chart"; metric: ChartMetric; title: string; caption: string; bars: ChartBar[] }
   /** The window holds nothing recorded for the metric, so there is nothing to draw. */
   | { kind: "no-data"; metric: ChartMetric; message: string };
-
-const plural = (n: number, one: string, many = `${one}s`): string =>
-  `${String(n)} ${n === 1 ? one : many}`;
 
 /** Review-round counts above this share the last bar, so one outlier does not stretch the chart. */
 const MAX_ROUND_BARS = 10;

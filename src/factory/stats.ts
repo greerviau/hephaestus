@@ -1,5 +1,6 @@
 import type { Database } from "../store.js";
 import { ThreadEvents, type ThreadUse } from "../t3/events.js";
+import { median, percentile, plural, round } from "./numbers.js";
 
 /** The longest window a stats call may ask for. */
 const MAX_WINDOW_DAYS = 365;
@@ -31,17 +32,6 @@ export function parseWindow(window: string | undefined, now: Date): StatsWindow 
     since: new Date(now.getTime() - hours * 3_600_000).toISOString(),
     until: now.toISOString(),
   };
-}
-
-function percentile(sorted: number[], p: number): number | null {
-  if (sorted.length === 0) return null;
-  const index = Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1);
-  return sorted[Math.max(0, index)] ?? null;
-}
-
-function round(value: number, places = 1): number {
-  const factor = 10 ** places;
-  return Math.round(value * factor) / factor;
 }
 
 /** A task done in a window, as stats, charts, and plots count it. */
@@ -156,8 +146,7 @@ export function factoryStats(
   const cycles = done
     .filter((row) => row.startedAt !== null)
     .map((row) => (Date.parse(row.doneAt) - Date.parse(row.startedAt ?? "")) / 3_600_000)
-    .filter((hours) => Number.isFinite(hours) && hours >= 0)
-    .sort((a, b) => a - b);
+    .filter((hours) => Number.isFinite(hours) && hours >= 0);
   const rounds = done.map((row) => row.rounds);
   const days = (Date.parse(window.until) - Date.parse(window.since)) / 86_400_000;
 
@@ -202,7 +191,7 @@ export function factoryStats(
     completed: done.length,
     perDay: days > 0 ? round(done.length / days, 2) : 0,
     cycleHours: {
-      median: roundOrNull(percentile(cycles, 0.5)),
+      median: roundOrNull(median(cycles)),
       p90: roundOrNull(percentile(cycles, 0.9)),
       count: cycles.length,
     },
@@ -379,11 +368,9 @@ interface TaskCost {
 const sumOrNull = (a: number | null, b: number | null): number | null =>
   a === null && b === null ? null : (a ?? 0) + (b ?? 0);
 
-function median(values: (number | null)[]): number | null {
-  const known = values.filter((value): value is number => value !== null).sort((a, b) => a - b);
-  if (known.length === 0) return null;
-  const middle = known.slice((known.length - 1) >> 1, (known.length >> 1) + 1);
-  return round(middle.reduce((sum, value) => sum + value, 0) / middle.length, 4);
+function knownMedian(values: (number | null)[]): number | null {
+  const middle = median(values.filter((value): value is number => value !== null));
+  return middle === null ? null : round(middle, 4);
 }
 
 /**
@@ -448,9 +435,9 @@ export function threadCosts(
       kind,
       {
         threads: rows.length,
-        minutes: median(rows.map((row) => row.minutes)),
-        tokens: median(rows.map((row) => row.tokens)),
-        cost_usd: median(rows.map((row) => row.cost_usd)),
+        minutes: knownMedian(rows.map((row) => row.minutes)),
+        tokens: knownMedian(rows.map((row) => row.tokens)),
+        cost_usd: knownMedian(rows.map((row) => row.cost_usd)),
       },
     ]),
   );
@@ -465,9 +452,6 @@ function isoTime(value: string, name: string): string {
     throw new Error(`${name} "${value}" is not an ISO 8601 time.`);
   return new Date(ms).toISOString();
 }
-
-const plural = (n: number, one: string, many = `${one}s`): string =>
-  `${String(n)} ${n === 1 ? one : many}`;
 
 function hours(value: number | null): string {
   return value === null ? "not available" : `${String(value)} h`;

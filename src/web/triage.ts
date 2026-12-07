@@ -34,6 +34,7 @@ import {
   tabSelect,
 } from "./html.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
+import { plural } from "../factory/numbers.js";
 
 export const TRIAGE_SCRIPT_PATH = "/assets/triage.js";
 
@@ -444,10 +445,6 @@ function chip(state: SuggestionState): string {
       return `${sg(state.suggestion.verdict, mark, label)}${size}`;
     }
   }
-}
-
-function plural(count: number, noun: string): string {
-  return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 function listHtml(view: View, admissions: ReturnType<typeof admissionsFor>): string {
