@@ -144,6 +144,20 @@ export class SetupThreads {
       .get(clientRequestId) as TurnRow | undefined;
   }
 
+  /**
+   * Leaves the next job on each instance a fresh setup thread, as after a deploy or sign-in that
+   * changed what a provider session started before it sees. A turn still under way there ends in
+   * its thread first, since the instance stays busy until it does.
+   */
+  retireInstances(environmentId: string, providerInstanceIds: readonly string[]): void {
+    this.db
+      .prepare(
+        `DELETE FROM setup_threads WHERE environment_id = ?
+         AND provider_instance_id IN (SELECT value FROM json_each(?))`,
+      )
+      .run(environmentId, JSON.stringify(providerInstanceIds));
+  }
+
   private retire(environmentId: string, threadId: string): void {
     this.db
       .prepare("DELETE FROM setup_threads WHERE environment_id = ? AND thread_id = ?")

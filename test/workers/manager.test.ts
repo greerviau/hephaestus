@@ -2154,16 +2154,28 @@ describe("WorkerManager setup thread reuse", () => {
     finishThread(lastRun(), usageReply(43));
     await manager.tick();
 
-    // Every job after the first two ran as a turn, and the worker has one setup thread per instance.
-    expect(t3.launches.filter((launch) => launch.turn !== true).map((l) => l.threadId)).toEqual([
-      "t1",
-      "t2",
-      "t3",
+    // New threads started only for the first checks and the checks after the deploy; every
+    // other job ran as a turn, and the worker has one setup thread per instance.
+    const started = t3.launches.filter((launch) => launch.turn !== true);
+    expect(started.map((launch) => [launch.job, launch.providerInstanceId])).toEqual([
+      ["Hephaestus: deploy config", "claudeAgent"],
+      ["Hephaestus: check Claude", FACTORY_CLAUDE],
+      ["Hephaestus: check Codex", FACTORY_CODEX],
+      ["Hephaestus: check Claude", FACTORY_CLAUDE],
+      ["Hephaestus: check Codex", FACTORY_CODEX],
     ]);
-    expect(manager.heldThreads()).toEqual(new Set(["t2", "t3"]));
+    const [claude, codex] = [started[3]?.threadId, started[4]?.threadId];
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: read usage",
+      threadId: claude,
+      turn: true,
+    });
+    expect(manager.heldThreads()).toEqual(new Set([claude, codex]));
+    const instances = new Map(
+      started.map((launch) => [launch.threadId, launch.providerInstanceId]),
+    );
     for (const launch of t3.launches.slice(1)) {
-      const instance = launch.threadId === "t2" ? FACTORY_CLAUDE : FACTORY_CODEX;
-      expect(launch.providerInstanceId).toBe(instance);
+      expect(launch.providerInstanceId).toBe(instances.get(launch.threadId));
     }
   });
 
@@ -2506,6 +2518,53 @@ describe("WorkerManager setup thread reuse", () => {
     ]);
   });
 
+  it("checks each instance in a fresh setup thread after a deploy, whose session predates it", async () => {
+    await makeReady();
+    await manager.deploy("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({ job: "Hephaestus: deploy config", threadId: "t2" });
+    finishThread(`t${String(t3.launches.length)}`, deployed(1, SHA));
+    await manager.tick();
+    const checks = t3.launches.slice(-2);
+    expect(checks.map((launch) => [launch.job, launch.title, launch.turn])).toEqual([
+      ["Hephaestus: check Claude", "Hephaestus: setup (Claude)", undefined],
+      ["Hephaestus: check Codex", "Hephaestus: setup (Codex)", undefined],
+    ]);
+    expect(checks.map((launch) => launch.threadId)).not.toContain("t2");
+    expect(checks.map((launch) => launch.threadId)).not.toContain("t3");
+    expect(manager.heldThreads()).toEqual(new Set(checks.map((launch) => launch.threadId)));
+  });
+
+  it("checks Claude in a fresh setup thread after its sign-in, and keeps Codex's thread", async () => {
+    await makeReady();
+    await manager.startClaudeSignIn("env-1");
+    finishThread(`t${String(t3.launches.length)}`, "TOKEN-SET length=108");
+    await manager.tick();
+    const check = t3.launches.at(-1);
+    expect(check).toMatchObject({
+      job: "Hephaestus: check Claude",
+      title: "Hephaestus: setup (Claude)",
+      providerInstanceId: FACTORY_CLAUDE,
+    });
+    expect(check?.turn).toBeUndefined();
+    expect(check?.threadId).not.toBe("t2");
+    expect(manager.heldThreads()).toEqual(new Set([check?.threadId, "t3"]));
+  });
+
+  it("checks Codex in a fresh setup thread after its sign-in, and keeps Claude's thread", async () => {
+    await makeReady();
+    await manager.startCodexSignIn("env-1");
+    finishThread(`t${String(t3.launches.length)}`, "CODEX-SIGNED-IN");
+    await manager.tick();
+    const check = t3.launches.at(-1);
+    expect(check).toMatchObject({
+      job: "Hephaestus: check Codex",
+      title: "Hephaestus: setup (Codex)",
+      providerInstanceId: FACTORY_CODEX,
+    });
+    expect(check?.turn).toBeUndefined();
+    expect(manager.heldThreads()).toEqual(new Set(["t2", check?.threadId]));
+  });
+
   it("counts only a turn's own reply, not one an earlier turn left in the thread", async () => {
     await makeReady();
     await manager.startTests("env-1");
@@ -2640,7 +2699,10 @@ describe("WorkerManager setup thread reuse", () => {
     finishThread(lastRun(), "TOKEN-SET length=108");
     await manager.tick();
     expect(manager.latestTask("env-1", "claude-sign-in")?.status).toBe("succeeded");
-    expect(t3.launches.at(-1)).toMatchObject({ job: "Hephaestus: check Claude", threadId: "t2" });
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: check Claude",
+      title: "Hephaestus: setup (Claude)",
+    });
   });
 
   it("cleans up in a thread of its own when the worker's only threads are its setup threads", async () => {

@@ -1519,6 +1519,8 @@ export class WorkerManager {
             task.environmentId,
           );
         succeed({ instances: result.instances });
+        // A provider session started before the deploy may not see the instances it wrote.
+        this.setup.retireInstances(task.environmentId, [FACTORY_CLAUDE, FACTORY_CODEX]);
         // A deploy can add or repair the instances, so their sign-in is checked again.
         await this.startTests(task.environmentId);
         return;
@@ -1529,6 +1531,8 @@ export class WorkerManager {
           return;
         }
         succeed();
+        // A session started before the token was stored does not see it, so the check starts fresh.
+        this.setup.retireInstances(task.environmentId, [FACTORY_CLAUDE]);
         await this.startOnce(task.environmentId, "test-claude", testTurnMessage());
         return;
       case "codex-sign-in":
@@ -1537,6 +1541,7 @@ export class WorkerManager {
           return;
         }
         succeed();
+        this.setup.retireInstances(task.environmentId, [FACTORY_CODEX]);
         await this.startOnce(task.environmentId, "test-codex", testTurnMessage());
         return;
       case "test-claude":
