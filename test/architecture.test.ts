@@ -152,6 +152,31 @@ const TASK_EVENT_TEXT =
   /["'`]stage:|'Done', 'Abandoned'|["'`]to the (?:owner|lead|\$\{)|\/\^to the |PR #(?:\$\{[^}]*\}|\(\\d\+\)) at |needs no review/g;
 const CHAT_READ = /\bconversations\.(?:history|replies)\b|\/messages\?/g;
 
+/** The services FactoryServices builds, as the class names ToolServices and OptionalServices list. */
+function toolServiceClasses(sources: Sources): string[] {
+  const source = sources.get("src/factory/services.ts") ?? "";
+  return ["interface ToolServices {", "interface OptionalServices {"].flatMap((start) => {
+    const from = source.indexOf(start);
+    if (from < 0) return [];
+    const body = source.slice(from, source.indexOf("\n}\n", from));
+    return [...body.matchAll(/^ {2}\w+: ([A-Z]\w*);$/gm)].map((match) => match[1] ?? "");
+  });
+}
+
+/** The MCP server, the tool context, and the tool modules, which take their services built. */
+function toolServer(file: string, source: string): boolean {
+  return (
+    ["src/factory/mcp.ts", "src/factory/tool.ts"].includes(file) ||
+    (file.startsWith("src/factory/") &&
+      file !== "src/factory/services.ts" &&
+      /^import \{[^}]*\btool\b[^}]*\} from "\.\/tool\.js"/m.test(source))
+  );
+}
+
+/** A role's guard written out: a test of the screener or auditor role, or a call to a run's guard. */
+const ROLE_GUARD =
+  /\brole\s*[!=]==?\s*["'](?:screener|auditor)["']|(?<!\bguard)\.(?:charge|scope|markRateLimited)\(|\bisRateLimited\(/g;
+
 const RULES: Rule[] = [
   {
     name: "config version picked by scanning list()",
@@ -396,6 +421,26 @@ const RULES: Rule[] = [
     fix: "Build event kinds with stageKind, stageKinds, or kindStage, the finished stages with finishedSql or unfinishedSql, and the escalation and merge gate details with escalationDetail, readEscalation, gateDetail, or readGateDetail, from src/factory/tasks.ts.",
     applies: (file) => inSrc(file) && file !== "src/factory/tasks.ts" && file !== "src/store.ts",
     find: (source) => matches(source, TASK_EVENT_TEXT),
+    baseline: {},
+  },
+  {
+    name: "tool service built outside FactoryServices",
+    fix: "Build the service in FactoryServices in src/factory/services.ts and list it in ToolServices.",
+    applies: (file) => inSrc(file) && file.startsWith("src/factory/"),
+    find: (source, file, sources) => {
+      if (!toolServer(file, source)) return [];
+      const classes = toolServiceClasses(sources);
+      return classes.length === 0
+        ? []
+        : matches(source, new RegExp(`\\bnew (?:${classes.join("|")})\\(`, "g"));
+    },
+    baseline: {},
+  },
+  {
+    name: "role guard outside FactoryServices",
+    fix: "Give the role's charge, scope, and error handling in FactoryServices.guard in src/factory/services.ts.",
+    applies: (file) => file === "src/factory/mcp.ts" || file === "src/factory/tool.ts",
+    find: (source) => matches(source, ROLE_GUARD),
     baseline: {},
   },
   {
@@ -764,6 +809,56 @@ describe("architecture ratchet", () => {
         measure(shape, new Map([["src/web/audits.ts", "const ok = /^\\d+$/.test(text);"]])).size,
       ).toBe(0);
       expect(measure(order, chat("const at = tsMillis(message.ts);")).size).toBe(0);
+    });
+
+    it("catches a tool service built or a role guard written outside FactoryServices", () => {
+      const rule = (name: string): Rule => {
+        const found = RULES.find((item) => item.name === name);
+        if (found === undefined) throw new Error(`no rule ${name}`);
+        return found;
+      };
+      const built = rule("tool service built outside FactoryServices");
+      const guard = rule("role guard outside FactoryServices");
+      const services = sources.get("src/factory/services.ts") ?? "";
+      const files = (file: string, code: string): Map<string, string> =>
+        new Map([
+          ["src/factory/services.ts", services],
+          [file, code],
+        ]);
+      expect(toolServiceClasses(sources)).toEqual(
+        expect.arrayContaining(["Screener", "AuditRuns", "ProjectCode", "ChangeHotspots"]),
+      );
+      for (const [file, code] of [
+        ["src/factory/mcp.ts", "this.screener = new Screener({ db, tasks, intake, now });"],
+        ["src/factory/mcp.ts", "new ChangeHotspots(options.changeHistory, this.now)"],
+        [
+          "src/factory/chat-code-tools.ts",
+          'import { tool } from "./tool.js";\nconst code = new ProjectCode(source, projects);',
+        ],
+      ] as const)
+        expect([...measure(built, files(file, code)).keys()], code).toEqual([file]);
+      expect(measure(built, new Map([["src/factory/services.ts", services]])).size).toBe(0);
+      expect(
+        measure(built, files("src/services.ts", "const screener = new Screener({ db });")).size,
+      ).toBe(0);
+      for (const code of [
+        'if (role === "screener") this.screener.charge();',
+        'if (role === "auditor") this.audits.charge();',
+        "this.audits.scope(args, each.name)",
+        "if (isRateLimited(error)) this.screener.markRateLimited();",
+      ])
+        expect([...measure(guard, files("src/factory/mcp.ts", code)).keys()], code).toEqual([
+          "src/factory/mcp.ts",
+        ]);
+      expect(
+        measure(
+          guard,
+          files(
+            "src/factory/mcp.ts",
+            "guard.charge();\nconst result = await each.run(guard.scope(args, each.name), context);\nguard.onError(error);",
+          ),
+        ).size,
+      ).toBe(0);
     });
 
     it("counts an export another file imports as used, under any alias or as a type", () => {
