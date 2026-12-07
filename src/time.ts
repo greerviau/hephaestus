@@ -126,10 +126,20 @@ export function zoneLabel(ms: number, zone: string, dayOnly = false): string {
   return repeatedTime(ms, zone) ? `${time} ${zoneName(ms, zone)}` : time;
 }
 
-/** The moment the clock in `zone` shows `wall`, a time written as if it were UTC. */
-function fromWall(wall: number, zone: string): number {
-  const guess = wall - zoneOffsetMs(wall, zone);
-  return wall - zoneOffsetMs(guess, zone);
+const DAY_MS = 86_400_000;
+
+/**
+ * The moment the clock in `zone` shows `wall`, a time written as if it were UTC. A time the
+ * clock shows twice is its first pass, and a time a clock change skips is read with the
+ * offset from before the skip. This is where croniter places a run, so reports and cron
+ * jobs agree.
+ */
+export function fromWall(wall: number, zone: string): number {
+  // No zone changes its offset twice within two days, so these are the offsets on either side.
+  const before = wall - zoneOffsetMs(wall - DAY_MS, zone);
+  if (wallClock(before, zone) === wall) return before;
+  const after = wall - zoneOffsetMs(wall + DAY_MS, zone);
+  return wallClock(after, zone) === wall ? after : before;
 }
 
 /**
@@ -148,8 +158,8 @@ export function zoneDayStarts(since: number, until: number, zone: string, days =
   return starts;
 }
 
-/** How far the clock in `zone` is ahead of UTC at `ms`. */
-export function zoneOffsetMs(ms: number, zone: string): number {
+/** The clock in `zone` at `ms`, to the second, read as if it were UTC, in ms. */
+export function wallClock(ms: number, zone: string): number {
   const {
     year = 1970,
     month = 1,
@@ -158,5 +168,15 @@ export function zoneOffsetMs(ms: number, zone: string): number {
     minute = 0,
     second = 0,
   } = clockParts(ms, zone);
-  return Date.UTC(year, month - 1, day, hour, minute, second) - Math.floor(ms / 1000) * 1000;
+  return Date.UTC(year, month - 1, day, hour, minute, second);
+}
+
+/** How far the clock in `zone` is ahead of UTC at `ms`. */
+export function zoneOffsetMs(ms: number, zone: string): number {
+  return wallClock(ms, zone) - Math.floor(ms / 1000) * 1000;
+}
+
+/** `zone` as Intl names it, so "utc" and "UTC" are one zone; throws for a zone the runtime does not know. */
+export function canonicalZone(zone: string): string {
+  return dayFormat(zone).resolvedOptions().timeZone;
 }
