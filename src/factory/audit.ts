@@ -689,10 +689,7 @@ export const AUDIT_TOOLS = [
     shape: {},
     roles: ["auditor"],
     readOnly: true,
-    run: (_args, { audits, hotspots }) => {
-      if (hotspots === undefined) throw new Error("Change history is not available.");
-      return hotspots.read(audits.project());
-    },
+    run: (_args, context) => context.require("hotspots").read(context.audits.project()),
   }),
   tool({
     name: "read_ci_timings",

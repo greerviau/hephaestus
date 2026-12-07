@@ -1,26 +1,24 @@
-import { isRateLimited } from "./github.js";
 import { trackingLine } from "../request-threads.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { homedir } from "node:os";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { Database } from "../store.js";
 import { z } from "zod";
 import { ROLE_NAMES, type RoleName } from "../config/document.js";
 import { shippedInstructions } from "../config/shipped.js";
-import { MAX_TITLE_LENGTH, type ConfigStore } from "../config/store.js";
+import { MAX_TITLE_LENGTH } from "../config/store.js";
 import { formatHostHealth, hostHealth, readServices, type HostHealth } from "../host-health.js";
 import type { Environments } from "../t3/adapter.js";
-import { ENDED_STATUSES, type ThreadEvents } from "../t3/events.js";
+import { ENDED_STATUSES } from "../t3/events.js";
 import { finalMessage } from "../workers/scripts.js";
 import { factsSummary } from "../workers/facts.js";
 import { readWorkers } from "../workers/manager.js";
-import { totalRounds, type Task, type TaskStore } from "./tasks.js";
+import { totalRounds, type Task } from "./tasks.js";
 import { CHANGE_TOOLS, redactChangeArgs } from "./chat-change-tools.js";
-import { CONTROL_TOOLS, Confirmations } from "./chat-control-tools.js";
+import { CONTROL_TOOLS } from "./chat-control-tools.js";
 import { chartData, CHART_METRICS } from "./chart.js";
-import { barFigure, CHART_DIR, deliverChart, type DeliveredChart } from "./chart-image.js";
+import { barFigure, deliverChart, type DeliveredChart } from "./chart-image.js";
 import {
   plotData,
   PLOT_AGGREGATES,
@@ -31,11 +29,9 @@ import {
   PLOT_FILTER_OPS,
   PLOT_MARKS,
 } from "./plot.js";
-import { ChatChanges, type Deploy } from "./chat-changes.js";
-import type { Intake } from "./intake.js";
-import { ISSUE_TOOLS, ProjectIssues, type IssueApi } from "./issue-tools.js";
-import { PR_TOOLS, ProjectPulls, type PrApi } from "./pr-tools.js";
-import { DEFAULT_PARK_HOURS, MAX_PARK_HOURS, type Pipeline } from "./pipeline.js";
+import { ISSUE_TOOLS } from "./issue-tools.js";
+import { PR_TOOLS } from "./pr-tools.js";
+import { DEFAULT_PARK_HOURS, MAX_PARK_HOURS } from "./pipeline.js";
 import {
   factoryStats,
   formatFactoryStats,
@@ -43,75 +39,30 @@ import {
   threadCosts,
   usageStats,
 } from "./stats.js";
-import { ProjectContext, type ProjectDocsSource } from "./project-context.js";
-import { ProjectCode, type ProjectCodeSource } from "./project-code.js";
-import { FactoryProjects, repo } from "./projects.js";
+import { repo } from "./projects.js";
 import { CODE_TOOLS } from "./chat-code-tools.js";
 import { CHAT_TOOLS } from "./chat-context-tools.js";
-import { MAX_CHAT_FILE_BYTES, readChatFile } from "./chat-files.js";
-import { ChatSearch, type SearchPlatform } from "./chat-search.js";
-import type { Fetch } from "../discord.js";
 import { REPORT_TOOLS } from "./chat-report-tools.js";
-import { ScheduledReports } from "./reports.js";
 import { RESEARCH_TOOLS } from "./chat-research-tools.js";
-import {
-  WebResearch,
-  redactCredentialsIn,
-  type ResearchTransport,
-  type ResearchLookup,
-} from "./research.js";
-import { researchSettings } from "../config/research.js";
-import { SCREENER_TOOLS, Screener } from "./screener.js";
-import { AUDIT_TOOLS, AuditRuns } from "./audit.js";
-import { ChangeHotspots, type ChangeHistorySource } from "./hotspots.js";
-import { SCRIPT_TOOLS, ScriptProposals } from "./script-proposals.js";
+import { redactCredentialsIn } from "./research.js";
+import { SCREENER_TOOLS } from "./screener.js";
+import { AUDIT_TOOLS } from "./audit.js";
+import { SCRIPT_TOOLS } from "./script-proposals.js";
 import { tool, type AnyTool, type ToolContext } from "./tool.js";
+import { FactoryServices, type FactoryServicesOptions } from "./services.js";
 
 /** How long the health report waits for T3 to say which workers are online. */
 const LINKS_WAIT_MS = 5_000;
 
-interface FactoryMcpOptions {
-  db: Database;
-  tasks: TaskStore;
-  intake: Intake;
-  pipeline: Pipeline;
-  store: ConfigStore;
-  events: ThreadEvents;
-  /** Publishes and deploys a config version, for changes agreed in chat. */
-  deploy?: Deploy;
+interface FactoryMcpOptions extends FactoryServicesOptions {
   /** The bearer token of each factory profile. */
   tokens: () => Partial<Record<RoleName, string>>;
   /** Where a role's chat gateway caches the files a requester sends; the only places attachments may come from. */
   attachmentRoots?: (role: RoleName) => readonly string[];
-  /** Where chart PNGs are written; defaults to a folder in the system's temp folder. At most `MAX_CHARTS` stay. */
-  chartDir?: string;
-  now?: () => Date;
   /** Reads the host's health; defaults to the system's. Tests supply their own. */
   health?: (window: string | undefined) => HostHealth;
   /** T3's linked machines, which say whether each worker is online for the health report. */
   environments?: () => Promise<Environments>;
-  /** Reads each project's README and docs from GitHub; without it, project context is unavailable. */
-  projectDocs?: ProjectDocsSource;
-  /** Reads and changes the issues of factory projects; without it, the issue tools fail. */
-  issues?: IssueApi;
-  /** Reads and comments on the pull requests of factory projects; without it, the pull request tools fail. */
-  pulls?: PrApi;
-  /** Reads each project's code from GitHub; without it, the code tools are unavailable. */
-  projectCode?: ProjectCodeSource;
-  /** Reads each project's commit history from GitHub; without it, the change hotspots are unavailable. */
-  changeHistory?: ChangeHistorySource;
-  /** The connected chat bot's token on a platform, for searching a chat's earlier messages. */
-  chatTokens?: (platform: SearchPlatform) => string | undefined;
-  /** Reaches Slack and Discord; defaults to the global fetch. Tests supply their own. */
-  chatFetch?: Fetch;
-  /** The largest file whose text the chat agent may read; `MAX_CHAT_FILE_BYTES` by default. */
-  maxChatFileBytes?: number;
-  /** The chat's scheduled reports; defaults to ones kept in `db`, which nothing posts. */
-  reports?: ScheduledReports;
-  /** Reaches the web for research; defaults to Node's HTTP client. Tests supply their own. */
-  researchTransport?: ResearchTransport;
-  /** Resolves a host's addresses for research; defaults to the system's resolver. */
-  researchLookup?: ResearchLookup;
 }
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -744,8 +695,8 @@ const FACTORY_TOOLS = [
     },
     roles: ["communicator", "lead", "screener", "auditor"],
     readOnly: true,
-    run: async ({ repo, doc }, { projectContext }) => {
-      if (projectContext === undefined) throw new Error("Project context is not available.");
+    run: async ({ repo, doc }, context) => {
+      const projectContext = context.require("projectContext");
       if (doc !== undefined) {
         if (repo === undefined) throw new Error("Pass repo with doc.");
         return projectContext.doc(repo, doc);
@@ -912,20 +863,7 @@ function sameToken(given: string, expected: string): boolean {
  */
 export class FactoryMcp {
   private readonly now: () => Date;
-  private readonly changes: ChatChanges;
-  private readonly projects: FactoryProjects;
-  private readonly projectContext: ProjectContext | undefined;
-  private readonly issues: ProjectIssues;
-  private readonly pulls: ProjectPulls;
-  private readonly confirmations: Confirmations;
-  private readonly projectCode: ProjectCode | undefined;
-  private readonly hotspots: ChangeHotspots | undefined;
-  private readonly chatSearch: ChatSearch;
-  private readonly reports: ScheduledReports;
-  private readonly research: WebResearch;
-  private readonly screener: Screener;
-  private readonly audits: AuditRuns;
-  private readonly scripts: ScriptProposals;
+  private readonly services: FactoryServices;
 
   /** Whether T3 reaches each linked machine, or undefined when T3 is not given or does not answer in time. */
   private async workerLinks(): Promise<Map<string, boolean> | undefined> {
@@ -951,78 +889,8 @@ export class FactoryMcp {
   }
 
   constructor(private readonly options: FactoryMcpOptions) {
-    this.now = options.now ?? (() => new Date());
-    this.screener = new Screener({
-      db: options.db,
-      tasks: options.tasks,
-      intake: options.intake,
-      now: this.now,
-    });
-    this.audits = new AuditRuns({ db: options.db, now: this.now });
-    this.scripts = new ScriptProposals({ ...options, now: this.now });
-    this.changes = new ChatChanges({ ...options, now: this.now });
-    this.projects = new FactoryProjects(() => options.store.deployed()?.document.projects);
-    this.issues = new ProjectIssues(options.issues, this.projects);
-    this.pulls = new ProjectPulls(options.pulls, this.projects, (repo, number, headSha) => {
-      // A task's revert PR is reviewed under the task too.
-      const task = options.tasks
-        .list()
-        .find(
-          (each) =>
-            each.repo.toLowerCase() === repo.toLowerCase() &&
-            (each.prNumber === number || each.revertPr === number),
-        );
-      if (task === undefined) return undefined;
-      return {
-        task: task.id,
-        stage: task.stage,
-        approvedAtHead: options.tasks.approvedAt(task.id, headSha),
-      };
-    });
-    this.confirmations = new Confirmations(this.now);
-    this.reports =
-      options.reports ??
-      new ScheduledReports({ db: options.db, now: this.now, chartDir: options.chartDir });
-    // One reader for the server's life, so its short cache outlives each stateless request.
-    this.projectContext =
-      options.projectDocs === undefined
-        ? undefined
-        : new ProjectContext(options.projectDocs, this.projects, () => this.now().getTime());
-    this.projectCode =
-      options.projectCode === undefined
-        ? undefined
-        : new ProjectCode(options.projectCode, this.projects);
-    this.hotspots =
-      options.changeHistory === undefined
-        ? undefined
-        : new ChangeHotspots(options.changeHistory, this.now);
-    const deployedConfig = () => options.store.deployed()?.document;
-    this.research = new WebResearch({
-      db: options.db,
-      settings: () => researchSettings(deployedConfig()?.factory.research),
-      privateText: () => ({
-        repos: Object.keys(deployedConfig()?.projects ?? {}),
-        // Issues held for the owner have no task, and pending filings have no issue yet.
-        issues: options.db
-          .prepare(
-            `SELECT text FROM (
-                 SELECT title AS text FROM tasks UNION ALL SELECT issue_title FROM tasks
-                 UNION ALL SELECT issue_body FROM tasks UNION ALL SELECT github_title FROM tasks
-                 UNION ALL SELECT github_body FROM tasks UNION ALL SELECT title FROM issues
-                 UNION ALL SELECT title FROM pending_issues UNION ALL SELECT body FROM pending_issues
-               ) WHERE text IS NOT NULL`,
-          )
-          .all()
-          .map((row) => (row as { text: string }).text),
-      }),
-      now: this.now,
-      ...(options.researchTransport === undefined ? {} : { transport: options.researchTransport }),
-      ...(options.researchLookup === undefined ? {} : { lookup: options.researchLookup }),
-    });
-    this.chatSearch = new ChatSearch({
-      token: (platform) => options.chatTokens?.(platform),
-      ...(options.chatFetch === undefined ? {} : { fetcher: options.chatFetch }),
-    });
+    this.services = new FactoryServices(options);
+    this.now = this.services.tools.now;
   }
 
   /** The role a request's bearer token belongs to, or undefined. */
@@ -1084,6 +952,7 @@ export class FactoryMcp {
       response.end(JSON.stringify({ error: "the body is not JSON" }));
       return;
     }
+    const guard = this.services.guard(role);
     // The Hermes board task a lead run is on, which the plugin adds to each call it makes.
     const kanbanTasks = new Map<string | number, string>();
     // A call the SDK refuses before any handler runs, such as a tool this role lacks, is recorded here.
@@ -1102,8 +971,7 @@ export class FactoryMcp {
       ) {
         kanbanTasks.set(call.id, kanbanTask);
       }
-      if (role === "screener") this.screener.charge();
-      if (role === "auditor") this.audits.charge();
+      guard.charge();
       const name = typeof call.params?.name === "string" ? call.params.name : "";
       if (!(ROLE_TOOLS[role] as readonly string[]).includes(name)) {
         this.record(role, name, call.params?.arguments ?? {}, false, {
@@ -1217,6 +1085,7 @@ export class FactoryMcp {
   private server(role: RoleName, kanbanTasks: ReadonlyMap<string | number, string>): McpServer {
     const server = new McpServer({ name: "hephaestus", version: "1.0.0" });
     const context = this.context(role);
+    const guard = this.services.guard(role);
     for (const each of TOOLS as readonly AnyTool[]) {
       if (!each.roles.includes(role)) continue;
       const handler = async (
@@ -1227,19 +1096,12 @@ export class FactoryMcp {
         const kanbanTask = kanbanTasks.get(extra.requestId);
         const recorded = kanbanTask === undefined ? args : { ...args, kanban_task: kanbanTask };
         try {
-          // The screener and the auditor are answered only within their open run; see their scope.
-          const scoped =
-            role === "screener"
-              ? this.screener.scope(args)
-              : role === "auditor"
-                ? this.audits.scope(args, each.name)
-                : args;
-          const result = await each.run(scoped, context);
+          const result = await each.run(guard.scope(args, each.name), context);
           this.record(role, each.name, recorded, true, result);
           return text(result);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          if (role === "screener" && isRateLimited(error)) this.screener.markRateLimited();
+          guard.onError(error);
           this.record(role, each.name, recorded, false, { error: message });
           return { ...text({ error: message }), isError: true };
         }
@@ -1253,52 +1115,27 @@ export class FactoryMcp {
 
   /** What the tools act through for one request of `role`. */
   private context(role: RoleName): ToolContext {
-    const { db, tasks, intake, pipeline, store, events } = this.options;
-    const positions = (): Map<number, number> =>
-      new Map(tasks.queue().map((queued, index) => [queued.id, index + 1]));
-    const maxFileBytes = this.options.maxChatFileBytes ?? MAX_CHAT_FILE_BYTES;
+    const tools = this.services.tools;
     return {
+      ...tools,
       role,
-      db,
-      tasks,
-      intake,
-      pipeline,
-      store,
-      events,
-      now: this.now,
-      positions,
-      summary: (task, queue = positions()) =>
-        taskSummary(task, tasks.mergedAt(task.repo, task.prNumber), queue.get(task.id) ?? null),
+      summary: (task, queue = tools.positions()) =>
+        taskSummary(
+          task,
+          tools.tasks.mergedAt(task.repo, task.prNumber),
+          queue.get(task.id) ?? null,
+        ),
       attachmentRoots: () => this.options.attachmentRoots?.(role),
-      chartDir: this.options.chartDir ?? CHART_DIR,
       hostHealth: async (window) =>
         this.options.health?.(window) ??
-        hostHealth(db, {
+        hostHealth(tools.db, {
           path: homedir(),
           window,
           now: this.now(),
           services: await readServices(),
           links: await this.workerLinks(),
         }),
-      projects: this.projects,
-      projectContext: this.projectContext,
-      projectCode: this.projectCode,
-      hotspots: this.hotspots,
-      changes: this.changes,
-      issues: this.issues,
-      pulls: this.pulls,
-      confirmations: this.confirmations,
-      chat: {
-        readFile: (path) =>
-          readChatFile(path, this.options.attachmentRoots?.(role) ?? [], maxFileBytes),
-        search: (platform, chat, query) => this.chatSearch.search(platform, chat, query),
-        maxFileBytes,
-      },
-      reports: this.reports,
-      research: this.research,
-      screener: this.screener,
-      audits: this.audits,
-      scripts: this.scripts,
+      chat: this.services.chat(this.options.attachmentRoots?.(role) ?? []),
     };
   }
 }
