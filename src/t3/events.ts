@@ -258,12 +258,30 @@ export class ThreadEvents {
     ).map(toThread);
   }
 
+  /**
+   * Records a thread as settled while it is still ended: one sent a message since the settle
+   * call went out runs again in T3's active list, and is settled again once it ends.
+   */
   markSettled(environmentId: string, threadId: string): void {
+    const ended = [...ENDED_STATUSES];
     this.db
       .prepare(
-        "UPDATE factory_threads SET settled_at = ? WHERE environment_id = ? AND thread_id = ?",
+        `UPDATE factory_threads SET settled_at = ? WHERE environment_id = ? AND thread_id = ?
+         AND status IN (${ended.map(() => "?").join(", ")})`,
       )
-      .run(this.now().toISOString(), environmentId, threadId);
+      .run(this.now().toISOString(), environmentId, threadId, ...ended);
+  }
+
+  /** Records a settled thread as active again, as T3 makes it when a run starts; says whether it was settled. */
+  markUnsettled(environmentId: string, threadId: string): boolean {
+    return (
+      this.db
+        .prepare(
+          `UPDATE factory_threads SET settled_at = NULL
+           WHERE environment_id = ? AND thread_id = ? AND settled_at IS NOT NULL`,
+        )
+        .run(environmentId, threadId).changes > 0
+    );
   }
 
   /** Records the instance, model, and effort a thread was moved to. */

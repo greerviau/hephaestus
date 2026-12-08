@@ -52,6 +52,19 @@ class FakeT3 {
   hang = false;
   refuseSend = false;
   hangSend = false;
+  /** Refuses a turn on a settled thread, as a T3 that cannot take one would. */
+  refuseSettled = false;
+  /** Threads out of T3's active list. */
+  settled = new Set<string>();
+  /** Every thread settled, in order, once per settle call. */
+  settles: string[] = [];
+  /** Answers a settle call T3 has carried out; replaced to hold the reply back. */
+  settleReply: () => Promise<void> = () => Promise.resolve();
+  async settle(_environmentId: string, threadId: string): Promise<void> {
+    this.settled.add(threadId);
+    this.settles.push(threadId);
+    await this.settleReply();
+  }
   /** The threads this fake started with exactly `title` on the environment, newest first. */
   threadsTitled(environmentId: string, title: string): Promise<string[]> {
     return Promise.resolve(
@@ -74,6 +87,11 @@ class FakeT3 {
       return Promise.reject(new T3ToolError("t3_thread_send", "invalid_request", "refused"));
     }
     if (this.hangSend) return Promise.reject(new Error("socket hang up"));
+    if (this.refuseSettled && this.settled.has(threadId)) {
+      return Promise.reject(new T3ToolError("t3_thread_send", "invalid_request", "settled"));
+    }
+    // T3 takes a turn on a settled thread and brings it back to the active list for the run.
+    this.settled.delete(threadId);
     const first = this.launches.find(
       (launch) => launch.threadId === threadId && launch.turn !== true,
     );
@@ -2112,6 +2130,123 @@ describe("WorkerManager setup thread reuse", () => {
   const usageReply = (percent: number): string =>
     `\`\`\`\nUSAGE claude-usage ${JSON.stringify({ five_hour: { utilization: percent, resets_at: "2026-11-25T15:00:00Z" } })}\n\`\`\``;
   const lastRun = (): string => `t${String(t3.launches.length)}`;
+  /** Settles the ended threads the manager does not hold, as the pipeline's settle pass does. */
+  const settleIdle = async (): Promise<void> => {
+    const threads = new FactoryThreads(t3 as unknown as T3Adapter, events);
+    for (;;) {
+      const held = manager.heldThreads();
+      const next = events.unsettledEnded().find((thread) => !held.has(thread.threadId));
+      if (next === undefined) return;
+      await threads.settle(next.environmentId, next.threadId);
+    }
+  };
+
+  it("settles a setup thread once its turn ends, and brings it back for the next job's turn", async () => {
+    await makeReady();
+    await settleIdle();
+    expect([...t3.settled].sort()).toEqual(["t1", "t2", "t3"]);
+
+    const runs = t3.launches.length;
+    await manager.startUsageRead("env-1");
+    expect(t3.launches).toHaveLength(runs + 1);
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: read usage",
+      threadId: "t2",
+      turn: true,
+    });
+    // The thread is active again while the turn runs, and nothing settles it meanwhile.
+    expect(t3.settled.has("t2")).toBe(false);
+    await settleIdle();
+    expect(t3.settled.has("t2")).toBe(false);
+
+    finishThread(lastRun(), usageReply(42));
+    await manager.tick();
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "succeeded",
+      threadId: "t2",
+    });
+    expect(manager.usageRead("env-1")?.claude).toMatchObject({ windows: [{ usedPercent: 42 }] });
+    await settleIdle();
+    expect(t3.settles.filter((thread) => thread === "t2")).toHaveLength(2);
+    expect(t3.settled.has("t2")).toBe(true);
+  });
+
+  it("does not settle a setup thread while a job waits to send its turn there", async () => {
+    await makeReady();
+    await settleIdle();
+    t3.hangSend = true;
+    await manager.startUsageRead("env-1");
+    t3.hangSend = false;
+    // T3 shows the thread still ended on its earlier run, so the turn is still to be sent.
+    events.setStatus("env-1", "t2", "completed");
+    await settleIdle();
+    expect(t3.settles.filter((thread) => thread === "t2")).toHaveLength(1);
+
+    clock += 3 * 60_000;
+    await manager.tick();
+    const reads = t3.launches.filter((launch) => launch.job === "Hephaestus: read usage");
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toMatchObject({ threadId: "t2", turn: true });
+    finishThread(lastRun(), usageReply(7));
+    await manager.tick();
+    expect(manager.latestTask("env-1", "usage")?.status).toBe("succeeded");
+    await settleIdle();
+    expect(t3.settles.filter((thread) => thread === "t2")).toHaveLength(2);
+  });
+
+  it("does not settle a setup thread a job waits on after another run there ends", async () => {
+    await makeReady();
+    // T3 runs the thread on its own, as after waking it from a snooze, so the read waits.
+    events.setStatus("env-1", "t2", "running");
+    await manager.startUsageRead("env-1");
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({ threadId: null });
+    events.setStatus("env-1", "t2", "completed");
+    await settleIdle();
+    expect(t3.settled.has("t2")).toBe(false);
+
+    await manager.tick();
+    expect(t3.launches.at(-1)).toMatchObject({ job: "Hephaestus: read usage", threadId: "t2" });
+    finishThread(lastRun(), usageReply(9));
+    await manager.tick();
+    await settleIdle();
+    expect(t3.settled.has("t2")).toBe(true);
+  });
+
+  it("settles a setup thread again after a turn sent while T3's reply to settling it was out", async () => {
+    await makeReady();
+    let answer = (): void => undefined;
+    t3.settleReply = () =>
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+    const settling = new FactoryThreads(t3 as unknown as T3Adapter, events).settle("env-1", "t2");
+    await manager.startUsageRead("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({ threadId: "t2", turn: true });
+    answer();
+    t3.settleReply = () => Promise.resolve();
+    await settling;
+    finishThread(lastRun(), usageReply(3));
+    await manager.tick();
+    await settleIdle();
+    expect(t3.settled.has("t2")).toBe(true);
+  });
+
+  it("starts a new thread when T3 refuses a turn on a settled setup thread, which stays settled", async () => {
+    await makeReady();
+    await settleIdle();
+    t3.refuseSettled = true;
+    await manager.startUsageRead("env-1");
+    const fresh = t3.launches.at(-1);
+    expect(fresh).toMatchObject({
+      job: "Hephaestus: read usage",
+      title: "Hephaestus: setup (Claude)",
+    });
+    expect(fresh?.turn).toBeUndefined();
+    expect(fresh?.threadId).not.toBe("t2");
+    expect(t3.settled.has("t2")).toBe(true);
+    await settleIdle();
+    expect(t3.settles.filter((thread) => thread === "t2")).toHaveLength(1);
+  });
 
   it("starts one setup thread per factory instance and runs later setup jobs as turns in it", async () => {
     await makeReady();
@@ -2164,13 +2299,13 @@ describe("WorkerManager setup thread reuse", () => {
       ["Hephaestus: check Claude", FACTORY_CLAUDE],
       ["Hephaestus: check Codex", FACTORY_CODEX],
     ]);
-    const [claude, codex] = [started[3]?.threadId, started[4]?.threadId];
     expect(t3.launches.at(-1)).toMatchObject({
       job: "Hephaestus: read usage",
-      threadId: claude,
+      threadId: started[3]?.threadId,
       turn: true,
     });
-    expect(manager.heldThreads()).toEqual(new Set([claude, codex]));
+    // Both setup threads are idle, so neither is held back from settling.
+    expect(manager.heldThreads()).toEqual(new Set());
     const instances = new Map(
       started.map((launch) => [launch.threadId, launch.providerInstanceId]),
     );
@@ -2367,7 +2502,7 @@ describe("WorkerManager setup thread reuse", () => {
       providerInstanceId: FACTORY_CLAUDE,
     });
     expect(t3.launches.at(-1)?.turn).toBeUndefined();
-    expect(manager.heldThreads()).toEqual(new Set([lastRun(), "t3"]));
+    expect(manager.heldThreads()).toEqual(new Set([lastRun()]));
   });
 
   it("keeps the thread after a turn whose script reported a failure, since the thread still works", async () => {
@@ -2393,9 +2528,10 @@ describe("WorkerManager setup thread reuse", () => {
     });
     // T3 still runs the hung turn, so its thread is left alone and a new one takes the next job.
     expect(events.thread("env-1", "t2")?.status).toBe("running");
-    expect(manager.heldThreads()).toEqual(new Set(["t3"]));
 
     clock += 30 * 60_000;
+    // T3 still reports the hung turn's run, so only its retirement keeps the next job out of it.
+    events.setStatus("env-1", "t2", "running");
     await manager.startUsageRead("env-1");
     expect(t3.launches.at(-1)).toMatchObject({
       title: "Hephaestus: setup (Claude)",
@@ -2412,7 +2548,12 @@ describe("WorkerManager setup thread reuse", () => {
     finishThread("t3", "You've hit your usage limit.");
     await manager.tick();
     expect(viewOf("env-1").tasks["test-codex"]?.detail).toMatchObject({ limited: true });
-    expect(manager.heldThreads()).toEqual(new Set(["t2"]));
+    await manager.startTests("env-1");
+    const codex = t3.launches.find(
+      (launch, index) => index > 2 && launch.job === "Hephaestus: check Codex",
+    );
+    expect(codex).toMatchObject({ title: "Hephaestus: setup (Codex)" });
+    expect(codex?.turn).toBeUndefined();
   });
 
   it("starts a new thread with the job when T3 refuses a turn to the current one", async () => {
@@ -2426,7 +2567,10 @@ describe("WorkerManager setup thread reuse", () => {
     });
     expect(t3.launches.at(-1)?.turn).toBeUndefined();
     expect(manager.latestTask("env-1", "usage")).toMatchObject({ threadId: lastRun() });
-    expect(manager.heldThreads()).toEqual(new Set([lastRun(), "t3"]));
+    expect(manager.heldThreads()).toEqual(new Set([lastRun()]));
+    // The refused thread was active in T3, so it is still settled once idle.
+    await settleIdle();
+    expect(t3.settled.has("t2")).toBe(true);
   });
 
   it("does not send a turn again when T3 ran it but its reply was lost", async () => {
@@ -2464,10 +2608,15 @@ describe("WorkerManager setup thread reuse", () => {
       detail: { reason: "T3 did not answer the launch; check the worker's link" },
     });
     expect(events.thread("env-1", "t2")?.status).toBe("completed");
-    expect(manager.heldThreads()).toEqual(new Set(["t3"]));
     expect(viewOf("env-1").blocker).toBe(
       "The last deploy failed: T3 did not answer the launch; check the worker's link",
     );
+    await manager.startUsageRead("env-1");
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: read usage",
+      title: "Hephaestus: setup (Claude)",
+    });
+    expect(t3.launches.at(-1)?.turn).toBeUndefined();
   });
 
   it("fails a turn at once, and replaces its thread, when T3 no longer has the thread", async () => {
@@ -2482,7 +2631,6 @@ describe("WorkerManager setup thread reuse", () => {
       status: "failed",
       detail: { reason: "the thread ended unavailable" },
     });
-    expect(manager.heldThreads()).toEqual(new Set(["t3"]));
     await manager.startTests("env-1");
     const check = t3.launches.at(-2);
     expect(check).toMatchObject({
@@ -2547,7 +2695,14 @@ describe("WorkerManager setup thread reuse", () => {
     });
     expect(check?.turn).toBeUndefined();
     expect(check?.threadId).not.toBe("t2");
-    expect(manager.heldThreads()).toEqual(new Set([check?.threadId, "t3"]));
+    await passTests();
+    await manager.startTests("env-1");
+    expect(
+      t3.launches.slice(-2).map((launch) => [launch.job, launch.threadId, launch.turn]),
+    ).toEqual([
+      ["Hephaestus: check Claude", check?.threadId, true],
+      ["Hephaestus: check Codex", "t3", true],
+    ]);
   });
 
   it("checks Codex in a fresh setup thread after its sign-in, and keeps Claude's thread", async () => {
@@ -2562,7 +2717,14 @@ describe("WorkerManager setup thread reuse", () => {
       providerInstanceId: FACTORY_CODEX,
     });
     expect(check?.turn).toBeUndefined();
-    expect(manager.heldThreads()).toEqual(new Set(["t2", check?.threadId]));
+    await passTests();
+    await manager.startTests("env-1");
+    expect(
+      t3.launches.slice(-2).map((launch) => [launch.job, launch.threadId, launch.turn]),
+    ).toEqual([
+      ["Hephaestus: check Claude", "t2", true],
+      ["Hephaestus: check Codex", check?.threadId, true],
+    ]);
   });
 
   it("counts only a turn's own reply, not one an earlier turn left in the thread", async () => {
@@ -2614,7 +2776,7 @@ describe("WorkerManager setup thread reuse", () => {
     });
     expect(fresh?.turn).toBeUndefined();
     expect(manager.latestTask("env-1", "usage")).toMatchObject({ threadId: fresh?.threadId });
-    expect(manager.heldThreads()).toEqual(new Set([fresh?.threadId, "t3"]));
+    expect(manager.heldThreads()).toEqual(new Set([fresh?.threadId]));
   });
 
   it("sends a turn again, with the same request id, when T3 shows no run for it", async () => {
@@ -2691,11 +2853,11 @@ describe("WorkerManager setup thread reuse", () => {
     });
     expect(signIn?.turn).toBeUndefined();
     expect(signIn?.message).toContain("request_secret");
-    // Waiting on the owner's token is not an end, and the setup threads stay as they were.
+    // Waiting on the owner's token is not an end, and holds no setup thread back from settling.
     events.setStatus("env-1", signIn?.threadId ?? "", "waiting");
     await manager.tick();
     expect(manager.latestTask("env-1", "claude-sign-in")?.status).toBe("running");
-    expect(manager.heldThreads()).toEqual(new Set(["t2", "t3"]));
+    expect(manager.heldThreads()).toEqual(new Set());
     finishThread(lastRun(), "TOKEN-SET length=108");
     await manager.tick();
     expect(manager.latestTask("env-1", "claude-sign-in")?.status).toBe("succeeded");

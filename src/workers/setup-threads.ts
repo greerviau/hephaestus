@@ -53,8 +53,8 @@ const TURN_COLUMNS =
  * Runs each worker's setup jobs as turns in one long-lived T3 thread per factory instance, instead
  * of a thread per job. A job waits while that thread runs another turn. A thread past
  * SETUP_THREAD_MAX_AGE_MS, one whose last turn ended other than completed, one whose turn hung,
- * and one T3 refuses a message to are retired, and the next job starts a fresh thread. A retired
- * thread that has ended is settled like any other factory thread; the current ones are held.
+ * and one T3 refuses a message to are retired, and the next job starts a fresh thread. A setup
+ * thread is settled like any other factory thread once it ends with no turn under way or to send.
  */
 export class SetupThreads {
   constructor(
@@ -127,14 +127,18 @@ export class SetupThreads {
   }
 
   /**
-   * The setup threads that may take another turn, which Hephaestus does not settle. One past
-   * its age takes none, so it is settled even on a worker that runs no more setup jobs.
+   * The setup threads Hephaestus does not settle: those with a turn under way or still to be
+   * sent, and the current ones on each worker in `waiting`, where a job waits to send its turn.
+   * An idle one is settled, and T3 brings it back to the active list when its next turn runs.
    */
-  held(): Set<string> {
-    const since = new Date(this.now().getTime() - SETUP_THREAD_MAX_AGE_MS).toISOString();
+  held(waiting: readonly string[]): Set<string> {
     const rows = this.db
-      .prepare("SELECT thread_id FROM setup_threads WHERE started_at > ?")
-      .all(since) as { thread_id: string }[];
+      .prepare(
+        `SELECT thread_id FROM setup_turns WHERE thread_id IS NOT NULL
+         UNION SELECT thread_id FROM setup_threads
+         WHERE environment_id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(JSON.stringify(waiting)) as { thread_id: string }[];
     return new Set(rows.map((row) => row.thread_id));
   }
 

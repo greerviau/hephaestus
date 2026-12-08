@@ -348,9 +348,12 @@ export class WorkerManager {
     );
   }
 
-  /** The setup threads that take setup jobs as turns, which are not settled while they do. */
+  /** The setup threads a turn runs in or a setup job waits to send one to, which are not settled. */
   heldThreads(): Set<string> {
-    return this.setup.held();
+    const waiting = this.runningTasks().filter(
+      (task) => task.threadId === null && TURN_KINDS.has(task.kind),
+    );
+    return this.setup.held(waiting.map((task) => task.environmentId));
   }
 
   private get db(): Database {
