@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { T3ToolError } from "../../src/t3/connection.js";
-import { SHA, harness, implementResult, pr, type Harness } from "./harness.js";
+import { waitsOnLead } from "../../src/factory/lead-runs.js";
+import {
+  MERGE,
+  SHA,
+  checks,
+  harness,
+  implementResult,
+  pr,
+  reviewResult,
+  type Harness,
+} from "./harness.js";
 
 /** Records the implement thread a task's launch started, as T3 answered it, before the task learned of it. */
 function recordedThread(h: Harness, id: number, threadId: string): void {
@@ -604,5 +614,217 @@ describe("the lead's queue", () => {
     await queued;
 
     expect(h.tasks.get(next).stage).toBe("Implementing");
+  });
+});
+
+/** Takes a task through its implement thread, which ends with no result, to the lead. */
+async function escalatedToLead(h: Harness, id: number, prNumber: number): Promise<string> {
+  await h.pipeline.queue(id, "brief");
+  const thread = h.tasks.get(id).implementThread ?? "";
+  h.github.prs.set(prNumber, pr(prNumber, SHA));
+  h.tasks.update(id, { prNumber, headSha: SHA });
+  h.finish(thread, "stuck", "completed");
+  await h.pipeline.tick();
+  expect(h.tasks.get(id)).toMatchObject({ stage: "Escalated", escalatedTo: "lead" });
+  return thread;
+}
+
+describe("the lead moving escalated and deferred tasks", () => {
+  it("defers an escalated task behind a queued task, and restarts it on its thread once that task merges", async () => {
+    const h = oneThread(harness());
+    const page = admitted(h, "Settings page");
+    const store = admitted(h, "Settings store");
+    const thread = await escalatedToLead(h, page, 6);
+    // The escalated task holds the one thread slot, so the task it needs waits in the queue.
+    await h.pipeline.queue(store, "Build the settings store.");
+    expect(h.tasks.get(store).stage).toBe("Queued");
+
+    await h.pipeline.defer(page, "needs the settings store", store);
+    const deferred = h.tasks.get(page);
+    expect(deferred).toMatchObject({
+      stage: "Admitted",
+      escalatedTo: null,
+      reason: null,
+      deferReason: "needs the settings store",
+      deferAfter: store,
+      implementThread: thread,
+      prNumber: 6,
+    });
+    expect(waitsOnLead(deferred)).toBe(false);
+    expect(h.board.at(-1)).toBe(
+      `h${String(page)} park: Deferred until task ${String(store)} is finished: needs the settings store`,
+    );
+
+    // The deferral frees the slot, so the queued task starts, and then merges.
+    await h.pipeline.tick();
+    expect(h.tasks.get(store).stage).toBe("Implementing");
+    const storeThread = h.tasks.get(store).implementThread ?? "";
+    h.github.prs.set(
+      7,
+      pr(7, SHA, {
+        headBranch: `factory/0123abcd-task-${String(store)}`,
+        body: `Closes #${String(h.tasks.get(store).issueNumber)}.\n\n## Deploy requirements\n\nnone\n`,
+      }),
+    );
+    h.finish(storeThread, implementResult(7, SHA));
+    await h.pipeline.tick();
+    expect(h.tasks.get(store)).toMatchObject({ stage: "Reviewing", waiting: null });
+    h.finish(h.tasks.get(store).reviewThread ?? "", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("success"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(store).stage).toBe("Done");
+    expect(h.tasks.get(page).stage).toBe("Admitted");
+
+    // Back with the lead, which restarts it on its own thread, branch, and PR.
+    await h.pipeline.tick();
+    expect(waitsOnLead(h.tasks.get(page))).toBe(true);
+    expect(
+      h.board.some((line) =>
+        line.startsWith(`h${String(page)} hand back: Task ${String(store)} is finished`),
+      ),
+    ).toBe(true);
+    const launches = h.t3.launches.length;
+    await h.pipeline.queue(page, "Build on the settings store.");
+    expect(h.tasks.get(page)).toMatchObject({
+      stage: "Implementing",
+      implementThread: thread,
+      deferReason: null,
+      brief: "Build on the settings store.",
+      restarts: 1,
+    });
+    expect(h.t3.launches).toHaveLength(launches);
+    expect(h.t3.sends.at(-1)?.message).toContain("Build on the settings store.");
+  });
+
+  it("defers a task escalated to the owner, which no longer waits on the owner", async () => {
+    const h = harness();
+    const id = admitted(h, "With the owner");
+    const other = admitted(h, "Other");
+    await escalatedToLead(h, id, 6);
+    await h.pipeline.escalateToOwner(id, "needs a product decision");
+
+    await h.pipeline.defer(id, "the other task settles it", other);
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Admitted",
+      escalatedTo: null,
+      reason: null,
+      ownerQuestion: false,
+      deferAfter: other,
+    });
+    expect(h.tasks.events(id).at(-2)).toMatchObject({
+      kind: "stage:Admitted",
+      detail: "the lead deferred the work",
+    });
+  });
+
+  it("queues a deferred task whose work never started, and restarts an escalated one with queue_work", async () => {
+    const h = harness();
+    const fresh = admitted(h, "Fresh");
+    const started = admitted(h, "Started");
+    const thread = await escalatedToLead(h, started, 6);
+    h.pipeline.setPaused(true);
+    await h.pipeline.defer(fresh, "later");
+    await h.pipeline.startWork(fresh, "Go.");
+    expect(h.tasks.get(fresh)).toMatchObject({ stage: "Queued", deferReason: null, brief: "Go." });
+    h.pipeline.setPaused(false);
+
+    await h.pipeline.queue(started, "Try the other parser.");
+    expect(h.tasks.get(started)).toMatchObject({ stage: "Implementing", implementThread: thread });
+    expect(h.t3.sends.at(-1)?.message).toContain("Try the other parser.");
+  });
+
+  it("queues a task escalated to the owner before its work started, which no longer waits on the owner", async () => {
+    const h = harness();
+    const id = admitted(h, "Unclear");
+    await h.pipeline.escalateToOwner(id, "needs a product decision");
+    expect(h.tasks.get(id).ownerQuestion).toBe(true);
+    h.pipeline.setPaused(true);
+
+    await h.pipeline.startWork(id, "Go with the simple option.");
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Queued",
+      escalatedTo: null,
+      ownerQuestion: false,
+      restarts: 1,
+    });
+  });
+
+  it("settles a deferred task whose PR merged outside Hephaestus when the lead takes it up", async () => {
+    const h = harness();
+    const id = admitted(h, "Merged meanwhile");
+    const other = admitted(h, "Other");
+    await escalatedToLead(h, id, 6);
+    await h.pipeline.defer(id, "later", other);
+    h.github.prs.set(6, pr(6, SHA, { state: "MERGED", mergeSha: MERGE }));
+
+    await expect(h.pipeline.queue(id, "Go on.")).rejects.toThrow(/merged outside Hephaestus/);
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Done", foreignMerge: true });
+  });
+
+  it("settles an escalated task's merged PR instead of deferring it", async () => {
+    const h = harness();
+    const id = admitted(h, "Merged");
+    await escalatedToLead(h, id, 6);
+    h.github.prs.set(6, pr(6, SHA, { state: "MERGED", mergeSha: MERGE }));
+
+    await expect(h.pipeline.defer(id, "later")).rejects.toThrow(/merged outside Hephaestus/);
+    expect(h.tasks.get(id).stage).toBe("Done");
+  });
+
+  it("refuses to move a finished, parked, or running task, or to place a started task in the queue, and says why", async () => {
+    const h = harness();
+    const done = admitted(h, "Done");
+    const parked = admitted(h, "Parked");
+    const running = admitted(h, "Running");
+    const started = admitted(h, "Started");
+    const queued = admitted(h, "Queued");
+    await h.pipeline.abandon(done, "dropped");
+    await h.pipeline.escalateToOwner(parked, "needs a decision");
+    await h.pipeline.park(parked, {});
+    await h.pipeline.queue(running, "brief");
+    await escalatedToLead(h, started, 6);
+    h.pipeline.setPaused(true);
+    await h.pipeline.queue(queued, "brief");
+
+    for (const move of [
+      () => h.pipeline.defer(done, "later"),
+      () => h.pipeline.queue(done, "brief"),
+      () => h.pipeline.startWork(done, "brief"),
+    ]) {
+      await expect(move()).rejects.toThrow(/Abandoned, so \w+ has nothing to move/);
+    }
+    for (const move of [
+      () => h.pipeline.defer(parked, "later"),
+      () => h.pipeline.queue(parked, "brief"),
+      () => h.pipeline.startWork(parked, "brief"),
+    ]) {
+      await expect(move()).rejects.toThrow(/parked: the owner set it aside/);
+    }
+    for (const move of [
+      () => h.pipeline.defer(running, "later"),
+      () => h.pipeline.queue(running, "brief"),
+      () => h.pipeline.startWork(running, "other brief"),
+    ]) {
+      await expect(move()).rejects.toThrow(/Implementing, so its work is under way/);
+    }
+    await expect(h.pipeline.queue(started, "brief", queued)).rejects.toThrow(
+      /goes on from its implement thread at once.*without before_task_id/,
+    );
+    await expect(h.pipeline.startWork(999, "brief")).rejects.toThrow(/no task 999/);
+    expect(h.tasks.get(started).stage).toBe("Escalated");
+    expect(h.tasks.get(parked).stage).toBe("Parked");
+  });
+
+  it("refuses to defer an escalated task whose thread still runs", async () => {
+    const h = harness();
+    const id = admitted(h, "Still running");
+    await h.pipeline.queue(id, "brief");
+    await h.pipeline.escalateToOwner(id, "needs a decision");
+
+    await expect(h.pipeline.defer(id, "later")).rejects.toThrow(
+      /still has a thread running.*once the thread ends/,
+    );
+    expect(h.tasks.get(id).stage).toBe("Escalated");
   });
 });

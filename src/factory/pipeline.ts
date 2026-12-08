@@ -673,30 +673,109 @@ export class Pipeline {
   }
 
   /**
-   * The lead's queue_work: puts an admitted task, or a task escalated to the
-   * lead that never launched a thread, in the queue with its brief, before
-   * `before` or at the end. A queued task moves and takes the new brief. A
-   * pass then starts what the limits allow.
+   * The lead's queue_work: puts a task in the queue with its brief, before `before` or at the
+   * end. A queued task moves and takes the new brief. A task whose work started, escalated or
+   * deferred, goes on from its implement thread with the brief instead, since its branch and PR
+   * stay. A pass then starts what the limits allow.
    */
   async queue(taskId: number, brief: string, before?: number): Promise<Task> {
-    await this.withTask(taskId, async () => {
-      const task = this.tasks.get(taskId);
-      if (task.stage !== "Admitted" && task.stage !== "Queued" && !neverLaunched(task)) {
-        throw new Error(
-          `Task ${String(taskId)} is ${task.stage}${task.escalatedTo === "owner" ? " with the owner" : ""}; queue_work needs an admitted or queued task.`,
-        );
-      }
-      this.refuseWhileStarting(task, "moved or given a new brief");
+    await this.withTask(taskId, () => this.takeUp(taskId, brief, "queue_work", before));
+    await this.passAfterQueuing();
+    return this.tasks.get(taskId);
+  }
+
+  /**
+   * Moves a task the lead names to work with its brief, from any stage that holds no work in
+   * flight: a task that never started waits in the queue, and one whose work started restarts
+   * on its implement thread. Escalated, to the lead or the owner, and deferred tasks both go.
+   */
+  private async takeUp(
+    taskId: number,
+    brief: string,
+    tool: "queue_work" | "start_work",
+    before?: number,
+  ): Promise<void> {
+    const task = this.tasks.get(taskId);
+    if (this.restartedWith(task, brief)) {
+      // An earlier call with this brief moved the task, and a step after that failed, such as
+      // a send whose reply was lost. Repeating it finishes those steps; the send carries the
+      // same request id, so T3 applies the message once.
+      await this.changeStage(
+        taskId,
+        "Implementing",
+        LEAD_RESTARTED,
+        {},
+        { stays: true, thread: task.implementThread ?? undefined },
+      );
+      await this.advance(task);
+      return;
+    }
+    this.refuseUnmovable(task, tool);
+    this.refuseWhileStarting(task, "moved or given a new brief");
+    if (tool === "queue_work") {
       const blockers = this.tasks.blockers(task);
       if (blockers.length > 0) {
         throw new Error(
           `${blockedReason(task, blockers)} Hephaestus defers task ${String(taskId)} until they finish, then gives it back.`,
         );
       }
+    }
+    if (!workBegan(task)) {
       await this.enqueue(task, before, brief);
-    });
-    await this.passAfterQueuing();
-    return this.tasks.get(taskId);
+      return;
+    }
+    if (before !== undefined) {
+      throw new Error(
+        `Task ${String(taskId)}'s work already started, so it goes on from its implement thread at once and takes no place in the queue. Call ${tool} again without before_task_id.`,
+      );
+    }
+    await this.refuseOnUnrecordedMerge(task);
+    // The board task moves before the thread resumes, or at once though the thread may wait for
+    // a free slot, so the lead's run cannot leave the task where a hand-back cannot reach it.
+    await this.restart(
+      task,
+      LEAD_RESTARTED,
+      `New brief from the lead:\n\n${brief}\n\nContinue the work.\n\n${implementBlock()}`,
+      {
+        brief,
+        ...NOT_ESCALATED,
+        ...NOT_DEFERRED,
+        ownerQuestion: false,
+        waiting: null,
+        ...freshRounds(task),
+        restarts: task.restarts + 1,
+      },
+    );
+  }
+
+  /**
+   * Refuses to move a task the lead's tools cannot move, with what the lead can do instead: a
+   * finished task, one the owner parked, one whose work is in flight, which a move would run
+   * twice, and a rollback.
+   */
+  private refuseUnmovable(task: Task, tool: "queue_work" | "start_work" | "defer_work"): void {
+    const id = String(task.id);
+    if (task.stage === "Done" || task.stage === "Abandoned") {
+      throw new Error(
+        `Task ${id} is ${task.stage}, so ${tool} has nothing to move. File a new issue for any work left.`,
+      );
+    }
+    if (task.stage === "Parked") {
+      throw new Error(
+        `Task ${id} is parked: the owner set it aside until they answer, so only the owner can take it up. It comes back to the owner when its time is up.`,
+      );
+    }
+    if (!MOVABLE.includes(task.stage)) {
+      throw new Error(
+        `Task ${id} is ${task.stage}, so its work is under way, and ${tool} could run it twice. If that step fails, the task is escalated, and ${tool} can move it then.`,
+      );
+    }
+    // A rollback stays with the owner: the lead's restart would rebuild the reverted work.
+    if (task.reverting) {
+      throw new Error(
+        `Task ${id} is rolling back a failed merge, which only the owner can approve or abandon, so ${tool} cannot move it. Leave it with the owner, and once the rollback is done the task comes back to be implemented again.`,
+      );
+    }
   }
 
   /**
@@ -719,7 +798,7 @@ export class Pipeline {
       }
     }
     const restarted = task.stage === "Escalated";
-    const detail = restarted ? "the lead restarted the work" : "the lead queued the work";
+    const detail = restarted ? LEAD_RESTARTED : "the lead queued the work";
     // Off the lead's queue on the board first: a task queued while its board task stays on the
     // lead's ready list would come back to the lead. A board that refuses changes nothing.
     await this.changeStage(
@@ -731,6 +810,8 @@ export class Pipeline {
         restarts: restarted ? restarts + 1 : restarts,
         waiting: null,
         ...NOT_ESCALATED,
+        ...NOT_DEFERRED,
+        ownerQuestion: false,
         workerEnv: this.keptWorker(task),
       }),
       { board: "first", before },
@@ -757,9 +838,10 @@ export class Pipeline {
   }
 
   /**
-   * The lead's defer_work: keeps an admitted or queued task out of the queue
-   * until `after` is Done or Abandoned, or with no `after`, until any task is.
-   * Its board task leaves the lead's ready list until then.
+   * The lead's defer_work: keeps a task out of the queue, as an admitted task, until `after` is
+   * Done or Abandoned, or with no `after`, until any task is. An escalated task leaves its
+   * escalation and frees its slots; its thread, branch, and PR stay for when the lead takes it
+   * up again. Its board task leaves the lead's ready list until then.
    */
   defer(taskId: number, reason: string, after?: number): Promise<Task> {
     return this.withTask(taskId, () => this.deferNow(taskId, reason, after, false));
@@ -773,13 +855,17 @@ export class Pipeline {
     blocked: boolean,
   ): Promise<Task> {
     const task = this.tasks.get(taskId);
-    if (task.stage !== "Admitted" && task.stage !== "Queued") {
-      throw new Error(
-        `Task ${String(taskId)} is ${task.stage}; defer_work needs an admitted or queued task.`,
-      );
-    }
+    this.refuseUnmovable(task, "defer_work");
     // T3 may already have its thread, which a deferral would leave running unwatched.
     this.refuseWhileStarting(task, "deferred");
+    if (
+      task.stage === "Escalated" &&
+      this.options.events.busy().some((each) => each.taskId === String(taskId))
+    ) {
+      throw new Error(
+        `Task ${String(taskId)} still has a thread running, which a deferral would leave unwatched. Defer it once the thread ends, or restart it with start_work.`,
+      );
+    }
     if (after !== undefined) {
       if (after === taskId) throw new Error("A task cannot be deferred until itself finishes.");
       const target = this.tasks.find(after);
@@ -788,6 +874,8 @@ export class Pipeline {
         throw new Error(`Task ${String(after)} is already finished.`);
       }
     }
+    // A PR merged while the task waited would otherwise be found only when the lead takes it up.
+    if (task.stage === "Escalated") await this.refuseOnUnrecordedMerge(task);
     const note = deferralNote(reason, after ?? null);
     // Taken before the board call, so a task that finishes meanwhile still ends the deferral.
     const deferMark = this.tasks.lastEventId();
@@ -805,7 +893,15 @@ export class Pipeline {
       waiting: null,
       workerEnv: this.keptWorker(task),
     };
-    if (task.stage === "Queued") {
+    if (task.stage === "Escalated") {
+      await this.changeStage(
+        taskId,
+        "Admitted",
+        "the lead deferred the work",
+        { ...fields, ...NOT_ESCALATED, ownerQuestion: false },
+        { board: "none" },
+      );
+    } else if (task.stage === "Queued") {
       await this.changeStage(
         taskId,
         "Admitted",
@@ -875,56 +971,14 @@ export class Pipeline {
     }
   }
 
-  /** The lead's start_work: restarts a task escalated to the lead with a new brief. */
+  /**
+   * The lead's start_work: restarts a task with a new brief, as {@link queue} does, without a
+   * place in the queue or a check of the issues that block its issue.
+   */
   async startWork(taskId: number, brief: string): Promise<Task> {
-    const task = await this.withTask(taskId, () => this.startWorkNow(taskId, brief));
-    if (task.stage === "Queued") await this.passAfterQueuing();
+    await this.withTask(taskId, () => this.takeUp(taskId, brief, "start_work"));
+    if (this.tasks.get(taskId).stage === "Queued") await this.passAfterQueuing();
     return this.tasks.get(taskId);
-  }
-
-  private async startWorkNow(taskId: number, brief: string): Promise<Task> {
-    const task = this.tasks.get(taskId);
-    if (neverLaunched(task)) {
-      // Work that never started waits its turn in the queue like any other.
-      await this.enqueue(task, undefined, brief);
-      return this.tasks.get(taskId);
-    }
-    if (task.stage === "Escalated" && task.escalatedTo === "lead") {
-      await this.refuseOnUnrecordedMerge(task);
-      // A fresh brief replaces the escalation; an open PR stays, and the implementer continues it.
-      // The board task moves before the thread resumes, or at once though the thread may wait
-      // for a free slot, so the lead's run cannot leave the task where a hand-back cannot reach it.
-      await this.restart(
-        task,
-        "the lead restarted the work",
-        `New brief from the lead:\n\n${brief}\n\nContinue the work.\n\n${implementBlock()}`,
-        {
-          brief,
-          ...NOT_ESCALATED,
-          waiting: null,
-          ...freshRounds(task),
-          restarts: task.restarts + 1,
-        },
-      );
-      return this.tasks.get(taskId);
-    }
-    if (this.restartedWith(task, brief)) {
-      // An earlier start_work with this brief moved the task, and a step after that failed,
-      // such as a send whose reply was lost. Repeating it finishes those steps; the send
-      // carries the same request id, so T3 applies the message once.
-      await this.changeStage(
-        taskId,
-        "Implementing",
-        "the lead restarted the work",
-        {},
-        { stays: true, thread: task.implementThread ?? undefined },
-      );
-      await this.advance(task);
-      return this.tasks.get(taskId);
-    }
-    throw new Error(
-      `Task ${String(taskId)} is ${task.stage}${task.escalatedTo === "owner" ? " with the owner" : ""}; start_work needs a task escalated to the lead. Put an admitted task in the queue with queue_work.`,
-    );
   }
 
   /** Whether the task's latest stage change was the lead's restart with this brief. */
@@ -934,9 +988,7 @@ export class Pipeline {
       .events(task.id)
       .filter((event) => kindStage(event.kind) !== undefined)
       .at(-1);
-    return (
-      last?.kind === stageKind("Implementing") && last.detail === "the lead restarted the work"
-    );
+    return last?.kind === stageKind("Implementing") && last.detail === LEAD_RESTARTED;
   }
 
   /** The owner's approval on the dashboard of the merge the task waits for, at the head shown there. */
@@ -2956,6 +3008,7 @@ export class Pipeline {
     if (
       task.stage === "Escalated" ||
       task.stage === "Parked" ||
+      (task.stage === "Admitted" && workBegan(task)) ||
       TRANSITIONS_TO_DONE.has(task.stage)
     ) {
       await this.changeStage(task.id, "Done", "merged outside Hephaestus", fields);
@@ -3469,15 +3522,16 @@ function implementRequest(task: Task): string {
   return `hephaestus-implement-${String(task.id)}-${task.revertPr === null ? "0" : String(task.revertPr)}`;
 }
 
-/** A task escalated to the lead before any implement thread launched for it. */
-function neverLaunched(task: Task): boolean {
-  return (
-    task.stage === "Escalated" &&
-    task.escalatedTo === "lead" &&
-    task.implementThread === null &&
-    task.startedAt === null
-  );
+/** Whether the task's implement thread ever launched or its work started. */
+function workBegan(task: Task): boolean {
+  return task.implementThread !== null || task.startedAt !== null;
 }
+
+/** The stages the lead's tools move a task from, which hold no work in flight. */
+const MOVABLE: readonly Stage[] = ["Admitted", "Queued", "Escalated"];
+
+/** The stage change detail of the lead's restart, which a repeated call with the same brief finds. */
+const LEAD_RESTARTED = "the lead restarted the work";
 
 /** Whether a task not among `ahead` now stands before `id` in the queue. */
 function movedAhead(

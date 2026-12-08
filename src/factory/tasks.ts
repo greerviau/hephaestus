@@ -275,7 +275,9 @@ export function mergeHadNoChecks(detail: string): boolean {
  * {@link TaskStore.transition} refuses any change it does not list.
  */
 export const TRANSITIONS: Record<Stage, readonly Stage[]> = {
-  Admitted: ["Queued", "Escalated", "Abandoned"],
+  // Implementing when the lead takes up a task deferred after its work started; Merging and Done
+  // only for its PR found merged meanwhile.
+  Admitted: ["Queued", "Implementing", "Escalated", "Merging", "Abandoned", "Done"],
   // Implementing only once the implement thread launches; back to Admitted when the lead defers it.
   Queued: ["Implementing", "Admitted", "Escalated", "Abandoned"],
   // Done straight from Implementing, Reviewing, or Merging is a PR merged outside Hephaestus.
@@ -285,8 +287,18 @@ export const TRANSITIONS: Record<Stage, readonly Stage[]> = {
   Merging: ["Validating", "Implementing", "Escalated", "Abandoned", "Done"],
   Validating: ["Done", "Reverting", "Escalated"],
   Reverting: ["Implementing", "Escalated"],
-  // Queued when the lead restarts a task that never launched a thread; Parked when the owner sets it aside.
-  Escalated: ["Queued", "Implementing", "Merging", "Reverting", "Parked", "Abandoned", "Done"],
+  // Queued when the lead restarts a task that never launched a thread; Admitted when the lead
+  // defers it; Parked when the owner sets it aside.
+  Escalated: [
+    "Admitted",
+    "Queued",
+    "Implementing",
+    "Merging",
+    "Reverting",
+    "Parked",
+    "Abandoned",
+    "Done",
+  ],
   // Escalated again when its re-alert time comes. Unparked, work already started goes on, and a
   // task with none starts again from the queue, or from Admitted without a brief. Merging and Done
   // only for a PR found merged meanwhile.

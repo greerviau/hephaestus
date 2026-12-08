@@ -1658,6 +1658,19 @@ describe("Pipeline", () => {
     });
     // The lead would restart the reverted work, so the revert stays with the owner.
     await expect(h.pipeline.sendToLead(id, "lead, take it")).rejects.toThrow(/revert/);
+    for (const move of [
+      () => h.pipeline.startWork(id, "brief"),
+      () => h.pipeline.queue(id, "brief"),
+      () => h.pipeline.defer(id, "later"),
+    ]) {
+      await expect(move()).rejects.toThrow(/rolling back a failed merge.*Leave it with the owner/);
+    }
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Escalated",
+      escalatedTo: "owner",
+      ownerAction: "revert-merge",
+      reverting: true,
+    });
     await h.pipeline.approveMerge(id, SHA2);
     await h.pipeline.tick();
     expect(h.github.merged).toEqual([5, 9]);
@@ -3071,11 +3084,22 @@ describe("Pipeline", () => {
     expect(h.t3.sends.at(-1)?.message).toContain("Try the other parser.");
   });
 
-  it("refuses start_work on a task that is with the owner", async () => {
+  it("lets the lead restart a task that is with the owner in its implement thread", async () => {
     const h = harness();
     const id = admitted(h);
+    await h.pipeline.queue(id, "brief");
+    h.finish("t1", "stuck", "completed");
+    await h.pipeline.tick();
     await h.pipeline.escalateToOwner(id, "needs a product decision");
-    await expect(h.pipeline.startWork(id, "brief")).rejects.toThrow(/with the owner/);
+
+    await h.pipeline.startWork(id, "Use the v2 API.");
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Implementing",
+      escalatedTo: null,
+      reason: null,
+      ownerQuestion: false,
+    });
+    expect(h.t3.sends.at(-1)?.message).toContain("Use the v2 API.");
   });
 });
 
@@ -4229,7 +4253,9 @@ describe("Pipeline lost replies and races", () => {
       h.t3.sends.filter((send) => send.message.includes("Try the other parser.")),
     ).toHaveLength(1);
     // A different brief is still refused while the task is already implementing.
-    await expect(h.pipeline.startWork(id, "Something else.")).rejects.toThrow(/start_work needs/);
+    await expect(h.pipeline.startWork(id, "Something else.")).rejects.toThrow(
+      /Implementing, so its work is under way/,
+    );
   });
 
   it("reads the result of a thread T3 resumed after a lost reply, though the scan finds its merge", async () => {
