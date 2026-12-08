@@ -1528,6 +1528,14 @@ describe("Task page", () => {
     expect(checksAfterMerge((await dashboard.get(`/work/${String(task)}`)).html)).toBe("Passed");
   });
 
+  it("says no checks ran after the merge when the merge commit had none", async () => {
+    dashboard = await startDashboard();
+    const task = validatingTask(dashboard.h);
+    dashboard.h.tasks.transition(task, "Done", `no checks ran on ${MERGE}`);
+
+    expect(checksAfterMerge((await dashboard.get(`/work/${String(task)}`)).html)).toBe("None ran");
+  });
+
   it("says the checks after the merge failed when the merge is being reverted", async () => {
     dashboard = await startDashboard();
     const task = validatingTask(dashboard.h);

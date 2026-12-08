@@ -5,6 +5,7 @@ import {
   changedIssueText,
   escalationReason,
   kindStage,
+  mergeHadNoChecks,
   readEscalation,
   stageKind,
   issueTextDigest,
@@ -866,7 +867,12 @@ function checkName(id: string): string {
 function checksAfterMerge(item: Task, events: TaskEvent[]): string {
   if (item.foreignMerge) return statusText("off", "Not checked");
   if (item.mergeSha === null) return statusText("off", "Not started");
-  if (item.stage === "Done") return statusText("done", "Passed");
+  if (item.stage === "Done") {
+    const done = events.findLast((event) => event.kind === stageKind("Done"));
+    return done !== undefined && mergeHadNoChecks(done.detail)
+      ? statusText("off", "None ran")
+      : statusText("done", "Passed");
+  }
   if (item.stage === "Validating") return statusText("run", "Running");
   const since = events.slice(
     events.findLastIndex((event) => event.kind === stageKind("Validating")),

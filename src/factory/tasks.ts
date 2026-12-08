@@ -258,6 +258,18 @@ export function readGateDetail(
       };
 }
 
+const NO_MERGE_CHECKS = "no checks ran on ";
+
+/** The detail of the stage event that ends validation: the merge commit's checks passed, or it had none. */
+export function validatedDetail(mergeSha: string, ran: boolean): string {
+  return `${ran ? "checks passed on " : NO_MERGE_CHECKS}${mergeSha}`;
+}
+
+/** Whether a Done event's detail says no checks ran on the merge commit. */
+export function mergeHadNoChecks(detail: string): boolean {
+  return detail.startsWith(NO_MERGE_CHECKS);
+}
+
 /**
  * Every stage change the pipeline may make. Tests walk this table, and
  * {@link TaskStore.transition} refuses any change it does not list.

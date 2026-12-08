@@ -2098,16 +2098,95 @@ describe("Pipeline", () => {
     });
   });
 
-  it("keeps waiting past the grace for a required check, a started check, or a commit with no checks", async () => {
+  it("finishes a merge whose commit gets no checks at all, and says none ran", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:titer"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("none"));
+    h.setClock(Date.parse("2026-11-25T12:09:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Validating",
+      waiting: "checks are running on the merge commit: ci, titer",
+    });
+
+    h.setClock(Date.parse("2026-11-25T12:11:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Done", waiting: null, expectedChecks: [] });
+    expect(h.tasks.events(id).at(-1)).toMatchObject({
+      kind: "stage:Done",
+      detail: `no checks ran on ${MERGE}`,
+    });
+    expect(h.github.reverted).toEqual([]);
+  });
+
+  it("finishes a task left overdue on a merge commit with no checks", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:titer"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("none"));
+    h.tasks.update(id, { waiting: "overdue: titer" });
+    h.setClock(Date.parse("2026-11-25T14:00:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Done", waiting: null });
+  });
+
+  it("keeps waiting on a merge commit with no checks while a workflow run on it is unfinished", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("none"));
+    h.github.runningWorkflows.add(MERGE);
+    h.setClock(Date.parse("2026-11-25T12:11:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Validating", expectedChecks: ["check:ci"] });
+
+    h.github.runningWorkflows.delete(MERGE);
+    h.github.commits.set(MERGE, checks("failure", ["check:ci"], ["check:ci"]));
+    h.setClock(Date.parse("2026-11-25T12:14:00Z"));
+    await h.pipeline.tick();
+    expect(h.github.reverted).toEqual([5]);
+  });
+
+  it("keeps waiting for a required check on a merge commit with no checks", async () => {
+    const h = harness((config) => {
+      config.projects["octo/app"] = {
+        policy: { preset: "standard", overrides: { requiredChecks: ["e2e"] } },
+      };
+    });
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:e2e"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("none"));
+    h.setClock(Date.parse("2026-11-25T12:11:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Validating",
+      waiting: "checks are running on the merge commit: e2e",
+      expectedChecks: ["check:e2e"],
+    });
+  });
+
+  it("keeps waiting past the grace for a required check or a started check", async () => {
     const required = harness((config) => {
       config.projects["octo/app"] = {
         policy: { preset: "standard", overrides: { requiredChecks: ["e2e"] } },
       };
     });
     const started = harness();
-    const empty = harness();
     const ids = [];
-    for (const h of [required, started, empty]) {
+    for (const h of [required, started]) {
       const id = admitted(h);
       await toReview(h, id);
       h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:e2e"] }));
@@ -2122,8 +2201,7 @@ describe("Pipeline", () => {
       names: ["check:ci", "check:e2e"],
       finished: ["check:ci"],
     });
-    empty.github.commits.set(MERGE, checks("none"));
-    for (const [i, h] of [required, started, empty].entries()) {
+    for (const [i, h] of [required, started].entries()) {
       h.setClock(Date.parse("2026-11-25T12:11:00Z"));
       await h.pipeline.tick();
       const task = h.tasks.get(ids[i] ?? -1);
