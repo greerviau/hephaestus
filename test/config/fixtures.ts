@@ -2,7 +2,7 @@ import { DEFAULT_FACTORY, type FactoryConfig } from "../../src/config/document.j
 import type { ConfigStore, ConfigVersion } from "../../src/config/store.js";
 
 /**
- * Saves the settings `document` holds, such as its limits and projects, to the settings store, as
+ * Saves the settings a config holds, such as its limits and projects, to the settings store, as
  * the dashboard would. A version leaves them out, so a test that builds its factory from one
  * document saves them beside the version.
  */
@@ -11,7 +11,7 @@ export function saveSettingsOf(store: ConfigStore, document: FactoryConfig): voi
 }
 
 /**
- * Creates `document` as a version on the deployed one, approves and deploys it, and saves its
+ * Creates a config as a version on the deployed one, approves and deploys it, and saves its
  * settings, so the factory runs it as a whole.
  */
 export function deployConfig(store: ConfigStore, document = sampleConfig()): ConfigVersion {

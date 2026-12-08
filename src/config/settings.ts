@@ -12,8 +12,8 @@ import {
 import type { ConfigStore, ConfigVersion } from "./store.js";
 
 /**
- * The parts of `factory` the settings store holds, which a save applies at once. Config versions
- * leave them out; the rest of `factory`, such as `threadSkills`, stays in versions.
+ * The parts of factory the settings store holds, which a save applies at once. Config versions
+ * leave them out; the rest of factory, such as threadSkills, stays in versions.
  */
 const STORED_FACTORY = [
   "limits",
@@ -30,8 +30,8 @@ const STORED_FACTORY = [
 ] as const;
 
 /**
- * The setting that holds the factory projects: each project's `policy`, `audits`, and `t3Title`,
- * keyed by repo. A project's `skills` stay in versions, so the settings never hold them.
+ * The setting that holds the factory projects: each project's policy, audits, and t3Title,
+ * keyed by repo. A project's skills stay in versions, so the settings never hold them.
  */
 const PROJECTS_KEY = "projects";
 
@@ -65,7 +65,7 @@ export class SettingValidationError extends Error {
 const SEGMENT = /^[A-Za-z0-9_-]+$/;
 
 /**
- * The config path a key names. A key is `projects`, or a dotted path into one of the stored parts
+ * The config path a key names. A key is projects, or a dotted path into one of the stored parts
  * of factory, such as factory.limits.threads, so a setting replaces one part of the config.
  */
 function settingPath(key: string): string[] {
@@ -88,7 +88,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The projects as the settings hold them: each project without its `skills`. */
+/** The projects as the settings hold them: each project without its skills. */
 function storedProjects(projects: unknown): unknown {
   if (!isRecord(projects)) return projects;
   const stored: Record<string, unknown> = {};
@@ -104,23 +104,24 @@ function storedProjects(projects: unknown): unknown {
   return stored;
 }
 
-/** A value read from a config at `path`, as the settings hold it. */
+/** A value read from a config at path, as the settings hold it. */
 function stored(path: string[], value: unknown): unknown {
   return path.length === 1 && path[0] === PROJECTS_KEY ? storedProjects(value) : value;
 }
 
 /**
- * Sets a saved setting in `document`. The projects setting decides which projects exist, and each
- * keeps the `skills` its version gives it.
+ * Sets a saved setting in a config. The projects setting decides which projects exist, and each
+ * keeps the skills its version gives it, never ones the value brings from another version.
  */
 function place(document: Record<string, unknown>, path: string[], value: unknown): void {
-  if (!(path.length === 1 && path[0] === PROJECTS_KEY && isRecord(value))) {
-    setAt(document, path, value);
+  const setting = stored(path, value);
+  if (!(path.length === 1 && path[0] === PROJECTS_KEY && isRecord(setting))) {
+    setAt(document, path, setting);
     return;
   }
   const versioned = document.projects as Record<string, ProjectConfig> | undefined;
   const projects: Record<string, unknown> = {};
-  for (const [repo, project] of Object.entries(value)) {
+  for (const [repo, project] of Object.entries(setting)) {
     const skills = projectFor(versioned, repo)?.skills;
     defineOwn(
       projects,
@@ -132,8 +133,8 @@ function place(document: Record<string, unknown>, path: string[], value: unknown
 }
 
 /**
- * A config without the parts the settings store holds, as a config version keeps it: `factory`
- * without its stored parts, and only the projects that load skills, each with only its `skills`.
+ * A config without the parts the settings store holds, as a config version keeps it: factory
+ * without its stored parts, and only the projects that load skills, each with only its skills.
  */
 export function versionedConfig(config: unknown): unknown {
   if (!isRecord(config)) return config;
@@ -192,8 +193,8 @@ export class SettingsStore {
   }
 
   /**
-   * Saves each stored part that `config` sets differently from the settings in force, as `save`
-   * does, in one transaction, so a form that edits several parts saves all of them or none.
+   * Saves each stored part the given config sets differently from the settings in force, as a
+   * single save does, in one transaction, so a form that edits several parts saves all of them or none.
    * Returns the keys it saved.
    */
   saveFrom({ config, author }: { config: FactoryConfig; author: SettingAuthor }): string[] {

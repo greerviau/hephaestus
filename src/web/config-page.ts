@@ -340,7 +340,7 @@ export function settingsSaveBar(submitted: URLSearchParams | undefined): string 
 /**
  * The save bar of a form that saves settings and part of the versioned config. The settings apply
  * at once whatever a deploy does; a change to the versioned part saves a version, which Deploy now
- * deploys and a deploy under way refuses with the save hold. `hint` says which part is versioned.
+ * deploys and a deploy under way refuses with the save hold. The hint says which part is versioned.
  */
 export function mixedSaveBar(
   base: ConfigVersion,
@@ -370,7 +370,7 @@ export function baseFields(factory: Pick<FactoryPages, "store">, base: ConfigVer
 }
 
 /**
- * Whether a form was built from `base` and from the settings as they are now. A form without the
+ * Whether a form was built from its base version and from the settings as they are now. A form without the
  * settings field, such as one that saves only versioned config, is checked on its version alone.
  */
 export function isFresh(
@@ -448,10 +448,10 @@ export function saveVersion(
 }
 
 /**
- * Saves a form's config built on `base` with the saved settings in place: each setting it changes
- * applies at once, and a change to the versioned config saves a version as `saveVersion` does.
- * With no version to save, it redirects to `saved` with `applied`, or with `unchanged` when
- * nothing changed. Returns the reasons instead when the config refuses the change, or when the
+ * Saves a form's config built on its base version with the saved settings in place: each setting it changes
+ * applies at once, and a change to the versioned config saves a version as a versioned save does.
+ * With no version to save, it redirects to the saved page, saying the settings applied or
+ * that nothing changed. Returns the reasons instead when the config refuses the change, or when the
  * versioned part changed while a deploy holds saving, and then saves nothing.
  */
 export function saveConfig(

@@ -8,7 +8,8 @@ import {
   type ResourceMachine,
   type ResourceMetric,
 } from "../config/resource-alerts.js";
-import { escapeHtml, section } from "./html.js";
+import { METRICS_MAX, metricsSettings, type MetricsSettings } from "../config/metrics.js";
+import { escapeHtml, section, setting } from "./html.js";
 
 const MACHINE_LABELS: Record<ResourceMachine, string> = { host: "Host", workers: "Workers" };
 
@@ -72,4 +73,52 @@ export function applyResourceAlerts(
   // Thresholds the form holds as they already read stay as saved, so an untouched section saves nothing.
   if (isDeepStrictEqual(settings, resourceAlertSettings(next.factory.resourceAlerts))) return;
   next.factory.resourceAlerts = settings;
+}
+
+const METRICS = [
+  {
+    key: "intervalMinutes",
+    label: "Minutes between samples",
+    hint: "How often the host's and workers' load, memory, and disk are read.",
+  },
+  {
+    key: "retentionDays",
+    label: "Days samples are kept",
+    hint: "Older samples are deleted.",
+  },
+] as const satisfies readonly { key: keyof MetricsSettings; label: string; hint: string }[];
+
+/** The Resource samples section: how often resource use is sampled and how long samples stay. */
+export function metricsFields(config: FactoryConfig, submitted?: URLSearchParams): string {
+  const saved = metricsSettings(config.factory.metrics);
+  const fields = METRICS.map(({ key, label, hint }) => {
+    const name = `metrics.${key}`;
+    const value = submitted?.get(name) ?? String(saved[key]);
+    return setting(
+      `f-metrics-${key}`,
+      label,
+      escapeHtml(hint),
+      `<input type="number" id="f-metrics-${key}" name="${name}" min="1" max="${String(METRICS_MAX[key])}" step="1" value="${escapeHtml(value)}" required>`,
+    );
+  }).join("");
+  return section({ title: "Resource samples", body: `<div class="grid2">${fields}</div>` });
+}
+
+/** Applies the Resource samples section to a config in place. A form without it leaves them as they are. */
+export function applyMetrics(next: FactoryConfig, form: URLSearchParams, errors: string[]): void {
+  if (!form.has("metrics.intervalMinutes")) return;
+  const settings = metricsSettings(next.factory.metrics);
+  for (const { key, label } of METRICS) {
+    const text = (form.get(`metrics.${key}`) ?? "").trim();
+    const value = Number(text);
+    const max = METRICS_MAX[key];
+    if (text === "" || !Number.isInteger(value) || value < 1 || value > max) {
+      errors.push(`${label}: give a whole number from 1 to ${String(max)}.`);
+    } else {
+      settings[key] = value;
+    }
+  }
+  // Values the form holds as they already read stay as saved, so an untouched section saves nothing.
+  if (isDeepStrictEqual(settings, metricsSettings(next.factory.metrics))) return;
+  next.factory.metrics = settings;
 }

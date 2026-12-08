@@ -21,7 +21,13 @@ import { hostTimeZone } from "../factory/reports.js";
 import { OVERRIDES_SCRIPT_TAG } from "./overrides.js";
 import { zoneOf } from "./times.js";
 import { applyResearch, researchFields } from "./research-settings.js";
-import { applyResourceAlerts, resourceAlertFields } from "./resource-alert-settings.js";
+import {
+  applyMetrics,
+  applyResourceAlerts,
+  metricsFields,
+  resourceAlertFields,
+} from "./resource-alert-settings.js";
+import { accountFields, applyAccounts } from "./account-settings.js";
 import { read, type FactoryPages } from "./factory.js";
 import { empty, escapeHtml, gridRowList, when } from "./html.js";
 import { MAX_FORM_BYTES, redirect, type Route, type RouteContext } from "./http.js";
@@ -42,7 +48,8 @@ interface Draft {
 
 const FACTORY_SAVED = {
   title: "Saved",
-  effect: "the limits, reserves, triage, research, and alerts apply from the next check",
+  effect:
+    "the limits, accounts, reserves, triage, research, alerts, and samples apply from the next check",
 };
 
 /**
@@ -104,8 +111,9 @@ export function configRoutes(factory: FactoryPages): Route[] {
                 viewer: zoneOf(context.request),
                 now: (factory.now ?? Date.now)(),
               },
+              accounts: accountFields(current.document, submitted),
               research: researchFields(current.document, submitted),
-              alerts: resourceAlertFields(current.document, submitted),
+              alerts: `${resourceAlertFields(current.document, submitted)}${metricsFields(current.document, submitted)}`,
             },
           )}${mixedSaveBar(current, submitted, "Settings apply at once. A schedule change saves a version.")}</form>${OVERRIDES_SCRIPT_TAG}`;
     configTab(factory, context, "factory", body, errors === undefined ? 200 : 400);
@@ -122,6 +130,8 @@ export function configRoutes(factory: FactoryPages): Route[] {
     const applied = applyLimitsAndSchedules(base.document, form, workers());
     applyResearch(applied.config, form, applied.errors);
     applyResourceAlerts(applied.config, form, applied.errors);
+    applyMetrics(applied.config, form, applied.errors);
+    applyAccounts(applied.config, form, applied.errors);
     const errors =
       applied.errors.length > 0
         ? applied.errors

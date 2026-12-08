@@ -108,7 +108,7 @@ function toVersion(row: Row): ConfigVersion {
 
 /**
  * Numbered snapshots of the versioned factory config, kept in Hephaestus's state database. A
- * version leaves out the settings the settings store holds, which `settings` puts in place.
+ * version leaves out the settings the settings store holds, which settings puts in place.
  */
 export class ConfigStore {
   /** The settings saved apart from versions, which apply over the version they are read with. */
@@ -233,7 +233,7 @@ export class ConfigStore {
   }
 
   /**
-   * Whether `document` holds what version `id` holds once both are normalized and left with
+   * Whether document holds what version id holds once both are normalized and left with
    * only the versioned config, so key order, spacing, defaults spelled out, and settings do not
    * count as a change.
    */

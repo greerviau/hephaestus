@@ -370,6 +370,196 @@ describe("Factory tab", () => {
     expect(dashboard.store.list()).toHaveLength(1);
   });
 
+  it("shows the resource samples with their defaults, and saves a change at once with an audit entry", async () => {
+    await start({}, true);
+    const { html } = await dashboard.get("/settings");
+    expect(html).toContain("<h2>Resource samples</h2>");
+    expect(html).toContain(
+      'name="metrics.intervalMinutes" min="1" max="1440" step="1" value="5" required',
+    );
+    expect(html).toContain(
+      'name="metrics.retentionDays" min="1" max="365" step="1" value="30" required',
+    );
+
+    const unchanged = await dashboard.post("/settings/factory", {
+      ...FACTORY_FIELDS,
+      "metrics.intervalMinutes": "5",
+      "metrics.retentionDays": "30",
+    });
+    expect(unchanged.headers.get("location")).toBe("/settings?unchanged=settings");
+    expect(inForce().factory.metrics).toBeUndefined();
+
+    const response = await dashboard.post("/settings/factory", {
+      ...FACTORY_FIELDS,
+      "metrics.intervalMinutes": "15",
+      "metrics.retentionDays": "90",
+    });
+    expect(response.headers.get("location")).toBe("/settings?applied=1");
+    expect(dashboard.store.count()).toBe(1);
+    expect(deployed).toEqual([]);
+    expect(inForce().factory.metrics).toEqual({ intervalMinutes: 15, retentionDays: 90 });
+    expect(dashboard.store.settings.changes()[0]).toMatchObject({
+      key: "factory.metrics",
+      author: "dashboard",
+      after: { intervalMinutes: 15, retentionDays: 90 },
+    });
+  });
+
+  it("refuses a resource sample setting out of range, and saves nothing", async () => {
+    await start();
+    const logged = dashboard.store.settings.changes().length;
+    const bad = await dashboard.post("/settings/factory", {
+      ...FACTORY_FIELDS,
+      "metrics.intervalMinutes": "0",
+      "metrics.retentionDays": "366",
+    });
+    const html = await bad.text();
+    expect(bad.status).toBe(400);
+    expect(html).toContain("Minutes between samples: give a whole number from 1 to 1440.");
+    expect(html).toContain("Days samples are kept: give a whole number from 1 to 365.");
+    expect(inForce().factory.metrics).toBeUndefined();
+    expect(dashboard.store.settings.changes()).toHaveLength(logged);
+  });
+});
+
+describe("Factory tab shared accounts", () => {
+  const NEW_ROW = {
+    "sharedAccounts.new.name": "",
+    "sharedAccounts.new.provider": "claude",
+    "sharedAccounts.new.home": "",
+    "sharedAccounts.new.workers": "",
+  };
+
+  function withAccounts(): number {
+    const config = sampleConfig();
+    config.factory.accounts = {
+      team: {
+        provider: "claude",
+        home: "/srv/claude-team",
+        workers: ["w1", "w2"],
+        reserveWeeklyPercent: 10,
+      },
+      spare: { provider: "codex", home: "/srv/codex-spare", workers: [] },
+    };
+    return deployVersion(config);
+  }
+
+  it("lists each account's provider, home, and workers, with Remove and a row to add one", async () => {
+    await start();
+    withAccounts();
+
+    const { html } = await dashboard.get("/settings");
+
+    expect(html).toContain("<h2>Shared accounts</h2>");
+    expect(html).toContain(
+      '<input type="hidden" name="sharedAccounts.0.name" value="team"><span class="title">team</span>',
+    );
+    expect(html).toMatch(
+      /name="sharedAccounts.0.provider"[^>]*><option value="claude" selected>Claude<\/option><option value="codex">Codex<\/option>/,
+    );
+    expect(html).toContain('name="sharedAccounts.0.home" value="/srv/claude-team"');
+    expect(html).toContain('name="sharedAccounts.0.workers" value="w1, w2"');
+    expect(html).toContain('name="sharedAccounts.1.remove" value="1"');
+    expect(html).toContain('name="sharedAccounts.new.name" value=""');
+  });
+
+  it("saves a change, a removal, and a new account at once, keeping reserves, with an audit entry", async () => {
+    await start({}, true);
+    const id = withAccounts();
+
+    const response = await dashboard.post("/settings/factory", {
+      ...FACTORY_FIELDS,
+      parentId: String(id),
+      "sharedAccounts.0.name": "team",
+      "sharedAccounts.0.provider": "claude",
+      "sharedAccounts.0.home": "/srv/claude-team",
+      "sharedAccounts.0.workers": "w1, w3",
+      "sharedAccounts.1.name": "spare",
+      "sharedAccounts.1.provider": "codex",
+      "sharedAccounts.1.home": "/srv/codex-spare",
+      "sharedAccounts.1.workers": "",
+      "sharedAccounts.1.remove": "1",
+      "sharedAccounts.new.name": "night",
+      "sharedAccounts.new.provider": "codex",
+      "sharedAccounts.new.home": "/srv/codex-night",
+      "sharedAccounts.new.workers": "w2 w4",
+    });
+
+    expect(response.headers.get("location")).toBe("/settings?applied=1");
+    expect(dashboard.store.count()).toBe(2);
+    expect(deployed).toEqual([]);
+    expect(inForce().factory.accounts).toEqual({
+      team: {
+        provider: "claude",
+        home: "/srv/claude-team",
+        workers: ["w1", "w3"],
+        reserveWeeklyPercent: 10,
+      },
+      night: { provider: "codex", home: "/srv/codex-night", workers: ["w2", "w4"] },
+    });
+    expect(dashboard.store.settings.changes()[0]).toMatchObject({
+      key: "factory.accounts",
+      author: "dashboard",
+    });
+  });
+
+  it("saves nothing for the section left as it reads", async () => {
+    await start({}, true);
+    const id = withAccounts();
+    const logged = dashboard.store.settings.changes().length;
+
+    const response = await dashboard.post("/settings/factory", {
+      ...FACTORY_FIELDS,
+      parentId: String(id),
+      "sharedAccounts.0.name": "team",
+      "sharedAccounts.0.provider": "claude",
+      "sharedAccounts.0.home": "/srv/claude-team",
+      "sharedAccounts.0.workers": "w1, w2",
+      "sharedAccounts.1.name": "spare",
+      "sharedAccounts.1.provider": "codex",
+      "sharedAccounts.1.home": "/srv/codex-spare",
+      "sharedAccounts.1.workers": "",
+      ...NEW_ROW,
+    });
+
+    expect(response.headers.get("location")).toBe("/settings?unchanged=settings");
+    expect(dashboard.store.settings.changes()).toHaveLength(logged);
+  });
+
+  it("refuses a relative home, a nameless account, or a name in use, and saves nothing", async () => {
+    await start();
+    const id = withAccounts();
+    const before = inForce().factory.accounts;
+
+    const bad = await dashboard.post("/settings/factory", {
+      ...FACTORY_FIELDS,
+      parentId: String(id),
+      "sharedAccounts.0.name": "team",
+      "sharedAccounts.0.provider": "claude",
+      "sharedAccounts.0.home": "claude-team",
+      "sharedAccounts.0.workers": "w1",
+      "sharedAccounts.new.name": "spare",
+      "sharedAccounts.new.provider": "claude",
+      "sharedAccounts.new.home": "/srv/other",
+      "sharedAccounts.new.workers": "",
+    });
+    const html = await bad.text();
+    expect(bad.status).toBe(400);
+    expect(html).toContain("Account team: give the home folder as an absolute path on the host.");
+    expect(html).toContain("Account spare: an account of that name exists.");
+    expect(inForce().factory.accounts).toEqual(before);
+
+    const nameless = await dashboard.post("/settings/factory", {
+      ...FACTORY_FIELDS,
+      parentId: String(id),
+      ...NEW_ROW,
+      "sharedAccounts.new.home": "/srv/other",
+    });
+    expect(nameless.status).toBe(400);
+    expect(await nameless.text()).toContain("New account: give the account a name with no spaces.");
+    expect(inForce().factory.accounts).toEqual(before);
+  });
+
   it("saves changed limits at once and a schedule as an approved version, and keeps the models", async () => {
     await start();
     const withCron = sampleConfig();
@@ -2266,6 +2456,35 @@ describe("Changes tab", () => {
     expect(limitsRow).toContain("Dashboard");
     expect(limitsRow).toContain("&quot;threads&quot;:4");
     expect(limitsRow).toContain("&quot;threads&quot;:6");
+  });
+
+  it("says no setting is saved yet when the log is empty, as after the upgrade copies them", async () => {
+    await start();
+    // The upgrade copies the deployed settings with no log entries, which a store with none matches.
+    dashboard.h.db.prepare("DELETE FROM setting_changes").run();
+
+    const { status, html } = await dashboard.get("/settings/changes");
+
+    expect(status).toBe(200);
+    expect(html).toContain(
+      "No setting saved yet. Settings saved on these tabs, or agreed in chat, show here.",
+    );
+  });
+});
+
+describe("a save that changes no setting", () => {
+  it("returns to the form saying nothing was saved, with no version or log entry", async () => {
+    await start();
+    const logged = dashboard.store.settings.changes().length;
+
+    const response = await dashboard.post("/settings/factory", FACTORY_FIELDS);
+    expect(response.headers.get("location")).toBe("/settings?unchanged=settings");
+    const { html } = await dashboard.get("/settings?unchanged=settings");
+
+    expect(html).toContain("Nothing to save");
+    expect(html).toContain("The settings already hold what the form has.");
+    expect(dashboard.store.count()).toBe(1);
+    expect(dashboard.store.settings.changes()).toHaveLength(logged);
   });
 });
 

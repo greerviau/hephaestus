@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingValidationError, SettingsStore } from "../../src/config/settings.js";
+import type { FactoryConfig } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { type Database, openStore } from "../../src/store.js";
 import { BackgroundDeploys } from "../../src/web/deploys.js";
@@ -308,6 +309,43 @@ describe("saving several settings from one config", () => {
     );
     expect(settings.config().factory.limits.threads).toBe(4);
     expect(settings.changes()).toEqual([]);
+  });
+
+  it("saves a policy from a shown version whose new project skill has not deployed yet", () => {
+    const first = deploy();
+    settings.save({
+      key: "projects",
+      value: { "octo/app": { policy: { preset: "standard", overrides: {} } } },
+      author: "dashboard",
+    });
+    const next = settings.config();
+    next.skills.foo = { "SKILL.md": "foo" };
+    next.projects["octo/app"] = { policy: { preset: "standard", overrides: {} }, skills: ["foo"] };
+    const pending = configs.createVersion({
+      document: next,
+      author: "dashboard",
+      message: "Add a skill",
+      parentId: first,
+    });
+    configs.approve(pending.id);
+    const shownVersion = (): FactoryConfig => {
+      const shown = settings.withSettings(configs.get(pending.id));
+      if (shown === undefined) throw new Error("no pending version");
+      return shown.document;
+    };
+    const shown = shownVersion();
+    shown.projects["octo/app"] = { policy: { preset: "strict", overrides: {} }, skills: ["foo"] };
+
+    expect(settings.saveFrom({ config: shown, author: "dashboard" })).toEqual(["projects"]);
+
+    expect(settings.get("projects")).toEqual({
+      "octo/app": { policy: { preset: "strict", overrides: {} } },
+    });
+    expect(settings.deployed()?.document.projects["octo/app"]?.skills).toBeUndefined();
+    expect(shownVersion().projects["octo/app"]).toEqual({
+      policy: { preset: "strict", overrides: {} },
+      skills: ["foo"],
+    });
   });
 });
 

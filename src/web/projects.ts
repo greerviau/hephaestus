@@ -525,7 +525,7 @@ ${section({
   }
 
   /**
-   * Saves `document`: the projects setting at once, and a change to a project's skills as a
+   * Saves a project form's config: the projects setting at once, and a change to a project's skills as a
    * version, which Deploy now deploys.
    */
   async function publish(

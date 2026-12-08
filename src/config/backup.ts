@@ -18,8 +18,8 @@ interface BackupFile {
 }
 
 /**
- * Writes every config version and the saved settings to `config-<UTC date>.json` in `dir` and
- * deletes all but the newest `keep` backups. The secrets file is not included.
+ * Writes every config version and the saved settings to a dated JSON file in the backup folder
+ * and deletes all but the newest backups, as many as the caller keeps. The secrets file is not included.
  */
 export function backupVersions(
   store: ConfigStore,

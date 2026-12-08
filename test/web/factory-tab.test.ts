@@ -15,7 +15,7 @@ function current(): Dashboard {
   return dashboard;
 }
 
-/** Starts a dashboard with one ready worker, deploys `config` on top of v1, and saves its settings. */
+/** Starts a dashboard with one ready worker, deploys config on top of v1, and saves its settings. */
 async function withConfig(config: FactoryConfig): Promise<number> {
   dashboard = await startDashboard({
     configRepo: "octo/hephaestus-config",
