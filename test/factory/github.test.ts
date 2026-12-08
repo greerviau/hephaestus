@@ -1138,7 +1138,7 @@ function prView(fields: Record<string, unknown> = {}): string {
   });
 }
 
-describe("GitHub.workflowsRunning", () => {
+describe("GitHub.workflowRuns", () => {
   /** A gh that lists the given run statuses for commit `m` and none for any other. */
   function runs(statuses: string[]): CommandRun {
     return (_file, args) => {
@@ -1147,16 +1147,12 @@ describe("GitHub.workflowsRunning", () => {
     };
   }
 
-  it("says whether a GitHub Actions run on the commit has not finished", async () => {
-    expect(
-      await new GitHub("gh", runs(["completed", "queued"])).workflowsRunning("octo/app", "m"),
-    ).toBe(true);
-    expect(
-      await new GitHub("gh", runs(["completed", "completed"])).workflowsRunning("octo/app", "m"),
-    ).toBe(false);
-    expect(await new GitHub("gh", runs(["pending"])).workflowsRunning("octo/app", "other")).toBe(
-      false,
-    );
+  it("says whether the commit has GitHub Actions runs and whether they all finished", async () => {
+    const read = (statuses: string[], sha = "m") =>
+      new GitHub("gh", runs(statuses)).workflowRuns("octo/app", sha);
+    expect(await read(["completed", "queued"])).toBe("unfinished");
+    expect(await read(["completed", "completed"])).toBe("finished");
+    expect(await read(["pending"], "other")).toBe("none");
   });
 });
 

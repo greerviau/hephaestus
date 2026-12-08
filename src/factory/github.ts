@@ -2086,10 +2086,10 @@ export class GitHub {
   }
 
   /**
-   * Whether a GitHub Actions run on the commit has not finished, such as one queued behind a
-   * concurrency group or one whose later jobs have not been created yet.
+   * Whether the commit has GitHub Actions runs, and whether one has not finished, such as one
+   * queued behind a concurrency group or one whose later jobs have not been created yet.
    */
-  async workflowsRunning(repo: string, sha: string): Promise<boolean> {
+  async workflowRuns(repo: string, sha: string): Promise<"none" | "unfinished" | "finished"> {
     const statuses = await this.json<string[]>(
       [
         "api",
@@ -2105,7 +2105,8 @@ export class GitHub {
       ],
       GH_TIMEOUT_MS,
     );
-    return statuses.some((status) => status !== "completed");
+    if (statuses.length === 0) return "none";
+    return statuses.every((status) => status === "completed") ? "finished" : "unfinished";
   }
 
   /**

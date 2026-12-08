@@ -112,7 +112,7 @@ stateDiagram-v2
   Reviewing --> Implementing: changes asked
   Reviewing --> Merging: head approved
   Merging --> Validating: merged
-  Validating --> Done: checks pass
+  Validating --> Done: checks pass or none run
   Validating --> Reverting: checks fail
   Reverting --> Implementing: revert merged
   Done --> [*]
@@ -149,7 +149,7 @@ sequenceDiagram
 4. The implement thread works on the branch `factory/<install>-task-<id>` in a new worktree of the project's clone and ends with a result block that names its PR and head commit.
 5. A review thread reviews that exact head. Requested changes go back to the implement thread until `maxReviewRounds` runs out.
 6. The merge gate (`src/factory/gate.ts`) merges when the project's policy allows: checks passed, the review approved the head, no escalation path matched, the deploy requirements allow it, and no merge hold is set. Otherwise it escalates with the reason.
-7. Validation watches the merge commit's checks on the default branch. When they fail and the policy has `autoRevert`, Hephaestus merges a revert PR under the same gate and starts the task again.
+7. Validation watches the merge commit's checks on the default branch. When they pass, or the repo runs none there, the task is done. When they fail and the policy has `autoRevert`, Hephaestus merges a revert PR under the same gate and starts the task again.
 
 A thread that fails, asks a question, or gives no valid result block escalates its task to the lead, which restarts it with `start_work` or escalates it to the owner. A thread that stops on a usage limit waits for the reset, or moves to the job's backup model, and is not counted as a failure. [The factory](factory.md) covers each rule.
 

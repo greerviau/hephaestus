@@ -2157,6 +2157,49 @@ describe("Pipeline", () => {
     expect(h.github.reverted).toEqual([5]);
   });
 
+  it("keeps waiting on a merge commit whose workflow run ended without any check", async () => {
+    const h = harness();
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    // A newer merge cancelled ci's run while it waited on a concurrency group.
+    h.github.commits.set(MERGE, checks("none"));
+    h.github.finishedWorkflows.add(MERGE);
+    h.setClock(Date.parse("2026-11-25T13:01:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Validating",
+      waiting: "overdue: ci",
+      expectedChecks: ["check:ci"],
+    });
+
+    // The owner runs it again on GitHub.
+    h.github.commits.set(MERGE, checks("success", ["check:ci"]));
+    h.setClock(Date.parse("2026-11-25T13:04:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).stage).toBe("Done");
+  });
+
+  it("names only the required check an overdue task still waits for", async () => {
+    const h = harness((config) => {
+      config.projects["octo/app"] = {
+        policy: { preset: "standard", overrides: { requiredChecks: ["e2e"] } },
+      };
+    });
+    const id = admitted(h);
+    await toReview(h, id);
+    h.github.prs.set(5, pr(5, SHA, { checkNames: ["check:ci", "check:e2e"] }));
+    h.finish("t2", reviewResult("approve", SHA));
+    await h.pipeline.tick();
+    h.github.commits.set(MERGE, checks("none"));
+    h.tasks.update(id, { waiting: "overdue: ci, e2e" });
+    h.setClock(Date.parse("2026-11-25T14:00:00Z"));
+    await h.pipeline.tick();
+    expect(h.tasks.get(id)).toMatchObject({ stage: "Validating", waiting: "overdue: e2e" });
+  });
+
   it("keeps waiting for a required check on a merge commit with no checks", async () => {
     const h = harness((config) => {
       config.projects["octo/app"] = {
