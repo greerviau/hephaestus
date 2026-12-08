@@ -13,11 +13,13 @@ interface BackupFile {
   version: number;
   takenAt: string;
   versions: ConfigVersion[];
+  /** The saved settings by key, which versions leave out. A backup from before them has none. */
+  settings?: Record<string, unknown>;
 }
 
 /**
- * Writes every config version to `config-<UTC date>.json` in `dir` and deletes
- * all but the newest `keep` backups. The secrets file is not included.
+ * Writes every config version and the saved settings to `config-<UTC date>.json` in `dir` and
+ * deletes all but the newest `keep` backups. The secrets file is not included.
  */
 export function backupVersions(
   store: ConfigStore,
@@ -30,6 +32,7 @@ export function backupVersions(
     version: 1,
     takenAt: now.toISOString(),
     versions: store.exportVersions(),
+    settings: store.settings.exportSettings(),
   };
   const path = join(dir, `config-${now.toISOString().slice(0, 10)}.json`);
   if (existsSync(path) && !isBackup(path)) {
@@ -68,8 +71,8 @@ function isBackup(file: string): boolean {
 }
 
 /**
- * Restores a backup into an empty store and returns the number of versions
- * loaded. Each version's parent must be an earlier version in the backup.
+ * Restores a backup's versions and settings into an empty store and returns the number of
+ * versions loaded. Each version's parent must be an earlier version in the backup.
  */
 export function restoreVersions(store: ConfigStore, file: string): number {
   const backup = readBackup(file);
@@ -92,6 +95,7 @@ export function restoreVersions(store: ConfigStore, file: string): number {
     seen.add(version.id);
   }
   store.importVersions(backup.versions);
+  if (backup.settings !== undefined) store.settings.importSettings(backup.settings);
   return backup.versions.length;
 }
 

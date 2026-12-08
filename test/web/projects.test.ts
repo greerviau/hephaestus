@@ -566,6 +566,38 @@ describe("Projects, while a deploy runs", () => {
   });
 });
 
+describe("removing a project while a deploy runs", () => {
+  it("removes a project that loads skills at once, leaving its skills in the version", async () => {
+    let finish: () => void = () => undefined;
+    const deploying = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    dashboard = await startDashboard({
+      github,
+      deploy: async (id) => {
+        await deploying;
+        return markDeployed(id);
+      },
+    });
+    const started = await postProject(dashboard, { skills: ["triage"], deploy: "on" });
+    expect(started.headers.get("location")).toMatch(/^\/projects\?change=skills&saved=\d+$/);
+    const versions = dashboard.store.list().length;
+
+    const removed = await dashboard.post("/projects/remove", {
+      repo: "octo/app",
+      parentId: String(dashboard.store.list()[0]?.id ?? 0),
+    });
+
+    expect(removed.headers.get("location")).toBe("/projects?change=removed&applied=1");
+    expect(dashboard.store.settings.current()?.document.projects["octo/app"]).toBeUndefined();
+    expect(dashboard.store.list()).toHaveLength(versions);
+    expect(dashboard.store.list()[0]?.document.projects["octo/app"]?.skills).toEqual(["triage"]);
+    finish();
+    await dashboard.deploysSettled();
+    expect(dashboard.store.settings.deployed()?.document.projects).toEqual({});
+  });
+});
+
 describe("parsePolicy", () => {
   it("lets the selector decide a list, and asks when the list changed on the preset", () => {
     // Switching a custom list back to the preset leaves the shown text in the box.

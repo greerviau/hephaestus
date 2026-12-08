@@ -52,6 +52,41 @@ describe("backup and restore", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
+  it("round-trips the saved settings, which versions leave out", () => {
+    const source = populated();
+    source.settings.save({ key: "factory.limits.threads", value: 17, author: "dashboard" });
+    source.settings.save({
+      key: "projects",
+      value: {
+        "octo/app": { policy: { preset: "strict", overrides: {} } },
+        "octo/lib": { policy: { preset: "yolo", overrides: {} }, t3Title: "Lib" },
+      },
+      author: "dashboard",
+    });
+
+    const file = backupVersions(source, dir, new Date("2026-11-25T03:00:00Z"));
+    const target = new ConfigStore(openStore(":memory:"));
+    restoreVersions(target, file);
+
+    expect(target.settings.deployed()?.document.factory.limits.threads).toBe(17);
+    expect(target.settings.deployed()?.document.projects).toEqual(
+      source.settings.deployed()?.document.projects,
+    );
+    expect(target.settings.exportSettings()).toEqual(source.settings.exportSettings());
+  });
+
+  it("restores a backup taken before settings were saved apart, leaving them to the migration", () => {
+    const source = populated();
+    const file = backupVersions(source, dir, new Date("2026-11-25T03:00:00Z"));
+    const backup = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    delete backup.settings;
+    writeFileSync(file, JSON.stringify(backup));
+
+    const target = new ConfigStore(openStore(":memory:"));
+    expect(restoreVersions(target, file)).toBe(2);
+    expect(target.settings.exportSettings()).toEqual({});
+  });
+
   it("refuses to restore into a store that already has versions", () => {
     const file = backupVersions(populated(), dir, new Date("2026-11-25T03:00:00Z"));
 

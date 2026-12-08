@@ -263,6 +263,33 @@ export class SettingsStore {
     return row.id ?? 0;
   }
 
+  /** Every saved setting by key, for a backup. */
+  exportSettings(): Record<string, unknown> {
+    const rows = this.db.prepare("SELECT key, value FROM settings ORDER BY key").all() as Row[];
+    const settings: Record<string, unknown> = {};
+    for (const row of rows) defineOwn(settings, row.key, JSON.parse(row.value));
+    return settings;
+  }
+
+  /**
+   * Loads a backup's settings into an empty settings store, as they were saved. Throws, and loads
+   * nothing, when a key is not a setting or the store already holds settings.
+   */
+  importSettings(settings: Record<string, unknown>): void {
+    transaction(this.db, () => {
+      const { n } = this.db.prepare("SELECT COUNT(*) AS n FROM settings").get() as { n: number };
+      if (n > 0) throw new Error("Restore needs an empty settings store.");
+      const insert = this.db.prepare(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+      );
+      const at = this.now().toISOString();
+      for (const [key, value] of Object.entries(settings)) {
+        settingPath(key);
+        insert.run(key, JSON.stringify(value), at);
+      }
+    });
+  }
+
   /** A saved setting's value, or undefined when none is saved under the key. */
   get(key: string): unknown {
     const row = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as

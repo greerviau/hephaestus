@@ -54,7 +54,7 @@ flowchart TB
 | Intake and screener             | 2 min                  | `Intake` (`src/factory/intake.ts`), `Suggestions`                       | Lists each factory project's open issues and admits factory-filed ones, except findings of audits that wait on Triage. Then starts the next screener run.   |
 | Usage                           | 5 min                  | `UsageMonitor` (`src/factory/usage.ts`)                                 | Reads shared accounts' usage and starts worker usage reads, for the usage reserves.                                                                         |
 | Shipped files and version check | 5 min                  | `src/config/shipped.ts`, `src/config/starter-skills.ts`, `VersionCheck` | Applies new shipped role instructions to the Hermes root, offers new starter skills, and fetches the update branch and reads the titles of its new commits. |
-| Backups                         | Daily at 03:00         | `src/config/backup.ts`                                                  | Writes every config version to `~/.hephaestus/backups/`.                                                                                                    |
+| Backups                         | Daily at 03:00         | `src/config/backup.ts`                                                  | Writes every config version and the saved settings to `~/.hephaestus/backups/`.                                                                             |
 
 The dashboard (`src/server.ts`, routes in `src/web/`) and the MCP server (`FactoryMcp` in `src/factory/mcp.ts`) answer requests between passes. Both call the same `Pipeline`, `Intake`, `ConfigStore`, and `WorkerManager` objects as the loops, so an action from the owner, a role, or a loop goes through the same checks. The pipeline serializes work on each task, so a dashboard click and a pass never change one task at once.
 
@@ -83,7 +83,7 @@ Everything Hephaestus keeps on the Hephaestus host lives in `~/.hephaestus/` (mo
 | `secrets.json`  | Named secrets (mode 600): the T3 token, each role's MCP token, and secrets config versions refer to by name.        |
 | `hermes/`       | The factory Hermes root: profiles, board, plugin, and each profile's `.env` with its MCP token and chat bot tokens. |
 | `config-repo/`  | A clone of the private config repo, from which deploys push version tags.                                           |
-| `backups/`      | The nightly version backups, newest 14.                                                                             |
+| `backups/`      | The nightly version and settings backups, newest 14.                                                                |
 | `baseline.json` | Hashes of the owner's own Hermes, Claude, Codex, and T3 config at install, which uninstall compares against.        |
 
 The main groups of tables in `state.db`:

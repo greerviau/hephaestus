@@ -9,6 +9,7 @@ import {
   type PolicySettings,
   type PresetName,
 } from "../config/policy.js";
+import { SettingValidationError } from "../config/settings.js";
 import type { ConfigVersion } from "../config/store.js";
 import { auditSavedNotice, auditStatuses, auditsSection } from "./audits.js";
 import type { Task } from "../factory/tasks.js";
@@ -503,11 +504,24 @@ ${section({
       ]);
       return;
     }
-    const document = structuredClone(base.document);
-    document.projects = Object.fromEntries(
-      Object.entries(document.projects).filter(([name]) => name !== repo),
-    );
-    await publish(context, form, document, base, `Remove the project ${repo}`, "removed", back);
+    // Only the projects setting changes: the project's skills stay in the version, so removal
+    // saves no version and a running deploy does not hold it.
+    try {
+      factory.store.settings.save({
+        key: "projects",
+        value: Object.fromEntries(
+          Object.entries(base.document.projects).filter(([name]) => name !== repo),
+        ),
+        author: "dashboard",
+      });
+    } catch (error) {
+      if (error instanceof SettingValidationError) {
+        await back(error.problems);
+        return;
+      }
+      throw error;
+    }
+    redirect(context.response, "/projects?change=removed&applied=1");
   }
 
   /**
