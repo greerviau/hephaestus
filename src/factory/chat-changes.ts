@@ -12,6 +12,7 @@ import {
   type FactoryConfig,
   type RoleName,
 } from "../config/document.js";
+import { SettingValidationError } from "../config/settings.js";
 import type { ConfigStore } from "../config/store.js";
 import { unifiedDiff } from "../config/text-diff.js";
 
@@ -128,6 +129,14 @@ function parseTarget(text: string): Target {
     return { kind, repo, name };
   }
   return refuse("it is not in the allowlist");
+}
+
+/**
+ * Whether a target lives in the settings store, which applies a change at once with no version:
+ * an audit, or a setting other than threadSkills, which loads skills and stays in versions.
+ */
+function isSetting(target: Target): boolean {
+  return target.kind === "audit" || (target.kind === "setting" && target.name !== "threadSkills");
 }
 
 function targetId(target: Target): string {
@@ -326,7 +335,7 @@ export interface ChatChange {
   proposedAt: string;
   approval: string | null;
   appliedAt: string | null;
-  /** The config version the change created. */
+  /** The config version the change created; null for a setting or an audit, which saves no version. */
   version: number | null;
   error: string | null;
   revertedAt: string | null;
@@ -362,9 +371,11 @@ interface ChatChangesOptions {
  * Changes to the factory's own skills, instructions, personas, settings, and
  * project audits that the owner agrees to in a chat. A change is proposed with its exact
  * diff, written only after the same conversation approves it, checked against
- * the config's rules before it is written, and kept as a config version with a
- * record, so it can be reverted. Only the allowlisted targets can change, and
- * never anything that looks like a secret.
+ * the config's rules before it is written, and kept with a record, so it can be reverted.
+ * A change to a skill, an instruction, a persona, or threadSkills is a config version that
+ * deploys; a change to another setting or an audit saves to the settings store, which applies
+ * it at once and logs it. Only the allowlisted targets can change, and never anything that
+ * looks like a secret.
  */
 export class ChatChanges {
   private readonly now: () => Date;
@@ -373,10 +384,26 @@ export class ChatChanges {
     this.now = options.now ?? (() => new Date());
   }
 
+  /** The deployed version with the saved settings in place, which changes read and build on. */
   private deployed(): { id: number; document: FactoryConfig } {
-    const version = this.options.store.deployed();
+    const version = this.options.store.settings.deployed();
     if (version === undefined) throw new ChangeError("No config version is deployed.");
     return version;
+  }
+
+  /**
+   * Saves a change to a setting or an audit, which the settings store holds, at once. Throws
+   * ChangeError with the config's reasons when it refuses the change.
+   */
+  private saveSetting(next: FactoryConfig): void {
+    try {
+      this.options.store.settings.saveFrom({ config: next, author: "chat" });
+    } catch (error) {
+      if (error instanceof SettingValidationError) {
+        throw new ChangeError(`The config would be invalid: ${error.problems.join("; ")}`);
+      }
+      throw error;
+    }
   }
 
   /**
@@ -452,9 +479,9 @@ export class ChatChanges {
 
   /**
    * Writes a proposed change after the person approved it in the same
-   * conversation: creates a config version from the deployed one, checks it,
-   * approves it, and deploys it. Throws ChangeError with the reason when it
-   * cannot, and the record keeps the error.
+   * conversation: saves a setting or an audit at once, or else creates a config
+   * version from the deployed one, checks it, approves it, and deploys it. Throws
+   * ChangeError with the reason when it cannot, and the record keeps the error.
    */
   async apply(input: {
     id: number;
@@ -508,6 +535,17 @@ export class ChatChanges {
         `${row.target} changed after this was proposed. Read it again and propose the change again.`,
       );
     }
+    if (isSetting(target)) {
+      try {
+        const next = withText(base.document, target, row.after_text);
+        this.validate(next);
+        this.saveSetting(next);
+      } catch (error) {
+        return fail(error instanceof ChangeError ? error.message : String(error));
+      }
+      this.set(row.id, { state: "applied", at: this.now().toISOString() });
+      return { change: this.get(row.id) };
+    }
     let versionId: number;
     try {
       const next = withText(base.document, target, row.after_text);
@@ -539,9 +577,9 @@ export class ChatChanges {
   }
 
   /**
-   * Puts an applied change's target back as it was, as a new config version.
-   * Refused when the target has changed again since, so a later edit is never
-   * overwritten.
+   * Puts an applied change's target back as it was: a setting or an audit at once,
+   * anything else as a new config version. Refused when the target has changed again
+   * since, so a later edit is never overwritten.
    */
   async revert(input: {
     id: number;
@@ -571,6 +609,15 @@ export class ChatChanges {
     const next = withText(base.document, target, before);
     this.validate(next);
     const diff = unifiedDiff(now, before, row.target);
+    if (isSetting(target)) {
+      this.saveSetting(next);
+      this.options.db
+        .prepare(
+          "UPDATE chat_changes SET revert_conversation = ?, revert_request = ?, state = 'reverted', reverted_at = ? WHERE id = ?",
+        )
+        .run(input.conversation.trim(), input.request, this.now().toISOString(), row.id);
+      return { change: this.get(row.id), diff };
+    }
     const versionId = this.options.store.createVersion({
       document: next,
       author: "chat",

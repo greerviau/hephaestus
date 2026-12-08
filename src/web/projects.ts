@@ -1,10 +1,5 @@
 import { skillDescription } from "../config/agents.js";
-import {
-  ConfigValidationError,
-  MAX_T3_TITLE,
-  t3ProjectTitle,
-  type FactoryConfig,
-} from "../config/document.js";
+import { MAX_T3_TITLE, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
 import {
   POLICY_SETTING_NAMES,
   PRESETS,
@@ -20,7 +15,6 @@ import type { Task } from "../factory/tasks.js";
 import { ACTIVE_STAGES, notice, read, type FactoryPages } from "./factory.js";
 import {
   callout,
-  checkbox,
   dialog,
   dialogButton,
   empty,
@@ -41,10 +35,19 @@ import {
   type Crumb,
 } from "./html.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
-import { savedNotice, shownVersion, versionSaveBar, type SavedChange } from "./config-page.js";
+import {
+  AT_ONCE,
+  baseFields,
+  isFresh,
+  mixedSaveBar,
+  saveConfig,
+  savedNotice,
+  shownVersion,
+  type SavedChange,
+} from "./config-page.js";
 import { SUGGEST_SCRIPT_TAG } from "./suggest.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
-import { publishVersion, saveHold } from "./versions.js";
+import { saveHold } from "./versions.js";
 import { plural } from "../factory/numbers.js";
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -161,6 +164,14 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     return shownVersion(factory);
   }
 
+  /** What a dialog's form was built from: the version, and the newest saved setting change. */
+  function stamp(parentId: number | undefined): { parentId: string; settingsId: string } {
+    return {
+      parentId: String(parentId ?? ""),
+      settingsId: String(factory.store.settings.stamp()),
+    };
+  }
+
   async function listPage(context: RouteContext, problem?: Problem): Promise<void> {
     const { url, store } = context;
     const version = store.read("config", () => current());
@@ -182,7 +193,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
         ? active.value.filter((task) => task.repo.toLowerCase() === repo.toLowerCase())
         : undefined;
       const removeId = `remove-${String(index)}`;
-      dialogs.push(removeDialog(removeId, repo, parentId, mine, saveHold(factory.deploys)));
+      dialogs.push(removeDialog(removeId, repo, stamp(parentId), mine));
       return {
         cells: [
           `<a class="title" href="${escapeHtml(projectPath(repo))}">${escapeHtml(repo)}</a>${
@@ -213,11 +224,14 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
         repos.length === 0
           ? ""
           : `<datalist id="repos">${repos.map((repo) => `<option value="${escapeHtml(repo)}"></option>`).join("")}</datalist>${SUGGEST_SCRIPT_TAG}`
-      }${policyControls(problem?.policy ?? { preset: "standard", overrides: {} })}${deployChoice(problem?.deploy)}<span class="hint">${escapeHtml(savingHint(parentId))}</span>`,
+      }${policyControls(problem?.policy ?? { preset: "standard", overrides: {} })}<span class="hint">${escapeHtml(AT_ONCE)}</span>`,
       action: "/projects/save",
-      fields: { mode: "add", parentId: String(parentId ?? "") },
+      fields: {
+        mode: "add",
+        parentId: String(parentId ?? ""),
+        settingsId: String(factory.store.settings.stamp()),
+      },
       submit: "Add project",
-      hold: saveHold(factory.deploys),
     });
     const waiting = pending();
     const body = `${notice(url)}${savedNotice(url, factory, change)}${notSaved(problem?.errors ?? [])}${
@@ -290,7 +304,6 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     if (base === undefined) return;
     const parentId = base.id;
     const removeId = "remove-project";
-    const hold = saveHold(factory.deploys);
     const waiting = pending();
     const paused = store.read("paused projects", () =>
       factory.pipeline.pausedProjects().includes(repo),
@@ -314,7 +327,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     const custom = Object.keys(shown.policy.overrides).length;
     const form = `<form class="form wide" method="post" action="/projects/save">
 <input type="hidden" name="mode" value="edit">
-<input type="hidden" name="parentId" value="${escapeHtml(String(parentId))}">
+${baseFields(factory, base)}
 <input type="hidden" name="repo" value="${escapeHtml(repo)}">
 ${section({
   title: "Merge policy",
@@ -330,8 +343,8 @@ ${section({
     })}${audits.section}${section({
       title: "Remove project",
       body: `<div class="row"><div class="main"><span class="subline">Stops new work on the repo. The repo itself is not changed.</span></div><div class="aside">${dialogButton(removeId, "Remove project", { variant: "danger" })}</div></div>`,
-    })}${versionSaveBar(factory, base, problem?.form)}</form>`;
-    const body = `${store.banner}${notice(url)}${auditSavedNotice(url, factory)}${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${audits.forms}${pause.dialog}${removeDialog(removeId, repo, parentId, active.ok ? active.value : undefined, hold)}${UNCHANGED_SCRIPT_TAG}`;
+    })}${mixedSaveBar(base, problem?.form, "The policy and T3 title apply at once. A change to the skills saves a version.")}</form>`;
+    const body = `${store.banner}${notice(url)}${auditSavedNotice(url, factory)}${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${audits.forms}${pause.dialog}${removeDialog(removeId, repo, stamp(parentId), active.ok ? active.value : undefined)}${UNCHANGED_SCRIPT_TAG}`;
     const crumbs: Crumb[] = [["Projects", "/projects"], [repo]];
     context.render(repo, body, {
       status: problem === undefined ? 200 : 400,
@@ -356,14 +369,13 @@ ${section({
         repo,
         policy: parsed.policy,
         errors,
-        deploy: form.get("deploy") === "on",
       });
-    const base = current();
+    let base = current();
     const stale = (): Promise<void> =>
       back(["The config changed since the page was loaded. Check the projects and save again."]);
     if (base === undefined) return back(["There is no config version to build on yet."]);
     // Staleness first, so correcting another error cannot carry an old policy onto a newer version.
-    if (String(base.id) !== (form.get("parentId") ?? "")) return stale();
+    if (!isFresh(factory, base, form)) return stale();
     if (parsed.errors.length > 0) return back(parsed.errors);
     if (!REPO.test(repo)) return back([`Name the repo as owner/name, such as you/your-repo.`]);
     if (factory.github !== undefined) {
@@ -375,8 +387,11 @@ ${section({
           `Hephaestus cannot read ${repo} with gh. Check the name, and that the gh account on this host can read it.`,
         ]);
       }
-      // The lookup awaited; the version it checked must still be the one the change builds on.
-      if (current()?.id !== base.id) return stale();
+      // The lookup awaited; the config it checked must still be the one the change builds on,
+      // and the change builds on the settings as they are now, so it undoes none saved meanwhile.
+      const now = current();
+      if (now === undefined || !isFresh(factory, now, form)) return stale();
+      base = now;
     }
     {
       // A repo added before keeps the spelling its tasks and issues were recorded under, so its
@@ -395,7 +410,7 @@ ${section({
       return back([`${existing} is already a factory project. Edit it from the list instead.`]);
     }
     document.projects[repo] = { policy: parsed.policy };
-    await publish(context, form, document, base.id, `Add the project ${repo}`, "added", back);
+    await publish(context, form, document, base, `Add the project ${repo}`, "added", back);
   }
 
   /** Saves the project page's one form: its policy, skills, and T3 title. */
@@ -422,7 +437,7 @@ ${section({
       redirect(context.response, "/projects");
       return;
     }
-    if (String(base.id) !== (form.get("parentId") ?? "")) {
+    if (!isFresh(factory, base, form)) {
       // Staleness first, and the form comes back as the project is in force, so a second submit
       // cannot undo a change made meanwhile.
       await back(
@@ -460,7 +475,7 @@ ${section({
       context,
       form,
       document,
-      base.id,
+      base,
       message,
       parts.length > 1 ? "edited" : PARTS[only].change,
       (problems) => back(problems),
@@ -482,7 +497,7 @@ ${section({
       redirect(context.response, "/projects");
       return;
     }
-    if (String(base.id) !== (form.get("parentId") ?? "")) {
+    if (!isFresh(factory, base, form)) {
       await back([
         "The config changed since the page was loaded. Check the project and try again.",
       ]);
@@ -492,41 +507,30 @@ ${section({
     document.projects = Object.fromEntries(
       Object.entries(document.projects).filter(([name]) => name !== repo),
     );
-    await publish(context, form, document, base.id, `Remove the project ${repo}`, "removed", back);
+    await publish(context, form, document, base, `Remove the project ${repo}`, "removed", back);
   }
 
-  /** Creates a version from `document` on `parentId`, then approves it and starts its deploy in the background unless the owner kept it as a draft. */
+  /**
+   * Saves `document`: the projects setting at once, and a change to a project's skills as a
+   * version, which Deploy now deploys.
+   */
   async function publish(
-    { response }: RouteContext,
+    context: RouteContext,
     form: URLSearchParams,
     document: FactoryConfig,
-    parentId: number,
+    base: ConfigVersion,
     message: string,
     change: keyof typeof CHANGES,
     back: (errors: string[]) => Promise<void>,
   ): Promise<void> {
-    let published;
-    try {
-      published = publishVersion({
-        store: factory.store,
-        deploys: factory.deploys,
-        document,
-        message,
-        parentId,
-        deployNow: form.get("deploy") === "on",
-      });
-    } catch (error) {
-      if (error instanceof Error) {
-        await back(error instanceof ConfigValidationError ? error.problems : [error.message]);
-        return;
-      }
-      throw error;
-    }
-    if (published.state === "draft") {
-      redirect(response, `/settings/versions/${String(published.id)}`);
-    } else {
-      redirect(response, `/projects?change=${change}&saved=${String(published.id)}`);
-    }
+    const errors = saveConfig(factory, context, {
+      document,
+      message,
+      base,
+      form,
+      saved: `/projects?change=${change}`,
+    });
+    if (errors !== undefined) await back(errors);
   }
 
   /**
@@ -591,8 +595,6 @@ interface Problem {
   /** The project page's refused form, so its save bar keeps the deploy choice. */
   form?: URLSearchParams;
   errors: string[];
-  /** Whether the owner asked to approve and deploy, so the add dialog keeps that choice. */
-  deploy?: boolean;
 }
 
 /** What the project page's one form edits. */
@@ -699,14 +701,6 @@ function projectPath(repo: string): string {
   return `/projects/${repo}`;
 }
 
-function savingHint(parentId: number | undefined): string {
-  return `Builds on v${String(parentId ?? "none")}.`;
-}
-
-function deployChoice(deploy: boolean | undefined): string {
-  return checkbox("deploy", "Deploy now", { value: "on", checked: deploy !== false });
-}
-
 /** Why the server refused a form, above the page it came from. */
 function notSaved(errors: readonly string[]): string {
   return errors.length === 0
@@ -721,9 +715,8 @@ function notSaved(errors: readonly string[]): string {
 function removeDialog(
   id: string,
   repo: string,
-  parentId: number | undefined,
+  built: { parentId: string; settingsId: string },
   active: readonly Task[] | undefined,
-  hold: string | undefined,
 ): string {
   const working = active?.length ?? 0;
   const inFlight = active?.filter(mergeInFlight).length ?? 0;
@@ -733,10 +726,9 @@ function removeDialog(
     title: "Remove project",
     body: `<p>Remove <strong>${escapeHtml(repo)}</strong> from the factory?</p><p class="muted">The factory stops reading the repo's issues and starts no new work on it.${tasks} The repo itself is not changed.</p>`,
     action: "/projects/remove",
-    fields: { repo, parentId: String(parentId ?? ""), deploy: "on" },
-    submit: "Remove and deploy",
+    fields: { repo, ...built },
+    submit: "Remove project",
     danger: true,
-    hold,
   });
 }
 

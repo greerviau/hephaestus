@@ -100,19 +100,27 @@ describe("the save hold", () => {
   });
 });
 
+/**
+ * Saves the coding threads' instructions as version 2 with Deploy now, a versioned change, so its
+ * deploy holds every other versioned save until it ends.
+ */
+async function deployThreads(dashboard: Dashboard): Promise<void> {
+  const saved = await dashboard.post("/settings/agents/threads", {
+    parentId: "1",
+    text: "Keep commits small.",
+    deploy: "on",
+  });
+  expect(saved.headers.get("location")).toBe("/settings/agents/threads?saved=2");
+}
+
 describe("a settings page while its save deploys", () => {
   it("shows the saved values at once and keeps Save off, with the reason, until the deploy ends", async () => {
     const { dashboard, succeed } = await held();
 
-    const saved = await dashboard.post("/settings/factory", {
-      ...FACTORY_FIELDS,
-      "limits.threads": "6",
-      deploy: "on",
-    });
-    expect(saved.headers.get("location")).toBe("/settings?saved=2");
+    await deployThreads(dashboard);
 
-    const during = (await dashboard.get("/settings?saved=2")).html;
-    expect(during).toContain('name="limits.threads" min="0" step="1" value="6"');
+    const during = (await dashboard.get("/settings/agents/threads?saved=2")).html;
+    expect(during).toContain(">\nKeep commits small.</textarea>");
     expect(during).toContain('<input type="hidden" name="parentId" value="2">');
     expect(during).toContain("Version 2 is saved and deploying.");
     const bar = saveBarOf(during);
@@ -123,13 +131,13 @@ describe("a settings page while its save deploys", () => {
     expect(bar).not.toContain("data-unchanged");
 
     // A reload asks the host again, so it shows the same.
-    expect(saveBarOf((await dashboard.get("/settings")).html)).toContain(
+    expect(saveBarOf((await dashboard.get("/settings/agents/threads")).html)).toContain(
       `disabled title="${HOLD}"`,
     );
 
     await succeed();
-    const after = (await dashboard.get("/settings?saved=2")).html;
-    expect(after).toContain('name="limits.threads" min="0" step="1" value="6"');
+    const after = (await dashboard.get("/settings/agents/threads?saved=2")).html;
+    expect(after).toContain(">\nKeep commits small.</textarea>");
     expect(after).toContain("Version 2 is saved and deployed.");
     expect(after).not.toContain("Version 2 is saved and deploying.");
     const open = saveBarOf(after);
@@ -138,85 +146,139 @@ describe("a settings page while its save deploys", () => {
     expect(open).toContain("Save as v3 on v2</button>");
   });
 
-  it("refuses a save posted while the deploy runs, keeps what was typed, and creates no version", async () => {
+  it("refuses a version save posted while the deploy runs, keeps what was typed, and creates no version", async () => {
     const { dashboard, succeed } = await held();
-    await dashboard.post("/settings/factory", {
-      ...FACTORY_FIELDS,
-      "limits.threads": "6",
-      deploy: "on",
-    });
+    await deployThreads(dashboard);
     const before = dashboard.store.count();
 
-    const refused = await dashboard.post("/settings/factory", {
-      ...FACTORY_FIELDS,
+    const refused = await dashboard.post("/settings/agents/threads", {
       parentId: "2",
-      "limits.threads": "8",
+      text: "Write tests first.",
       deploy: "on",
     });
     const html = await refused.text();
 
     expect(refused.status).toBe(400);
     expect(html).toContain(HOLD);
-    expect(html).toContain('name="limits.threads" min="0" step="1" value="8"');
+    expect(html).toContain(">\nWrite tests first.</textarea>");
     expect(dashboard.store.count()).toBe(before);
     await succeed();
   });
 
   it("turns Save back on after a failed deploy, and shows the version the host still runs", async () => {
     const { dashboard, fail } = await held();
-    await dashboard.post("/settings/factory", {
-      ...FACTORY_FIELDS,
-      "limits.threads": "6",
-      deploy: "on",
-    });
+    await deployThreads(dashboard);
 
     await fail();
-    const html = (await dashboard.get("/settings?saved=2")).html;
+    const html = (await dashboard.get("/settings/agents/threads?saved=2")).html;
 
     expect(html).toContain("Version 2 is saved, but its deploy failed.");
-    expect(html).toContain('name="limits.threads" min="0" step="1" value="4"');
+    expect(html).not.toContain("Keep commits small.");
     expect(html).toContain('<input type="hidden" name="parentId" value="1">');
     expect(saveBarOf(html)).not.toContain("disabled");
   });
 
-  it("holds the save on every page that saves and deploys a version", async () => {
+  it("saves the Factory tab's settings at once while a version deploys, and keeps its Save on", async () => {
     const { dashboard, succeed } = await held();
-    await dashboard.post("/settings/factory", {
+    await deployThreads(dashboard);
+    const before = dashboard.store.count();
+
+    const bar = saveBarOf((await dashboard.get("/settings")).html);
+    expect(bar).not.toContain("disabled");
+    expect(bar).not.toContain(HOLD);
+    const saved = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
+      parentId: "2",
       "limits.threads": "6",
       deploy: "on",
     });
 
-    for (const [path, label] of [
-      ["/settings/models", "Save as v3 on v2"],
-      ["/settings/agents/threads", "Save as v3 on v2"],
-      ["/projects/octo/app", "Save as v3 on v2"],
-    ] as const) {
+    expect(saved.headers.get("location")).toBe("/settings?applied=1");
+    expect(dashboard.store.count()).toBe(before);
+    expect(dashboard.store.settings.current()?.document.factory.limits.threads).toBe(6);
+    const html = (await dashboard.get("/settings?applied=1")).html;
+    expect(html).toContain('name="limits.threads" min="0" step="1" value="6"');
+    expect(html).toContain("Saved and applied at once, with no version to deploy");
+    await succeed();
+    expect(dashboard.store.settings.deployed()?.document.factory.limits.threads).toBe(6);
+  });
+
+  it("refuses a Factory tab schedule change posted while a deploy runs, and saves none of the form", async () => {
+    const { dashboard, succeed } = await held();
+    const config = sampleConfig();
+    config.roles.improver.cron = [{ name: "nightly", schedule: "0 3 * * *", prompt: "Improve." }];
+    const scheduled = dashboard.store.createVersion({
+      document: config,
+      author: "owner",
+      message: "",
+      parentId: 1,
+    });
+    dashboard.store.approve(scheduled.id);
+    dashboard.store.markDeployed(scheduled.id);
+    const deployed = await dashboard.post("/settings/agents/threads", {
+      parentId: String(scheduled.id),
+      text: "Keep commits small.",
+      deploy: "on",
+    });
+    const deploying = Number(/saved=(\d+)/.exec(deployed.headers.get("location") ?? "")?.[1]);
+    const before = dashboard.store.count();
+
+    const refused = await dashboard.post("/settings/factory", {
+      ...FACTORY_FIELDS,
+      parentId: String(deploying),
+      "limits.threads": "6",
+      "cron.improver.nightly.on": "1",
+      "cron.improver.nightly.time": "04:15",
+      "cron.improver.nightly.custom": "",
+      deploy: "on",
+    });
+    const html = await refused.text();
+
+    expect(refused.status).toBe(400);
+    expect(html).toContain(
+      `Version ${String(deploying)} is deploying. Saving opens again once the deploy ends.`,
+    );
+    expect(html).toContain('name="cron.improver.nightly.time" value="04:15"');
+    expect(dashboard.store.count()).toBe(before);
+    expect(dashboard.store.settings.current()?.document.factory.limits.threads).toBe(4);
+    await succeed();
+  });
+
+  it("holds the save on every page that saves and deploys a version, and not on pages that save settings", async () => {
+    const { dashboard, succeed } = await held();
+    await deployThreads(dashboard);
+
+    for (const path of ["/settings/agents/threads", "/settings/agents/lead"]) {
       const html = (await dashboard.get(path)).html;
       expect(html, path).toContain(
-        `<button type="submit" class="primary" disabled title="${HOLD}">${label}</button>`,
+        `<button type="submit" class="primary" disabled title="${HOLD}">Save as v3 on v2</button>`,
       );
     }
+    for (const path of ["/settings", "/settings/models", "/projects/octo/app"]) {
+      const bar = saveBarOf((await dashboard.get(path)).html);
+      expect(bar, path).toContain(">Save</button>");
+      expect(bar, path).not.toContain("disabled");
+      expect(bar, path).not.toContain(HOLD);
+    }
     await succeed();
-    for (const path of ["/settings/models", "/settings/agents/threads", "/projects/octo/app"]) {
+    for (const path of ["/settings/agents/threads", "/settings/agents/lead"]) {
       expect((await dashboard.get(path)).html, path).not.toContain(HOLD);
     }
   });
 
   it("holds every dialog that saves a version, and lets them go once the deploy ends", async () => {
     const { dashboard, succeed } = await held();
-    await dashboard.post("/settings/factory", {
-      ...FACTORY_FIELDS,
-      "limits.threads": "6",
-      deploy: "on",
-    });
+    await deployThreads(dashboard);
     const dialogs = [
-      ["/projects", "add-project", "primary", "Add project"],
-      ["/projects", "remove-0", "danger solid", "Remove and deploy"],
-      ["/projects/octo/app", "remove-project", "danger solid", "Remove and deploy"],
       ["/settings/agents", "new-skill", "primary", "Create skill"],
       ["/settings/skills/triage", "rename-skill", "primary", "Rename skill"],
       ["/settings/skills/triage", "delete-skill", "danger solid", "Delete skill"],
+    ] as const;
+    // Adding or removing a project saves a setting, which a deploy never holds.
+    const settings = [
+      ["/projects", "add-project", "primary", "Add project"],
+      ["/projects", "remove-0", "danger solid", "Remove project"],
+      ["/projects/octo/app", "remove-project", "danger solid", "Remove project"],
     ] as const;
     const footOf = (html: string, id: string): string =>
       new RegExp(`<div class="dlg" id="${id}".*?<div class="dlg-foot">(.*?)</div></form>`).exec(
@@ -229,6 +291,11 @@ describe("a settings page while its save deploys", () => {
       expect(foot, id).toContain(
         `<button type="submit" class="${kind}" disabled title="${HOLD}">${label}</button>`,
       );
+    }
+    for (const [path, id, kind, label] of settings) {
+      const foot = footOf((await dashboard.get(path)).html, id);
+      expect(foot, id).not.toContain(HOLD);
+      expect(foot, id).toContain(`<button type="submit" class="${kind}">${label}</button>`);
     }
     // Add file only opens the editor on a new path, so it saves nothing and stays on.
     expect(footOf((await dashboard.get("/settings/skills/triage")).html, "add-file")).not.toContain(
@@ -243,19 +310,21 @@ describe("a settings page while its save deploys", () => {
     }
   });
 
-  it("refuses a project save posted while a deploy runs", async () => {
+  it("refuses a project's skills posted while a deploy runs, but saves its T3 title at once", async () => {
     const { dashboard, succeed } = await held();
-    await dashboard.post("/settings/factory", {
-      ...FACTORY_FIELDS,
-      "limits.threads": "6",
-      deploy: "on",
-    });
+    await deployThreads(dashboard);
     const before = dashboard.store.count();
 
-    const refused = await postProject(dashboard, { t3Title: "App", deploy: "on" });
+    const refused = await postProject(dashboard, { skills: ["triage"], deploy: "on" });
 
     expect(await refused.text()).toContain(HOLD);
     expect(dashboard.store.count()).toBe(before);
+
+    const titled = await postProject(dashboard, { t3Title: "App", deploy: "on" });
+
+    expect(titled.headers.get("location")).toBe("/projects?change=title&applied=1");
+    expect(dashboard.store.count()).toBe(before);
+    expect(dashboard.store.settings.current()?.document.projects["octo/app"]?.t3Title).toBe("App");
     await succeed();
   });
 });
@@ -264,16 +333,16 @@ describe("the notice a save leads to, once its deploy ends", () => {
   it("says on Projects whether a project's version is deploying, deployed, or failed", async () => {
     for (const ending of ["succeed", "fail"] as const) {
       const run = await held();
-      const saved = await postProject(run.dashboard, { t3Title: "App", deploy: "on" });
+      const saved = await postProject(run.dashboard, { skills: ["triage"], deploy: "on" });
       const location = saved.headers.get("location") ?? "";
-      expect(location).toBe("/projects?change=title&saved=2");
+      expect(location).toBe("/projects?change=skills&saved=2");
 
       const during = (await run.dashboard.get(location)).html;
-      expect(during).toContain("T3 title saved");
+      expect(during).toContain("Skills saved");
       // The live refresh fetches this address, so the notice follows the deploy to its end.
-      expect(during).toContain('data-live-url="/projects?change=title&amp;saved=2"');
+      expect(during).toContain('data-live-url="/projects?change=skills&amp;saved=2"');
       expect(during).toContain(
-        "Version 2 is saved and deploying. Once it is deployed, workers that clone the project from then on register it under this title.",
+        "Version 2 is saved and deploying. Once it is deployed, the project&#39;s next factory threads load them.",
       );
 
       await run[ending]();
@@ -281,7 +350,7 @@ describe("the notice a save leads to, once its deploy ends", () => {
       expect(after).not.toContain("is saved and deploying");
       if (ending === "succeed") {
         expect(after).toContain(
-          "Version 2 is saved and deployed. Workers that clone the project from then on register it under this title.",
+          "Version 2 is saved and deployed. The project&#39;s next factory threads load them.",
         );
       } else {
         expect(after).toContain("Version 2 is saved, but its deploy failed.");

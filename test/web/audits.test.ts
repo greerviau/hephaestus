@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
-import { AUDIT_PRESETS } from "../../src/config/audit.js";
+import { AUDIT_PRESETS, type AuditConfig } from "../../src/config/audit.js";
 import { AuditRuns, Audits, type AuditRun, type AuditStatus } from "../../src/factory/audit.js";
 import type { HermesRun } from "../../src/hermes/cli.js";
 import { parseCron } from "../../src/web/schedule-time.js";
 import { STYLESHEET } from "../../src/web/style.js";
+import { saveSettingsOf } from "../config/fixtures.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 import { postAudit } from "./project-form.js";
 
@@ -26,18 +27,19 @@ function markDeployed(id: number): Promise<Record<string, never>> {
 
 const DRIFT = AUDIT_PRESETS.find((preset) => preset.id === "design-drift");
 
-/** Gives octo/app the audits in audits as one deployed version. */
-function deployAudits(audits: unknown[]): void {
+/** Gives octo/app the audits in audits as a saved setting, which applies at once. */
+function saveAudits(audits: unknown[]): void {
   const { store } = current();
-  const base = store.current();
-  if (base === undefined) throw new Error("no version");
-  const document = structuredClone(base.document);
-  const project = document.projects["octo/app"];
-  if (project === undefined) throw new Error("no project");
+  const document = structuredClone(store.settings.current()?.document);
+  const project = document?.projects["octo/app"];
+  if (document === undefined || project === undefined) throw new Error("no project");
   project.audits = audits as never;
-  const next = store.createVersion({ document, author: "t", message: "audits", parentId: base.id });
-  store.approve(next.id);
-  store.markDeployed(next.id);
+  saveSettingsOf(store, document);
+}
+
+/** The audits of octo/app now in force, from the saved settings. */
+function auditsInForce(): AuditConfig[] | undefined {
+  return current().store.settings.deployed()?.document.projects["octo/app"]?.audits;
 }
 
 const audit = (fields: Record<string, unknown>): Record<string, unknown> => ({
@@ -87,7 +89,7 @@ describe("The project page's Audits section", () => {
     dashboard = await startDashboard({
       audits: { status: () => statuses, recent: () => [], request: () => "unknown" },
     });
-    deployAudits([
+    saveAudits([
       audit({ enabled: true }),
       audit({ name: "Test cleanup", enabled: true, schedule: "0 4 1 * *", maxIssues: 5 }),
       audit({ name: "Odd days", schedule: "0 4 1-7 * 1", admission: "auto" }),
@@ -138,7 +140,7 @@ describe("The project page's Audits section", () => {
     dashboard = await startDashboard({
       audits: { status: () => statuses, recent: () => [], request: () => "unknown" },
     });
-    deployAudits([
+    saveAudits([
       audit({ enabled: true }),
       audit({ name: "Test cleanup", enabled: true }),
       audit({ name: "Dead code", enabled: true }),
@@ -181,7 +183,7 @@ describe("The project page's Audits section", () => {
         request: () => "unknown",
       },
     });
-    deployAudits([audit({ enabled: true, admission: "auto" })]);
+    saveAudits([audit({ enabled: true, admission: "auto" })]);
 
     for (const path of ["/projects/octo/app", "/projects/octo/app/audits/Design%20drift"]) {
       const { html } = await current().get(path);
@@ -209,7 +211,7 @@ describe("The project page's Audits section", () => {
         request: () => "unknown",
       },
     });
-    deployAudits([audit({ enabled: true })]);
+    saveAudits([audit({ enabled: true })]);
 
     for (const path of ["/projects/octo/app", "/projects/octo/app/audits/Design%20drift"]) {
       const { status, html } = await current().get(path);
@@ -234,7 +236,7 @@ describe("An audit's Recent runs", () => {
         request: () => "unknown",
       },
     });
-    deployAudits([audit({ enabled: true })]);
+    saveAudits([audit({ enabled: true })]);
     const { html } = await current().get("/projects/octo/app/audits/Design%20drift");
     const start = html.indexOf("<h2>Recent runs</h2>");
     expect(start).toBeGreaterThan(-1);
@@ -460,18 +462,19 @@ describe("The new audit page", () => {
 });
 
 describe("Saving an audit", () => {
-  it("adds a Design drift audit from the preset, turned on, and goes back to the project", async () => {
-    dashboard = await startDashboard({ deploy: markDeployed });
-    const saved = await postAudit(current(), "/projects/octo/app/new-audit", {
-      enabled: "on",
-      deploy: "on",
+  it("adds a Design drift audit from the preset, turned on, which applies at once, and goes back to the project", async () => {
+    const deployed: number[] = [];
+    dashboard = await startDashboard({
+      deploy: (id) => {
+        deployed.push(id);
+        return markDeployed(id);
+      },
     });
-    expect(saved.headers.get("location")).toMatch(
-      /^\/projects\/octo\/app\?change=audit&saved=\d+$/,
-    );
-    await current().deploysSettled();
-    expect(current().store.current()?.message).toBe("Add the audit Design drift to octo/app");
-    expect(current().store.current()?.document.projects["octo/app"]?.audits).toEqual([
+    const saved = await postAudit(current(), "/projects/octo/app/new-audit", { enabled: "on" });
+    expect(saved.headers.get("location")).toBe("/projects/octo/app?change=audit&applied=1");
+    expect(current().store.count()).toBe(1);
+    expect(deployed).toEqual([]);
+    expect(auditsInForce()).toEqual([
       {
         name: "Design drift",
         goal: DRIFT?.goal,
@@ -484,6 +487,7 @@ describe("Saving an audit", () => {
     ]);
     const back = (await current().get(saved.headers.get("location") ?? "")).html;
     expect(back).toContain("Audit saved");
+    expect(back).toContain("Saved and applied at once, with no version to deploy");
   });
 
   it("saves the owner's edit to the Test cleanup text, which a later change to the preset leaves as saved", async () => {
@@ -495,11 +499,9 @@ describe("Saving an audit", () => {
     const evidence = `${shipped.evidence} Leave the end-to-end tests under test/e2e alone.`;
     const saved = await postAudit(current(), "/projects/octo/app/new-audit?preset=test-cleanup", {
       evidence,
-      deploy: "on",
     });
     expect(saved.status).toBe(303);
-    await current().deploysSettled();
-    const stored = () => current().store.current()?.document.projects["octo/app"]?.audits?.[0];
+    const stored = () => auditsInForce()?.[0];
     expect(stored()).toMatchObject({ name: "Test cleanup", goal: shipped.goal, evidence });
 
     try {
@@ -517,8 +519,9 @@ describe("Saving an audit", () => {
 
   it("refuses a duplicate name, an empty goal or evidence, a bad cron, and a cap outside 1 to 20", async () => {
     dashboard = await startDashboard({ deploy: markDeployed });
-    deployAudits([audit({})]);
+    saveAudits([audit({})]);
     const count = current().store.count();
+    const changes = current().store.settings.changes().length;
     for (const [changes, error] of [
       [{ name: "design DRIFT" }, "The project already has an audit named design DRIFT."],
       [{ goal: " " }, "Give the audit a goal of at most 4000 characters."],
@@ -544,11 +547,13 @@ describe("Saving an audit", () => {
       expect(await refused.text()).toContain(error);
     }
     expect(current().store.count()).toBe(count);
+    expect(current().store.settings.changes()).toHaveLength(changes);
+    expect(auditsInForce()).toMatchObject([{ name: "Design drift" }]);
   });
 
   it("edits an audit on its own page, renames it, and refuses a form that changes nothing", async () => {
     dashboard = await startDashboard({ deploy: markDeployed });
-    deployAudits([audit({ enabled: true })]);
+    saveAudits([audit({ enabled: true })]);
 
     const page = (await current().get("/projects/octo/app/audits/Design%20drift")).html;
     expect(page).toContain(
@@ -566,47 +571,47 @@ describe("Saving an audit", () => {
     const renamed = await postAudit(current(), "/projects/octo/app/audits/Design%20drift", {
       name: "Drift",
       cron: "0 4 1 * *",
-      deploy: "on",
     });
-    expect(renamed.status).toBe(303);
-    await current().deploysSettled();
-    expect(current().store.current()?.message).toBe("Change the audit Design drift of octo/app");
-    expect(current().store.current()?.document.projects["octo/app"]?.audits).toMatchObject([
+    expect(renamed.headers.get("location")).toBe("/projects/octo/app?change=audit&applied=1");
+    expect(current().store.count()).toBe(1);
+    expect(auditsInForce()).toMatchObject([
       { name: "Drift", schedule: "0 4 1 * *", enabled: true },
     ]);
     const words = (await current().get("/projects/octo/app/audits/Drift")).html;
     expect(words).toContain("1st of each month at 04:00");
 
-    const off = await postAudit(current(), "/projects/octo/app/audits/Drift", {
-      enabled: null,
-      deploy: "on",
-    });
+    const off = await postAudit(current(), "/projects/octo/app/audits/Drift", { enabled: null });
     expect(off.status).toBe(303);
-    await current().deploysSettled();
-    expect(current().store.current()?.message).toBe("Turn off the audit Drift of octo/app");
+    expect(auditsInForce()).toMatchObject([{ name: "Drift", enabled: false }]);
+    expect(current().store.settings.changes()[0]).toMatchObject({
+      key: "projects",
+      author: "dashboard",
+    });
   });
 
-  it("removes an audit", async () => {
+  it("removes an audit, which applies at once", async () => {
     dashboard = await startDashboard({ deploy: markDeployed });
-    deployAudits([audit({})]);
+    saveAudits([audit({})]);
     const base = current().store.current()?.id ?? 0;
+    const page = (await current().get("/projects/octo/app/audits/Design%20drift")).html;
+    expect(page).toMatch(
+      /action="\/projects\/audits\/remove">.*<button type="submit" class="danger solid">Remove audit<\/button>/s,
+    );
     const removed = await current().post("/projects/audits/remove", {
       repo: "octo/app",
       name: "Design drift",
       parentId: String(base),
-      deploy: "on",
     });
-    expect(removed.headers.get("location")).toMatch(
-      /^\/projects\/octo\/app\?change=audit-removed&saved=\d+$/,
+    expect(removed.headers.get("location")).toBe(
+      "/projects/octo/app?change=audit-removed&applied=1",
     );
-    await current().deploysSettled();
-    expect(current().store.current()?.message).toBe("Remove the audit Design drift from octo/app");
-    expect(current().store.current()?.document.projects["octo/app"]?.audits).toBeUndefined();
+    expect(current().store.count()).toBe(1);
+    expect(auditsInForce()).toBeUndefined();
   });
 
   it("answers the store error page, and changes nothing, when the config cannot be read on save or remove", async () => {
     dashboard = await startDashboard({ deploy: markDeployed });
-    deployAudits([audit({})]);
+    saveAudits([audit({})]);
     const base = current().store.current();
     const fields = {
       repo: "octo/app",
@@ -634,6 +639,7 @@ describe("Saving an audit", () => {
     }
     locked.mockRestore();
     expect(current().store.current()?.id).toBe(base?.id);
+    expect(auditsInForce()).toMatchObject([{ name: "Design drift", goal: "Find drift." }]);
   });
 });
 
@@ -659,7 +665,7 @@ async function withScheduler(): Promise<{ audits: Audits; hermes: Mock<HermesRun
     db: live.h.db,
     runs: new AuditRuns({ db: live.h.db, now: () => clock.now }),
     intake: live.h.intake,
-    config: () => live.store.current()?.document,
+    config: () => live.store.settings.deployed()?.document,
     hermes: () => hermes,
     timeZone: () => "UTC",
     now: () => clock.now,
@@ -670,7 +676,7 @@ async function withScheduler(): Promise<{ audits: Audits; hermes: Mock<HermesRun
 
 describe("The audit schedule picker", () => {
   const PATH = "/projects/octo/app/audits/Design%20drift";
-  const stored = () => current().store.current()?.document.projects["octo/app"]?.audits?.[0];
+  const stored = () => auditsInForce()?.[0];
   const ticked = (html: string): string[] =>
     [...html.matchAll(/<input type="checkbox" name="days" value="(\w+)" checked>/g)].map(
       (match) => match[1] ?? "",
@@ -690,7 +696,7 @@ describe("The audit schedule picker", () => {
 
   it("shows a saved 0 3 * * 1 as Monday at 03:00, and a daily schedule as every day ticked", async () => {
     dashboard = await startDashboard();
-    deployAudits([audit({}), audit({ name: "Daily", schedule: "15 22 * * *" })]);
+    saveAudits([audit({}), audit({ name: "Daily", schedule: "15 22 * * *" })]);
     const weekly = (await current().get(PATH)).html;
     expect(ticked(weekly)).toEqual(["mon"]);
     expect(weekly).toContain('name="time" value="03:00"');
@@ -703,7 +709,7 @@ describe("The audit schedule picker", () => {
 
   it("saves the picked days and time as cron, whose next run falls on them", async () => {
     const { audits } = await withScheduler();
-    deployAudits([audit({ enabled: true })]);
+    saveAudits([audit({ enabled: true })]);
     const saved = await postAudit(current(), PATH, {
       days: ["sat", "thu"],
       time: "05:30",
@@ -722,7 +728,7 @@ describe("The audit schedule picker", () => {
 
   it("saves no ticked days as every day, whose next run is the next time of day", async () => {
     const { audits } = await withScheduler();
-    deployAudits([audit({ enabled: true })]);
+    saveAudits([audit({ enabled: true })]);
     const saved = await postAudit(current(), PATH, { days: null, time: "18:45", deploy: "on" });
     expect(saved.status).toBe(303);
     await current().deploysSettled();
@@ -737,7 +743,7 @@ describe("The audit schedule picker", () => {
     "shows %s, which the picker cannot express, in Advanced, and a save that leaves it keeps it",
     async (schedule) => {
       dashboard = await startDashboard({ deploy: markDeployed });
-      deployAudits([audit({ schedule })]);
+      saveAudits([audit({ schedule })]);
       const html = (await current().get(PATH)).html;
       expect(html).toContain('<details class="fold" open><summary>Advanced: cron</summary>');
       expect(html).toContain(`name="cron" value="${schedule}"`);
@@ -752,7 +758,7 @@ describe("The audit schedule picker", () => {
 
   it("saves days and time once the owner empties the Advanced cron", async () => {
     dashboard = await startDashboard({ deploy: markDeployed });
-    deployAudits([audit({ schedule: "0 0 1 * *" })]);
+    saveAudits([audit({ schedule: "0 0 1 * *" })]);
     const saved = await postAudit(current(), PATH, {
       cron: "",
       days: "fri",
@@ -766,7 +772,7 @@ describe("The audit schedule picker", () => {
 
   it("puts a refused form's days and time back as the owner set them", async () => {
     dashboard = await startDashboard({ deploy: markDeployed });
-    deployAudits([audit({})]);
+    saveAudits([audit({})]);
     const refused = await postAudit(current(), PATH, {
       days: ["tue", "wed"],
       time: "7 am",
@@ -799,7 +805,7 @@ describe("The audit schedule picker", () => {
 describe("Run now", () => {
   it("queues one run from the audit's page, says so, and runs it on the next pass", async () => {
     const { audits, hermes } = await withScheduler();
-    deployAudits([audit({ enabled: true })]);
+    saveAudits([audit({ enabled: true })]);
     await audits.tick();
     const path = "/projects/octo/app/audits/Design%20drift";
 
@@ -841,7 +847,7 @@ describe("Run now", () => {
 
   it("offers Run now in each audit's row on the project page, and queues nothing for an audit not deployed", async () => {
     const { audits } = await withScheduler();
-    deployAudits([audit({ enabled: true }), audit({ name: "Test cleanup" })]);
+    saveAudits([audit({ enabled: true }), audit({ name: "Test cleanup" })]);
     expect(audits.request("octo/app", "Test cleanup")).toBe("queued");
 
     const { html } = await current().get("/projects/octo/app");
@@ -882,7 +888,7 @@ describe("Run now", () => {
     dashboard = await startDashboard({
       audits: { status: () => statuses, recent: () => [], request },
     });
-    deployAudits([audit({ enabled: true })]);
+    saveAudits([audit({ enabled: true })]);
     const path = "/projects/octo/app/audits/Design%20drift";
     expect((await current().get(path)).html).toContain(
       '<button type="submit" disabled title="A run of this audit is in progress.">Running</button>',
@@ -926,7 +932,7 @@ describe("An audit added on the dashboard", () => {
       db: live.h.db,
       runs,
       intake: live.h.intake,
-      config: () => live.store.current()?.document,
+      config: () => live.store.settings.deployed()?.document,
       hermes: () => hermes,
       timeZone: () => "UTC",
       now: () => clock.now,

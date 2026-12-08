@@ -1276,7 +1276,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
   // Intake works from the deployed version, so only its projects can take a request.
   const requestRepos = (): Read<{ repos: string[]; deployed: boolean }> =>
     read("config", () => {
-      const version = factory.store.deployed();
+      const version = factory.store.settings.deployed();
       return {
         repos: Object.keys(version?.document.projects ?? {}).sort(),
         deployed: version !== undefined,
@@ -1551,7 +1551,7 @@ export function workRoutes(factory: FactoryPages): Route[] {
         const running = store.read("running threads", () => factory.pipeline.runningThreads());
         const limits = store.read(
           "the deployed config",
-          () => factory.store.deployed()?.document.factory.limits,
+          () => factory.store.settings.deployed()?.document.factory.limits,
         );
         const capacity = !running.ok
           ? undefined

@@ -22,7 +22,7 @@ import { shippedInstructions } from "../../src/config/shipped.js";
 import { HermesTimeoutError, type HermesRun } from "../../src/hermes/cli.js";
 import type { CommandRun } from "../../src/exec.js";
 import { GitHub } from "../../src/factory/github.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 import { harness, type Harness } from "./harness.js";
 
 const TOKENS = {
@@ -154,9 +154,7 @@ async function start(
   const store = new ConfigStore(h.db);
   const config = sampleConfig();
   config.projects["octo/other"] = { policy: { preset: "standard", overrides: {} } };
-  const first = store.createVersion({ document: config, author: "t", message: "first" });
-  store.approve(first.id);
-  store.markDeployed(first.id);
+  deployConfig(store, config);
   const mcp = new FactoryMcp({
     db: h.db,
     tasks: h.tasks,

@@ -79,16 +79,18 @@ describe("Projects list", () => {
 });
 
 describe("Project page", () => {
-  it("has one form with one save bar that names the next version, and no save per section", async () => {
+  it("has one form with one save bar that says which parts apply at once, and no save per section", async () => {
     dashboard = await startDashboard({ github });
-    const base = current().store.current()?.id ?? 0;
     const { html } = await current().get("/projects/octo/app");
 
     expect(
       html.match(/<form class="form wide" method="post" action="\/projects\/save">/g),
     ).toHaveLength(1);
     expect(html.match(/class="savebar sticky"/g)).toHaveLength(1);
-    expect(html).toContain(`>Save as v${String(base + 1)} on v${String(base)}</button>`);
+    expect(html).toContain(
+      '<span class="grow" data-unsaved role="status">The policy and T3 title apply at once. A change to the skills saves a version.</span>',
+    );
+    expect(html).toMatch(/<button type="submit" class="primary"[^>]*>Save<\/button><\/div>/);
     for (const old of ["Save policy", "Save skills", "Save title", "Save survey"]) {
       expect(html).not.toContain(old);
     }
@@ -161,25 +163,29 @@ describe("The schedule words route", () => {
 });
 
 describe("Saving the project page", () => {
-  it("saves every changed part in one version and names them in its message", async () => {
+  it("saves the skills as a version and the title at once in one save, and names both", async () => {
     dashboard = await startDashboard({ github, deploy: markDeployed });
 
     const both = await submit({ t3Title: "App", skills: ["triage"], deploy: "on" });
 
     expect(both.headers.get("location")).toMatch(/^\/projects\?change=edited&saved=\d+$/);
+    expect(current().store.count()).toBe(2);
     expect(current().store.current()?.message).toBe("Change the skills and T3 title of octo/app");
-    expect(current().store.current()?.document.projects["octo/app"]).toMatchObject({
+    // The version holds the skills; the title is a setting, in force beside it.
+    expect(current().store.current()?.document.projects["octo/app"]?.skills).toEqual(["triage"]);
+    expect(current().store.settings.current()?.document.projects["octo/app"]).toMatchObject({
       skills: ["triage"],
       t3Title: "App",
     });
   });
 
-  it("names one changed part as before, and refuses a form that changes nothing", async () => {
+  it("applies a change to the title alone at once, and refuses a form that changes nothing", async () => {
     dashboard = await startDashboard({ github, deploy: markDeployed });
 
     const title = await submit({ t3Title: "App", deploy: "on" });
-    expect(title.headers.get("location")).toMatch(/^\/projects\?change=title&saved=\d+$/);
-    expect(current().store.current()?.message).toBe("Change the T3 title of octo/app");
+    expect(title.headers.get("location")).toBe("/projects?change=title&applied=1");
+    expect(current().store.count()).toBe(1);
+    expect(current().store.settings.deployed()?.document.projects["octo/app"]?.t3Title).toBe("App");
 
     const count = current().store.count();
     const same = await submit({ deploy: "on" });

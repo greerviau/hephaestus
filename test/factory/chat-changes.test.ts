@@ -8,7 +8,7 @@ import {
   RefusedTargetError,
 } from "../../src/factory/chat-changes.js";
 import { openStore } from "../../src/store.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 
 const CHAT = "discord:thread-1";
 
@@ -27,13 +27,7 @@ function setup(withDeploy = true): Setup {
   const db = openStore(":memory:");
   const clock = { now: Date.parse("2026-11-27T10:00:00Z") };
   const store = new ConfigStore(db, () => new Date(clock.now));
-  const first = store.createVersion({
-    document: sampleConfig(),
-    author: "owner",
-    message: "first",
-  });
-  store.approve(first.id);
-  store.markDeployed(first.id);
+  deployConfig(store, sampleConfig());
   const deployed: number[] = [];
   const failDeploy: Setup["failDeploy"] = {};
   const changes = new ChatChanges({
@@ -64,8 +58,9 @@ function setup(withDeploy = true): Setup {
   };
 }
 
+/** The config the factory runs under: the deployed version with the saved settings in place. */
 function deployedConfig(s: Setup): ReturnType<ConfigStore["list"]>[number]["document"] {
-  const version = s.store.list().find((item) => item.state === "deployed");
+  const version = s.store.settings.deployed();
   if (version === undefined) throw new Error("none deployed");
   return version.document;
 }
@@ -163,14 +158,45 @@ describe("ChatChanges", () => {
         conversation: CHAT,
       });
       s.wait();
+      const threadsBefore = deployedConfig(s).factory.limits.threads;
       await s.changes.apply({ id: limits.change.id, conversation: CHAT, approval: "ok" });
-      // The second change is checked against the version the first created.
+      // A setting saves at once: no version, no deploy, and the settings log names the chat.
+      expect(deployedConfig(s).factory.limits.threads).toBe(7);
+      expect(s.changes.get(limits.change.id)).toMatchObject({ state: "applied", version: null });
+      expect(s.store.count()).toBe(1);
+      expect(s.deployed).toEqual([]);
+      expect(s.store.settings.changes()[0]).toMatchObject({
+        key: "factory.limits",
+        author: "chat",
+        before: expect.objectContaining({ threads: threadsBefore }) as unknown,
+        after: expect.objectContaining({ threads: 7 }) as unknown,
+      });
+      // The persona is checked against the config with the saved setting in place.
       await s.changes.apply({ id: persona.change.id, conversation: CHAT, approval: "ok" });
+      expect(s.changes.get(persona.change.id)).toMatchObject({ state: "applied", version: 2 });
+      expect(s.deployed).toEqual([2]);
 
       const config = deployedConfig(s);
       expect(config.factory.limits.threads).toBe(7);
       expect(config.roles.lead.persona).toBe("Lead the work, briefly.");
       expect(config.roles.communicator.persona).toBe("Plan the work.");
+    });
+
+    it("changes threadSkills as a deployed version, since it loads skills", async () => {
+      const { change } = s.changes.propose({
+        target: "setting:threadSkills",
+        content: '["triage"]',
+        summary: "Load triage",
+        conversation: CHAT,
+      });
+      s.wait();
+      const settingsLogged = s.store.settings.changes().length;
+      await s.changes.apply({ id: change.id, conversation: CHAT, approval: "ok" });
+      expect(s.changes.get(change.id)).toMatchObject({ state: "applied", version: 2 });
+      expect(s.store.get(2)).toMatchObject({ author: "chat", state: "deployed" });
+      expect(s.store.get(2).document.factory.threadSkills).toEqual(["triage"]);
+      expect(s.deployed).toEqual([2]);
+      expect(s.store.settings.changes()).toHaveLength(settingsLogged);
     });
 
     it("creates a new file in a skill", async () => {
@@ -493,6 +519,33 @@ describe("ChatChanges", () => {
       );
     });
 
+    it("puts a setting back at once, with no version and no deploy, and logs it", async () => {
+      const threadsBefore = deployedConfig(s).factory.limits.threads;
+      const id = await applied("setting:limits.threads", "7");
+      s.clock.now += 60_000;
+      const result = await s.changes.revert({ id, conversation: CHAT, request: "undo that" });
+
+      expect(result.diff).toContain("-7");
+      expect(result.diff).toContain(`+${String(threadsBefore)}`);
+      expect(deployedConfig(s).factory.limits.threads).toBe(threadsBefore);
+      expect(s.changes.get(id)).toMatchObject({
+        state: "reverted",
+        revertVersion: null,
+        revertedAt: new Date(s.clock.now).toISOString(),
+      });
+      expect(s.store.count()).toBe(1);
+      expect(s.deployed).toEqual([]);
+      expect(s.store.settings.changes()[0]).toMatchObject({
+        key: "factory.limits",
+        author: "chat",
+        before: expect.objectContaining({ threads: 7 }) as unknown,
+        after: expect.objectContaining({ threads: threadsBefore }) as unknown,
+      });
+      await expect(s.changes.revert({ id, conversation: CHAT, request: "again" })).rejects.toThrow(
+        /is reverted/,
+      );
+    });
+
     it("removes a file the change created", async () => {
       const id = await applied("skill:triage/checklist.md", "- logs\n");
       await s.changes.revert({ id, conversation: CHAT, request: "undo" });
@@ -555,6 +608,11 @@ describe("ChatChanges", () => {
       await s.changes.apply({ id: added.change.id, conversation: CHAT, approval: "yes" });
       expect(audits()).toEqual([{ name: start.name, goal: start.goal, evidence: start.evidence }]);
       expect(s.changes.targets().existing).toContain(AUDIT);
+      // An audit is a setting: it applies at once, with no version and no deploy.
+      expect(s.changes.get(added.change.id)).toMatchObject({ state: "applied", version: null });
+      expect(s.store.count()).toBe(1);
+      expect(s.deployed).toEqual([]);
+      expect(s.store.settings.changes()[0]).toMatchObject({ key: "projects", author: "chat" });
 
       const edited = {
         name: "Test cleanup",
@@ -573,6 +631,11 @@ describe("ChatChanges", () => {
       expect(audits()).toBeUndefined();
       expect(s.changes.read(AUDIT)).toMatchObject({ exists: false, content: null });
       expect(policy()).toEqual({ preset: "standard", overrides: {} });
+      expect(s.store.count()).toBe(1);
+      expect(s.deployed).toEqual([]);
+      expect(
+        s.store.settings.changes({ key: "projects" }).filter((each) => each.author === "chat"),
+      ).toHaveLength(3);
     });
 
     it("changes one audit and leaves the project's other audits and settings alone", async () => {
@@ -686,8 +749,12 @@ describe("ChatChanges", () => {
       const first = { name: "Test cleanup", goal: "g", evidence: "e", maxIssues: 2 };
       const added = await change(AUDIT, JSON.stringify(first));
       const edited = await change(AUDIT, JSON.stringify({ ...first, admission: "auto" }));
+      const logged = s.store.settings.changes().length;
       await s.changes.revert({ id: edited, conversation: CHAT, request: "undo" });
       expect(audits()).toEqual([first]);
+      expect(s.changes.get(edited)).toMatchObject({ state: "reverted", revertVersion: null });
+      expect(s.store.settings.changes()).toHaveLength(logged + 1);
+      expect(s.store.settings.changes()[0]).toMatchObject({ key: "projects", author: "chat" });
 
       const removed = await change(AUDIT, "");
       expect(audits()).toBeUndefined();
@@ -699,6 +766,8 @@ describe("ChatChanges", () => {
       ).resolves.toBeDefined();
       expect(audits()).toBeUndefined();
       expect(policy()).toEqual({ preset: "standard", overrides: {} });
+      expect(s.store.count()).toBe(1);
+      expect(s.deployed).toEqual([]);
     });
 
     it("records an audit under the config's spelling of its repo", async () => {

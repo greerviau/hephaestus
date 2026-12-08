@@ -6,7 +6,7 @@ import type { WorkerView } from "../../src/workers/manager.js";
 import { scheduleSummary } from "../../src/web/factory-settings.js";
 import { MAX_FORM_BYTES } from "../../src/web/http.js";
 import { STYLESHEET } from "../../src/web/style.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { saveSettingsOf, sampleConfig } from "../config/fixtures.js";
 import { startDashboard, type Dashboard, type DashboardOptions } from "./dashboard.js";
 
 let dashboard: Dashboard;
@@ -40,6 +40,7 @@ const TABS = [
   "/settings",
   "/settings/models",
   "/settings/agents",
+  "/settings/changes",
   "/settings/versions",
   "/settings/json",
 ] as const;
@@ -103,7 +104,15 @@ function deployVersion(document = sampleConfig(), parentId = 1): number {
   });
   dashboard.store.approve(version.id);
   dashboard.store.markDeployed(version.id);
+  saveSettingsOf(dashboard.store, document);
   return version.id;
+}
+
+/** The config in force: the current version with the saved settings in place. */
+function inForce(): FactoryConfig {
+  const version = dashboard.store.settings.current();
+  if (version === undefined) throw new Error("no config version");
+  return version.document;
 }
 
 describe("Config page", () => {
@@ -167,7 +176,7 @@ describe("Factory tab", () => {
     await start();
     const withCron = sampleConfig();
     withCron.roles.improver.cron = [{ name: "nightly", schedule: "0 3 * * *", prompt: "Improve." }];
-    const id = deployVersion(withCron);
+    deployVersion(withCron);
 
     const { html } = await dashboard.get("/settings");
 
@@ -177,7 +186,8 @@ describe("Factory tab", () => {
     expect(html).toContain('name="cron.improver.nightly.time" value="03:00"');
     expect(html).toContain('<label for="f-threads">Threads in total</label>');
     expect(html).toContain("Deploy now");
-    expect(html).toContain(`Save as v${String(id + 1)} on v${String(id)}</button>`);
+    expect(html).toContain("Settings apply at once. A schedule change saves a version.");
+    expect(html).toMatch(/<button type="submit" class="primary"[^>]*>Save<\/button>/);
     expect(html).not.toContain('name="claude.model"');
   });
 
@@ -225,7 +235,7 @@ describe("Factory tab", () => {
     expect(html.match(/reaches local and private network addresses/g)).toHaveLength(1);
   });
 
-  it("saves the research settings as a version, and keeps none for a form left at the defaults", async () => {
+  it("saves the research settings at once, and keeps none for a form left at the defaults", async () => {
     await start({}, true);
 
     const unchanged = await dashboard.post("/settings/factory", {
@@ -237,12 +247,12 @@ describe("Factory tab", () => {
       "research.fetchesPerDay": "100",
       deploy: "on",
     });
-    expect(unchanged.status).toBe(303);
-    expect(dashboard.store.get(2).document.factory.research).toBeUndefined();
+    expect(unchanged.headers.get("location")).toBe("/settings?applied=1");
+    expect(inForce().factory.limits.threads).toBe(6);
+    expect(inForce().factory.research).toBeUndefined();
 
     const response = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
-      parentId: "2",
       "limits.threads": "6",
       "research.access": "allowlist",
       "research.allowlist": "GitHub.com\r\ndocs.python.org, github.com",
@@ -250,8 +260,10 @@ describe("Factory tab", () => {
       "research.fetchesPerDay": "50",
       "research.private": "1",
     });
-    expect(response.status).toBe(303);
-    expect(dashboard.store.get(3).document.factory.research).toEqual({
+    expect(response.headers.get("location")).toBe("/settings?applied=1");
+    expect(dashboard.store.count()).toBe(1);
+    expect(deployed).toEqual([]);
+    expect(inForce().factory.research).toEqual({
       access: "allowlist",
       allowlist: ["github.com", "docs.python.org"],
       fetchesPerConversation: 5,
@@ -304,7 +316,7 @@ describe("Factory tab", () => {
     expect(html).toContain("0 turns an alert off");
   });
 
-  it("saves resource alert thresholds as a version, and keeps none for a form left at the defaults", async () => {
+  it("saves resource alert thresholds at once, and keeps none for a form left at the defaults", async () => {
     await start({}, true);
     const fields = (host: string[], workers: string[]): Record<string, string> => ({
       "resourceAlerts.host.diskPercent": host[0] ?? "",
@@ -321,17 +333,19 @@ describe("Factory tab", () => {
       ...fields(["90", "90", "0"], ["90", "90", "0"]),
       deploy: "on",
     });
-    expect(unchanged.status).toBe(303);
-    expect(dashboard.store.get(2).document.factory.resourceAlerts).toBeUndefined();
+    expect(unchanged.headers.get("location")).toBe("/settings?applied=1");
+    expect(inForce().factory.limits.threads).toBe(6);
+    expect(inForce().factory.resourceAlerts).toBeUndefined();
 
     const response = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
-      parentId: "2",
       "limits.threads": "6",
       ...fields(["80", "0", "150"], ["95", "90", "0"]),
     });
-    expect(response.status).toBe(303);
-    expect(dashboard.store.get(3).document.factory.resourceAlerts).toEqual({
+    expect(response.headers.get("location")).toBe("/settings?applied=1");
+    expect(dashboard.store.count()).toBe(1);
+    expect(deployed).toEqual([]);
+    expect(inForce().factory.resourceAlerts).toEqual({
       host: { diskPercent: 80, memoryPercent: 0, cpuPercent: 150 },
       workers: { diskPercent: 95, memoryPercent: 90, cpuPercent: 0 },
     });
@@ -356,7 +370,7 @@ describe("Factory tab", () => {
     expect(dashboard.store.list()).toHaveLength(1);
   });
 
-  it("saves changed limits and a schedule as an approved version, and keeps the models", async () => {
+  it("saves changed limits at once and a schedule as an approved version, and keeps the models", async () => {
     await start();
     const withCron = sampleConfig();
     withCron.roles.improver.cron = [{ name: "nightly", schedule: "0 3 * * *", prompt: "Improve." }];
@@ -383,8 +397,10 @@ describe("Factory tab", () => {
     expect(response.headers.get("location")).toBe(`/settings/versions/${String(id + 1)}`);
     const saved = dashboard.store.list()[0];
     expect(saved?.state).toBe("approved");
-    expect(saved?.message).toBe("Change the factory settings");
-    expect(saved?.document.factory.limits).toEqual({
+    expect(saved?.message).toBe("Change the scheduled jobs");
+    expect(saved?.document.roles.improver.cron?.[0]?.schedule).toBe("every 12h");
+    // The limits are settings, which apply at once whether or not the version deploys.
+    expect(inForce().factory.limits).toEqual({
       tasksPerWorker: 3,
       threadsPerWorker: 1,
       threads: 2,
@@ -392,9 +408,9 @@ describe("Factory tab", () => {
       reserveFiveHourPercent: 50,
       reserveWeeklyPercent: 10,
     });
-    expect(saved?.document.factory.triageAlertMinutes).toBe(0);
-    expect(saved?.document.factory.models.codex).toEqual(withCron.factory.models.codex);
-    expect(saved?.document.roles.improver.cron?.[0]?.schedule).toBe("every 12h");
+    expect(dashboard.store.settings.deployed()?.document.factory.limits.threads).toBe(2);
+    expect(inForce().factory.triageAlertMinutes).toBe(0);
+    expect(inForce().factory.models.codex).toEqual(withCron.factory.models.codex);
   });
 
   it("shows and saves the usage reserves of each shared account and worker", async () => {
@@ -481,16 +497,15 @@ describe("Factory tab", () => {
       "workers.gone.reserveFiveHourPercent": "",
       "workers.gone.reserveWeeklyPercent": "5",
     });
-    expect(response.status).toBe(303);
-    const saved = dashboard.store.list()[0];
-    expect(saved?.id).toBe(id + 1);
-    expect(saved?.document.factory.accounts.work).toEqual({
+    expect(response.headers.get("location")).toBe("/settings?applied=1");
+    expect(dashboard.store.list()[0]?.id).toBe(id);
+    expect(inForce().factory.accounts.work).toEqual({
       provider: "claude",
       home: "/accounts/work",
       workers: ["w1"],
       reserveWeeklyPercent: 15,
     });
-    expect(saved?.document.factory.workers).toEqual({
+    expect(inForce().factory.workers).toEqual({
       "env-2": { reserveFiveHourPercent: 0 },
       gone: { reserveWeeklyPercent: 5 },
     });
@@ -616,13 +631,12 @@ describe("Factory tab", () => {
       "workers.env-2.claude.reserveFiveHourPercent": "",
       "workers.env-2.claude.reserveWeeklyPercent": "15",
     });
-    expect(response.status).toBe(303);
-    const saved = dashboard.store.list()[0];
-    expect(saved?.id).toBe(id + 1);
-    expect(saved?.document.factory.providerReserves).toEqual({
+    expect(response.headers.get("location")).toBe("/settings?applied=1");
+    expect(dashboard.store.list()[0]?.id).toBe(id);
+    expect(inForce().factory.providerReserves).toEqual({
       codex: { reserveFiveHourPercent: 0 },
     });
-    expect(saved?.document.factory.workers).toEqual({
+    expect(inForce().factory.workers).toEqual({
       w1: { reserveFiveHourPercent: 20 },
       "env-2": { claude: { reserveWeeklyPercent: 15 } },
     });
@@ -672,8 +686,9 @@ describe("Factory tab", () => {
       "workers.w1.reserveFiveHourPercent": "",
       "workers.w1.reserveWeeklyPercent": "",
     });
-    expect(response.status).toBe(303);
-    expect(dashboard.store.list()[0]?.document.factory.workers).toEqual({
+    expect(response.headers.get("location")).toBe("/settings?applied=1");
+    expect(dashboard.store.list()[0]?.id).toBe(id);
+    expect(inForce().factory.workers).toEqual({
       "env-1": { reserveFiveHourPercent: 10 },
     });
   });
@@ -694,14 +709,14 @@ describe("Factory tab", () => {
       Object.entries(FACTORY_FIELDS).filter(([name]) => name !== "suggestions"),
     );
     await dashboard.post("/settings/factory", { ...unticked, parentId: String(id), deploy: "on" });
-    expect(dashboard.store.list()[0]?.document.factory.suggestions).toBe(false);
+    expect(inForce().factory.suggestions).toBe(false);
     const off = await dashboard.get("/settings");
     expect(off.html).toContain(
       '<input type="checkbox" id="f-suggestions" name="suggestions" value="1">',
     );
   });
 
-  it("deploys the saved version and says on the tab that it is deployed", async () => {
+  it("applies a limit at once with no version or deploy, and says so on the tab", async () => {
     await start({}, true);
 
     const response = await dashboard.post("/settings/factory", {
@@ -710,23 +725,55 @@ describe("Factory tab", () => {
       deploy: "on",
     });
 
-    expect(response.headers.get("location")).toBe("/settings?saved=2");
-    expect(deployed).toEqual([2]);
-    const { html } = await dashboard.get("/settings?saved=2");
-    expect(html).toContain("Version 2 is saved and deployed.");
+    expect(response.headers.get("location")).toBe("/settings?applied=1");
+    expect(deployed).toEqual([]);
+    expect(dashboard.store.count()).toBe(1);
+    expect(dashboard.store.settings.deployed()?.document.factory.limits.threads).toBe(6);
+    const { html } = await dashboard.get("/settings?applied=1");
+    expect(html).toContain("Saved and applied at once, with no version to deploy");
+    expect(html).toContain('href="/settings/changes"');
     expect(html).toContain('name="limits.threads" min="0" step="1" value="6"');
+  });
+
+  it("deploys a saved schedule change and says on the tab that it is deployed", async () => {
+    await start({}, true);
+    const withCron = sampleConfig();
+    withCron.roles.improver.cron = [{ name: "nightly", schedule: "0 3 * * *", prompt: "Improve." }];
+    const id = deployVersion(withCron);
+    const next = String(id + 1);
+
+    const response = await dashboard.post("/settings/factory", {
+      ...FACTORY_FIELDS,
+      parentId: String(id),
+      "cron.improver.nightly.on": "1",
+      "cron.improver.nightly.time": "04:00",
+      "cron.improver.nightly.custom": "",
+      deploy: "on",
+    });
+
+    expect(response.headers.get("location")).toBe(`/settings?saved=${next}`);
+    expect(deployed).toEqual([id + 1]);
+    const { html } = await dashboard.get(`/settings?saved=${next}`);
+    expect(html).toContain(`Version ${next} is saved and deployed.`);
+    expect(html).toContain('name="cron.improver.nightly.time" value="04:00"');
   });
 
   it("keeps the version a draft when Deploy now is not ticked", async () => {
     await start({}, true);
+    const withCron = sampleConfig();
+    withCron.roles.improver.cron = [{ name: "nightly", schedule: "0 3 * * *", prompt: "Improve." }];
+    const id = deployVersion(withCron);
 
     const response = await dashboard.post("/settings/factory", {
       ...FACTORY_FIELDS,
-      "limits.threads": "6",
+      parentId: String(id),
+      "cron.improver.nightly.on": "1",
+      "cron.improver.nightly.time": "04:00",
+      "cron.improver.nightly.custom": "",
     });
 
-    expect(response.headers.get("location")).toBe("/settings/versions/2");
-    expect(dashboard.store.get(2).state).toBe("draft");
+    expect(response.headers.get("location")).toBe(`/settings/versions/${String(id + 1)}`);
+    expect(dashboard.store.get(id + 1).state).toBe("draft");
     expect(deployed).toEqual([]);
   });
 
@@ -1072,18 +1119,25 @@ describe("Models tab", () => {
     });
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe(`/settings/versions/${String(id + 1)}`);
-    const saved = dashboard.store.list()[0];
-    expect(saved?.message).toBe("Change the coding models");
-    expect(saved?.document.factory.models).toEqual({
+    expect(response.headers.get("location")).toBe("/settings/models?applied=1");
+    // The models are settings, so they apply at once with no new version.
+    expect(dashboard.store.list()[0]?.id).toBe(id);
+    expect(
+      dashboard.store.settings.changes({ limit: 2 }).map((change) => [change.key, change.author]),
+    ).toEqual([
+      ["factory.setup", "dashboard"],
+      ["factory.models", "dashboard"],
+    ]);
+    const saved = inForce();
+    expect(saved.factory.models).toEqual({
       claude: { model: "claude-opus-5-5" },
       codex: { model: "gpt-6.2-sol", options: { effort: "high", fast: false } },
     });
-    expect(saved?.document.factory.setup).toEqual({
+    expect(saved.factory.setup).toEqual({
       instanceId: "myClaude",
       model: "claude-sonnet-5-5",
     });
-    expect(saved?.document.factory.limits.threads).toBe(9);
+    expect(saved.factory.limits.threads).toBe(9);
   });
 
   it("refuses a malformed option and a missing model, and opens the options to show what was typed", async () => {
@@ -1200,12 +1254,12 @@ describe("Models tab", () => {
     });
 
     expect(response.status).toBe(303);
-    const saved = dashboard.store.list()[0]?.document.factory;
-    expect(saved?.models).toEqual({
+    const saved = inForce().factory;
+    expect(saved.models).toEqual({
       claude: { model: "claude-sonnet-5-5" },
       codex: { model: "gpt-6.2-astra" },
     });
-    expect(saved?.setup).toEqual({ instanceId: "claudeAgent", model: "claude-sonnet-5-5" });
+    expect(saved.setup).toEqual({ instanceId: "claudeAgent", model: "claude-sonnet-5-5" });
   });
 
   it("offers each provider's known models in a dropdown and saves the one chosen", async () => {
@@ -1227,14 +1281,11 @@ describe("Models tab", () => {
     });
 
     expect(response.status).toBe(303);
-    expect(dashboard.store.list()[0]?.document.factory.models).toEqual({
+    expect(inForce().factory.models).toEqual({
       claude: { model: "claude-opus-5-5", effort: "ultrathink" },
       codex: { model: "gpt-6.1-sol" },
     });
-    // Once that version is current, the form shows what it saved.
-    const document = dashboard.store.list()[0]?.document;
-    if (document === undefined) throw new Error("no saved version");
-    deployVersion(document);
+    // The saved models apply at once, so the form shows them.
     const after = (await dashboard.get("/settings/models")).html;
     expect(selected(after, "Implement model")).toBe("claude-opus-5-5");
     expect(selected(after, "Implement effort")).toBe("ultrathink");
@@ -1282,12 +1333,12 @@ describe("Models tab", () => {
     });
 
     expect(response.status).toBe(303);
-    expect(dashboard.store.list()[0]?.document.factory.models.codex).toEqual({
+    expect(inForce().factory.models.codex).toEqual({
       model: "gpt-experimental-long-model-name-preview",
     });
   });
 
-  it("saves the chosen effort levels in a new version whose diff shows them", async () => {
+  it("saves the chosen effort levels at once, and logs them on the Changes tab", async () => {
     await start();
 
     const response = await dashboard.post("/settings/models", {
@@ -1297,22 +1348,22 @@ describe("Models tab", () => {
       "setup.effort": "",
     });
 
-    expect(response.status).toBe(303);
-    const saved = dashboard.store.list()[0];
-    expect(saved?.document.factory.models).toEqual({
+    expect(response.headers.get("location")).toBe("/settings/models?applied=1");
+    expect(dashboard.store.count()).toBe(1);
+    const saved = inForce();
+    expect(saved.factory.models).toEqual({
       claude: { model: "claude-sonnet-5-5", effort: "xhigh" },
       codex: { model: "gpt-6.2-sol", effort: "ultra" },
     });
     // Default leaves effort unset.
-    expect(saved?.document.factory.setup).toEqual({
+    expect(saved.factory.setup).toEqual({
       instanceId: "claudeAgent",
       model: "claude-sonnet-5-5",
     });
-    const { html } = await dashboard.get(`/settings/versions/${String(saved?.id)}`);
-    expect(html).toContain("factory.models.claude.effort");
-    expect(html).toContain("xhigh");
-    expect(html).toContain("factory.models.codex.effort");
-    expect(html).toContain("ultra");
+    const { html } = await dashboard.get("/settings/changes");
+    expect(html).toContain("<code>factory.models</code>");
+    expect(html).toContain("&quot;effort&quot;:&quot;xhigh&quot;");
+    expect(html).toContain("&quot;effort&quot;:&quot;ultra&quot;");
   });
 
   it("refuses an effort level the role's provider does not offer, and says which it does", async () => {
@@ -1349,7 +1400,7 @@ describe("Models tab", () => {
     });
 
     expect(response.status).toBe(303);
-    expect(dashboard.store.list()[0]?.document.factory.models.claude).toEqual({
+    expect(inForce().factory.models.claude).toEqual({
       model: "claude-sonnet-5-5",
       effort: "high",
     });
@@ -1373,7 +1424,7 @@ describe("Models tab", () => {
       "codex.options": 'mode="false"\nfast=true\nnote="first\\nfast=true"',
     });
 
-    expect(dashboard.store.list()[0]?.document.factory.models.codex.options).toEqual({
+    expect(inForce().factory.models.codex.options).toEqual({
       mode: "false",
       fast: true,
       note: "first\nfast=true",
@@ -1501,17 +1552,14 @@ describe("Models tab backups", () => {
       "codex.backup.model": "claude-opus-5-5",
     });
 
-    expect(response.status).toBe(303);
-    const document = dashboard.store.list()[0]?.document;
-    if (document === undefined) throw new Error("no saved version");
-    expect(document.factory.models).toEqual({
+    expect(response.headers.get("location")).toBe("/settings/models?applied=1");
+    expect(inForce().factory.models).toEqual({
       claude: {
         model: "claude-sonnet-5-5",
         backup: { provider: "codex", model: "gpt-6.2-sol", effort: "high" },
       },
       codex: { model: "gpt-6.2-sol", backup: { provider: "claude", model: "claude-opus-5-5" } },
     });
-    const id = deployVersion(document);
     const after = (await dashboard.get("/settings/models")).html;
     expect(selected(after, "Implement backup provider")).toBe("codex");
     expect(selected(after, "Implement backup model")).toBe("gpt-6.2-sol");
@@ -1524,7 +1572,8 @@ describe("Models tab backups", () => {
       "claude.backup.provider": "",
     });
     expect(removed.status).toBe(303);
-    expect(dashboard.store.get(id + 1).document.factory.models).toEqual({
+    expect(dashboard.store.count()).toBe(1);
+    expect(inForce().factory.models).toEqual({
       claude: { model: "claude-sonnet-5-5" },
       codex: { model: "gpt-6.2-sol", backup: { provider: "claude", model: "claude-opus-5-5" } },
     });
@@ -1598,7 +1647,7 @@ describe("Models tab providers", () => {
     });
 
     expect(response.status).toBe(303);
-    expect(dashboard.store.list()[0]?.document.factory.setup).toEqual({
+    expect(inForce().factory.setup).toEqual({
       instanceId: "codex",
       model: "gpt-6.1-sol",
     });
@@ -1621,7 +1670,7 @@ describe("Models tab providers", () => {
       "setup.model": "gpt-6-luna",
     });
     expect(response.status).toBe(303);
-    expect(dashboard.store.list()[0]?.document.factory.setup).toEqual({
+    expect(inForce().factory.setup).toEqual({
       instanceId: "codexWork",
       model: "gpt-6-luna",
       effort: "max",
@@ -1667,8 +1716,7 @@ describe("Models tab providers", () => {
     });
 
     expect(response.status).toBe(303);
-    const document = dashboard.store.list()[0]?.document;
-    if (document === undefined) throw new Error("no saved version");
+    const document = inForce();
     expect(document.factory.models).toEqual({
       claude: { model: "claude-haiku-5-5", effort: "max" },
       codex: { model: "gpt-6-astra", effort: "ultra" },
@@ -1678,7 +1726,6 @@ describe("Models tab providers", () => {
       model: "gpt-6.2-astra",
       effort: "low",
     });
-    deployVersion(document);
     const after = (await dashboard.get("/settings/models")).html;
     expect(selected(after, "Implement model")).toBe("claude-haiku-5-5");
     expect(selected(after, "Implement effort")).toBe("max");
@@ -1719,12 +1766,14 @@ describe("Models tab providers", () => {
   ])("saves %s back unchanged when no row is touched", async (_name, config) => {
     await start({}, true);
     const id = deployVersion(config);
+    const logged = dashboard.store.settings.changes().length;
 
     const { html } = await dashboard.get("/settings/models");
     const response = await dashboard.post("/settings/models", renderedForm(html));
 
-    expect(response.headers.get("location")).toBe(`/settings/models?unchanged=${String(id)}`);
+    expect(response.headers.get("location")).toBe("/settings/models?unchanged=settings");
     expect(dashboard.store.count()).toBe(id);
+    expect(dashboard.store.settings.changes()).toHaveLength(logged);
   });
 
   it("switches housekeeping to Codex and saves its instance, model, and effort, leaving the others", async () => {
@@ -1741,12 +1790,9 @@ describe("Models tab providers", () => {
     });
 
     expect(response.status).toBe(303);
-    const saved = dashboard.store.list()[0]?.document.factory;
-    expect(saved?.setup).toEqual({ instanceId: "codex", model: "gpt-6.1-sol", effort: "ultra" });
-    expect(saved?.models).toEqual(sampleConfig().factory.models);
-    const document = dashboard.store.list()[0]?.document;
-    if (document === undefined) throw new Error("no saved version");
-    deployVersion(document);
+    const saved = inForce().factory;
+    expect(saved.setup).toEqual({ instanceId: "codex", model: "gpt-6.1-sol", effort: "ultra" });
+    expect(saved.models).toEqual(sampleConfig().factory.models);
     const html = (await dashboard.get("/settings/models")).html;
     expect(selected(html, "Housekeeping provider")).toBe("codex");
     expect(optionValues(html, "Housekeeping model")).toEqual([...MODELS.codex]);
@@ -1792,13 +1838,11 @@ describe("Models tab providers", () => {
       });
 
       expect(response.status).toBe(303);
-      const saved = dashboard.store.list()[0]?.document;
-      if (saved === undefined) throw new Error("no saved version");
+      const saved = inForce();
       expect(jobProvider(saved.factory, "implement")).toBe(provider);
       expect(jobProvider(saved.factory, "review")).toBe(provider);
       expect(jobChoice(saved.factory, "implement")).toEqual({ model, effort });
       expect(jobChoice(saved.factory, "review")).toEqual({ model, effort });
-      deployVersion(saved);
       const { html } = await dashboard.get("/settings/models");
       for (const job of ["Implement", "Review"]) {
         expect(selected(html, `${job} provider`)).toBe(provider);
@@ -1817,12 +1861,8 @@ describe("Models tab providers", () => {
         ...renderedForm(html),
         ...fields,
       });
-      expect(response.status).toBe(303);
-      const latest = dashboard.store.list()[0];
-      if (latest === undefined) throw new Error("no saved version");
-      dashboard.store.approve(latest.id);
-      dashboard.store.markDeployed(latest.id);
-      return latest.document;
+      expect(response.headers.get("location")).toBe("/settings/models?applied=1");
+      return inForce();
     };
     const providers = (config: FactoryConfig): string[] => [
       jobProvider(config.factory, "implement"),
@@ -1910,9 +1950,9 @@ describe("Models tab providers", () => {
       "codex.effort": "high",
     });
     expect(untouched.status).toBe(303);
-    const kept = dashboard.store.list()[0]?.document;
-    expect(kept?.factory.models.codex).toEqual({ model: "gpt-6.2-sol" });
-    expect(kept?.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
+    const kept = inForce();
+    expect(kept.factory.models.codex).toEqual({ model: "gpt-6.2-sol" });
+    expect(kept.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
 
     const response = await dashboard.post("/settings/models", {
       ...MODEL_FIELDS,
@@ -1922,12 +1962,15 @@ describe("Models tab providers", () => {
       "setup.provider": "claude",
     });
     expect(response.status).toBe(303);
-    const saved = dashboard.store.list()[0]?.document;
-    if (saved === undefined) throw new Error("no saved version");
-    // A changed Review row names its provider, so it stays on Claude.
-    expect(saved.factory.models.codex).toEqual({ model: "claude-haiku-5-5", provider: "claude" });
+    const saved = inForce();
+    // A changed Review row names its provider, so it stays on Claude. The first save applied at
+    // once, so the Review row, which ran Implement's choice, keeps the effort that save gave it.
+    expect(saved.factory.models.codex).toEqual({
+      model: "claude-haiku-5-5",
+      provider: "claude",
+      effort: "low",
+    });
     expect(providersInUse(saved.factory)).toEqual(["claude"]);
-    deployVersion(saved);
     html = (await dashboard.get("/settings/models")).html;
     for (const job of ["Implement", "Review", "Housekeeping"]) {
       expect(selected(html, `${job} provider`)).toBe("claude");
@@ -1971,10 +2014,10 @@ describe("Models tab providers", () => {
       "claude.effort": "low",
     });
     expect(response.status).toBe(303);
-    const saved = dashboard.store.list()[0]?.document;
+    const saved = inForce();
     // Review was untouched, so it stays on its default and now runs on Codex.
-    expect(saved?.factory.models.codex).toEqual({ model: "gpt-6.2-sol" });
-    expect(saved?.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
+    expect(saved.factory.models.codex).toEqual({ model: "gpt-6.2-sol" });
+    expect(saved.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
   });
 
   it.each([
@@ -1996,10 +2039,9 @@ describe("Models tab providers", () => {
         [`${key}.model`]: model,
       });
       expect(response.status).toBe(303);
-      const saved = dashboard.store.list()[0]?.document;
-      expect(saved?.factory.models[key]).toEqual({ model, provider: key });
+      const saved = inForce();
+      expect(saved.factory.models[key]).toEqual({ model, provider: key });
       // So a worker with only the other provider signed in still runs the job where it was put.
-      if (saved === undefined) throw new Error("no saved version");
       const job = key === "claude" ? "implement" : "review";
       expect(jobProvider(saved.factory, job, [other])).toBe(key);
     },
@@ -2020,9 +2062,9 @@ describe("Models tab providers", () => {
       "claude.effort": "low",
     });
     expect(response.status).toBe(303);
-    const saved = dashboard.store.list()[0]?.document;
-    expect(saved?.factory.models.codex).toEqual({ model: "gpt-6.2-sol", provider: "codex" });
-    expect(saved?.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
+    const saved = inForce();
+    expect(saved.factory.models.codex).toEqual({ model: "gpt-6.2-sol", provider: "codex" });
+    expect(saved.factory.models.claude).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
   });
 
   it("keeps every provider open until a worker has signed one in", async () => {
@@ -2078,6 +2120,33 @@ describe("JSON tab", () => {
     expect(html).toContain("roles.lead.persona");
     expect(html).toContain("Lead &lt;carefully&gt;.");
     expect(html).not.toContain("Lead <carefully>.");
+  });
+
+  it("shows and saves only the versioned config, leaving the settings to the other tabs", async () => {
+    await start();
+    const page = (await dashboard.get("/settings/json")).html;
+    const text = /aria-label="Config">([^<]*)<\/textarea>/.exec(page)?.[1] ?? "";
+    expect(text).toContain("&quot;roles&quot;");
+    expect(text).not.toContain("&quot;limits&quot;");
+    expect(text).not.toContain("&quot;models&quot;");
+    expect(text).not.toContain("&quot;policy&quot;");
+    expect(page).toContain("are not part of it.");
+
+    const document = sampleConfig();
+    document.roles.lead.persona = "Lead with care.";
+    document.factory.limits.threads = 9;
+    const created = await dashboard.post("/settings/json", {
+      document: JSON.stringify(document),
+      message: "Tune the lead",
+      parentId: "1",
+    });
+
+    expect(created.headers.get("location")).toBe("/settings/versions/2");
+    expect(dashboard.store.get(2).document.roles.lead.persona).toBe("Lead with care.");
+    expect(dashboard.store.diff(2).map((change) => change.path.join("."))).toEqual([
+      "roles.lead.persona",
+    ]);
+    expect(inForce().factory.limits.threads).toBe(4);
   });
 
   it("refuses an invalid edit and keeps the text for correction", async () => {
@@ -2170,6 +2239,36 @@ describe("JSON tab", () => {
   });
 });
 
+describe("Changes tab", () => {
+  it("lists each saved setting, newest first, with who saved it and its values before and after", async () => {
+    await start();
+    await dashboard.post("/settings/factory", { ...FACTORY_FIELDS, "limits.threads": "6" });
+    dashboard.store.settings.save({
+      key: "factory.triageAlertMinutes",
+      value: 15,
+      author: "chat",
+    });
+
+    const { status, html } = await dashboard.get("/settings/changes");
+
+    expect(status).toBe(200);
+    expect(html).toContain('<a href="/settings/changes" aria-current="page">');
+    expect(html).toContain("Settings apply at once when saved, with no version.");
+    const triage = html.indexOf("<code>factory.triageAlertMinutes</code>");
+    const limits = html.indexOf("<code>factory.limits</code>");
+    expect(triage).toBeGreaterThan(-1);
+    expect(limits).toBeGreaterThan(triage);
+    const triageRow = html.slice(triage, limits);
+    expect(triageRow).toContain("Chat");
+    expect(triageRow).toContain("<code>30</code>");
+    expect(triageRow).toContain("<code>15</code>");
+    const limitsRow = html.slice(limits, html.indexOf("</li>", limits));
+    expect(limitsRow).toContain("Dashboard");
+    expect(limitsRow).toContain("&quot;threads&quot;:4");
+    expect(limitsRow).toContain("&quot;threads&quot;:6");
+  });
+});
+
 describe("Versions tab", () => {
   it("lists versions with state, author and message, each linking to its page", async () => {
     await start();
@@ -2183,7 +2282,7 @@ describe("Versions tab", () => {
     const { html } = await dashboard.get("/settings/versions");
 
     expect(html).toContain('href="/settings/versions/1"');
-    expect(html).toContain("v1 first");
+    expect(html).toContain("v1 deploy");
     expect(html).toContain("Deployed");
     expect(html).toContain("v2 Tune &lt;the&gt; lead");
     expect(html).toContain("Waiting for you");
@@ -2444,16 +2543,18 @@ describe("Saving a config that did not change", () => {
     ["/settings/models", "/settings/models", MODEL_FIELDS],
   ])("creates no version from %s and says nothing changed", async (tab, action, fields) => {
     await start({}, true);
+    const logged = dashboard.store.settings.changes().length;
 
     const response = await dashboard.post(action, { ...fields, deploy: "on" });
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe(`${tab}?unchanged=1`);
+    expect(response.headers.get("location")).toBe(`${tab}?unchanged=settings`);
     expect(dashboard.store.count()).toBe(1);
+    expect(dashboard.store.settings.changes()).toHaveLength(logged);
     expect(deployed).toEqual([]);
-    const { html } = await dashboard.get(`${tab}?unchanged=1`);
+    const { html } = await dashboard.get(`${tab}?unchanged=settings`);
     expect(html).toContain("Nothing to save");
-    expect(html).toContain("No version was created.");
+    expect(html).toContain("The settings already hold what the form has.");
   });
 
   it("creates no version from an instructions page that saves the same text and skills", async () => {
@@ -2495,13 +2596,25 @@ describe("Saving a config that did not change", () => {
       "limits.threads": "6",
     });
 
-    expect(response.headers.get("location")).toBe("/settings/versions/2");
-    expect(dashboard.store.count()).toBe(2);
+    expect(response.headers.get("location")).toBe("/settings?applied=1");
+    expect(dashboard.store.count()).toBe(1);
+    expect(inForce().factory.limits.threads).toBe(6);
+  });
+
+  it("marks the Models tab's save button to wait for a change to the settings", async () => {
+    await start();
+
+    const { html } = await dashboard.get("/settings/models");
+
+    const button = /<button [^>]*>Save<\/button>/.exec(html)?.[0] ?? "";
+    expect(button).toContain(
+      'data-unchanged="Nothing to save: the form holds the settings as they are."',
+    );
+    expect(html).toContain('<script src="/assets/unchanged.js" defer></script>');
   });
 
   it.each([
-    ["/settings", "Save as v2 on v1"],
-    ["/settings/models", "Save as v2 on v1"],
+    ["/settings", "Save"],
     ["/settings/agents/lead", "Save as v2 on v1"],
     ["/settings/json", "Save as a draft"],
   ])("marks the save button on %s to wait for a change", async (path, label) => {
@@ -2525,7 +2638,7 @@ describe("Saving a config that did not change", () => {
     const html = await refused.text();
 
     expect(refused.status).toBe(400);
-    expect(html).toMatch(/<button type="submit" class="primary">Save as v2 on v1<\/button>/);
+    expect(html).toMatch(/<button type="submit" class="primary">Save<\/button>/);
   });
 
   it("serves the script that turns a save button off until something changes", async () => {

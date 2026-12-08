@@ -1,4 +1,10 @@
-import { ConfigValidationError, type FactoryConfig } from "../config/document.js";
+import {
+  ConfigValidationError,
+  normalizeConfig,
+  validateConfig,
+  type FactoryConfig,
+} from "../config/document.js";
+import { SettingValidationError } from "../config/settings.js";
 import type { ConfigVersion } from "../config/store.js";
 import type { FactoryPages } from "./factory.js";
 import {
@@ -16,15 +22,17 @@ import { redirect, type PageOptions, type Route, type RouteContext } from "./htt
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
 import { publishVersion, saveHold } from "./versions.js";
 
-type ConfigTab = "factory" | "models" | "agents" | "chat" | "reports" | "versions" | "json";
+type ConfigTab =
+  "factory" | "models" | "agents" | "chat" | "reports" | "changes" | "versions" | "json";
 
-/** The forms first, then the versions they save, then the whole config. */
+/** The forms first, then the log of saved settings, the versions, and the whole versioned config. */
 const TABS: readonly (readonly [ConfigTab, string, string])[] = [
   ["factory", "/settings", "Factory"],
   ["models", "/settings/models", "Models"],
   ["agents", "/settings/agents", "Agents"],
   ["chat", "/settings/chat", "Chat"],
   ["reports", "/settings/reports", "Reports"],
+  ["changes", "/settings/changes", "Changes"],
   ["versions", "/settings/versions", "Versions"],
   ["json", "/settings/json", "JSON"],
 ];
@@ -143,15 +151,17 @@ export function problems(title: string, errors: readonly string[] | undefined): 
 }
 
 /**
- * The version a settings page shows and builds on: while a deploy runs or
- * waits, the newest version it deploys, since that is what the host now holds,
- * else the version edits build on. Saving waits until the deploy ends.
+ * The version a settings page shows and builds on, with the saved settings in place: while a
+ * deploy runs or waits, the newest version it deploys, since that is what the host now holds,
+ * else the version edits build on. Saving a version waits until the deploy ends.
  */
 export function shownVersion(
   factory: Pick<FactoryPages, "store" | "deploys">,
 ): ConfigVersion | undefined {
   const deploying = factory.deploys?.newest();
-  return deploying === undefined ? factory.store.current() : factory.store.get(deploying);
+  return factory.store.settings.withSettings(
+    deploying === undefined ? factory.store.current() : factory.store.get(deploying),
+  );
 }
 
 /** What a page's save notice calls the change, and what it does once deployed. */
@@ -174,6 +184,17 @@ export function savedNotice(
   change?: SavedChange,
 ): string {
   const same = url.searchParams.get("unchanged") ?? "";
+  if (same === "settings") {
+    return callout("info", "Nothing to save", "The settings already hold what the form has.");
+  }
+  if (url.searchParams.get("applied") === "1") {
+    const effect = change === undefined ? "" : ` ${escapeHtml(change.effect)}`;
+    return callout(
+      "info",
+      change?.title ?? "Saved",
+      `Saved and applied at once, with no version to deploy${effect === "" ? "" : `:${effect}`}. <a href="/settings/changes">See the log of changes</a>.`,
+    );
+  }
   if (/^\d{1,9}$/.test(same)) {
     return callout(
       "info",
@@ -299,15 +320,76 @@ export function versionSaveBar(
   });
 }
 
+/**
+ * The save bar of a form that saves only settings. They apply at once, so it has no Deploy now
+ * choice, and a deploy under way does not hold it.
+ */
+export function settingsSaveBar(submitted: URLSearchParams | undefined): string {
+  return configSaveBar({
+    label: "Save",
+    hold: undefined,
+    deploy: "",
+    hint: AT_ONCE,
+    attributes:
+      submitted === undefined
+        ? ' data-unchanged="Nothing to save: the form holds the settings as they are."'
+        : "",
+  });
+}
+
+/**
+ * The save bar of a form that saves settings and part of the versioned config. The settings apply
+ * at once whatever a deploy does; a change to the versioned part saves a version, which Deploy now
+ * deploys and a deploy under way refuses with the save hold. `hint` says which part is versioned.
+ */
+export function mixedSaveBar(
+  base: ConfigVersion,
+  submitted: URLSearchParams | undefined,
+  hint: string,
+): string {
+  return configSaveBar({
+    label: "Save",
+    hold: undefined,
+    deploy: deployChoice(submitted),
+    hint,
+    attributes: unchangedAttributes(base, submitted),
+  });
+}
+
 /** A form field's text with the line ends a browser sends turned back into plain newlines. */
 export function formText(form: URLSearchParams, name: string): string {
   return (form.get(name) ?? "").replace(/\r\n?/g, "\n");
 }
 
+/**
+ * The hidden fields that name what a form was built from: the version, and the newest saved
+ * setting change, so a save can refuse a form the config changed under.
+ */
+export function baseFields(factory: Pick<FactoryPages, "store">, base: ConfigVersion): string {
+  return `<input type="hidden" name="parentId" value="${String(base.id)}"><input type="hidden" name="settingsId" value="${String(factory.store.settings.stamp())}">`;
+}
+
+/**
+ * Whether a form was built from `base` and from the settings as they are now. A form without the
+ * settings field, such as one that saves only versioned config, is checked on its version alone.
+ */
+export function isFresh(
+  factory: Pick<FactoryPages, "store">,
+  base: ConfigVersion | undefined,
+  form: URLSearchParams,
+): boolean {
+  const settings = form.get("settingsId");
+  return (
+    base !== undefined &&
+    String(base.id) === (form.get("parentId") ?? "") &&
+    (settings === null || settings === String(factory.store.settings.stamp()))
+  );
+}
+
 /** The version a form was built from, when it is still the one the page shows. */
 export function baseOf(factory: FactoryPages, form: URLSearchParams): ConfigVersion | undefined {
   const base = shownVersion(factory);
-  return base !== undefined && String(base.id) === (form.get("parentId") ?? "") ? base : undefined;
+  return isFresh(factory, base, form) ? base : undefined;
 }
 
 interface Save {
@@ -362,6 +444,43 @@ export function saveVersion(
       `${save.saved}${save.saved.includes("?") ? "&" : "?"}saved=${String(published.id)}`,
     );
   }
+  return undefined;
+}
+
+/**
+ * Saves a form's config built on `base` with the saved settings in place: each setting it changes
+ * applies at once, and a change to the versioned config saves a version as `saveVersion` does.
+ * With no version to save, it redirects to `saved` with `applied`, or with `unchanged` when
+ * nothing changed. Returns the reasons instead when the config refuses the change, or when the
+ * versioned part changed while a deploy holds saving, and then saves nothing.
+ */
+export function saveConfig(
+  factory: FactoryPages,
+  context: RouteContext,
+  save: Save,
+): string[] | undefined {
+  try {
+    validateConfig(normalizeConfig(structuredClone(save.document)));
+  } catch (error) {
+    if (error instanceof ConfigValidationError) return error.problems;
+    throw error;
+  }
+  const versioned = !factory.store.isSameAs(save.base.id, save.document);
+  const hold = versioned ? saveHold(factory.deploys) : undefined;
+  if (hold !== undefined) return [hold];
+  let keys: string[];
+  try {
+    keys = factory.store.settings.saveFrom({ config: save.document, author: "dashboard" });
+  } catch (error) {
+    if (error instanceof SettingValidationError) return error.problems;
+    throw error;
+  }
+  if (versioned) return saveVersion(factory, context, save);
+  const join = save.saved.includes("?") ? "&" : "?";
+  redirect(
+    context.response,
+    `${save.saved}${join}${keys.length === 0 ? "unchanged=settings" : "applied=1"}`,
+  );
   return undefined;
 }
 

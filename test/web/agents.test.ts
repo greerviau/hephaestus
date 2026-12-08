@@ -3,7 +3,7 @@ import { ROLE_NAMES, ROLES, type FactoryConfig } from "../../src/config/document
 import { ROLE_TOOLS, changeTools } from "../../src/factory/mcp.js";
 import { MAX_FORM_BYTES } from "../../src/web/http.js";
 import { escapeHtml } from "../../src/web/html.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { sampleConfig, saveSettingsOf } from "../config/fixtures.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard;
@@ -743,6 +743,8 @@ describe("Skill editor", () => {
     });
     dashboard.store.approve(loaded.id);
     dashboard.store.markDeployed(loaded.id);
+    // The projects themselves are a setting, so the two projects exist only once it is saved.
+    saveSettingsOf(dashboard.store, config);
     expect((await dashboard.get("/settings/skills/triage")).html).toContain(
       "Communicator, Coding threads, threads for octo/app, and threads for octo/lib load it",
     );

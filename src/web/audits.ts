@@ -13,7 +13,7 @@ import {
   type AuditPreset,
   type AuditSettings,
 } from "../config/audit.js";
-import { ConfigValidationError, type FactoryConfig } from "../config/document.js";
+import type { FactoryConfig } from "../config/document.js";
 import type { ConfigVersion } from "../config/store.js";
 import type { AuditRun, AuditStatus, RunNow } from "../factory/audit.js";
 import { hostTimeZone } from "../factory/reports.js";
@@ -51,8 +51,11 @@ import { redirect, type Route, type RouteContext, type StoreReads } from "./http
 import {
   formText,
   savedNotice,
+  baseFields,
+  isFresh,
+  saveConfig,
+  settingsSaveBar,
   shownVersion,
-  versionSaveBar,
   type SavedChange,
 } from "./config-page.js";
 import {
@@ -65,7 +68,6 @@ import {
 } from "./schedule-picker.js";
 import { cronSummary } from "./schedule-words.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
-import { publishVersion, saveHold } from "./versions.js";
 
 const REPO = "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+";
 
@@ -419,7 +421,7 @@ export function auditRoutes(factory: FactoryPages): Route[] {
           );
     const removeId = "remove-audit";
     const form = `${picker}<form class="form wide" method="post" action="/projects/audits/save">
-<input type="hidden" name="parentId" value="${escapeHtml(String(base.id))}">
+${baseFields(factory, base)}
 <input type="hidden" name="repo" value="${escapeHtml(repo)}">
 <input type="hidden" name="original" value="${escapeHtml(shown.original)}">
 ${section({ title: "Audit", body: auditControls(shown, zone, now) })}${
@@ -429,7 +431,7 @@ ${section({ title: "Audit", body: auditControls(shown, zone, now) })}${
             title: "Remove audit",
             body: `<div class="row"><div class="main"><span class="subline">Stops its runs. Findings it filed stay where they are.</span></div><div class="aside">${dialogButton(removeId, "Remove audit", { variant: "danger" })}</div></div>`,
           })
-    }${versionSaveBar(factory, base, problem?.sent)}</form>`;
+    }${settingsSaveBar(problem?.sent)}</form>`;
     const removal =
       audit === undefined
         ? ""
@@ -438,10 +440,14 @@ ${section({ title: "Audit", body: auditControls(shown, zone, now) })}${
             title: "Remove audit",
             body: `<p>Remove the audit <strong>${escapeHtml(audit.name)}</strong> from ${escapeHtml(repo)}?</p>`,
             action: "/projects/audits/remove",
-            fields: { repo, name: audit.name, parentId: String(base.id), deploy: "on" },
-            submit: "Remove and deploy",
+            fields: {
+              repo,
+              name: audit.name,
+              parentId: String(base.id),
+              settingsId: String(factory.store.settings.stamp()),
+            },
+            submit: "Remove audit",
             danger: true,
-            hold: saveHold(factory.deploys),
           });
     const errors =
       problem === undefined || problem.errors.length === 0
@@ -516,7 +522,7 @@ ${section({ title: "Audit", body: auditControls(shown, zone, now) })}${
       redirect(context.response, `/projects/${repo}`);
       return;
     }
-    if (String(base.id) !== (form.get("parentId") ?? "")) {
+    if (!isFresh(factory, base, form)) {
       back([
         "The config changed since the page was loaded. Check the audit against the version in force and save again.",
       ]);
@@ -549,7 +555,7 @@ ${section({ title: "Audit", body: auditControls(shown, zone, now) })}${
         : auditSettings(was).enabled !== next.enabled
           ? `${next.enabled ? "Turn on" : "Turn off"} the audit ${next.name} of ${repo}`
           : `Change the audit ${was.name} of ${repo}`;
-    publish(context, form, document, base.id, message, "audit", repo, back);
+    publish(context, form, document, base, message, "audit", repo, back);
   }
 
   async function remove(context: RouteContext): Promise<void> {
@@ -583,7 +589,7 @@ ${section({ title: "Audit", body: auditControls(shown, zone, now) })}${
         sent: form,
       });
     };
-    if (String(base.id) !== (form.get("parentId") ?? "")) {
+    if (!isFresh(factory, base, form)) {
       back(["The config changed since the page was loaded. Check the audit and try again."]);
       return;
     }
@@ -597,7 +603,7 @@ ${section({ title: "Audit", body: auditControls(shown, zone, now) })}${
       context,
       form,
       document,
-      base.id,
+      base,
       `Remove the audit ${name} from ${repo}`,
       "audit-removed",
       repo,
@@ -605,40 +611,25 @@ ${section({ title: "Audit", body: auditControls(shown, zone, now) })}${
     );
   }
 
-  /** Creates a version from document, then approves and deploys it unless the owner kept it as a draft. */
+  /** Saves the projects setting with the audit change, which applies at once. */
   function publish(
-    { response }: RouteContext,
+    context: RouteContext,
     form: URLSearchParams,
     document: FactoryConfig,
-    parentId: number,
+    base: ConfigVersion,
     message: string,
     change: keyof typeof CHANGES,
     repo: string,
     back: (errors: string[]) => void,
   ): void {
-    let published;
-    try {
-      published = publishVersion({
-        store: factory.store,
-        deploys: factory.deploys,
-        document,
-        message,
-        parentId,
-        deployNow: form.get("deploy") === "on",
-      });
-    } catch (error) {
-      if (error instanceof Error) {
-        back(error instanceof ConfigValidationError ? error.problems : [error.message]);
-        return;
-      }
-      throw error;
-    }
-    redirect(
-      response,
-      published.state === "draft"
-        ? `/settings/versions/${String(published.id)}`
-        : `/projects/${repo}?change=${change}&saved=${String(published.id)}`,
-    );
+    const errors = saveConfig(factory, context, {
+      document,
+      message,
+      base,
+      form,
+      saved: `/projects/${repo}?change=${change}`,
+    });
+    if (errors !== undefined) back(errors);
   }
 }
 

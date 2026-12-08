@@ -7,6 +7,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import { ROLE_NAMES, type RoleName } from "../config/document.js";
 import { shippedInstructions } from "../config/shipped.js";
+import { versionedConfig } from "../config/settings.js";
 import { MAX_TITLE_LENGTH } from "../config/store.js";
 import { formatHostHealth, hostHealth, readServices, type HostHealth } from "../host-health.js";
 import type { Environments } from "../t3/adapter.js";
@@ -354,7 +355,7 @@ const FACTORY_TOOLS = [
       if (task_id !== undefined) {
         return { ...summary(tasks.get(task_id)), events: tasks.events(task_id).slice(-20) };
       }
-      const config = store.deployed()?.document;
+      const config = store.settings.deployed()?.document;
       const paused = pipeline.paused();
       const pausedProjects = pipeline.pausedProjects();
       const projects = Object.keys(config?.projects ?? {}).map((repo) => ({
@@ -712,7 +713,7 @@ const FACTORY_TOOLS = [
   tool({
     name: "get_config",
     description:
-      "The deployed config version, which a proposal edits, and each role's shipped instructions, which no proposal can change. A role's persona adds to its shipped instructions.",
+      "The deployed config version, which a proposal edits, and each role's shipped instructions, which no proposal can change. A role's persona adds to its shipped instructions. A version holds the skills, the roles, the instructions, factory.threadSkills, and each project's skills. The settings the owner saves directly, such as limits, models, and each project's policy and audits, are not in it, and a proposal cannot change them.",
     shape: {},
     roles: ["improver"],
     readOnly: true,
@@ -721,7 +722,7 @@ const FACTORY_TOOLS = [
       if (deployed === undefined) throw new Error("No config version is deployed.");
       return {
         version: deployed.id,
-        config: deployed.document,
+        config: versionedConfig(deployed.document),
         shipped_instructions: Object.fromEntries(
           ROLE_NAMES.map((role) => [role, shippedInstructions(role)]),
         ),

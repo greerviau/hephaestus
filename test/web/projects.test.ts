@@ -92,7 +92,7 @@ describe("Projects", () => {
       /id="remove-0" popover[^>]*><form method="post" action="\/projects\/remove">/,
     );
     expect(html).toContain("1 active task waits until you add the repo again or abandon it.");
-    expect(html).toContain("Remove and deploy");
+    expect(html).toContain('<button type="submit" class="danger solid">Remove project</button>');
   });
 
   it("keeps what was typed in the add dialog when the server refuses it", async () => {
@@ -114,7 +114,7 @@ describe("Projects", () => {
     expect((await dashboard.get("/projects/edit?repo=octo%2Fapp")).status).toBe(404);
   });
 
-  it("adds a project, approving and deploying the new version", async () => {
+  it("adds a project, which applies at once with no version to deploy", async () => {
     const deployed: number[] = [];
     dashboard = await startDashboard({
       github,
@@ -130,19 +130,18 @@ describe("Projects", () => {
       added("octo/lib", base, { requireReview: "off", maxReviewRounds: "3" }),
     );
 
-    expect(response.headers.get("location")).toMatch(/^\/projects\?change=added&saved=\d+$/);
-    const version = dashboard.store.current();
-    expect(version?.message).toBe("Add the project octo/lib");
-    expect(version?.document.projects["octo/lib"]).toEqual({
+    expect(response.headers.get("location")).toBe("/projects?change=added&applied=1");
+    expect(dashboard.store.settings.deployed()?.document.projects["octo/lib"]).toEqual({
       policy: { preset: "standard", overrides: { requireReview: false, maxReviewRounds: 3 } },
     });
-    expect(deployed).toEqual([version?.id]);
-    expect((await dashboard.get(response.headers.get("location") ?? "")).html).toContain(
-      "Project added",
-    );
+    expect(dashboard.store.list()).toHaveLength(1);
+    expect(deployed).toEqual([]);
+    const notice = (await dashboard.get(response.headers.get("location") ?? "")).html;
+    expect(notice).toContain("Project added");
+    expect(notice).toContain("Saved and applied at once, with no version to deploy");
   });
 
-  it("keeps a new project as a draft when asked", async () => {
+  it("adds a project at once whether or not the form asks to deploy", async () => {
     dashboard = await startDashboard({ github });
     const base = dashboard.store.current()?.id ?? 0;
     const fields = added("octo/lib", base);
@@ -150,10 +149,11 @@ describe("Projects", () => {
 
     const response = await dashboard.post("/projects/save", fields);
 
-    const draft = dashboard.store.list()[0];
-    expect(draft?.state).toBe("draft");
-    expect(response.headers.get("location")).toBe(`/settings/versions/${String(draft?.id)}`);
-    expect(dashboard.store.current()?.document.projects["octo/lib"]).toBeUndefined();
+    expect(response.headers.get("location")).toBe("/projects?change=added&applied=1");
+    expect(dashboard.store.list()).toHaveLength(1);
+    expect(dashboard.store.settings.deployed()?.document.projects["octo/lib"]).toEqual({
+      policy: { preset: "standard", overrides: {} },
+    });
   });
 
   it("refuses a repo gh cannot read, one already added, a bad name, and a stale form", async () => {
@@ -195,20 +195,24 @@ describe("Projects", () => {
     expect(edit.html).toContain("One glob per line. Preset: .github/workflows/**.");
     expect(edit.html).toContain('<a href="/projects">Projects</a>');
     expect(edit.html).toContain("<summary>Rules</summary>");
-    expect(edit.html).toContain(`>Save as v${String(base + 1)} on v${String(base)}</button>`);
+    expect(edit.html).toMatch(/<button type="submit" class="primary"[^>]*>Save<\/button>/);
     expect(edit.html).toContain(
       '<input type="checkbox" name="deploy" value="on" checked>Deploy now',
     );
 
-    await postProject(dashboard, {
+    const saved = await postProject(dashboard, {
       preset: "strict",
       "escalationPaths.mode": "custom",
       escalationPaths: "ci/**\n\n infra/** ",
       deploy: "on",
     });
-    expect(dashboard.store.current()?.document.projects["octo/app"]).toEqual({
+    expect(saved.headers.get("location")).toBe("/projects?change=saved&applied=1");
+    expect(dashboard.store.settings.deployed()?.document.projects["octo/app"]).toEqual({
       policy: { preset: "strict", overrides: { escalationPaths: ["ci/**", "infra/**"] } },
     });
+    // A policy is a setting, so its save makes no version.
+    expect(dashboard.store.list()).toHaveLength(1);
+    expect(dashboard.store.current()?.id).toBe(base);
     const changed = (await dashboard.get("/projects/octo/app")).html;
     expect(changed).toContain('<details class="fold rules" open><summary>Rules</summary>');
     expect((await dashboard.get("/projects")).html).toContain('<span class="chip">strict</span>');
@@ -217,10 +221,10 @@ describe("Projects", () => {
     const removed = await dashboard.post("/projects/remove", {
       repo: "octo/app",
       parentId: String(next),
-      deploy: "on",
     });
-    expect(removed.headers.get("location")).toMatch(/^\/projects\?change=removed&saved=\d+$/);
-    expect(dashboard.store.current()?.document.projects).toEqual({});
+    expect(removed.headers.get("location")).toBe("/projects?change=removed&applied=1");
+    expect(dashboard.store.settings.deployed()?.document.projects).toEqual({});
+    expect(dashboard.store.list()).toHaveLength(1);
     expect((await dashboard.get("/projects")).html).toContain("No project yet.");
   });
 
@@ -259,8 +263,10 @@ describe("Projects", () => {
     ]);
     expect((await dashboard.get("/projects/octo/app")).html).toContain(box("migrations", true));
 
+    const versions = dashboard.store.list().length;
     await postProject(live, { preset: "strict", deploy: "on" });
-    expect(dashboard.store.current()?.document.projects["octo/app"]).toEqual({
+    expect(dashboard.store.list()).toHaveLength(versions);
+    expect(dashboard.store.settings.current()?.document.projects["octo/app"]).toEqual({
       policy: { preset: "strict", overrides: {} },
       skills: ["migrations"],
     });
@@ -270,7 +276,8 @@ describe("Projects", () => {
     expect(await unknown.text()).toContain("projects.octo/app.skills names unknown skill ghost");
 
     await postProject(live, { skills: null, deploy: "on" });
-    expect(dashboard.store.current()?.document.projects["octo/app"]).toEqual({
+    expect(dashboard.store.list()).toHaveLength(versions + 1);
+    expect(dashboard.store.settings.current()?.document.projects["octo/app"]).toEqual({
       policy: { preset: "strict", overrides: {} },
     });
   });
@@ -282,26 +289,32 @@ describe("Projects", () => {
     const page = (await dashboard.get("/projects/octo/app")).html;
     expect(page).toContain('placeholder="factory/octo/app"');
 
+    const project = (): unknown => live.store.settings.deployed()?.document.projects["octo/app"];
+
     const saved = await postProject(live, { t3Title: "  App (factory)  ", deploy: "on" });
-    expect(saved.headers.get("location")).toMatch(/^\/projects\?change=title&saved=\d+$/);
-    expect(dashboard.store.current()?.message).toBe("Change the T3 title of octo/app");
-    expect(dashboard.store.current()?.document.projects["octo/app"]?.t3Title).toBe("App (factory)");
+    expect(saved.headers.get("location")).toBe("/projects?change=title&applied=1");
+    expect(dashboard.store.list()).toHaveLength(1);
+    expect(dashboard.store.settings.changes()[0]).toMatchObject({
+      key: "projects",
+      author: "dashboard",
+    });
+    expect(project()).toMatchObject({ t3Title: "App (factory)" });
     expect((await dashboard.get("/projects/octo/app")).html).toContain('value="App (factory)"');
 
     const old = (await dashboard.get("/projects/octo/app")).html;
     await postProject(live, { preset: "strict", deploy: "on" });
-    expect(dashboard.store.current()?.document.projects["octo/app"]?.t3Title).toBe("App (factory)");
+    expect(project()).toMatchObject({ t3Title: "App (factory)" });
 
     const stale = await postProject(live, { t3Title: "Other", deploy: "on" }, old);
     expect(stale.status).toBe(400);
-    expect(dashboard.store.current()?.document.projects["octo/app"]?.t3Title).toBe("App (factory)");
+    expect(project()).toMatchObject({ t3Title: "App (factory)" });
 
     const long = await postProject(live, { t3Title: "a".repeat(201), deploy: "on" });
     expect(long.status).toBe(400);
     expect(await long.text()).toContain("t3Title must be text of at most 200 characters");
 
     await postProject(live, { t3Title: "   ", deploy: "on" });
-    expect(dashboard.store.current()?.document.projects["octo/app"]).toEqual({
+    expect(project()).toEqual({
       policy: { preset: "strict", overrides: {} },
     });
   });
@@ -311,10 +324,10 @@ describe("Projects", () => {
       github,
       deploy: () => Promise.reject(new Error("no config repo")),
     });
-    const base = dashboard.store.current()?.id ?? 0;
-    const response = await dashboard.post("/projects/save", added("octo/lib", base));
+    // A project's skills are what a project save still keeps in a version, which deploys.
+    const response = await postProject(dashboard, { skills: ["triage"], deploy: "on" });
     await dashboard.deploysSettled();
-    expect(response.headers.get("location")).toMatch(/^\/projects\?change=added&saved=\d+$/);
+    expect(response.headers.get("location")).toMatch(/^\/projects\?change=skills&saved=\d+$/);
     expect(dashboard.store.list()[0]?.state).toBe("approved");
     expect((await dashboard.get("/projects")).html).toContain("failed</span>");
   });
@@ -356,24 +369,50 @@ describe("Projects, under concurrent changes", () => {
     const base = dashboard.store.current()?.id ?? 0;
     const adding = dashboard.post("/projects/save", added("octo/lib", base));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // Meanwhile Config deploys a lower thread limit.
-    const lowered = structuredClone(dashboard.store.current()?.document);
-    if (lowered === undefined) throw new Error("no config");
-    lowered.factory.limits.threads = 1;
-    const settings = dashboard.store.createVersion({
-      document: lowered,
+    // Meanwhile Config deploys a version that every thread loads the triage skill in.
+    const next = structuredClone(dashboard.store.current()?.document);
+    if (next === undefined) throw new Error("no config");
+    next.factory.threadSkills = ["triage"];
+    const version = dashboard.store.createVersion({
+      document: next,
       author: "owner",
-      message: "Lower the limit",
+      message: "Load triage everywhere",
       parentId: base,
     });
-    dashboard.store.approve(settings.id);
-    dashboard.store.markDeployed(settings.id);
+    dashboard.store.approve(version.id);
+    dashboard.store.markDeployed(version.id);
     release();
 
     const response = await adding;
     expect(response.status).toBe(400);
-    expect(dashboard.store.current()?.document.factory.limits.threads).toBe(1);
-    expect(dashboard.store.current()?.document.projects["octo/lib"]).toBeUndefined();
+    expect(dashboard.store.current()?.document.factory.threadSkills).toEqual(["triage"]);
+    expect(dashboard.store.settings.deployed()?.document.projects["octo/lib"]).toBeUndefined();
+  });
+
+  it("keeps a thread limit saved while an add looked the repo up", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    dashboard = await startDashboard({
+      deploy: markDeployed,
+      github: {
+        ...github,
+        canonicalName: async (repo: string) => {
+          await held;
+          return repo;
+        },
+      },
+    });
+    const base = dashboard.store.current()?.id ?? 0;
+    const adding = dashboard.post("/projects/save", added("octo/lib", base));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Meanwhile the owner saves a lower thread limit, which applies at once.
+    dashboard.store.settings.save({ key: "factory.limits.threads", value: 1, author: "dashboard" });
+    release();
+
+    await adding;
+    expect(dashboard.store.settings.deployed()?.document.factory.limits.threads).toBe(1);
   });
 
   it("refuses the same repo under another casing", async () => {
@@ -388,7 +427,9 @@ describe("Projects, under concurrent changes", () => {
     dashboard = await startDashboard({ github, deploy: markDeployed });
     dashboard.h.tasks.create({ repo: "Octo/Lib", issueNumber: 1, title: "Old" });
     await dashboard.post("/projects/save", added("octo/lib", dashboard.store.current()?.id ?? 0));
-    expect(Object.keys(dashboard.store.current()?.document.projects ?? {})).toContain("Octo/Lib");
+    expect(Object.keys(dashboard.store.settings.deployed()?.document.projects ?? {})).toContain(
+      "Octo/Lib",
+    );
   });
 
   it("returns a stale edit with the policy now in force", async () => {
@@ -399,7 +440,9 @@ describe("Projects, under concurrent changes", () => {
     const html = await response.text();
     expect(response.status).toBe(400);
     expect(html).toContain('<input type="radio" name="preset" value="strict" checked>');
-    expect(dashboard.store.current()?.document.projects["octo/app"]?.policy.preset).toBe("strict");
+    expect(dashboard.store.settings.deployed()?.document.projects["octo/app"]?.policy.preset).toBe(
+      "strict",
+    );
   });
 
   it("removes a project with a merge in flight, and says the merge finishes under its policy", async () => {
@@ -416,12 +459,12 @@ describe("Projects, under concurrent changes", () => {
     const response = await dashboard.post("/projects/remove", {
       repo: "octo/app",
       parentId: String(dashboard.store.current()?.id ?? 0),
-      deploy: "on",
     });
-    expect(response.headers.get("location")).toMatch(/^\/projects\?change=removed&saved=\d+$/);
+    expect(response.headers.get("location")).toBe("/projects?change=removed&applied=1");
+    expect(dashboard.store.settings.deployed()?.document.projects["octo/app"]).toBeUndefined();
   });
 
-  it("checks for a stale form before other errors, and keeps a draft a draft", async () => {
+  it("checks for a stale form before other errors, and says a refused add applies at once", async () => {
     dashboard = await startDashboard({ github, deploy: markDeployed });
     const old = (await dashboard.get("/projects/octo/app")).html;
     await postProject(dashboard, { preset: "strict", deploy: "on" }, old);
@@ -444,7 +487,8 @@ describe("Projects, under concurrent changes", () => {
         preset: "standard",
       })
     ).text();
-    expect(draft).toContain('<input type="checkbox" name="deploy" value="on">Deploy now');
+    expect(draft).toContain("Not saved");
+    expect(draft).toContain('<span class="hint">Applies at once, outside config versions.</span>');
   });
 
   it("says when no version is deployed, so the projects listed are not live yet", async () => {
@@ -471,13 +515,54 @@ describe("Projects, under concurrent changes", () => {
         return Promise.resolve({ hermesError: "hermes failed" });
       },
     });
-    const response = await dashboard.post(
-      "/projects/save",
-      added("octo/lib", dashboard.store.current()?.id ?? 0),
-    );
+    const response = await postProject(dashboard, { skills: ["triage"], deploy: "on" });
     await dashboard.deploysSettled();
-    expect(response.headers.get("location")).toMatch(/^\/projects\?change=added&saved=\d+$/);
+    expect(response.headers.get("location")).toMatch(/^\/projects\?change=skills&saved=\d+$/);
     expect((await dashboard.get("/projects")).html).toContain("not applied on the host");
+  });
+});
+
+describe("Projects, while a deploy runs", () => {
+  it("saves a policy at once, and holds a change to the skills until the deploy ends", async () => {
+    let finish: () => void = () => undefined;
+    const deploying = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    dashboard = await startDashboard({
+      github,
+      deploy: async (id) => {
+        await deploying;
+        return markDeployed(id);
+      },
+    });
+    const started = await postProject(dashboard, { skills: ["triage"], deploy: "on" });
+    expect(started.headers.get("location")).toMatch(/^\/projects\?change=skills&saved=\d+$/);
+    const versions = dashboard.store.list().length;
+
+    const policy = await postProject(dashboard, { preset: "strict", deploy: "on" });
+    expect(policy.headers.get("location")).toBe("/projects?change=saved&applied=1");
+    expect(dashboard.store.settings.current()?.document.projects["octo/app"]?.policy).toEqual({
+      preset: "strict",
+      overrides: {},
+    });
+    const add = await dashboard.post(
+      "/projects/save",
+      added("octo/lib", dashboard.store.list()[0]?.id ?? 0),
+    );
+    expect(add.headers.get("location")).toBe("/projects?change=added&applied=1");
+
+    const skills = await postProject(dashboard, { skills: null, deploy: "on" });
+    expect(skills.status).toBe(400);
+    expect(await skills.text()).toContain("is deploying. Saving opens again once the deploy ends.");
+    expect(dashboard.store.list()).toHaveLength(versions);
+
+    finish();
+    await dashboard.deploysSettled();
+    expect(dashboard.store.settings.deployed()?.document.projects["octo/app"]).toEqual({
+      policy: { preset: "strict", overrides: {} },
+      skills: ["triage"],
+    });
+    expect(dashboard.store.settings.deployed()?.document.projects["octo/lib"]).toBeDefined();
   });
 });
 

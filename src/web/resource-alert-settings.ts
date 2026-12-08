@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { FactoryConfig } from "../config/document.js";
 import {
-  DEFAULT_RESOURCE_ALERTS,
   RESOURCE_MACHINES,
   RESOURCE_MAX,
   RESOURCE_METRICS,
@@ -70,12 +69,7 @@ export function applyResourceAlerts(
       }
     }
   }
-  // A config that never set thresholds keeps none while the form holds the defaults.
-  if (
-    next.factory.resourceAlerts === undefined &&
-    isDeepStrictEqual(settings, DEFAULT_RESOURCE_ALERTS)
-  ) {
-    return;
-  }
+  // Thresholds the form holds as they already read stay as saved, so an untouched section saves nothing.
+  if (isDeepStrictEqual(settings, resourceAlertSettings(next.factory.resourceAlerts))) return;
   next.factory.resourceAlerts = settings;
 }

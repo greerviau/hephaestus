@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { THEME_COOKIE } from "../../src/web/theme.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig, saveSettingsOf } from "../config/fixtures.js";
 import {
   escalatedTask,
   externalIssue,
@@ -25,14 +25,7 @@ afterEach(async () => {
 function addProject(running: Dashboard, repo: string): void {
   const document = sampleConfig();
   document.projects[repo] = { policy: { preset: "standard", overrides: {} } };
-  const version = running.store.createVersion({
-    document,
-    author: "t",
-    message: "second",
-    parentId: running.store.list()[0]?.id ?? 1,
-  });
-  running.store.approve(version.id);
-  running.store.markDeployed(version.id);
+  deployConfig(running.store, document);
 }
 
 function withProject(running: Dashboard, repo: string): { cookie: string } {
@@ -487,14 +480,8 @@ describe("the project filter", () => {
     const cookie = `${PROJECT_COOKIE}=octo%2Fsite`;
     expect(await picked(dashboard, cookie)).toBe("octo/site");
 
-    const without = dashboard.store.createVersion({
-      document: sampleConfig(),
-      author: "t",
-      message: "remove site",
-      parentId: dashboard.store.list()[0]?.id ?? 1,
-    });
-    dashboard.store.approve(without.id);
-    dashboard.store.markDeployed(without.id);
+    // Removing a project is a settings save, with no version to deploy.
+    saveSettingsOf(dashboard.store, sampleConfig());
 
     expect(await picked(dashboard, cookie)).toBeUndefined();
   });

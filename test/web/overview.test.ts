@@ -4,7 +4,7 @@ import { MERGE, SHA, implementResult, pr, reviewResult } from "../factory/harnes
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { MAX_FORM_BYTES } from "../../src/web/http.js";
 import { STYLESHEET } from "../../src/web/style.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 import {
   atOneThreadLimit,
   escalatedTask,
@@ -399,14 +399,7 @@ describe("Home", () => {
     dashboard = await startDashboard(setUp());
     const document = sampleConfig();
     document.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
-    const version = dashboard.store.createVersion({
-      document,
-      author: "t",
-      message: "second",
-      parentId: dashboard.store.list()[0]?.id ?? 1,
-    });
-    dashboard.store.approve(version.id);
-    dashboard.store.markDeployed(version.id);
+    deployConfig(dashboard.store, document);
     escalatedTask(dashboard.h);
     await externalIssue(dashboard.h);
 
@@ -846,14 +839,7 @@ describe("Home", () => {
       blocker: undefined,
     };
     dashboard = await startDashboard({ workers: [claudeOnly] });
-    const named = dashboard.store.createVersion({
-      document,
-      author: "t",
-      message: "",
-      parentId: 1,
-    });
-    dashboard.store.approve(named.id);
-    dashboard.store.markDeployed(named.id);
+    deployConfig(dashboard.store, document);
     const html = (await dashboard.get("/")).html;
     expect(html).not.toMatch(SIGNED_IN);
     expect(html).toContain("Sign in Codex.");
@@ -864,14 +850,7 @@ describe("Home", () => {
     const document = sampleConfig();
     document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
     dashboard = await startDashboard({ workers: [{ ...signInWorker(), blocker: undefined }] });
-    const named = dashboard.store.createVersion({
-      document,
-      author: "t",
-      message: "",
-      parentId: 1,
-    });
-    dashboard.store.approve(named.id);
-    dashboard.store.markDeployed(named.id);
+    deployConfig(dashboard.store, document);
     const html = (await dashboard.get("/")).html;
     expect(html).toContain("Sign in Codex.");
     expect(html).not.toContain("Sign in Claude");

@@ -88,7 +88,7 @@ export function resourceAlertsProblems(value: unknown): string[] {
   return problems;
 }
 
-/** The thresholds that apply: the deployed version's, since a draft or approved one is not live yet. */
+/** The thresholds that apply: the deployed version's with the saved settings in place, since a draft or approved one is not live yet. */
 export function deployedResourceAlerts(store: {
   deployed(): { document: { factory: { resourceAlerts?: ResourceAlertsConfig } } } | undefined;
 }): ResourceAlertSettings {

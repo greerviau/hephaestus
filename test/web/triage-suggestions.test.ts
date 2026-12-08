@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { SuggestionInput } from "../../src/factory/screener.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 import { NOW, setUp, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
@@ -85,14 +85,7 @@ describe("Triage suggestions", () => {
     const d = await start();
     const document = sampleConfig();
     document.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
-    const version = d.store.createVersion({
-      document,
-      author: "t",
-      message: "second",
-      parentId: d.store.list()[0]?.id ?? 1,
-    });
-    d.store.approve(version.id);
-    d.store.markDeployed(version.id);
+    deployConfig(d.store, document);
     d.h.config.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
     d.h.github.add({ number: 1, title: "Epic" });
     d.h.github.addIn("octo/site", { number: 20, title: "Site part", parent: 1 });
@@ -446,14 +439,7 @@ describe("Triage suggestions", () => {
     const d = await start();
     const config = sampleConfig();
     config.factory.suggestions = false;
-    const version = d.store.createVersion({
-      document: config,
-      author: "t",
-      message: "off",
-      parentId: d.store.list()[0]?.id ?? 0,
-    });
-    d.store.approve(version.id);
-    d.store.markDeployed(version.id);
+    deployConfig(d.store, config);
     await outside(d, 7, 5);
     suggest(d, 7);
 
