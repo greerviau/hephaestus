@@ -1,6 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingValidationError, SettingsStore } from "../../src/config/settings.js";
 import { ConfigStore } from "../../src/config/store.js";
@@ -173,43 +175,137 @@ describe("settings", () => {
   });
 });
 
-describe("settings from two connections", () => {
-  let directory: string | undefined;
-  const opened: Database[] = [];
+/**
+ * A worker thread that loads the TypeScript sources itself and makes one save on its own
+ * connection. Its clock, which a save reads after it reads the value before, marks that read in
+ * the shared flags and waits up to a second for the other worker's, so two saves that could both
+ * read before either writes do.
+ */
+const SAVE_WORKER = `
+const { parentPort, workerData } = require("node:worker_threads");
+const { createRequire, registerHooks } = require("node:module");
+const ts = createRequire(new URL("package.json", workerData.root))("typescript");
+const { existsSync, readFileSync } = require("node:fs");
+process.removeAllListeners("warning");
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.startsWith(".") && specifier.endsWith(".js") && context.parentURL?.endsWith(".ts")) {
+      const url = new URL(specifier.replace(/\\.js$/, ".ts"), context.parentURL);
+      if (existsSync(url)) return { url: url.href, shortCircuit: true };
+    }
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (!url.endsWith(".ts")) return next(url, context);
+    const { outputText: source } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    });
+    return { format: "module", source, shortCircuit: true };
+  },
+});
+(async () => {
+  const { openStore } = await import(new URL("src/store.ts", workerData.root).href);
+  const { ConfigStore } = await import(new URL("src/config/store.ts", workerData.root).href);
+  const { SettingsStore } = await import(new URL("src/config/settings.ts", workerData.root).href);
+  const flags = new Int32Array(workerData.flags);
+  const other = 1 - workerData.index;
+  const now = () => {
+    Atomics.store(flags, workerData.index, 1);
+    Atomics.notify(flags, workerData.index);
+    const until = Date.now() + 1000;
+    while (Atomics.load(flags, other) === 0 && Date.now() < until) {
+      Atomics.wait(flags, other, 0, until - Date.now());
+    }
+    return new Date();
+  };
+  const db = openStore(workerData.path);
+  // A loaded machine can hold the other save past the store's own wait; the lock order is what counts.
+  db.exec("PRAGMA busy_timeout = 60000");
+  const settings = new SettingsStore(db, new ConfigStore(db), now);
+  parentPort.once("message", () => {
+    try {
+      const saved = settings.save({ key: "factory.limits.threads", value: workerData.value, author: workerData.author });
+      parentPort.postMessage({ saved });
+    } catch (error) {
+      parentPort.postMessage({ error: String(error) });
+    } finally {
+      db.close();
+    }
+  });
+  parentPort.postMessage("ready");
+})().catch((error) => parentPort.postMessage({ error: String(error) }));
+`;
 
-  afterEach(() => {
-    for (const connection of opened.splice(0)) connection.close();
+describe("settings from two threads", () => {
+  let directory: string | undefined;
+  const workers: Worker[] = [];
+
+  afterEach(async () => {
+    await Promise.all(workers.splice(0).map((worker) => worker.terminate()));
     if (directory !== undefined) rmSync(directory, { recursive: true, force: true });
     directory = undefined;
   });
 
-  it("saves both of two saves at once and logs each value before as the other left it", async () => {
+  it("saves both of two overlapping saves and logs each value before as the other left it", async () => {
     directory = mkdtempSync(join(tmpdir(), "hephaestus-settings-"));
     const path = join(directory, "state.db");
-    const stores = [openStore(path), openStore(path)].map((connection) => {
-      opened.push(connection);
-      return new SettingsStore(connection, new ConfigStore(connection));
+    openStore(path).close();
+    const flags = new SharedArrayBuffer(8);
+    const root = pathToFileURL(join(import.meta.dirname, "..", "..") + "/").href;
+    const saves = [
+      { value: 5, author: "dashboard" },
+      { value: 6, author: "chat" },
+    ].map(({ value, author }, index) => {
+      const worker = new Worker(SAVE_WORKER, {
+        eval: true,
+        workerData: { root, path, flags, index, value, author },
+      });
+      workers.push(worker);
+      const next = (): Promise<unknown> =>
+        new Promise((resolve, reject) => {
+          worker.once("message", resolve);
+          worker.once("error", reject);
+        });
+      return { worker, next };
     });
-    const [first, second] = stores as [SettingsStore, SettingsStore];
+    const ready = await Promise.all(saves.map((save) => save.next()));
+    expect(ready).toEqual(["ready", "ready"]);
 
-    await Promise.all([
-      Promise.resolve().then(() =>
-        first.save({ key: "factory.limits.threads", value: 5, author: "dashboard" }),
-      ),
-      Promise.resolve().then(() =>
-        second.save({ key: "factory.limits.threads", value: 6, author: "chat" }),
-      ),
-      Promise.resolve().then(() =>
-        second.save({ key: "factory.suggestions", value: false, author: "chat" }),
-      ),
-    ]);
+    const results = Promise.all(saves.map((save) => save.next()));
+    for (const save of saves) save.worker.postMessage("go");
 
-    expect(first.get("factory.limits.threads")).toBe(6);
-    expect(first.get("factory.suggestions")).toBe(false);
-    const threads = first.changes({ key: "factory.limits.threads" });
-    expect(threads.map((change) => [change.before, change.after])).toEqual([
-      [5, 6],
-      [4, 5],
-    ]);
+    expect(await results).toEqual([{ saved: 5 }, { saved: 6 }]);
+    const db = openStore(path);
+    try {
+      const settings = new SettingsStore(db, new ConfigStore(db));
+      const [last, first] = settings.changes({ key: "factory.limits.threads" });
+      expect(first?.before).toBe(4);
+      expect(last?.before).toBe(first?.after);
+      expect(settings.get("factory.limits.threads")).toBe(last?.after);
+      expect([first?.author, last?.author].sort()).toEqual(["chat", "dashboard"]);
+    } finally {
+      db.close();
+    }
+  }, 90_000);
+});
+
+describe("settings tables", () => {
+  it("are queried only by SettingsStore, besides the schema", () => {
+    const readers: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (
+          path.endsWith(".ts") &&
+          /\b(?:FROM|INTO|UPDATE|TABLE)\s+(?:settings|setting_changes)\b/.test(
+            readFileSync(path, "utf8"),
+          )
+        )
+          readers.push(path);
+      }
+    };
+    walk("src");
+    expect(readers.sort()).toEqual([join("src", "config", "settings.ts"), join("src", "store.ts")]);
   });
 });

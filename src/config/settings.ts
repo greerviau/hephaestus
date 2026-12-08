@@ -22,7 +22,7 @@ interface SettingChange {
   changedAt: string;
 }
 
-/** A setting key or value the config refuses; `problems` are the config validation's own words. */
+/** A setting key or value the config refuses; problems are the config validation's own words. */
 export class SettingValidationError extends Error {
   constructor(
     readonly key: string,
@@ -35,8 +35,8 @@ export class SettingValidationError extends Error {
 const SEGMENT = /^[A-Za-z0-9_-]+$/;
 
 /**
- * The config path a key names. A key is a dotted path under `factory`, such as
- * `factory.limits.threads`, so a setting replaces one part of the factory settings.
+ * The config path a key names. A key is a dotted path under factory, such as
+ * factory.limits.threads, so a setting replaces one part of the factory settings.
  */
 function settingPath(key: string): string[] {
   const path = key.split(".");
@@ -75,7 +75,7 @@ export class SettingsStore {
   ) {}
 
   /**
-   * Validates `value` for `key` with the config's own rules, against the deployed version with
+   * Validates the value for the key with the config's own rules, against the deployed version with
    * every saved setting applied, then saves it and records who saved it. Throws
    * SettingValidationError, and saves nothing, when the config would be invalid.
    */
@@ -135,7 +135,7 @@ export class SettingsStore {
     return row === undefined ? undefined : JSON.parse(row.value);
   }
 
-  /** `config` with every saved setting in place, an outer key before the keys inside it. */
+  /** The config with every saved setting in place, an outer key before the keys inside it. */
   apply(config: FactoryConfig): FactoryConfig {
     const rows = this.db.prepare("SELECT key, value FROM settings").all() as Row[];
     const document = structuredClone(config) as unknown as Record<string, unknown>;
@@ -145,7 +145,7 @@ export class SettingsStore {
     return document as unknown as FactoryConfig;
   }
 
-  /** The settings audit log, newest first, of one key when `key` is given. */
+  /** The settings audit log, newest first, of one key when a key is given. */
   changes({ key, limit = 100 }: { key?: string; limit?: number } = {}): SettingChange[] {
     const columns = "id, key, author, old_value, new_value, changed_at";
     const rows = (
