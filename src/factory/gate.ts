@@ -189,7 +189,7 @@ function sectionItems(content: string[]): string[] | undefined {
       afterBlank = true;
       continue;
     }
-    const item = LIST_ITEM.exec(line);
+    const item = RULE.test(line) ? null : LIST_ITEM.exec(line);
     if (item !== null) items.push((item[1] ?? "").trim());
     else if (items.length === 0) return undefined;
     else if (RULE.test(line) || (afterBlank && !/^\s/.test(line))) break;
@@ -210,7 +210,7 @@ function opensWithNone(content: string[]): boolean {
     start >= 0 &&
     saysNone(content[start] ?? "") &&
     (next === undefined || next.trim() === "" || RULE.test(next)) &&
-    !content.slice(start + 1).some((line) => LIST_ITEM.test(line))
+    !content.slice(start + 1).some((line) => !RULE.test(line) && LIST_ITEM.test(line))
   );
 }
 

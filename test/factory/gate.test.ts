@@ -238,6 +238,11 @@ describe("parseDeployRequirements", () => {
     expect(parseDeployRequirements(`## Deploy requirements\nnone\n---\n${FOOTER}`)).toEqual({
       kind: "none",
     });
+    for (const rule of ["- - -", "* * *"]) {
+      expect(
+        parseDeployRequirements(`## Deploy requirements\nnone\n\n${rule}\n\n${FOOTER}`),
+      ).toEqual({ kind: "none" });
+    }
   });
 
   it("ends a list at a paragraph that is not indented under it", () => {
@@ -246,6 +251,8 @@ describe("parseDeployRequirements", () => {
     expect(parseDeployRequirements(`${list}\n${FOOTER}`)).toEqual(items);
     expect(parseDeployRequirements(`${list}\n---\n\n${FOOTER}`)).toEqual(items);
     expect(parseDeployRequirements(`${list}---\n${FOOTER}`)).toEqual(items);
+    expect(parseDeployRequirements(`${list}\n- - -\n\n${FOOTER}`)).toEqual(items);
+    expect(parseDeployRequirements(`${list}* * *\n${FOOTER}`)).toEqual(items);
     expect(
       parseDeployRequirements("## Deploy requirements\n- Run migration 0042\n\n  before deploy"),
     ).toEqual({ kind: "items", items: ["Run migration 0042 before deploy"] });
@@ -305,6 +312,10 @@ describe("parseDeployRequirements", () => {
     expect(
       parseDeployRequirements(`## Deploy requirements\nprobably nothing\n\n${FOOTER}`),
     ).toEqual({
+      kind: "unparseable",
+      why: "it is neither none nor a list",
+    });
+    expect(parseDeployRequirements(`## Deploy requirements\n\n- - -\n\n${FOOTER}`)).toEqual({
       kind: "unparseable",
       why: "it is neither none nor a list",
     });
