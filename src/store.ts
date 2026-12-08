@@ -798,12 +798,14 @@ const MIGRATIONS: string[] = [
    );
    CREATE INDEX setting_changes_by_key ON setting_changes (key, id);`,
   // The setup job that waits on each worker's factory instance while its setup thread is busy, so
-  // that thread is not settled before the job sends its turn there.
+  // that thread is not settled before the job sends its turn there, and a count of the messages
+  // sent to each thread, so a settle whose reply comes after a newer send does not record it.
   `CREATE TABLE setup_waits (
      client_request_id TEXT PRIMARY KEY,
      environment_id TEXT NOT NULL,
      provider_instance_id TEXT NOT NULL
-   );`,
+   );
+   ALTER TABLE factory_threads ADD COLUMN sends INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 const depths = new WeakMap<Database, number>();

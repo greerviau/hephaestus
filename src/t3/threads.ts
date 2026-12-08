@@ -121,12 +121,13 @@ export class FactoryThreads {
    * thread is tried again later.
    */
   async settle(environmentId: string, threadId: string): Promise<void> {
+    const sends = this.events.sends(environmentId, threadId);
     try {
       await this.t3.settle(environmentId, threadId);
     } catch (error) {
       if (!(error instanceof T3ToolError && error.code === "thread_not_found")) throw error;
     }
-    this.events.markSettled(environmentId, threadId);
+    this.events.markSettled(environmentId, threadId, sends);
   }
 
   /**
@@ -144,13 +145,19 @@ export class FactoryThreads {
   ): Promise<void> {
     const before = this.events.thread(environmentId, threadId)?.status;
     this.events.setStatus(environmentId, threadId, "starting");
-    const settled = this.events.markUnsettled(environmentId, threadId);
+    const settled = this.events.markSent(environmentId, threadId);
     try {
       await this.t3.send(environmentId, threadId, message, clientRequestId);
     } catch (error) {
       if (error instanceof T3ToolError && before !== undefined) {
         this.events.setStatusIf(environmentId, threadId, "starting", before);
-        if (settled) this.events.markSettled(environmentId, threadId);
+        if (settled) {
+          this.events.markSettled(
+            environmentId,
+            threadId,
+            this.events.sends(environmentId, threadId),
+          );
+        }
       }
       throw error;
     }

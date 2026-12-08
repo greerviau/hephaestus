@@ -35,9 +35,9 @@ function backToCardSchema(db: Database): void {
     CREATE INDEX card_events_by_card ON card_events (card_id, id);`);
 }
 
-/** Puts a current database back into the shape it had before setup jobs recorded their waits. */
+/** Puts a current database back into the shape it had before setup waits and thread send counts. */
 function backToBeforeSetupWaits(db: Database): void {
-  db.exec("DROP TABLE setup_waits;");
+  db.exec("DROP TABLE setup_waits; ALTER TABLE factory_threads DROP COLUMN sends;");
 }
 
 /** Puts a current database back into the shape it had before settings were saved apart from versions. */
@@ -395,7 +395,7 @@ afterEach(() => {
 });
 
 describe("store migrations", () => {
-  it("adds the setup waits table to an installed database", () => {
+  it("adds the setup waits table and thread send counts to an installed database", () => {
     dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
     const path = join(dir, "state.db");
     let db = openStore(path);
@@ -411,6 +411,7 @@ describe("store migrations", () => {
         .prepare("SELECT client_request_id, environment_id, provider_instance_id FROM setup_waits")
         .all(),
     ).toEqual([]);
+    expect(db.prepare("SELECT COUNT(sends) AS n FROM factory_threads").get()).toEqual({ n: 0 });
     db.close();
   });
 

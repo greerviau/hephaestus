@@ -1838,7 +1838,7 @@ describe("WorkerManager worktree cleanup", () => {
       kind: "implement",
     });
     events.setStatus("env-1", threadId, "completed");
-    if (settled) events.markSettled("env-1", threadId);
+    if (settled) events.markSettled("env-1", threadId, 0);
     return id;
   }
 
@@ -2229,6 +2229,26 @@ describe("WorkerManager setup thread reuse", () => {
     await settling;
     finishThread(lastRun(), usageReply(3));
     await manager.tick();
+    await settleIdle();
+    expect(t3.settled.has("t2")).toBe(true);
+  });
+
+  it("settles a setup thread again after a turn that ended before T3's reply to settling it came", async () => {
+    await makeReady();
+    let answer = (): void => undefined;
+    t3.settleReply = () =>
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+    const settling = new FactoryThreads(t3 as unknown as T3Adapter, events).settle("env-1", "t2");
+    await manager.startUsageRead("env-1");
+    finishThread(lastRun(), usageReply(3));
+    await manager.tick();
+    expect(manager.latestTask("env-1", "usage")?.status).toBe("succeeded");
+    // The reply settles the run before the turn; T3 brought the thread back for the turn.
+    answer();
+    t3.settleReply = () => Promise.resolve();
+    await settling;
     await settleIdle();
     expect(t3.settled.has("t2")).toBe(true);
   });
