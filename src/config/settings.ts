@@ -133,6 +133,27 @@ function place(document: Record<string, unknown>, path: string[], value: unknown
 }
 
 /**
+ * A config built on a version's shown config, given back the skills of each project the version
+ * holds but the projects setting hides, such as a removed one, so a version saved from it keeps
+ * them. A skill the config no longer has leaves the hidden project too.
+ */
+export function withVersionedSkills(
+  versioned: FactoryConfig,
+  config: FactoryConfig,
+): FactoryConfig {
+  const hidden = Object.entries(versioned.projects).filter(
+    ([repo, project]) => !Object.hasOwn(config.projects, repo) && project.skills !== undefined,
+  );
+  if (hidden.length === 0) return config;
+  const document = structuredClone(config);
+  for (const [repo, project] of hidden) {
+    const skills = (project.skills ?? []).filter((skill) => Object.hasOwn(document.skills, skill));
+    defineOwn(document.projects, repo, { ...project, skills });
+  }
+  return document;
+}
+
+/**
  * A config without the parts the settings store holds, as a config version keeps it: factory
  * without its stored parts, and only the projects that load skills, each with only its skills.
  */

@@ -578,6 +578,40 @@ describe("ChatChanges", () => {
     });
   });
 
+  describe("a removed project that loads skills", () => {
+    it("keeps the project's skills in the versions an instruction change and its revert save", async () => {
+      const config = sampleConfig();
+      config.projects["octo/app"] = {
+        policy: { preset: "standard", overrides: {} },
+        skills: ["triage"],
+      };
+      const first = deployConfig(s.store, config).id;
+      s.store.settings.save({ key: "projects", value: {}, author: "dashboard" });
+      const { change } = s.changes.propose({
+        target: "instruction:factory",
+        content: "# New\n",
+        summary: "s",
+        conversation: CHAT,
+      });
+      s.wait();
+
+      await s.changes.apply({ id: change.id, conversation: CHAT, approval: "yes" });
+
+      const applied = s.store.deployed();
+      expect(applied?.id).toBe(first + 1);
+      expect(applied?.document.instructions.factory).toBe("# New\n");
+      expect(applied?.document.projects["octo/app"]?.skills).toEqual(["triage"]);
+      expect(deployedConfig(s).projects["octo/app"]).toBeUndefined();
+
+      await s.changes.revert({ id: change.id, conversation: CHAT, request: "undo that" });
+
+      const reverted = s.store.deployed();
+      expect(reverted?.id).toBe(first + 2);
+      expect(reverted?.document.instructions.factory).toBe("# Factory instructions\n");
+      expect(reverted?.document.projects["octo/app"]?.skills).toEqual(["triage"]);
+    });
+  });
+
   describe("audits", () => {
     const AUDIT = "audit:octo/app/Test cleanup";
     const preset = (): { name: string; goal: string; evidence: string } => {

@@ -4,7 +4,7 @@ import {
   validateConfig,
   type FactoryConfig,
 } from "../config/document.js";
-import { SettingValidationError } from "../config/settings.js";
+import { SettingValidationError, withVersionedSkills } from "../config/settings.js";
 import type { ConfigVersion } from "../config/store.js";
 import type { FactoryPages } from "./factory.js";
 import {
@@ -401,29 +401,9 @@ interface Save {
   saved: string;
 }
 
-/**
- * A form's config with the versioned skills of each project its base version holds but the
- * projects setting hides, such as a removed project, so comparing or saving it keeps them.
- */
+/** A form's config with the versioned skills of the projects its base version hides. */
 function withHiddenSkills(factory: FactoryPages, save: Save): FactoryConfig {
-  const versioned = factory.store.get(save.base.id).document.projects;
-  const hidden = Object.entries(versioned).filter(
-    ([repo, project]) =>
-      !Object.hasOwn(save.document.projects, repo) && project.skills !== undefined,
-  );
-  if (hidden.length === 0) return save.document;
-  const document = structuredClone(save.document);
-  for (const [repo, project] of hidden) {
-    // A skill the form deletes leaves the hidden project too, as it leaves every shown one.
-    const skills = (project.skills ?? []).filter((skill) => Object.hasOwn(document.skills, skill));
-    Object.defineProperty(document.projects, repo, {
-      value: { ...project, skills },
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-  }
-  return document;
+  return withVersionedSkills(factory.store.get(save.base.id).document, save.document);
 }
 
 /**

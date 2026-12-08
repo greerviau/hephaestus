@@ -596,6 +596,84 @@ describe("removing a project while a deploy runs", () => {
     await dashboard.deploysSettled();
     expect(dashboard.store.settings.deployed()?.document.projects).toEqual({});
   });
+
+  /** Deploys octo/app loading triage, then removes it, which leaves triage in the version. */
+  async function removeSkilled(): Promise<number> {
+    const config = sampleConfig();
+    config.projects["octo/app"] = {
+      policy: { preset: "standard", overrides: {} },
+      skills: ["triage"],
+    };
+    const version = dashboard?.store.createVersion({
+      document: config,
+      author: "owner",
+      message: "",
+      parentId: 1,
+    });
+    if (dashboard === undefined || version === undefined) throw new Error("no dashboard");
+    dashboard.store.approve(version.id);
+    dashboard.store.markDeployed(version.id);
+    dashboard.store.settings.saveFrom({ config, author: "dashboard" });
+    const removed = await dashboard.post("/projects/remove", {
+      repo: "octo/app",
+      parentId: String(version.id),
+    });
+    expect(removed.headers.get("location")).toBe("/projects?change=removed&applied=1");
+    return version.id;
+  }
+
+  it("adds back a removed project with the skills its version kept, saving no version", async () => {
+    dashboard = await startDashboard({ github });
+    const id = await removeSkilled();
+    const versions = dashboard.store.count();
+
+    const response = await dashboard.post("/projects/save", added("octo/app", id));
+
+    expect(response.headers.get("location")).toBe("/projects?change=added&applied=1");
+    expect(dashboard.store.count()).toBe(versions);
+    expect(dashboard.store.get(id).document.projects["octo/app"]?.skills).toEqual(["triage"]);
+    expect(dashboard.store.settings.current()?.document.projects["octo/app"]).toEqual({
+      policy: { preset: "standard", overrides: {} },
+      skills: ["triage"],
+    });
+  });
+
+  it("adds back a removed project that loads skills while a deploy runs", async () => {
+    let finish: () => void = () => undefined;
+    const deploying = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    dashboard = await startDashboard({
+      github,
+      deploy: async (id) => {
+        await deploying;
+        return markDeployed(id);
+      },
+    });
+    const id = await removeSkilled();
+    const started = await dashboard.post("/settings/agents/threads", {
+      parentId: String(id),
+      text: "Keep commits small.",
+      deploy: "on",
+    });
+    const next = Number(/saved=(\d+)/.exec(started.headers.get("location") ?? "")?.[1]);
+    expect(next).toBe(id + 1);
+    const versions = dashboard.store.count();
+
+    const response = await dashboard.post("/projects/save", added("octo/app", next));
+
+    expect(response.headers.get("location")).toBe("/projects?change=added&applied=1");
+    expect(dashboard.store.count()).toBe(versions);
+    expect(dashboard.store.settings.current()?.document.projects["octo/app"]?.skills).toEqual([
+      "triage",
+    ]);
+    finish();
+    await dashboard.deploysSettled();
+    expect(dashboard.store.settings.deployed()?.document.projects["octo/app"]).toEqual({
+      policy: { preset: "standard", overrides: {} },
+      skills: ["triage"],
+    });
+  });
 });
 
 describe("parsePolicy", () => {

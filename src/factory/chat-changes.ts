@@ -12,7 +12,7 @@ import {
   type FactoryConfig,
   type RoleName,
 } from "../config/document.js";
-import { SettingValidationError } from "../config/settings.js";
+import { SettingValidationError, withVersionedSkills } from "../config/settings.js";
 import type { ConfigStore } from "../config/store.js";
 import { unifiedDiff } from "../config/text-diff.js";
 
@@ -548,7 +548,7 @@ export class ChatChanges {
     }
     let versionId: number;
     try {
-      const next = withText(base.document, target, row.after_text);
+      const next = this.versioned(base.id, withText(base.document, target, row.after_text));
       this.validate(next);
       versionId = this.options.store.createVersion({
         document: next,
@@ -619,7 +619,7 @@ export class ChatChanges {
       return { change: this.get(row.id), diff };
     }
     const versionId = this.options.store.createVersion({
-      document: next,
+      document: this.versioned(base.id, next),
       author: "chat",
       message: `Revert chat change ${String(row.id)}`,
       parentId: base.id,
@@ -662,6 +662,11 @@ export class ChatChanges {
       ...target,
       repo: projectKey(this.deployed().document.projects, target.repo) ?? target.repo,
     };
+  }
+
+  /** A config built on version id's shown config, keeping the skills of projects it hides. */
+  private versioned(id: number, config: FactoryConfig): FactoryConfig {
+    return withVersionedSkills(this.options.store.get(id).document, config);
   }
 
   private validate(config: FactoryConfig): void {

@@ -1,5 +1,10 @@
 import { skillDescription } from "../config/agents.js";
-import { MAX_T3_TITLE, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
+import {
+  MAX_T3_TITLE,
+  projectKey,
+  t3ProjectTitle,
+  type FactoryConfig,
+} from "../config/document.js";
 import {
   POLICY_SETTING_NAMES,
   PRESETS,
@@ -410,7 +415,15 @@ ${section({
     if (existing !== undefined) {
       return back([`${existing} is already a factory project. Edit it from the list instead.`]);
     }
-    document.projects[repo] = { policy: parsed.policy };
+    // A project removed before may keep skills in its version; it takes them back under the
+    // version's spelling, so adding it changes only the projects setting.
+    const versioned = factory.store.get(base.id).document.projects;
+    repo = projectKey(versioned, repo) ?? repo;
+    const skills = versioned[repo]?.skills;
+    document.projects[repo] = {
+      policy: parsed.policy,
+      ...(skills === undefined ? {} : { skills }),
+    };
     await publish(context, form, document, base, `Add the project ${repo}`, "added", back);
   }
 
