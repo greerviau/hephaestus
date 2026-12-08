@@ -393,9 +393,12 @@ export class FakeGitHub {
   }
   /** Commits with a GitHub Actions run that has not finished. */
   runningWorkflows = new Set<string>();
-  workflowsRunning(_repo: string, sha: string): Promise<boolean> {
+  /** Commits whose GitHub Actions runs have all finished. */
+  finishedWorkflows = new Set<string>();
+  workflowRuns(_repo: string, sha: string): Promise<"none" | "unfinished" | "finished"> {
     this.ghReads.push(`runs:${sha}`);
-    return Promise.resolve(this.runningWorkflows.has(sha));
+    if (this.runningWorkflows.has(sha)) return Promise.resolve("unfinished");
+    return Promise.resolve(this.finishedWorkflows.has(sha) ? "finished" : "none");
   }
   revertPullRequest(_repo: string, number: number): Promise<number> {
     this.reverted.push(number);

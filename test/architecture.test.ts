@@ -146,10 +146,10 @@ const THREAD_ROLE =
 /** A chat endpoint that lists messages, named in a read. */
 /**
  * Event log text TaskStore owns: a stage kind, the finished stages, an escalation's "to the"
- * prefix, a merge gate's "PR #N at" prefix, and its no-review marker.
+ * prefix, a merge gate's "PR #N at" prefix, its no-review marker, and the end of validation's text.
  */
 const TASK_EVENT_TEXT =
-  /["'`]stage:|'Done', 'Abandoned'|["'`]to the (?:owner|lead|\$\{)|\/\^to the |PR #(?:\$\{[^}]*\}|\(\\d\+\)) at |needs no review/g;
+  /["'`]stage:|'Done', 'Abandoned'|["'`]to the (?:owner|lead|\$\{)|\/\^to the |PR #(?:\$\{[^}]*\}|\(\\d\+\)) at |needs no review|(?:checks passed|no checks ran) on (?:\$\{|["'`])/g;
 const CHAT_READ = /\bconversations\.(?:history|replies)\b|\/messages\?/g;
 
 /** The services FactoryServices builds, as the class names ToolServices and OptionalServices list. */
@@ -418,7 +418,7 @@ const RULES: Rule[] = [
   },
   {
     name: "task event kind, finished stages, or event detail spelled outside TaskStore",
-    fix: "Build event kinds with stageKind, stageKinds, or kindStage, the finished stages with finishedSql or unfinishedSql, and the escalation and merge gate details with escalationDetail, readEscalation, gateDetail, or readGateDetail, from src/factory/tasks.ts.",
+    fix: "Build event kinds with stageKind, stageKinds, or kindStage, the finished stages with finishedSql or unfinishedSql, and the escalation, merge gate, and end of validation details with escalationDetail, readEscalation, gateDetail, readGateDetail, validatedDetail, or mergeHadNoChecks, from src/factory/tasks.ts.",
     applies: (file) => inSrc(file) && file !== "src/factory/tasks.ts" && file !== "src/store.ts",
     find: (source) => matches(source, TASK_EVENT_TEXT),
     baseline: {},
@@ -639,6 +639,7 @@ describe("architecture ratchet", () => {
         "const pr = /^PR #(\\d+) at ([0-9a-f]+)/.exec(event.detail)?.[1];",
         "const detail = `PR #${String(pr.number)} at ${pr.headSha}`;",
         'const skipped = event.detail.includes("needs no review");',
+        'const unchecked = event.detail.startsWith("no checks ran on ");',
       ])
         expect([...measure(rule, new Map([["src/factory/stats.ts", code]])).keys()], code).toEqual([
           "src/factory/stats.ts",

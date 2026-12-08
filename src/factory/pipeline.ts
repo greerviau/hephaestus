@@ -37,6 +37,7 @@ import {
   escalationDetail,
   escalationReason,
   gateDetail,
+  validatedDetail,
   kindStage,
   stageKind,
   evidenceRef,
@@ -121,7 +122,7 @@ interface PipelineOptions {
     | "merge"
     | "mergedWith"
     | "commitChecks"
-    | "workflowsRunning"
+    | "workflowRuns"
     | "revertPullRequest"
     | "reopenIssue"
     | "rateLimitedAt"
@@ -2656,9 +2657,11 @@ export class Pipeline {
 
   /**
    * The checks the merge commit must finish. A head check still absent after the grace, while
-   * others have registered and no workflow run on the commit is unfinished, runs only on pull
-   * requests, so waiting for it on the default branch would never end. A required check is
-   * never dropped. The task keeps the narrowed list, so its page names what it waits for.
+   * no workflow run on the commit is unfinished, runs only on pull requests, so waiting for it
+   * on the default branch would never end. When the commit has no checks at all, it must have
+   * no workflow run either: a run cancelled before it started, or whose workflow file is
+   * invalid, finishes without a check, and its checks do run on the default branch. A required
+   * check is never dropped. The task keeps the narrowed list, so its page names what it waits for.
    */
   private async mergeCommitChecks(
     task: Task,
@@ -2667,11 +2670,12 @@ export class Pipeline {
     mergedAt: string | null,
   ): Promise<string[]> {
     const all = task.expectedChecks ?? [];
-    if (checks.names.length === 0 || !this.olderThan(mergedAt, CHECKS_GRACE_MS)) return all;
+    if (!this.olderThan(mergedAt, CHECKS_GRACE_MS)) return all;
     const required = this.requiredChecks(task);
     const absent = all.filter((name) => !checks.names.includes(name) && !required.includes(name));
     if (absent.length === 0) return all;
-    if (await this.options.github.workflowsRunning(task.repo, mergeSha)) return all;
+    const runs = await this.options.github.workflowRuns(task.repo, mergeSha);
+    if (runs === "unfinished" || (runs === "finished" && checks.names.length === 0)) return all;
     const expected = all.filter((name) => !absent.includes(name));
     this.tasks.update(task.id, { expectedChecks: expected });
     return expected;
@@ -2721,17 +2725,15 @@ export class Pipeline {
       const missing = expected.filter((name) => !checks.finished.includes(name));
       const named = missing.map(checkLabel);
       if (checks.state === "pending" || missing.length > 0) {
-        if (this.olderThan(mergedAt, CHECKS_DEADLINE_MS) && !task.waiting?.startsWith("overdue")) {
-          // The owner hears about it, and validation goes on, so a late failure still reverts.
-          this.tasks.notify(
-            `Checks have not finished on the merge commit of PR #${String(task.prNumber)} in ${task.repo} (task ${String(task.id)}) after an hour: ${named.join(", ") || "still running"}.`,
-            task.id,
-          );
+        if (this.olderThan(mergedAt, CHECKS_DEADLINE_MS)) {
+          // The owner hears about it once, and validation goes on, so a late failure still reverts.
+          if (!task.waiting?.startsWith("overdue")) {
+            this.tasks.notify(
+              `Checks have not finished on the merge commit of PR #${String(task.prNumber)} in ${task.repo} (task ${String(task.id)}) after an hour: ${named.join(", ") || "still running"}.`,
+              task.id,
+            );
+          }
           this.waitOnChecks(task, `overdue: ${named.join(", ") || "checks still running"}`);
-          return;
-        }
-        if (task.waiting?.startsWith("overdue") === true) {
-          this.waitOnChecks(task, task.waiting);
           return;
         }
         this.waitOnChecks(
@@ -2747,9 +2749,8 @@ export class Pipeline {
       }
     }
     if (checks.state === "success" || checks.state === "none") {
-      await this.changeStage(task.id, "Done", `checks passed on ${task.mergeSha}`, {
-        waiting: null,
-      });
+      const detail = validatedDetail(task.mergeSha, checks.state === "success");
+      await this.changeStage(task.id, "Done", detail, { waiting: null });
       return;
     }
     if (!this.policy(task).autoRevert) {

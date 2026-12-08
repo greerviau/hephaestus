@@ -13,6 +13,7 @@ import {
   type TaskStore,
   evidenceRef,
   kindStage,
+  mergeHadNoChecks,
   readEscalation,
   readGateDetail,
 } from "./factory/tasks.js";
@@ -199,7 +200,7 @@ async function* slackThreads(api: SlackApi, channels: string[]): AsyncGenerator<
  * is found by the tracking line the factory posts in it after filing the
  * issue, and each milestone of the issue's task is posted there: work
  * started, PR opened with any evidence the engineer pushed, review results,
- * merged, checks passed on the default branch, reverted, and anything that
+ * merged, checks passed or none ran on the default branch, reverted, and anything that
  * needs the owner.
  */
 export class RequestThreads {
@@ -563,8 +564,9 @@ export function milestone(
     case "Validating":
       return "Merged. Checks are running on the default branch.";
     case "Done":
-      return detail === "merged outside Hephaestus"
-        ? "It was merged outside Hephaestus."
+      if (detail === "merged outside Hephaestus") return "It was merged outside Hephaestus.";
+      return mergeHadNoChecks(detail)
+        ? "Done: no checks ran on the default branch."
         : "Done: checks passed on the default branch.";
     case "Reverting": {
       // Only the step that opens the revert; the owner's approval and its merge say nothing new.

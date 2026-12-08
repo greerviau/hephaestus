@@ -156,6 +156,23 @@ describe("RequestThreads", () => {
     expect(posts).toHaveLength(6);
   });
 
+  it("does not say checks passed when none ran on the merge commit", async () => {
+    const id = task();
+    await threads.progress();
+    messages[THREAD] = [{ id: "1", content: trackingLine("octo/app", 7), author: { id: BOT } }];
+    await threads.link();
+    tasks.transition(id, "Queued", "the lead queued the work");
+    tasks.transition(id, "Implementing", "work started");
+    tasks.update(id, { prNumber: 5 });
+    tasks.transition(id, "Reviewing", "PR #5 at abc");
+    tasks.transition(id, "Merging", "approved at abc");
+    tasks.transition(id, "Validating", "merged PR #5 as def");
+    tasks.transition(id, "Done", "no checks ran on def");
+    await threads.progress();
+
+    expect(posts.at(-1)?.text).toBe("Done: no checks ran on the default branch.");
+  });
+
   it("says a queued task waits for a free slot when it starts following it", async () => {
     const id = task();
     tasks.transition(id, "Queued", "the lead queued the work");
