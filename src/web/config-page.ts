@@ -402,6 +402,31 @@ interface Save {
 }
 
 /**
+ * A form's config with the versioned skills of each project its base version holds but the
+ * projects setting hides, such as a removed project, so comparing or saving it keeps them.
+ */
+function withHiddenSkills(factory: FactoryPages, save: Save): FactoryConfig {
+  const versioned = factory.store.get(save.base.id).document.projects;
+  const hidden = Object.entries(versioned).filter(
+    ([repo, project]) =>
+      !Object.hasOwn(save.document.projects, repo) && project.skills !== undefined,
+  );
+  if (hidden.length === 0) return save.document;
+  const document = structuredClone(save.document);
+  for (const [repo, project] of hidden) {
+    // A skill the form deletes leaves the hidden project too, as it leaves every shown one.
+    const skills = (project.skills ?? []).filter((skill) => Object.hasOwn(document.skills, skill));
+    Object.defineProperty(document.projects, repo, {
+      value: { ...project, skills },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return document;
+}
+
+/**
  * Saves `document` as a version, starts its deploy in the background when the
  * form asks, and redirects at once: to `saved` once a deploy is under way, else
  * to the version's page, which says what is left to do. A document the same as
@@ -411,8 +436,9 @@ interface Save {
 export function saveVersion(
   factory: FactoryPages,
   context: RouteContext,
-  save: Save,
+  posted: Save,
 ): string[] | undefined {
+  const save = { ...posted, document: withHiddenSkills(factory, posted) };
   // A form posted without the page's script, or twice, would otherwise save a version with no changes.
   if (factory.store.isSameAs(save.base.id, save.document)) {
     redirect(
@@ -465,7 +491,7 @@ export function saveConfig(
     if (error instanceof ConfigValidationError) return error.problems;
     throw error;
   }
-  const versioned = !factory.store.isSameAs(save.base.id, save.document);
+  const versioned = !factory.store.isSameAs(save.base.id, withHiddenSkills(factory, save));
   const hold = versioned ? saveHold(factory.deploys) : undefined;
   if (hold !== undefined) return [hold];
   let keys: string[];

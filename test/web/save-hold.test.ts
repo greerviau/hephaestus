@@ -329,6 +329,81 @@ describe("a settings page while its save deploys", () => {
   });
 });
 
+describe("a settings save after removing a project that loads skills", () => {
+  /** Deploys a version whose octo/app loads a skill, then removes the project, which keeps the skill in that version. */
+  async function removeSkilledProject(dashboard: Dashboard): Promise<number> {
+    const config = sampleConfig();
+    config.projects["octo/app"] = {
+      policy: { preset: "standard", overrides: {} },
+      skills: ["triage"],
+    };
+    const version = dashboard.store.createVersion({
+      document: config,
+      author: "owner",
+      message: "",
+      parentId: 1,
+    });
+    dashboard.store.approve(version.id);
+    dashboard.store.markDeployed(version.id);
+    dashboard.store.settings.saveFrom({ config, author: "dashboard" });
+    const removed = await dashboard.post("/projects/remove", {
+      repo: "octo/app",
+      parentId: String(version.id),
+    });
+    expect(removed.headers.get("location")).toBe("/projects?change=removed&applied=1");
+    expect(dashboard.store.get(version.id).document.projects["octo/app"]?.skills).toEqual([
+      "triage",
+    ]);
+    return version.id;
+  }
+
+  it("applies a limits change at once and saves no draft", async () => {
+    const { dashboard } = await held();
+    const id = await removeSkilledProject(dashboard);
+    const before = dashboard.store.count();
+
+    const saved = await dashboard.post("/settings/factory", {
+      ...FACTORY_FIELDS,
+      parentId: String(id),
+      "limits.threads": "6",
+      deploy: "on",
+    });
+
+    expect(saved.headers.get("location")).toBe("/settings?applied=1");
+    expect(dashboard.store.count()).toBe(before);
+    expect(dashboard.store.settings.current()?.document.factory.limits.threads).toBe(6);
+  });
+
+  it("applies a limits change while a deploy runs, with no save hold", async () => {
+    const { dashboard, succeed } = await held();
+    const id = await removeSkilledProject(dashboard);
+    const deployed = await dashboard.post("/settings/agents/threads", {
+      parentId: String(id),
+      text: "Keep commits small.",
+      deploy: "on",
+    });
+    const deploying = Number(/saved=(\d+)/.exec(deployed.headers.get("location") ?? "")?.[1]);
+    expect(deploying).toBe(id + 1);
+    expect(dashboard.store.get(deploying).document.projects["octo/app"]?.skills).toEqual([
+      "triage",
+    ]);
+    const before = dashboard.store.count();
+
+    const saved = await dashboard.post("/settings/factory", {
+      ...FACTORY_FIELDS,
+      parentId: String(deploying),
+      "limits.threads": "6",
+      deploy: "on",
+    });
+
+    expect(saved.status).toBe(303);
+    expect(saved.headers.get("location")).toBe("/settings?applied=1");
+    expect(dashboard.store.count()).toBe(before);
+    expect(dashboard.store.settings.current()?.document.factory.limits.threads).toBe(6);
+    await succeed();
+  });
+});
+
 describe("the notice a save leads to, once its deploy ends", () => {
   it("says on Projects whether a project's version is deploying, deployed, or failed", async () => {
     for (const ending of ["succeed", "fail"] as const) {
