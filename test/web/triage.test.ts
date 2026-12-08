@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
 import { STYLESHEET } from "../../src/web/style.js";
 import { TRIAGE_SCRIPT_PATH } from "../../src/web/triage.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 import type { Harness } from "../factory/harness.js";
 import { NOW, setUp, startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -183,14 +183,7 @@ describe("Triage", () => {
     dashboard = await startDashboard();
     const document = sampleConfig();
     document.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
-    const version = dashboard.store.createVersion({
-      document,
-      author: "t",
-      message: "second",
-      parentId: dashboard.store.list()[0]?.id ?? 1,
-    });
-    dashboard.store.approve(version.id);
-    dashboard.store.markDeployed(version.id);
+    deployConfig(dashboard.store, document);
     await outside(dashboard.h, 42, 5);
 
     const response = await fetch(`${dashboard.base}/triage`, {
@@ -318,14 +311,7 @@ describe("Triage with issue trees", () => {
     const { h } = dashboard;
     const document = sampleConfig();
     document.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
-    const version = dashboard.store.createVersion({
-      document,
-      author: "t",
-      message: "second",
-      parentId: dashboard.store.list()[0]?.id ?? 1,
-    });
-    dashboard.store.approve(version.id);
-    dashboard.store.markDeployed(version.id);
+    deployConfig(dashboard.store, document);
     h.config.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
     h.github.add({ number: 1, title: "Epic" });
     h.github.addIn("octo/site", { number: 20, title: "Site part", parent: 1 });
@@ -480,14 +466,7 @@ describe("Home with outside issues", () => {
     dashboard = await startDashboard(setUp());
     const config = sampleConfig();
     config.factory.suggestions = false;
-    const version = dashboard.store.createVersion({
-      document: config,
-      author: "t",
-      message: "off",
-      parentId: dashboard.store.list()[0]?.id ?? 0,
-    });
-    dashboard.store.approve(version.id);
-    dashboard.store.markDeployed(version.id);
+    deployConfig(dashboard.store, config);
     await outside(dashboard.h, 42, 5);
 
     const { html } = await dashboard.get("/");

@@ -309,7 +309,7 @@ export function reportRoutes(factory: FactoryPages): Route[] {
         platform: first?.platform ?? PLATFORM_NAMES[0],
         chat: first === undefined ? "" : (statusTarget(first) ?? ""),
       };
-    const repos = Object.keys(factory.store.deployed()?.document.projects ?? {}).sort();
+    const repos = Object.keys(factory.store.settings.deployed()?.document.projects ?? {}).sort();
     const scopes =
       fields.scope === "" || repos.includes(fields.scope) ? repos : [fields.scope, ...repos];
     const chats = [

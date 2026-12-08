@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ScriptProposals } from "../../src/factory/script-proposals.js";
 import { PROJECT_COOKIE } from "../../src/web/shell.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 import { NOW, ROLE_NAME, setUp, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
@@ -78,14 +78,7 @@ describe("script proposal pages", () => {
     const { d, id } = await withScript();
     const document = sampleConfig();
     document.projects["octo/other"] = { policy: { preset: "standard", overrides: {} } };
-    const version = d.store.createVersion({
-      document,
-      author: "t",
-      message: "second",
-      parentId: d.store.list()[0]?.id ?? 1,
-    });
-    d.store.approve(version.id);
-    d.store.markDeployed(version.id);
+    deployConfig(d.store, document);
     const page = async (path: string, repo: string): Promise<string> =>
       (
         await fetch(`${d.base}${path}`, {

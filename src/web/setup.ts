@@ -30,7 +30,7 @@ function counted(state: InstanceState): boolean {
  * the page that finishes it. Undefined when the config could not be read.
  */
 function setupSteps(factory: FactoryPages, workers: WorkerView[]): Step[] | undefined {
-  const version = read("config", () => factory.store.current());
+  const version = read("config", () => factory.store.settings.current());
   if (!version.ok) return undefined;
   const configRepo = factory.configRepo?.();
   const projects = Object.keys(version.value?.document.projects ?? {}).length;

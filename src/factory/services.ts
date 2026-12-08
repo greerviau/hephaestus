@@ -135,7 +135,9 @@ export class FactoryServices {
   constructor(options: FactoryServicesOptions) {
     const now = options.now ?? (() => new Date());
     const { db, tasks } = options;
-    const projects = new FactoryProjects(() => options.store.deployed()?.document.projects);
+    const projects = new FactoryProjects(
+      () => options.store.settings.deployed()?.document.projects,
+    );
     const screener = new Screener({ db, tasks, intake: options.intake, now });
     const audits = new AuditRuns({ db, now });
     const optional: { [Name in OptionalService]: OptionalServices[Name] | undefined } = {
@@ -152,7 +154,7 @@ export class FactoryServices {
           ? undefined
           : new ChangeHotspots(options.changeHistory, now),
     };
-    const deployedConfig = () => options.store.deployed()?.document;
+    const deployedConfig = () => options.store.settings.deployed()?.document;
     this.tools = {
       db,
       tasks,

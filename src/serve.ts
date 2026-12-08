@@ -178,6 +178,8 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
   const config = readConfig(paths.config);
   const db = openStore(paths.state);
   const store = new ConfigStore(db);
+  // Settings that versions held before the settings store keep their values.
+  store.settings.adopt();
   mkdirSync(paths.backups, { recursive: true, mode: 0o700 });
   const { connection, t3 } = t3Client(paths, config);
   const environments = cachedEnvironments(t3, 30_000);
@@ -208,7 +210,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
   });
   const mcpServer = engine.mcp.listen(config.port + 1);
   const metricSettings = (): ReturnType<typeof metricsSettings> =>
-    metricsSettings(store.deployed()?.document.factory.metrics);
+    metricsSettings(store.settings.deployed()?.document.factory.metrics);
   const sampler = new MetricsSampler({
     db,
     host: () => readHost({ path: homedir() }),
@@ -217,7 +219,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
   const resourceAlerts = new ResourceAlerts({
     db,
     tasks: engine.tasks,
-    thresholds: () => deployedResourceAlerts(store),
+    thresholds: () => deployedResourceAlerts(store.settings),
     host: () => readHost({ path: homedir() }),
   });
   const messaging =
@@ -359,7 +361,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
         host: pages.host,
         services: pages.services,
         metrics: pages.metrics,
-        thresholds: () => deployedResourceAlerts(store),
+        thresholds: () => deployedResourceAlerts(store.settings),
       }),
     ],
   });

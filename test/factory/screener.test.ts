@@ -13,7 +13,7 @@ import type { CodeMatch } from "../../src/factory/project-code.js";
 import type { IssueApi } from "../../src/factory/issue-tools.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
 import { SCREENER_CALL_LIMIT, Screener } from "../../src/factory/screener.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 import { harness, type Harness } from "./harness.js";
 
 const TOKENS = {
@@ -76,9 +76,7 @@ async function start(): Promise<Started> {
   const store = new ConfigStore(h.db);
   const config = sampleConfig();
   config.projects["octo/other"] = { policy: { preset: "standard", overrides: {} } };
-  const first = store.createVersion({ document: config, author: "t", message: "first" });
-  store.approve(first.id);
-  store.markDeployed(first.id);
+  deployConfig(store, config);
   const mcp = new FactoryMcp({
     db: h.db,
     tasks: h.tasks,

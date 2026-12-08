@@ -13,7 +13,7 @@ import {
   type InstanceReport,
 } from "../../src/workers/manager.js";
 import { codingModelsFields, unavailableProviders } from "../../src/web/factory-settings.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { sampleConfig, saveSettingsOf } from "../config/fixtures.js";
 import { TaskStore } from "../../src/factory/tasks.js";
 import type { Stage } from "../../src/hermes/board.js";
 
@@ -323,6 +323,7 @@ describe("WorkerManager", () => {
       message: "effort",
       parentId: 1,
     });
+    saveSettingsOf(store, document);
     store.approve(second.id);
 
     await manager.deployVersion(second.id);
@@ -354,6 +355,7 @@ describe("WorkerManager", () => {
       message: "backup",
       parentId: 1,
     });
+    saveSettingsOf(store, document);
     store.approve(second.id);
     await manager.deployVersion(second.id);
     finishThread("t1", deployed(second.id, SHA2));
@@ -473,6 +475,7 @@ describe("WorkerManager", () => {
     const document = sampleConfig();
     document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
     const named = store.createVersion({ document, author: "t", message: "named", parentId: 1 });
+    saveSettingsOf(store, document);
     store.approve(named.id);
     await manager.deployVersion(named.id);
     finishThread("t1", deployed(named.id, SHA2));
@@ -1150,6 +1153,7 @@ describe("WorkerManager", () => {
     document.factory.models.claude = { ...document.factory.models.claude, provider: "claude" };
     document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
     const named = store.createVersion({ document, author: "t", message: "both", parentId: 1 });
+    saveSettingsOf(store, document);
     store.approve(named.id);
     await manager.deployVersion(named.id);
     finishThread("t1", deployed(named.id, SHA2));
@@ -1171,6 +1175,7 @@ describe("WorkerManager", () => {
     const document = sampleConfig();
     document.factory.models.codex = { ...document.factory.models.codex, provider: "codex" };
     const named = store.createVersion({ document, author: "t", message: "named", parentId: 1 });
+    saveSettingsOf(store, document);
     store.approve(named.id);
     await manager.deployVersion(named.id);
     finishThread("t1", deployed(named.id, SHA2));
@@ -1497,6 +1502,7 @@ describe("WorkerManager setup threads", () => {
       effort: "low",
     };
     const second = store.createVersion({ document, author: "t", message: "hk", parentId: 1 });
+    saveSettingsOf(store, document);
     store.approve(second.id);
     await manager.deployVersion(second.id);
     finishThread("t1", deployed(second.id, SHA2));
@@ -1610,6 +1616,7 @@ describe("WorkerManager setup threads", () => {
     const document = sampleConfig();
     document.factory.setup = { instanceId: "codex", model: "gpt-6.2-sol" };
     const second = store.createVersion({ document, author: "t", message: "hk", parentId: 1 });
+    saveSettingsOf(store, document);
     store.approve(second.id);
     await manager.deployVersion(second.id);
     finishThread("t1", deployed(second.id, SHA2));
@@ -2345,6 +2352,7 @@ describe("WorkerManager setup thread reuse", () => {
       message: "housekeeping on codex",
       parentId: 1,
     });
+    saveSettingsOf(store, document);
     store.approve(second.id);
     await manager.deployVersion(second.id);
     finishThread("t1", deployed(second.id, SHA2));
@@ -2381,6 +2389,28 @@ describe("WorkerManager setup thread reuse", () => {
     // The coding job's model is the same here, at no effort, so the thread drops Housekeeping's.
     expect(events.thread("env-1", "t3")).toMatchObject({ effort: null });
     expect(t3.selections.t3?.options).toBeUndefined();
+  });
+
+  it("runs the next setup thread on a Housekeeping model saved as a setting, with no new version", async () => {
+    await makeReady();
+    const versions = store.list().length;
+
+    store.settings.save({
+      key: "factory.setup",
+      value: { instanceId: "codex", model: "gpt-6.2-sol", effort: "max" },
+      author: "dashboard",
+    });
+    await manager.startUsageRead("env-1");
+
+    expect(t3.launches.at(-1)).toMatchObject({
+      job: "Hephaestus: read usage",
+      threadId: "t3",
+      providerInstanceId: FACTORY_CODEX,
+      model: "gpt-6.2-sol",
+    });
+    expect(events.thread("env-1", "t3")).toMatchObject({ model: "gpt-6.2-sol", effort: "max" });
+    expect(store.list()).toHaveLength(versions);
+    expect(store.deployed()?.id).toBe(1);
   });
 
   it("holds a job while its instance's setup thread runs another turn, then sends it", async () => {

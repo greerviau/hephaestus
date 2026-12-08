@@ -8,7 +8,7 @@ import { GitHub } from "../../src/factory/github.js";
 import { MAX_ISSUE_TEXT } from "../../src/factory/issue-tools.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
 import type { CommandRun } from "../../src/exec.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 import { harness } from "./harness.js";
 
 const TOKENS = { communicator: "c-token", lead: "l-token", improver: "i-token" };
@@ -230,9 +230,7 @@ afterEach(async () => {
 async function start(): Promise<{ gh: FakeRest; call: Call; mcp: FactoryMcp; url: string }> {
   const h = harness();
   const store = new ConfigStore(h.db);
-  const first = store.createVersion({ document: sampleConfig(), author: "t", message: "first" });
-  store.approve(first.id);
-  store.markDeployed(first.id);
+  deployConfig(store, sampleConfig());
   const gh = new FakeRest();
   const mcp = new FactoryMcp({
     db: h.db,

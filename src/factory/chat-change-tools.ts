@@ -88,7 +88,7 @@ export const CHANGE_TOOLS = [
   tool({
     name: "apply_change",
     description:
-      "Apply a proposed change, but only after the person explicitly approved that diff in the same conversation; quote their message as the approval. It is checked, saved as a config version, and deployed. Tell the person the result, including any error it returns.",
+      "Apply a proposed change, but only after the person explicitly approved that diff in the same conversation; quote their message as the approval. It is checked, then a setting or an audit is saved and applies at once, and anything else is saved as a config version and deployed. Tell the person the result, including any error it returns.",
     shape: {
       change_id: z.number().int(),
       conversation: z.string().min(1).describe("the conversation the diff was shown in"),
@@ -113,7 +113,7 @@ export const CHANGE_TOOLS = [
   tool({
     name: "list_changes",
     description:
-      "The changes proposed and applied from chat, newest first, with their state, conversation, and config version. Use it to find the change a person wants undone.",
+      "The changes proposed and applied from chat, newest first, with their state, conversation, and config version, which is null for a setting or an audit. Use it to find the change a person wants undone.",
     shape: {},
     roles: COMMUNICATOR,
     readOnly: true,
@@ -122,7 +122,7 @@ export const CHANGE_TOOLS = [
   tool({
     name: "revert_change",
     description:
-      "Put an applied change back as it was, only when the person asks for that; quote their request. It is saved and deployed as a new config version, and refused when the target has changed since.",
+      "Put an applied change back as it was, only when the person asks for that; quote their request. A setting or an audit is put back at once, and anything else is saved and deployed as a new config version. It is refused when the target has changed since.",
     shape: {
       change_id: z.number().int(),
       conversation,

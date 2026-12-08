@@ -1,3 +1,4 @@
+import { versionedConfig } from "../config/settings.js";
 import { VersionNotFoundError, isProposal, type ConfigVersion } from "../config/store.js";
 import { configPage, configTab, refusal, repoFact } from "./config-page.js";
 import { ownerReason } from "./workers.js";
@@ -102,7 +103,12 @@ export function versionRoutes(factory: FactoryPages): Route[] {
       handle: ({ response, params }) => {
         const version = find(Number(params[0]));
         if (version === undefined) sendJson(response, 404, { error: "not found" });
-        else sendJson(response, 200, { version, diff: store.diff(version.id) });
+        else {
+          sendJson(response, 200, {
+            version: { ...version, document: versionedConfig(version.document) },
+            diff: store.diff(version.id),
+          });
+        }
       },
     },
   ];
@@ -352,7 +358,7 @@ export function versionRoutes(factory: FactoryPages): Route[] {
         ? ""
         : fold(
             draft ? `Show the whole config as ${v} would deploy it` : "Show the whole config",
-            `<pre class="block">${escapeHtml(JSON.stringify(version.document, null, 2))}</pre>`,
+            `<pre class="block">${escapeHtml(JSON.stringify(versionedConfig(version.document), null, 2))}</pre>`,
           );
     const head = `${actions.join("")}${menu(items)}`;
     configPage(

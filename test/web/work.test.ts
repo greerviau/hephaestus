@@ -11,7 +11,7 @@ import { STYLESHEET } from "../../src/web/style.js";
 import { MAX_FORM_BYTES } from "../../src/web/http.js";
 import { MERGE_STEP_REASONS, checksPassedAtGate } from "../../src/factory/pipeline.js";
 import type { WorkerView } from "../../src/workers/manager.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 import { SHA, only, pr, type Harness } from "../factory/harness.js";
 import {
   atOneThreadLimit,
@@ -870,22 +870,15 @@ describe("Request work", () => {
 
   it("preselects the project the sidebar picker is set to", async () => {
     dashboard = await startDashboard();
-    const config = dashboard.store.current();
+    const config = dashboard.store.settings.current();
     if (config === undefined) throw new Error("no config");
-    const next = dashboard.store.createVersion({
-      document: {
-        ...config.document,
-        projects: {
-          "octo/aaa": { policy: { preset: "standard", overrides: {} } },
-          ...config.document.projects,
-        },
+    deployConfig(dashboard.store, {
+      ...config.document,
+      projects: {
+        "octo/aaa": { policy: { preset: "standard", overrides: {} } },
+        ...config.document.projects,
       },
-      author: "t",
-      message: "second project",
-      parentId: config.id,
     });
-    dashboard.store.approve(next.id);
-    dashboard.store.markDeployed(next.id);
 
     const html = await getAs(dashboard, "/work/new", "octo/app");
 
@@ -1058,16 +1051,9 @@ describe("Request work", () => {
 
   it("says where to go when no project can take a request", async () => {
     dashboard = await startDashboard();
-    const config = dashboard.store.current();
+    const config = dashboard.store.settings.current();
     if (config === undefined) throw new Error("no config");
-    const next = dashboard.store.createVersion({
-      document: { ...config.document, projects: {} },
-      author: "t",
-      message: "no projects",
-      parentId: config.id,
-    });
-    dashboard.store.approve(next.id);
-    dashboard.store.markDeployed(next.id);
+    deployConfig(dashboard.store, { ...config.document, projects: {} });
 
     const { html } = await dashboard.get("/work/new");
 
@@ -2723,14 +2709,7 @@ describe("Work with issue trees", () => {
     const { h } = dashboard;
     const document = sampleConfig();
     document.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
-    const version = dashboard.store.createVersion({
-      document,
-      author: "t",
-      message: "second",
-      parentId: dashboard.store.list()[0]?.id ?? 1,
-    });
-    dashboard.store.approve(version.id);
-    dashboard.store.markDeployed(version.id);
+    deployConfig(dashboard.store, document);
     h.config.projects["octo/site"] = { policy: { preset: "standard", overrides: {} } };
     h.github.add({ number: 1, title: "Epic" });
     h.github.addIn("octo/site", { number: 20, title: "Site part", parent: 1 });

@@ -273,15 +273,16 @@ interface Zones {
 }
 
 /**
- * The Factory tab's fields, in the page's order: the thread limits, the usage reserves, triage
- * and research, the scheduled jobs, and the resource alerts. `triage` holds the triage alert and
- * suggestions, and `research` and `alerts` the sections their own modules draw.
+ * The Factory tab's fields, in the page's order: the thread limits, the shared accounts, the usage
+ * reserves, triage and research, the scheduled jobs, and the resource alerts and samples. The
+ * accounts, research, and alerts are sections their own modules draw.
  */
 export function factoryFields(options: {
   config: FactoryConfig;
   submitted: URLSearchParams | undefined;
   workers: readonly Pick<WorkerView, "environmentId" | "label">[];
   zones: Zones;
+  accounts: string;
   research: string;
   alerts: string;
 }): string {
@@ -324,7 +325,7 @@ export function factoryFields(options: {
   const jobs = ROLE_NAMES.flatMap((role) =>
     (config.roles[role].cron ?? []).map((job) => jobSetting(role, job, value, submitted, zones)),
   ).join("");
-  return `${section({ title: "Limits", body: `<div class="grid2">${limits}</div>` })}${reserveFields(
+  return `${section({ title: "Limits", body: `<div class="grid2">${limits}</div>` })}${options.accounts}${reserveFields(
     config,
     workers,
     value,

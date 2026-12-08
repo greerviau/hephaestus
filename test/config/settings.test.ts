@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingValidationError, SettingsStore } from "../../src/config/settings.js";
+import type { FactoryConfig } from "../../src/config/document.js";
 import { ConfigStore } from "../../src/config/store.js";
 import { type Database, openStore } from "../../src/store.js";
 import { BackgroundDeploys } from "../../src/web/deploys.js";
@@ -58,20 +59,31 @@ describe("settings", () => {
 
   it("checks a value against the deployed version's other parts", () => {
     deploy();
+    const own = sampleConfig().factory.models.claude.model;
 
     expect(() =>
-      settings.save({ key: "factory.threadSkills", value: ["missing"], author: "chat" }),
-    ).toThrow("factory.threadSkills names unknown skill missing");
+      settings.save({
+        key: "factory.models.claude.backup",
+        value: { provider: "claude", model: own },
+        author: "chat",
+      }),
+    ).toThrow("factory.models.claude.backup must name another provider or model");
     expect(
-      settings.save({ key: "factory.threadSkills", value: ["triage"], author: "chat" }),
-    ).toEqual(["triage"]);
+      settings.save({
+        key: "factory.models.claude.backup",
+        value: { provider: "codex", model: "gpt-6.2-sol" },
+        author: "chat",
+      }),
+    ).toEqual({ provider: "codex", model: "gpt-6.2-sol" });
   });
 
-  it("refuses a key outside the factory settings", () => {
-    expect(() => settings.save({ key: "skills.triage", value: {}, author: "chat" })).toThrow(
-      "Invalid setting skills.triage: a setting key is a dotted path under factory",
-    );
-    expect(() => settings.save({ key: "factory", value: {}, author: "chat" })).toThrow(
+  it("refuses a key outside the stored settings, such as one versions keep", () => {
+    for (const key of ["skills.triage", "factory", "factory.threadSkills", "projects.octo"]) {
+      expect(() => settings.save({ key, value: {}, author: "chat" })).toThrow(
+        `Invalid setting ${key}: a setting key is projects or a dotted path under factory.limits`,
+      );
+    }
+    expect(() => settings.save({ key: "roles", value: {}, author: "chat" })).toThrow(
       SettingValidationError,
     );
   });
@@ -172,6 +184,318 @@ describe("settings", () => {
     expect(run).toHaveBeenCalledTimes(1);
     finish();
     await deploys.settled();
+  });
+});
+
+describe("the config the factory runs under", () => {
+  it("takes a model and effort change at once, on the version already deployed", () => {
+    const id = deploy();
+
+    settings.save({
+      key: "factory.models.codex",
+      value: { model: "gpt-6.2-sol", effort: "xhigh" },
+      author: "dashboard",
+    });
+    settings.save({
+      key: "factory.setup",
+      value: { instanceId: "codex", model: "gpt-6.2-sol", effort: "low" },
+      author: "dashboard",
+    });
+
+    const running = settings.deployed();
+    expect(running?.id).toBe(id);
+    expect(running?.document.factory.models.codex).toEqual({
+      model: "gpt-6.2-sol",
+      effort: "xhigh",
+    });
+    expect(running?.document.factory.setup).toMatchObject({ instanceId: "codex", effort: "low" });
+    expect(settings.current()?.document.factory.models.codex.effort).toBe("xhigh");
+    expect(configs.count()).toBe(1);
+  });
+});
+
+describe("the projects setting", () => {
+  it("decides which projects exist, and each keeps the skills its version gives it", () => {
+    const document = sampleConfig();
+    document.projects["octo/app"] = {
+      policy: { preset: "standard", overrides: {} },
+      skills: ["triage"],
+    };
+    deploy(document);
+
+    settings.save({
+      key: "projects",
+      value: {
+        "octo/app": { policy: { preset: "yolo", overrides: {} }, t3Title: "App" },
+        "octo/new": { policy: { preset: "strict", overrides: {} } },
+      },
+      author: "dashboard",
+    });
+
+    const projects = settings.deployed()?.document.projects;
+    expect(projects).toEqual({
+      "octo/app": {
+        policy: { preset: "yolo", overrides: {} },
+        t3Title: "App",
+        skills: ["triage"],
+      },
+      "octo/new": { policy: { preset: "strict", overrides: {} } },
+    });
+    // The skills stay in the version, so the setting never holds them.
+    expect(settings.get("projects")).toEqual({
+      "octo/app": { policy: { preset: "yolo", overrides: {} }, t3Title: "App" },
+      "octo/new": { policy: { preset: "strict", overrides: {} } },
+    });
+    expect(configs.count()).toBe(1);
+
+    settings.save({
+      key: "projects",
+      value: { "octo/new": { policy: { preset: "strict", overrides: {} } } },
+      author: "dashboard",
+    });
+    expect(Object.keys(settings.deployed()?.document.projects ?? {})).toEqual(["octo/new"]);
+  });
+
+  it("refuses a project's audit the config refuses, and saves nothing", () => {
+    deploy();
+
+    expect(() =>
+      settings.save({
+        key: "projects",
+        value: {
+          "octo/app": {
+            policy: { preset: "standard", overrides: {} },
+            audits: [{ name: "Docs", goal: "", evidence: "x" }],
+          },
+        },
+        author: "chat",
+      }),
+    ).toThrow(SettingValidationError);
+    expect(settings.get("projects")).toBeUndefined();
+  });
+});
+
+describe("saving several settings from one config", () => {
+  it("saves each part that differs, in one go, and logs each", () => {
+    deploy();
+    const config = settings.config();
+    config.factory.limits.threads = 6;
+    config.factory.suggestions = false;
+    config.factory.models.claude = { ...config.factory.models.claude, effort: "high" };
+    config.roles.lead.persona = "Not a setting.";
+
+    const keys = settings.saveFrom({ config, author: "dashboard" });
+
+    expect(keys).toEqual(["factory.limits", "factory.models", "factory.suggestions"]);
+    expect(settings.config().factory.limits.threads).toBe(6);
+    expect(settings.config().factory.models.claude.effort).toBe("high");
+    expect(settings.config().roles.lead.persona).toBe("Lead the work.");
+    expect(settings.changes().map((change) => change.key)).toEqual([
+      "factory.suggestions",
+      "factory.models",
+      "factory.limits",
+    ]);
+    expect(settings.saveFrom({ config, author: "dashboard" })).toEqual([]);
+  });
+
+  it("saves none of the parts when one is refused", () => {
+    deploy();
+    const config = settings.config();
+    config.factory.limits.threads = 6;
+    config.factory.metrics = { intervalMinutes: 0 };
+
+    expect(() => settings.saveFrom({ config, author: "dashboard" })).toThrow(
+      "factory.metrics.intervalMinutes",
+    );
+    expect(settings.config().factory.limits.threads).toBe(4);
+    expect(settings.changes()).toEqual([]);
+  });
+
+  it("saves a policy from a shown version whose new project skill has not deployed yet", () => {
+    const first = deploy();
+    settings.save({
+      key: "projects",
+      value: { "octo/app": { policy: { preset: "standard", overrides: {} } } },
+      author: "dashboard",
+    });
+    const next = settings.config();
+    next.skills.foo = { "SKILL.md": "foo" };
+    next.projects["octo/app"] = { policy: { preset: "standard", overrides: {} }, skills: ["foo"] };
+    const pending = configs.createVersion({
+      document: next,
+      author: "dashboard",
+      message: "Add a skill",
+      parentId: first,
+    });
+    configs.approve(pending.id);
+    const shownVersion = (): FactoryConfig => {
+      const shown = settings.withSettings(configs.get(pending.id));
+      if (shown === undefined) throw new Error("no pending version");
+      return shown.document;
+    };
+    const shown = shownVersion();
+    shown.projects["octo/app"] = { policy: { preset: "strict", overrides: {} }, skills: ["foo"] };
+
+    expect(settings.saveFrom({ config: shown, author: "dashboard" })).toEqual(["projects"]);
+
+    expect(settings.get("projects")).toEqual({
+      "octo/app": { policy: { preset: "strict", overrides: {} } },
+    });
+    expect(settings.deployed()?.document.projects["octo/app"]?.skills).toBeUndefined();
+    expect(shownVersion().projects["octo/app"]).toEqual({
+      policy: { preset: "strict", overrides: {} },
+      skills: ["foo"],
+    });
+  });
+});
+
+describe("versions beside the settings", () => {
+  function stored(id: number): Record<string, unknown> {
+    const row = db.prepare("SELECT document FROM config_versions WHERE id = ?").get(id) as {
+      document: string;
+    };
+    return JSON.parse(row.document) as Record<string, unknown>;
+  }
+
+  it("leaves the settings out of a new version, keeping each project's skills", () => {
+    const document = sampleConfig();
+    document.factory.limits.threads = 9;
+    document.factory.research = { access: "open" };
+    document.projects["octo/skilled"] = {
+      policy: { preset: "yolo", overrides: {} },
+      skills: ["triage"],
+      t3Title: "Skilled",
+    };
+
+    const id = deploy(document);
+
+    expect(stored(id)).toEqual({
+      factory: { threadSkills: [] },
+      projects: { "octo/skilled": { skills: ["triage"] } },
+      roles: document.roles,
+      instructions: document.instructions,
+      skills: document.skills,
+    });
+  });
+
+  it("still loads a version saved with the settings in it, and diffs only what versions keep", () => {
+    const first = deploy();
+    const old = sampleConfig();
+    old.factory.limits.threads = 9;
+    old.roles.lead.persona = "Lead carefully.";
+    db.prepare(
+      `INSERT INTO config_versions (parent_id, state, author, title, message, created_at, document)
+       VALUES (?, 'draft', 'owner', '', 'old', ?, ?)`,
+    ).run(first, clock.toISOString(), JSON.stringify(old));
+    const id = configs.latest()?.id ?? 0;
+
+    expect(configs.get(id).document.factory.limits.threads).toBe(9);
+    expect(configs.diff(id)).toEqual([
+      { path: ["roles", "lead", "persona"], before: "Lead the work.", after: "Lead carefully." },
+    ]);
+  });
+});
+
+describe("the upgrade migration", () => {
+  /** A version as builds before the settings store saved it, with every setting in it. */
+  function oldVersion(document: unknown): number {
+    db.prepare(
+      `INSERT INTO config_versions (parent_id, state, author, title, message, created_at, document)
+       VALUES (NULL, 'deployed', 'install', '', 'First', ?, ?)`,
+    ).run(clock.toISOString(), JSON.stringify(document));
+    return configs.deployed()?.id ?? 0;
+  }
+
+  it("copies the deployed version's settings, so nothing the factory runs under changes", () => {
+    const document = sampleConfig();
+    document.factory.limits.threads = 7;
+    document.factory.models.claude = { model: "claude-opus-5-5", effort: "high" };
+    document.factory.accounts = {
+      shared: { provider: "claude", home: "/srv/claude", workers: ["w1"] },
+    };
+    document.projects["octo/app"] = {
+      policy: { preset: "yolo", overrides: {} },
+      skills: ["triage"],
+      t3Title: "App",
+      audits: [{ name: "Docs", goal: "Docs match the code.", evidence: "A file and line." }],
+    };
+    oldVersion(document);
+    const before = settings.deployed()?.document;
+
+    const copied = settings.adopt();
+
+    expect(copied).toEqual([
+      "factory.limits",
+      "factory.providerReserves",
+      "factory.workers",
+      "factory.accounts",
+      "factory.models",
+      "factory.setup",
+      "factory.triageAlertMinutes",
+      "factory.suggestions",
+      "factory.research",
+      "factory.resourceAlerts",
+      "factory.metrics",
+      "projects",
+    ]);
+    expect(settings.get("factory.limits.threads")).toBeUndefined();
+    expect(settings.get("factory.limits")).toMatchObject({ threads: 7 });
+    expect(settings.get("projects")).toEqual({
+      "octo/app": {
+        policy: { preset: "yolo", overrides: {} },
+        t3Title: "App",
+        audits: [{ name: "Docs", goal: "Docs match the code.", evidence: "A file and line." }],
+      },
+    });
+    expect(settings.changes()).toEqual([]);
+
+    // A version saved after the upgrade leaves the settings out, and they still apply.
+    const next = configs.createVersion({
+      document: settings.config(),
+      author: "owner",
+      message: "After",
+      parentId: configs.deployed()?.id ?? 0,
+    });
+    configs.approve(next.id);
+    configs.markDeployed(next.id);
+    // A part the old version left out is saved empty, which reads as its defaults.
+    expect(settings.deployed()?.document.factory).toEqual({
+      ...before?.factory,
+      research: {},
+      resourceAlerts: {},
+      metrics: {},
+    });
+    expect(settings.deployed()?.document.projects).toEqual(before?.projects);
+  });
+
+  it("copies nothing when run again, and keeps a setting saved in between", () => {
+    const document = sampleConfig();
+    document.factory.limits.threads = 7;
+    oldVersion(document);
+    settings.adopt();
+    settings.save({ key: "factory.limits.threads", value: 3, author: "dashboard" });
+    const saved = db.prepare("SELECT key, value FROM settings ORDER BY key").all();
+
+    expect(settings.adopt()).toEqual([]);
+
+    expect(db.prepare("SELECT key, value FROM settings ORDER BY key").all()).toEqual(saved);
+    expect(settings.config().factory.limits.threads).toBe(3);
+  });
+
+  it("copies from the version edits build on before the first deploy, and from nothing when there is none", () => {
+    expect(settings.adopt()).toEqual([]);
+    const document = sampleConfig();
+    document.factory.suggestions = false;
+    const first = configs.createVersion({ document, author: "install", message: "First" });
+    configs.approve(first.id);
+    db.prepare("UPDATE config_versions SET document = ? WHERE id = ?").run(
+      JSON.stringify(document),
+      first.id,
+    );
+
+    settings.adopt();
+
+    expect(settings.get("factory.suggestions")).toBe(false);
   });
 });
 

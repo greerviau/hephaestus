@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { FactoryConfig } from "../config/document.js";
 import {
-  DEFAULT_RESEARCH,
   RESEARCH_ACCESS,
   isAllowlistDomain,
   researchSettings,
@@ -98,7 +97,7 @@ export function applyResearch(next: FactoryConfig, form: URLSearchParams, errors
     }
   }
   research.sendPrivateContent = form.has("research.private");
-  // A config that never set research keeps none while the form holds the defaults.
-  if (next.factory.research === undefined && isDeepStrictEqual(research, DEFAULT_RESEARCH)) return;
+  // Research the form holds as it already reads stays as saved, so an untouched section saves nothing.
+  if (isDeepStrictEqual(research, researchSettings(next.factory.research))) return;
   next.factory.research = research;
 }

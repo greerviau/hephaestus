@@ -326,6 +326,7 @@ details.fold.inline > summary::before { content: none; }
 details.fold.inline > .fold-body { display: grid; gap: 4px; max-width: 320px; margin-top: 8px; }
 table.form-t { width: 100%; border-collapse: collapse; table-layout: fixed; }
 table.form-t col.n { width: 136px; }
+table.form-t col.s { width: 120px; }
 table.form-t th { text-align: left; font-weight: 400; color: var(--muted); font-size: 13px; padding: 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 table.form-t td { padding: 12px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; overflow-wrap: anywhere; }
 table.form-t .r { text-align: right; }

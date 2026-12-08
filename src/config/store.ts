@@ -7,6 +7,7 @@ import {
   validateConfig,
   type FactoryConfig,
 } from "./document.js";
+import { SettingsStore, versionedConfig } from "./settings.js";
 import { isDeepStrictEqual } from "node:util";
 
 type VersionState = "draft" | "approved" | "deployed" | "rejected" | "superseded";
@@ -105,12 +106,20 @@ function toVersion(row: Row): ConfigVersion {
   };
 }
 
-/** Numbered snapshots of the whole factory config, kept in Hephaestus's state database. */
+/**
+ * Numbered snapshots of the versioned factory config, kept in Hephaestus's state database. A
+ * version leaves out the settings the settings store holds, which settings puts in place.
+ */
 export class ConfigStore {
+  /** The settings saved apart from versions, which apply over the version they are read with. */
+  readonly settings: SettingsStore;
+
   constructor(
     private readonly db: Database,
     private readonly now: () => Date = () => new Date(),
-  ) {}
+  ) {
+    this.settings = new SettingsStore(db, this, now);
+  }
 
   createVersion({ document, author, title = "", message, parentId }: NewVersion): ConfigVersion {
     const name = title.trim();
@@ -141,7 +150,7 @@ export class ConfigStore {
             name,
             message,
             this.now().toISOString(),
-            JSON.stringify(normalized),
+            JSON.stringify(versionedConfig(normalized)),
           );
       },
       { immediate: true },
@@ -212,20 +221,27 @@ export class ConfigStore {
     return row === undefined ? undefined : toVersion(row);
   }
 
-  /** What this version changed relative to its parent, or to an empty config for the first version. */
+  /**
+   * What this version changed relative to its parent, or to an empty config for the first
+   * version, in the versioned config only: a version older than the settings store may also
+   * hold settings, which do not count.
+   */
   diff(id: number): Change[] {
     const version = this.get(id);
     const parent = version.parentId === null ? emptyConfig() : this.get(version.parentId).document;
-    return diffValues(parent, version.document);
+    return diffValues(versionedConfig(parent), versionedConfig(version.document));
   }
 
   /**
-   * Whether `document` holds what version `id` holds once both are normalized,
-   * so key order, spacing, and defaults spelled out do not count as a change.
+   * Whether document holds what version id holds once both are normalized and left with
+   * only the versioned config, so key order, spacing, defaults spelled out, and settings do not
+   * count as a change.
    */
   isSameAs(id: number, document: unknown): boolean {
     const normalized = normalizeConfig(structuredClone(document));
-    return diffValues(this.get(id).document, normalized).length === 0;
+    return (
+      diffValues(versionedConfig(this.get(id).document), versionedConfig(normalized)).length === 0
+    );
   }
 
   approve(id: number): void {
@@ -307,7 +323,8 @@ export class ConfigStore {
     const base = this.current();
     if (base === undefined) throw new VersionNotFoundError(id);
     const later = this.laterChanges(base, id);
-    let document = structuredClone(base.document) as unknown as Record<string, unknown>;
+    // The diffs hold only the versioned config, so the revert compares and undoes them there.
+    let document = versionedConfig(base.document) as Record<string, unknown>;
     const conflicts: Change[] = [];
     let pending: Change[] = [];
     for (const change of this.diff(id)) {
@@ -409,7 +426,7 @@ function applyChanges(
 
 function isValidConfig(document: unknown): boolean {
   try {
-    validateConfig(document);
+    validateConfig(normalizeConfig(structuredClone(document)));
     return true;
   } catch (error) {
     if (error instanceof ConfigValidationError) return false;

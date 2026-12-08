@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FactoryConfig } from "../../src/config/document.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { saveSettingsOf, sampleConfig } from "../config/fixtures.js";
 import { readyWorker, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
@@ -15,7 +15,7 @@ function current(): Dashboard {
   return dashboard;
 }
 
-/** Starts a dashboard with one ready worker and deploys `config` on top of v1. */
+/** Starts a dashboard with one ready worker, deploys config on top of v1, and saves its settings. */
 async function withConfig(config: FactoryConfig): Promise<number> {
   dashboard = await startDashboard({
     configRepo: "octo/hephaestus-config",
@@ -29,6 +29,7 @@ async function withConfig(config: FactoryConfig): Promise<number> {
   });
   dashboard.store.approve(version.id);
   dashboard.store.markDeployed(version.id);
+  saveSettingsOf(dashboard.store, config);
   return version.id;
 }
 
@@ -234,20 +235,19 @@ describe("Factory tab resource alerts", () => {
 });
 
 describe("Factory tab save bar", () => {
-  it("is one sticky bar that names the next version and its base, with Deploy now and Discard", async () => {
-    const id = await withConfig(sampleConfig());
+  it("is one sticky bar that says settings apply at once and a schedule saves a version, with Deploy now and Discard", async () => {
+    await withConfig(sampleConfig());
 
     const html = await factoryTab();
 
     expect(html.match(/class="savebar/g)).toHaveLength(1);
     expect(html).toContain('<div class="savebar sticky">');
-    expect(html).toContain('<span class="grow" data-unsaved role="status"></span>');
+    expect(html).toContain(
+      '<span class="grow" data-unsaved role="status">Settings apply at once. A schedule change saves a version.</span>',
+    );
     expect(html).toMatch(/<input type="checkbox" name="deploy" value="on" checked>Deploy now/);
     expect(html).toContain('<button type="reset" class="link">Discard</button>');
-    expect(html).toMatch(
-      new RegExp(
-        `<button type="submit" class="primary"[^>]*>Save as v${String(id + 1)} on v${String(id)}</button>`,
-      ),
-    );
+    expect(html).toMatch(/<button type="submit" class="primary"[^>]*>Save<\/button>/);
+    expect(html).not.toMatch(/>Save as v\d+ on v\d+</);
   });
 });

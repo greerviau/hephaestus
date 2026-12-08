@@ -3,25 +3,33 @@ import { agentsRoutes } from "./agents.js";
 import { codingModelsRoutes } from "./coding-models.js";
 import {
   STALE,
+  baseFields,
   baseOf,
   configRepoRoutes,
   configSaveBar,
   configTab,
+  mixedSaveBar,
   problems,
-  saveVersion,
+  saveConfig,
   savedNotice,
   shownVersion,
   unchangedAttributes,
-  versionSaveBar,
 } from "./config-page.js";
+import { versionedConfig } from "../config/settings.js";
 import { applyLimitsAndSchedules, factoryFields } from "./factory-settings.js";
 import { hostTimeZone } from "../factory/reports.js";
 import { OVERRIDES_SCRIPT_TAG } from "./overrides.js";
 import { zoneOf } from "./times.js";
 import { applyResearch, researchFields } from "./research-settings.js";
-import { applyResourceAlerts, resourceAlertFields } from "./resource-alert-settings.js";
+import {
+  applyMetrics,
+  applyResourceAlerts,
+  metricsFields,
+  resourceAlertFields,
+} from "./resource-alert-settings.js";
+import { accountFields, applyAccounts } from "./account-settings.js";
 import { read, type FactoryPages } from "./factory.js";
-import { empty, escapeHtml } from "./html.js";
+import { empty, escapeHtml, gridRowList, when } from "./html.js";
 import { MAX_FORM_BYTES, redirect, type Route, type RouteContext } from "./http.js";
 import { modelRoutes } from "./model.js";
 import { scriptRoutes } from "./script-pages.js";
@@ -38,7 +46,16 @@ interface Draft {
   errors: string[];
 }
 
-/** The Config page: the factory's settings by tab, each save a config version. */
+const FACTORY_SAVED = {
+  title: "Saved",
+  effect:
+    "the limits, accounts, reserves, triage, research, alerts, and samples apply from the next check",
+};
+
+/**
+ * The Settings page: the factory's settings by tab. A setting applies at once when saved; a
+ * change to skills, roles, instructions, or schedules saves a config version.
+ */
 export function configRoutes(factory: FactoryPages): Route[] {
   const { store } = factory;
   return [
@@ -58,6 +75,13 @@ export function configRoutes(factory: FactoryPages): Route[] {
       },
     },
     { method: "POST", path: /^\/settings\/json$/, handle: (context) => saveJson(context) },
+    {
+      method: "GET",
+      path: /^\/settings\/changes$/,
+      handle: (context) => {
+        changesTab(context);
+      },
+    },
     ...configRepoRoutes(factory),
     ...codingModelsRoutes(factory),
     ...modelRoutes(factory),
@@ -77,7 +101,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
     const body =
       current === undefined
         ? empty("No config version yet.")
-        : `${savedNotice(context.url, factory)}${problems("Not saved", errors)}<form method="post" action="/settings/factory"><input type="hidden" name="parentId" value="${String(current.id)}">${factoryFields(
+        : `${savedNotice(context.url, factory, FACTORY_SAVED)}${problems("Not saved", errors)}<form method="post" action="/settings/factory">${baseFields(factory, current)}${factoryFields(
             {
               config: current.document,
               submitted,
@@ -87,10 +111,11 @@ export function configRoutes(factory: FactoryPages): Route[] {
                 viewer: zoneOf(context.request),
                 now: (factory.now ?? Date.now)(),
               },
+              accounts: accountFields(current.document, submitted),
               research: researchFields(current.document, submitted),
-              alerts: resourceAlertFields(current.document, submitted),
+              alerts: `${resourceAlertFields(current.document, submitted)}${metricsFields(current.document, submitted)}`,
             },
-          )}${versionSaveBar(factory, current, submitted)}</form>${OVERRIDES_SCRIPT_TAG}`;
+          )}${mixedSaveBar(current, submitted, "Settings apply at once. A schedule change saves a version.")}</form>${OVERRIDES_SCRIPT_TAG}`;
     configTab(factory, context, "factory", body, errors === undefined ? 200 : 400);
   }
 
@@ -105,12 +130,14 @@ export function configRoutes(factory: FactoryPages): Route[] {
     const applied = applyLimitsAndSchedules(base.document, form, workers());
     applyResearch(applied.config, form, applied.errors);
     applyResourceAlerts(applied.config, form, applied.errors);
+    applyMetrics(applied.config, form, applied.errors);
+    applyAccounts(applied.config, form, applied.errors);
     const errors =
       applied.errors.length > 0
         ? applied.errors
-        : saveVersion(factory, context, {
+        : saveConfig(factory, context, {
             document: applied.config,
-            message: "Change the factory settings",
+            message: "Change the scheduled jobs",
             base,
             form,
             saved: "/settings",
@@ -118,11 +145,48 @@ export function configRoutes(factory: FactoryPages): Route[] {
     if (errors !== undefined) factoryTab(context, errors, form);
   }
 
+  /** The log of settings saved at once, newest first, with who saved each and its values. */
+  function changesTab(context: RouteContext): void {
+    const changes = context.store.read("setting changes", () =>
+      store.settings.changes({ limit: CHANGES_SHOWN }),
+    );
+    const now = (factory.now ?? Date.now)();
+    const body = !changes.ok
+      ? context.store.banner
+      : changes.value.length === 0
+        ? empty("No setting saved yet. Settings saved on these tabs, or agreed in chat, show here.")
+        : gridRowList(
+            [
+              { label: "When" },
+              { label: "Setting" },
+              { label: "From" },
+              { label: "Before" },
+              { label: "After" },
+            ],
+            changes.value.map((change) => ({
+              cells: [
+                when(change.changedAt, now),
+                `<code>${escapeHtml(change.key)}</code>`,
+                change.author === "chat" ? "Chat" : "Dashboard",
+                changeValue(change.before),
+                changeValue(change.after),
+              ],
+            })),
+            "140px 220px 96px minmax(0, 1fr) minmax(0, 1fr)",
+          );
+    configTab(
+      factory,
+      context,
+      "changes",
+      `<div class="facts"><span class="muted">Settings apply at once when saved, with no version. The newest ${String(CHANGES_SHOWN)} saves.</span></div>${body}`,
+    );
+  }
+
   function jsonTab(context: RouteContext, draft?: Draft): void {
     const current = shownVersion(factory);
     // A refused edit keeps the version it was built from, so retrying cannot change its base.
     const parentId = draft?.parentId ?? (current === undefined ? "" : String(current.id));
-    const text = draft?.text ?? editorText(current?.document ?? {});
+    const text = draft?.text ?? editorText(versionedConfig(current?.document ?? {}));
     const base = parentId === "" ? "none" : `v${escapeHtml(parentId)}`;
     const bar = configSaveBar({
       label: "Save as a draft",
@@ -136,7 +200,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
       factory,
       context,
       "json",
-      `${savedNotice(context.url, factory)}${problems("The draft was not saved", draft?.errors)}<form class="form wide" method="post" action="/settings/json"><div class="facts"><span class="muted">The whole config, for changes the other tabs do not cover. Saves a draft built on ${base}.</span></div><input type="hidden" name="parentId" value="${escapeHtml(parentId)}"><textarea id="document" class="config" name="document" spellcheck="false" aria-label="Config">${escapeHtml(text)}</textarea>${bar}</form>`,
+      `${savedNotice(context.url, factory)}${problems("The draft was not saved", draft?.errors)}<form class="form wide" method="post" action="/settings/json"><div class="facts"><span class="muted">The whole versioned config, for changes the other tabs do not cover. Saves a draft built on ${base}. The settings the other tabs save at once, such as limits, models, and projects, are not part of it.</span></div><input type="hidden" name="parentId" value="${escapeHtml(parentId)}"><textarea id="document" class="config" name="document" spellcheck="false" aria-label="Config">${escapeHtml(text)}</textarea>${bar}</form>`,
       draft === undefined ? 200 : 400,
     );
   }
@@ -176,6 +240,16 @@ export function configRoutes(factory: FactoryPages): Route[] {
       else throw error;
     }
   }
+}
+
+/** The Changes tab's longest list of saved settings, newest first. */
+const CHANGES_SHOWN = 100;
+
+/** One side of a logged change, as short JSON; a setting that had no value reads as none. */
+function changeValue(value: unknown): string {
+  if (value === undefined) return '<span class="muted">none</span>';
+  const text = JSON.stringify(value);
+  return `<code>${escapeHtml(text.length > 200 ? `${text.slice(0, 197)}...` : text)}</code>`;
 }
 
 /** Pretty JSON for the editor, or compact JSON when pretty JSON could exceed the form limit. */

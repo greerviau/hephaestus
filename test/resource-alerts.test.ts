@@ -15,7 +15,7 @@ import type { HostReadings } from "../src/host-health.js";
 import { Messaging } from "../src/messaging.js";
 import { ResourceAlerts } from "../src/resource-alerts.js";
 import { type Database, openStore } from "../src/store.js";
-import { sampleConfig } from "./config/fixtures.js";
+import { deployConfig, sampleConfig } from "./config/fixtures.js";
 
 const DISCORD_TOKEN = `${"M".repeat(24)}.${"G".repeat(6)}.${"x".repeat(27)}`;
 const USER = "284102345871466496";
@@ -298,19 +298,16 @@ describe("resource alert settings", () => {
     });
   });
 
-  it("applies the deployed version's thresholds, not a newer draft's or approved version's", () => {
+  it("applies the saved setting's thresholds, not a newer draft's or approved version's", () => {
     const store = new ConfigStore(openStore(":memory:"));
-    expect(deployedResourceAlerts(store)).toEqual(DEFAULT_RESOURCE_ALERTS);
+    expect(deployedResourceAlerts(store.settings)).toEqual(DEFAULT_RESOURCE_ALERTS);
 
-    const deployedConfig = sampleConfig();
-    deployedConfig.factory.resourceAlerts = { host: { diskPercent: 80 } };
-    const deployed = store.createVersion({
-      document: deployedConfig,
-      author: "owner",
-      message: "",
+    const deployed = deployConfig(store);
+    store.settings.save({
+      key: "factory.resourceAlerts",
+      value: { host: { diskPercent: 80 } },
+      author: "dashboard",
     });
-    store.approve(deployed.id);
-    store.markDeployed(deployed.id);
     for (const approve of [false, true]) {
       const next = sampleConfig();
       next.factory.resourceAlerts = { host: { diskPercent: 50 } };
@@ -323,7 +320,8 @@ describe("resource alert settings", () => {
       if (approve) store.approve(version.id);
     }
 
-    expect(deployedResourceAlerts(store).host.diskPercent).toBe(80);
+    expect(deployedResourceAlerts(store.settings).host.diskPercent).toBe(80);
+    expect(store.deployed()?.id).toBe(deployed.id);
   });
 
   it("refuses an unknown machine or metric, and a threshold out of range", () => {

@@ -17,7 +17,7 @@ import {
 } from "../../src/factory/mcp.js";
 import { ROLE_NAMES } from "../../src/config/document.js";
 import { shippedInstructions } from "../../src/config/shipped.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 import { harness, type Harness } from "./harness.js";
 import type { Environment, Environments } from "../../src/t3/adapter.js";
 
@@ -51,9 +51,7 @@ async function start(
 ): Promise<{ h: Harness; url: string; store: ConfigStore; mcp: FactoryMcp }> {
   const h = harness();
   const store = new ConfigStore(h.db);
-  const first = store.createVersion({ document: sampleConfig(), author: "t", message: "first" });
-  store.approve(first.id);
-  store.markDeployed(first.id);
+  deployConfig(store, sampleConfig());
   const mcp = new FactoryMcp({
     db: h.db,
     tasks: h.tasks,
@@ -2232,14 +2230,7 @@ describe("research tools", () => {
   function deployResearch(store: ConfigStore, research: Record<string, unknown>): void {
     const config = sampleConfig();
     config.factory.research = research;
-    const version = store.createVersion({
-      document: config,
-      author: "t",
-      message: "research",
-      parentId: 1,
-    });
-    store.approve(version.id);
-    store.markDeployed(version.id);
+    deployConfig(store, config);
   }
 
   it("refuses every search and fetch under a config without research, naming the setting", async () => {

@@ -10,7 +10,7 @@ export const PROJECT_COOKIE = "hephaestus_project";
 const PROJECT_COOKIE_SECONDS = 365 * 24 * 60 * 60;
 
 function factoryProjects(factory: Pick<FactoryPages, "store">): string[] {
-  const version = read("projects", () => factory.store.current());
+  const version = read("projects", () => factory.store.settings.current());
   return version.ok ? Object.keys(version.value?.document.projects ?? {}).sort() : [];
 }
 

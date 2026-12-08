@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { sampleConfig } from "../config/fixtures.js";
+import { saveSettingsOf, sampleConfig } from "../config/fixtures.js";
 import { AT_ONCE } from "../../src/web/config-page.js";
 import { pageText, startDashboard, type Dashboard } from "./dashboard.js";
 
@@ -28,6 +28,7 @@ async function models(): Promise<string> {
   });
   dashboard.store.approve(version.id);
   dashboard.store.markDeployed(version.id);
+  saveSettingsOf(dashboard.store, config);
   return (await dashboard.get("/settings/models")).html;
 }
 

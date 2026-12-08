@@ -13,9 +13,15 @@ export type MetricsSettings = Required<MetricsConfig>;
 
 export const DEFAULT_METRICS: MetricsSettings = { intervalMinutes: 5, retentionDays: 30 };
 
+/** The largest value each metrics setting takes; the smallest is 1. */
+export const METRICS_MAX = { intervalMinutes: 1440, retentionDays: 365 } as const satisfies Record<
+  keyof MetricsSettings,
+  number
+>;
+
 const LIMITS = {
-  intervalMinutes: { path: "factory.metrics.intervalMinutes", max: 1440 },
-  retentionDays: { path: "factory.metrics.retentionDays", max: 365 },
+  intervalMinutes: { path: "factory.metrics.intervalMinutes", max: METRICS_MAX.intervalMinutes },
+  retentionDays: { path: "factory.metrics.retentionDays", max: METRICS_MAX.retentionDays },
 } as const satisfies Record<keyof MetricsSettings, { path: string; max: number }>;
 
 /** A metrics config with its defaults filled in. */

@@ -28,7 +28,7 @@ import { BackgroundDeploys } from "../../src/web/deploys.js";
 import { admissionsFor } from "../../src/web/admissions.js";
 import { handoffsFor } from "../../src/web/handoffs.js";
 import type { Deploy } from "../../src/web/settings.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 import { SHA, harness, pr, type Harness } from "../factory/harness.js";
 
 /** Matches any factory role's name, for pages that must never name one. Built from the role list, so a new role is checked too. */
@@ -124,9 +124,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
   } = options;
   const h = harness();
   const store = new ConfigStore(h.db);
-  const first = store.createVersion({ document: sampleConfig(), author: "t", message: "first" });
-  store.approve(first.id);
-  store.markDeployed(first.id);
+  deployConfig(store);
   const mcp = new FactoryMcp({
     db: h.db,
     tasks: h.tasks,
@@ -147,7 +145,7 @@ export async function startDashboard(options: DashboardOptions = {}): Promise<Da
     intake: h.intake,
     github: h.github,
     screener,
-    config: () => store.list().find((version) => version.state === "deployed")?.document,
+    config: () => store.settings.deployed()?.document,
     hermes: () => screenerHermes,
     now: () => new Date(NOW),
   });
@@ -280,15 +278,7 @@ export function escalatedTask(h: Harness): number {
 export function atOneThreadLimit(dashboard: Dashboard): void {
   const document = sampleConfig();
   document.factory.limits.threads = 1;
-  const parentId = dashboard.store.list().find((v) => v.state === "deployed")?.id;
-  const version = dashboard.store.createVersion({
-    document,
-    author: "t",
-    message: "one thread",
-    ...(parentId === undefined ? {} : { parentId }),
-  });
-  dashboard.store.approve(version.id);
-  dashboard.store.markDeployed(version.id);
+  deployConfig(dashboard.store, document);
   dashboard.h.config.factory.limits.threads = 1;
 }
 

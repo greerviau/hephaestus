@@ -542,7 +542,7 @@ export class WorkerManager {
       const unsigned = unsignedAll.find((provider) => named.includes(provider)) ?? unsignedAll[0];
       // A limited provider whose jobs all have a backup signed in here holds nothing back,
       // since the jobs' threads start on or move to that backup.
-      const factory = this.options.store.current()?.document.factory ?? DEFAULT_FACTORY;
+      const factory = this.options.store.settings.current()?.document.factory ?? DEFAULT_FACTORY;
       const covered = (provider: Provider): boolean =>
         (Object.keys(jobs) as FactoryJob[])
           .filter((job) => jobs[job] === provider)
@@ -1171,7 +1171,7 @@ export class WorkerManager {
    * sets it. Before any config exists, the jobs keep their defaults.
    */
   private jobProviders(runnable: readonly Provider[]): Record<FactoryJob, Provider> {
-    const factory = this.options.store.current()?.document.factory ?? DEFAULT_FACTORY;
+    const factory = this.options.store.settings.current()?.document.factory ?? DEFAULT_FACTORY;
     return {
       implement: jobProvider(factory, "implement", runnable),
       review: jobProvider(factory, "review", runnable),
@@ -1209,12 +1209,12 @@ export class WorkerManager {
 
   /** The providers the config ties a job to by name. */
   private namedProviders(): Provider[] {
-    const version = this.options.store.current();
+    const version = this.options.store.settings.current();
     return version === undefined ? [] : namedProviders(version.document.factory);
   }
 
   private config(): FactoryConfig {
-    const version = this.options.store.current();
+    const version = this.options.store.settings.current();
     if (version === undefined) throw new Error("There is no config version.");
     return version.document;
   }

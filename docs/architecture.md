@@ -54,7 +54,7 @@ flowchart TB
 | Intake and screener             | 2 min                  | `Intake` (`src/factory/intake.ts`), `Suggestions`                       | Lists each factory project's open issues and admits factory-filed ones, except findings of audits that wait on Triage. Then starts the next screener run.   |
 | Usage                           | 5 min                  | `UsageMonitor` (`src/factory/usage.ts`)                                 | Reads shared accounts' usage and starts worker usage reads, for the usage reserves.                                                                         |
 | Shipped files and version check | 5 min                  | `src/config/shipped.ts`, `src/config/starter-skills.ts`, `VersionCheck` | Applies new shipped role instructions to the Hermes root, offers new starter skills, and fetches the update branch and reads the titles of its new commits. |
-| Backups                         | Daily at 03:00         | `src/config/backup.ts`                                                  | Writes every config version to `~/.hephaestus/backups/`.                                                                                                    |
+| Backups                         | Daily at 03:00         | `src/config/backup.ts`                                                  | Writes every config version and the saved settings to `~/.hephaestus/backups/`.                                                                             |
 
 The dashboard (`src/server.ts`, routes in `src/web/`) and the MCP server (`FactoryMcp` in `src/factory/mcp.ts`) answer requests between passes. Both call the same `Pipeline`, `Intake`, `ConfigStore`, and `WorkerManager` objects as the loops, so an action from the owner, a role, or a loop goes through the same checks. The pipeline serializes work on each task, so a dashboard click and a pass never change one task at once.
 
@@ -83,7 +83,7 @@ Everything Hephaestus keeps on the Hephaestus host lives in `~/.hephaestus/` (mo
 | `secrets.json`  | Named secrets (mode 600): the T3 token, each role's MCP token, and secrets config versions refer to by name.        |
 | `hermes/`       | The factory Hermes root: profiles, board, plugin, and each profile's `.env` with its MCP token and chat bot tokens. |
 | `config-repo/`  | A clone of the private config repo, from which deploys push version tags.                                           |
-| `backups/`      | The nightly version backups, newest 14.                                                                             |
+| `backups/`      | The nightly version and settings backups, newest 14.                                                                |
 | `baseline.json` | Hashes of the owner's own Hermes, Claude, Codex, and T3 config at install, which uninstall compares against.        |
 
 The main groups of tables in `state.db`:
@@ -155,7 +155,7 @@ A thread that fails, asks a question, or gives no valid result block escalates i
 
 ## Config versions and deploys
 
-The factory config is a JSON document (`src/config/document.ts`) kept as numbered versions in `config_versions`. It holds the projects and their merge policies, the roles' owner instructions and skills, the coding threads' owner instructions, skills, and the `factory` settings. Shipped role instructions and the rules in each coding thread's first message are not in any version: they ship with the build, so an update brings new ones.
+The factory config is a JSON document (`src/config/document.ts`) in two parts. Numbered versions in `config_versions` hold the roles' owner instructions, skills, and schedules, the coding threads' owner instructions, the skills, `factory.threadSkills`, and the skills each project loads. The settings store (`src/config/settings.ts`, the `settings` and `setting_changes` tables) holds the other `factory` settings and the projects with their merge policies, audits, and T3 titles; a save applies at once and is logged, and the service reads each version with the settings in place. Shipped role instructions and the rules in each coding thread's first message are not in any version: they ship with the build, so an update brings new ones.
 
 ```mermaid
 flowchart TB
@@ -167,7 +167,7 @@ flowchart TB
   threads --> ready[Test turns pass,<br/>worker ready]
 ```
 
-Every change makes a draft version, from the dashboard, the communicator, or the improver. A version deploys only with the owner's approval: on the Settings page's Versions tab, or, for the allowlisted targets in `src/factory/chat-changes.ts`, by agreeing to the exact diff in chat, after which the communicator's `apply_change` approves and deploys it. Projects and merge policies cannot change from chat. Deploying (`WorkerManager.deployVersion`) pushes a tag to the private config repo, records the version and commit as the rollout target, writes each role's `SOUL.md`, toolsets, MCP entry, and cron jobs into the factory Hermes root, and starts a deploy on every worker, which runs as a turn in the setup thread of the factory instance it runs on, a new setup thread starting only when none is usable (see [Workers](workers.md)). The deploy runs `templates/worker/deploy.sh`, which fetches the tag, installs the version under the worker's `~/.hephaestus/`, and adds the two factory provider instances to T3's settings. A worker with running factory threads takes the new version only after they finish, so a thread never sees its instructions change mid-run.
+Every change to the versioned config makes a draft version, from the dashboard, the communicator, or the improver. A version deploys only with the owner's approval: on the Settings page's Versions tab, or, for the allowlisted targets in `src/factory/chat-changes.ts`, by agreeing to the exact diff in chat, after which the communicator's `apply_change` approves and deploys it. Settings and audits agreed in chat save to the settings store instead, and merge policies cannot change from chat. Deploying (`WorkerManager.deployVersion`) pushes a tag to the private config repo, records the version and commit as the rollout target, writes each role's `SOUL.md`, toolsets, MCP entry, and cron jobs into the factory Hermes root, and starts a deploy on every worker, which runs as a turn in the setup thread of the factory instance it runs on, a new setup thread starting only when none is usable (see [Workers](workers.md)). The deploy runs `templates/worker/deploy.sh`, which fetches the tag, installs the version under the worker's `~/.hephaestus/`, and adds the two factory provider instances to T3's settings. A worker with running factory threads takes the new version only after they finish, so a thread never sees its instructions change mid-run.
 
 ## Hermes roles
 

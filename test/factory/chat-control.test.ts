@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ConfigStore } from "../../src/config/store.js";
 import { CONFIRMATION_TTL_MS, CONTROL_TOOLS } from "../../src/factory/chat-control-tools.js";
 import { FactoryMcp } from "../../src/factory/mcp.js";
-import { sampleConfig } from "../config/fixtures.js";
+import { deployConfig, sampleConfig } from "../config/fixtures.js";
 import { harness, type Harness } from "./harness.js";
 
 const TOKENS = {
@@ -27,9 +27,7 @@ afterEach(async () => {
 async function start(): Promise<{ h: Harness; mcp: FactoryMcp; c: Client; as: typeof client }> {
   const h = harness();
   const store = new ConfigStore(h.db);
-  const first = store.createVersion({ document: sampleConfig(), author: "t", message: "first" });
-  store.approve(first.id);
-  store.markDeployed(first.id);
+  deployConfig(store, sampleConfig());
   const mcp = new FactoryMcp({
     db: h.db,
     tasks: h.tasks,

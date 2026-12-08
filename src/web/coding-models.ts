@@ -1,13 +1,14 @@
 import {
   AT_ONCE,
   STALE,
+  baseFields,
   baseOf,
   configTab,
   problems,
-  saveVersion,
+  saveConfig,
   savedNotice,
+  settingsSaveBar,
   shownVersion,
-  versionSaveBar,
 } from "./config-page.js";
 import { ROLE_NAMES, ROLES } from "../config/document.js";
 import { PROVIDERS, type EffortProvider } from "../config/effort.js";
@@ -24,6 +25,11 @@ import {
   cachedPlanningState,
   type PlanningState,
 } from "./model.js";
+
+const MODELS_SAVED = {
+  title: "Models saved",
+  effect: "the next thread of each job starts on them",
+};
 
 /** The Models tab: the planning and chat model in use, and a form for the models the coding jobs run. */
 export function codingModelsRoutes(factory: FactoryPages): Route[] {
@@ -73,12 +79,12 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
     const coding =
       current === undefined
         ? empty("No config version yet.")
-        : `${problems("Not saved", errors)}<form method="post" action="/settings/models"><input type="hidden" name="parentId" value="${String(current.id)}"><input type="hidden" name="unavailable" value="${shown.join(",")}">${codingModelsFields(current.document, submitted, shown)}${versionSaveBar(factory, current, submitted)}</form>${PROVIDER_CHOICE_SCRIPT_TAG}${OVERRIDES_SCRIPT_TAG}`;
+        : `${problems("Not saved", errors)}<form method="post" action="/settings/models">${baseFields(factory, current)}<input type="hidden" name="unavailable" value="${shown.join(",")}">${codingModelsFields(current.document, submitted, shown)}${settingsSaveBar(submitted)}</form>${PROVIDER_CHOICE_SCRIPT_TAG}${OVERRIDES_SCRIPT_TAG}`;
     configTab(
       factory,
       context,
       "models",
-      `${savedNotice(context.url, factory)}${planning(factory)}${coding}${LAZY_SCRIPT_TAG}`,
+      `${savedNotice(context.url, factory, MODELS_SAVED)}${planning(factory)}${coding}${LAZY_SCRIPT_TAG}`,
       errors === undefined ? 200 : 400,
     );
   }
@@ -95,7 +101,7 @@ export function codingModelsRoutes(factory: FactoryPages): Route[] {
     const errors =
       applied.errors.length > 0
         ? applied.errors
-        : saveVersion(factory, context, {
+        : saveConfig(factory, context, {
             document: applied.config,
             message: "Change the coding models",
             base,

@@ -36,12 +36,8 @@ describe("versions", () => {
     });
 
     expect(second).toMatchObject({ id: 2, parentId: 1, state: "draft", author: "owner" });
+    // The policy is a setting, which the settings store holds, so the diff leaves it out.
     expect(store.diff(second.id)).toEqual([
-      {
-        path: ["projects", "octo/app", "policy", "overrides", "maxReviewRounds"],
-        before: undefined,
-        after: 3,
-      },
       { path: ["roles", "lead", "persona"], before: "Lead the work.", after: "Lead carefully." },
     ]);
     expect(store.list().map((version) => version.id)).toEqual([2, 1]);
@@ -217,7 +213,10 @@ describe("revert", () => {
   it("removes a value the reverted version added", () => {
     const first = deployed();
     const added = sampleConfig();
-    added.projects["octo/other"] = { policy: { preset: "yolo", overrides: {} } };
+    added.projects["octo/other"] = {
+      policy: { preset: "yolo", overrides: {} },
+      skills: ["triage"],
+    };
     const second = store.createVersion({
       document: added,
       author: "owner",
@@ -229,7 +228,9 @@ describe("revert", () => {
 
     const { version } = store.revert(second.id, "owner");
 
-    expect(Object.keys(version.document.projects)).toEqual(["octo/app"]);
+    // A version keeps only the projects that load skills, and octo/app loads none.
+    expect(Object.keys(store.get(second.id).document.projects)).toEqual(["octo/other"]);
+    expect(Object.keys(version.document.projects)).toEqual([]);
   });
 
   it("refuses to revert a version whose changes a later version already undid, and saves nothing", () => {
@@ -278,10 +279,13 @@ describe("revert", () => {
     const first = deployed();
     const reordered = Object.fromEntries(Object.entries(sampleConfig()).reverse());
     const changed = sampleConfig();
-    changed.factory.limits.threads = 9;
+    changed.roles.lead.persona = "Lead carefully.";
+    const settingOnly = sampleConfig();
+    settingOnly.factory.limits.threads = 9;
 
     expect(store.isSameAs(first.id, reordered)).toBe(true);
     expect(store.isSameAs(first.id, changed)).toBe(false);
+    expect(store.isSameAs(first.id, settingOnly)).toBe(true);
   });
 
   it("refuses to revert a version that was never deployed", () => {
@@ -347,7 +351,8 @@ describe("review fixes", () => {
     const first = deployed();
     const tuned = sampleConfig();
     tuned.projects["octo/app"] = {
-      policy: { preset: "standard", overrides: { maxReviewRounds: 3 } },
+      policy: { preset: "standard", overrides: {} },
+      skills: ["triage"],
     };
     // A change the revert can undo, so the draft is not the current version again.
     tuned.instructions.factory = "# Tuned instructions\n";
@@ -372,9 +377,7 @@ describe("review fixes", () => {
 
     const { version, conflicts } = store.revert(second.id, "owner");
 
-    expect(conflicts.map((change) => change.path.join("."))).toEqual([
-      "projects.octo/app.policy.overrides.maxReviewRounds",
-    ]);
+    expect(conflicts.map((change) => change.path.join("."))).toEqual(["projects.octo/app"]);
     expect(version.document.projects).toEqual({});
     expect(version.document.instructions.factory).toBe("# Factory instructions\n");
   });
@@ -460,19 +463,16 @@ describe("review fixes", () => {
     ).toBe(false);
   });
 
-  it("fills in the standard preset for a project added without a policy", () => {
+  it("fills in the standard preset for a project a stored version holds without a policy", () => {
     const first = deployed();
     const document = sampleConfig() as unknown as { projects: Record<string, unknown> };
     document.projects["octo/new"] = {};
+    db.prepare("UPDATE config_versions SET document = ? WHERE id = ?").run(
+      JSON.stringify(document),
+      first.id,
+    );
 
-    const version = store.createVersion({
-      document: document as never,
-      author: "owner",
-      message: "",
-      parentId: first.id,
-    });
-
-    expect(version.document.projects["octo/new"]).toEqual({
+    expect(store.get(first.id).document.projects["octo/new"]).toEqual({
       policy: { preset: "standard", overrides: {} },
     });
   });
@@ -557,13 +557,8 @@ describe("second review fixes", () => {
 
   it("fills in a limit added since a stored version or a backup was saved, and keeps an explicit 0", () => {
     const first = deployed();
-    const stored = JSON.parse(
-      (
-        db.prepare("SELECT document FROM config_versions WHERE id = ?").get(first.id) as {
-          document: string;
-        }
-      ).document,
-    ) as { factory: { limits: Record<string, number> } };
+    // A version saved before the settings store held its limits.
+    const stored = sampleConfig() as unknown as { factory: { limits: Record<string, number> } };
     delete stored.factory.limits.tasksPerWorker;
     db.prepare("UPDATE config_versions SET document = ? WHERE id = ?").run(
       JSON.stringify(stored),
