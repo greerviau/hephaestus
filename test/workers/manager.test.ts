@@ -2203,6 +2203,8 @@ describe("WorkerManager setup thread reuse", () => {
     events.setStatus("env-1", "t2", "completed");
     await settleIdle();
     expect(t3.settled.has("t2")).toBe(false);
+    // The job waits only on Claude, so the idle Codex thread is settled.
+    expect(t3.settled.has("t3")).toBe(true);
 
     await manager.tick();
     expect(t3.launches.at(-1)).toMatchObject({ job: "Hephaestus: read usage", threadId: "t2" });
@@ -2381,7 +2383,7 @@ describe("WorkerManager setup thread reuse", () => {
       status: "running",
       threadId: null,
     });
-    expect(manager.heldThreads()).toEqual(new Set(["t2", "t3"]));
+    expect(manager.heldThreads()).toEqual(new Set(["t2"]));
 
     finishThread(lastRun(), usageReply(5));
     await manager.tick();
@@ -2753,7 +2755,7 @@ describe("WorkerManager setup thread reuse", () => {
       status: "running",
       threadId: null,
     });
-    expect(manager.heldThreads()).toEqual(new Set(["t2", "t3"]));
+    expect(manager.heldThreads()).toEqual(new Set(["t2"]));
 
     events.setStatus("env-1", "t2", "completed");
     await manager.tick();

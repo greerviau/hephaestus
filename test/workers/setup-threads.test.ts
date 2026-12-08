@@ -11,7 +11,7 @@ describe("setup thread tables", () => {
         if (entry.isDirectory()) walk(path);
         else if (
           path.endsWith(".ts") &&
-          /\bsetup_(threads|turns)\b/.test(readFileSync(path, "utf8"))
+          /\bsetup_(threads|turns|waits)\b/.test(readFileSync(path, "utf8"))
         )
           readers.push(path);
       }

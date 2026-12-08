@@ -77,7 +77,19 @@ export class SetupThreads {
       return recorded.thread_id === null ? this.launch(turn) : this.resend(turn, recorded);
     }
     const current = this.usable(turn);
-    if (current === "busy") return { busy: true };
+    if (current === "busy") {
+      this.db
+        .prepare(
+          `INSERT INTO setup_waits (client_request_id, environment_id, provider_instance_id)
+           VALUES (?, ?, ?)
+           ON CONFLICT (client_request_id) DO UPDATE SET
+             environment_id = excluded.environment_id,
+             provider_instance_id = excluded.provider_instance_id`,
+        )
+        .run(turn.clientRequestId, turn.environmentId, turn.providerInstanceId);
+      return { busy: true };
+    }
+    this.unwait(turn.clientRequestId);
     if (current === undefined) return this.launch(turn);
     return this.send(turn, current);
   }
@@ -116,6 +128,7 @@ export class SetupThreads {
    * after a turn that hung, hit a usage limit, or got no answer.
    */
   end(clientRequestId: string, retire: boolean): void {
+    this.unwait(clientRequestId);
     const row = this.turn(clientRequestId);
     if (row === undefined) return;
     this.db.prepare("DELETE FROM setup_turns WHERE client_request_id = ?").run(clientRequestId);
@@ -128,18 +141,24 @@ export class SetupThreads {
 
   /**
    * The setup threads Hephaestus does not settle: those with a turn under way or still to be
-   * sent, and the current ones on each worker in `waiting`, where a job waits to send its turn.
+   * sent, and the current one of each factory instance a job waits on to send its turn.
    * An idle one is settled, and T3 brings it back to the active list when its next turn runs.
    */
-  held(waiting: readonly string[]): Set<string> {
-    const rows = this.db
+  held(): Set<string> {
+    const turns = this.db
+      .prepare("SELECT thread_id FROM setup_turns WHERE thread_id IS NOT NULL")
+      .all() as { thread_id: string }[];
+    const waited = this.db
       .prepare(
-        `SELECT thread_id FROM setup_turns WHERE thread_id IS NOT NULL
-         UNION SELECT thread_id FROM setup_threads
-         WHERE environment_id IN (SELECT value FROM json_each(?))`,
+        `SELECT t.thread_id FROM setup_waits w JOIN setup_threads t
+           ON t.environment_id = w.environment_id AND t.provider_instance_id = w.provider_instance_id`,
       )
-      .all(JSON.stringify(waiting)) as { thread_id: string }[];
-    return new Set(rows.map((row) => row.thread_id));
+      .all() as { thread_id: string }[];
+    return new Set([...turns, ...waited].map((row) => row.thread_id));
+  }
+
+  private unwait(clientRequestId: string): void {
+    this.db.prepare("DELETE FROM setup_waits WHERE client_request_id = ?").run(clientRequestId);
   }
 
   private turn(clientRequestId: string): TurnRow | undefined {
