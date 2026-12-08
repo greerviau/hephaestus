@@ -750,8 +750,8 @@ export class Pipeline {
 
   /**
    * Refuses to move a task the lead's tools cannot move, with what the lead can do instead: a
-   * finished task, one the owner parked, and one whose work is in flight, which a move would run
-   * twice.
+   * finished task, one the owner parked, one whose work is in flight, which a move would run
+   * twice, and a rollback.
    */
   private refuseUnmovable(task: Task, tool: "queue_work" | "start_work" | "defer_work"): void {
     const id = String(task.id);
@@ -768,6 +768,12 @@ export class Pipeline {
     if (!MOVABLE.includes(task.stage)) {
       throw new Error(
         `Task ${id} is ${task.stage}, so its work is under way, and ${tool} could run it twice. If that step fails, the task is escalated, and ${tool} can move it then.`,
+      );
+    }
+    // A rollback stays with the owner: the lead's restart would rebuild the reverted work.
+    if (task.reverting) {
+      throw new Error(
+        `Task ${id} is rolling back a failed merge, which only the owner can approve or abandon, so ${tool} cannot move it. Leave it with the owner, and once the rollback is done the task comes back to be implemented again.`,
       );
     }
   }

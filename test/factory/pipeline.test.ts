@@ -1658,6 +1658,19 @@ describe("Pipeline", () => {
     });
     // The lead would restart the reverted work, so the revert stays with the owner.
     await expect(h.pipeline.sendToLead(id, "lead, take it")).rejects.toThrow(/revert/);
+    for (const move of [
+      () => h.pipeline.startWork(id, "brief"),
+      () => h.pipeline.queue(id, "brief"),
+      () => h.pipeline.defer(id, "later"),
+    ]) {
+      await expect(move()).rejects.toThrow(/rolling back a failed merge.*Leave it with the owner/);
+    }
+    expect(h.tasks.get(id)).toMatchObject({
+      stage: "Escalated",
+      escalatedTo: "owner",
+      ownerAction: "revert-merge",
+      reverting: true,
+    });
     await h.pipeline.approveMerge(id, SHA2);
     await h.pipeline.tick();
     expect(h.github.merged).toEqual([5, 9]);
