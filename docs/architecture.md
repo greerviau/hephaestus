@@ -118,7 +118,7 @@ stateDiagram-v2
   Done --> [*]
 ```
 
-Off the main path, any stage before Done can go to Escalated, which hands the task to the lead or the owner. The owner can move an escalated task that waits on their answer to Parked. Abandoned ends a task without a merge. A project with `requireReview` off goes from Implementing to Merging, and a PR found merged by something other than Hephaestus ends its task as Done.
+Off the main path, any stage before Done can go to Escalated, which hands the task to the lead or the owner. The owner can move an escalated task that waits on their answer to Parked. The lead can defer an escalated task, which moves it back to Admitted, and takes it up again later from Admitted or Escalated straight to Implementing when its work had started. Abandoned ends a task without a merge. A project with `requireReview` off goes from Implementing to Merging, and a PR found merged by something other than Hephaestus ends its task as Done.
 
 The flow from issue to merge:
 

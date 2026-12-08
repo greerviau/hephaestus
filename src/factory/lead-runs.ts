@@ -169,7 +169,7 @@ export class LeadRuns {
         : `, for issue ${task.repo}#${String(task.issueNumber)}: https://github.com/${task.repo}/issues/${String(task.issueNumber)}. Read the issue with read_issue`;
     const ask =
       task.stage === "Escalated"
-        ? `It is escalated to you: ${task.reason ?? "no reason was given"}. Restart it with start_work and a sharper brief, or escalate it to the owner with escalate, with task_id ${id}.`
+        ? `It is escalated to you: ${task.reason ?? "no reason was given"}. Restart it with start_work and a sharper brief, defer it with defer_work until another task finishes, or escalate it to the owner with escalate, with task_id ${id}.`
         : `Queue it with queue_work, defer it with defer_work, split it with file_issue, or escalate it to the owner with escalate, with task_id ${id}.`;
     const parts = [`Plan task ${id} of ${task.repo}${issue}.`, ask];
     if (task.brief !== null) parts.push(`Its last brief:\n${clip(task.brief, MAX_DETAIL)}`);

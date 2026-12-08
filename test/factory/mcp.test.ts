@@ -1228,7 +1228,7 @@ describe("FactoryMcp", () => {
     });
     const restart = await c.callTool({
       name: "start_work",
-      arguments: { task_id: task.id, brief: "Again" },
+      arguments: { task_id: 999, brief: "Again" },
     });
     expect(restart.isError).toBe(true);
     expect(mcp.calls()[0]).toMatchObject({ role: "lead", tool: "start_work", ok: false });

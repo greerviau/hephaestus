@@ -224,7 +224,7 @@ const FACTORY_TOOLS = [
   tool({
     name: "start_work",
     description:
-      "Restart a task escalated to you with a new brief for the engineer. The brief goes to the task's implement thread when it has one, so the engineer keeps its work. When that thread already finished the work, a brief that asks only for its result block moves the task on.",
+      "Restart a task with a new brief for the engineer: one escalated to you or to the owner, a deferred task, or an admitted or queued one. The brief goes to the task's implement thread when its work started, so the engineer keeps its work; a task whose work never started waits in the queue. When that thread already finished the work, a brief that asks only for its result block moves the task on. A finished task, one the owner parked, and one whose work is under way are refused, and the error says what to do instead.",
     shape: { task_id: z.number().int(), brief: z.string().min(1) },
     roles: ["lead"],
     readOnly: false,
@@ -234,7 +234,7 @@ const FACTORY_TOOLS = [
   tool({
     name: "queue_work",
     description:
-      "Put an admitted task in the work queue with a brief for the engineer, before another queued task or at the end. Queue a queued task again to move it or change its brief. Queued tasks start in queue order as slots free up.",
+      "Put a task in the work queue with a brief for the engineer, before another queued task or at the end: an admitted or deferred task, or one escalated to you or to the owner. Queue a queued task again to move it or change its brief. Queued tasks start in queue order as slots free up. A task whose work already started goes on from its implement thread at once instead. A finished task, one the owner parked, and one whose work is under way are refused, and the error says what to do instead.",
     shape: {
       task_id: z.number().int(),
       brief: z.string().min(1),
@@ -252,7 +252,7 @@ const FACTORY_TOOLS = [
   tool({
     name: "defer_work",
     description:
-      "Keep an admitted or queued task out of the queue, with the reason, until another task finishes. It comes back to you then.",
+      "Keep a task out of the queue, with the reason, until another task finishes: an admitted or queued task, or one escalated to you or to the owner, which leaves its escalation and keeps its branch and PR. It comes back to you then, to queue or restart. A finished task, one the owner parked, and one whose work is under way are refused, and the error says what to do instead.",
     shape: {
       task_id: z.number().int(),
       reason: z.string().min(1),

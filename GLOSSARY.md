@@ -34,7 +34,7 @@ The Hermes role behind Chat. It answers questions about the factory and its proj
 
 ## Lead
 
-The Hermes role that takes each admitted task once. It reads the issue, then queues the task with a brief and a place in the queue, defers it, splits it, or escalates it to the owner. Hephaestus also escalates tasks to the lead when an implement or review thread fails. Hephaestus, not the lead, starts queued tasks and runs each stage.
+The Hermes role that takes each admitted task once. It reads the issue, then queues the task with a brief and a place in the queue, defers it, splits it, or escalates it to the owner. Hephaestus also escalates tasks to the lead when an implement or review thread fails. The lead can restart, queue, or defer any task that is not finished, parked, or under way, including one escalated to the owner. Hephaestus, not the lead, starts queued tasks and runs each stage.
 
 ## Improver
 
