@@ -176,32 +176,44 @@ describe("settings", () => {
 });
 
 /**
- * A worker thread that loads the TypeScript sources itself and makes one save on its own
- * connection. Its clock, which a save reads after it reads the value before, marks that read in
- * the shared flags and waits up to a second for the other worker's, so two saves that could both
- * read before either writes do.
+ * A module loader for the save workers: it maps a source's .js imports to the .ts files beside
+ * them and compiles each .ts file with the TypeScript compiler.
+ */
+const TS_LOADER = `
+import { createRequire } from "node:module";
+import { existsSync, readFileSync } from "node:fs";
+let ts;
+export function initialize({ root }) {
+  ts = createRequire(new URL("package.json", root))("typescript");
+}
+export async function resolve(specifier, context, next) {
+  if (specifier.startsWith(".") && specifier.endsWith(".js") && context.parentURL?.endsWith(".ts")) {
+    const url = new URL(specifier.replace(/\\.js$/, ".ts"), context.parentURL);
+    if (existsSync(url)) return { url: url.href, shortCircuit: true };
+  }
+  return next(specifier, context);
+}
+export async function load(url, context, next) {
+  if (!url.endsWith(".ts")) return next(url, context);
+  const { outputText: source } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  });
+  return { format: "module", source, shortCircuit: true };
+}
+`;
+
+/**
+ * A worker thread that loads the TypeScript sources through the loader above and makes one save
+ * on its own connection. Its clock, which a save reads after it reads the value before, marks
+ * that read in the shared flags and waits up to a second for the other worker's, so two saves
+ * that could both read before either writes do.
  */
 const SAVE_WORKER = `
 const { parentPort, workerData } = require("node:worker_threads");
-const { createRequire, registerHooks } = require("node:module");
-const ts = createRequire(new URL("package.json", workerData.root))("typescript");
-const { existsSync, readFileSync } = require("node:fs");
+const { register } = require("node:module");
 process.removeAllListeners("warning");
-registerHooks({
-  resolve(specifier, context, next) {
-    if (specifier.startsWith(".") && specifier.endsWith(".js") && context.parentURL?.endsWith(".ts")) {
-      const url = new URL(specifier.replace(/\\.js$/, ".ts"), context.parentURL);
-      if (existsSync(url)) return { url: url.href, shortCircuit: true };
-    }
-    return next(specifier, context);
-  },
-  load(url, context, next) {
-    if (!url.endsWith(".ts")) return next(url, context);
-    const { outputText: source } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-    });
-    return { format: "module", source, shortCircuit: true };
-  },
+register("data:text/javascript," + encodeURIComponent(workerData.loader), {
+  data: { root: workerData.root },
 });
 (async () => {
   const { openStore } = await import(new URL("src/store.ts", workerData.root).href);
@@ -246,10 +258,36 @@ describe("settings from two threads", () => {
     directory = undefined;
   });
 
-  it("saves both of two overlapping saves and logs each value before as the other left it", async () => {
+  it("saves both of two overlapping saves while a version deploys, and logs each value before as the other left it", async () => {
     directory = mkdtempSync(join(tmpdir(), "hephaestus-settings-"));
     const path = join(directory, "state.db");
-    openStore(path).close();
+    const host = openStore(path);
+    const versions = new ConfigStore(host);
+    const first = versions.createVersion({
+      document: sampleConfig(),
+      author: "install",
+      message: "First",
+    });
+    versions.approve(first.id);
+    versions.markDeployed(first.id);
+    const second = versions.createVersion({
+      document: sampleConfig(),
+      author: "owner",
+      message: "Second",
+      parentId: first.id,
+    });
+    versions.approve(second.id);
+    let finish = (): void => undefined;
+    const run = vi.fn(
+      () =>
+        new Promise<{ hermesError?: string }>((resolve) => {
+          finish = () => {
+            resolve({});
+          };
+        }),
+    );
+    const deploys = new BackgroundDeploys(run);
+    deploys.start(second.id);
     const flags = new SharedArrayBuffer(8);
     const root = pathToFileURL(join(import.meta.dirname, "..", "..") + "/").href;
     const saves = [
@@ -258,7 +296,7 @@ describe("settings from two threads", () => {
     ].map(({ value, author }, index) => {
       const worker = new Worker(SAVE_WORKER, {
         eval: true,
-        workerData: { root, path, flags, index, value, author },
+        workerData: { root, loader: TS_LOADER, path, flags, index, value, author },
       });
       workers.push(worker);
       const next = (): Promise<unknown> =>
@@ -275,16 +313,20 @@ describe("settings from two threads", () => {
     for (const save of saves) save.worker.postMessage("go");
 
     expect(await results).toEqual([{ saved: 5 }, { saved: 6 }]);
-    const db = openStore(path);
     try {
-      const settings = new SettingsStore(db, new ConfigStore(db));
-      const [last, first] = settings.changes({ key: "factory.limits.threads" });
-      expect(first?.before).toBe(4);
-      expect(last?.before).toBe(first?.after);
-      expect(settings.get("factory.limits.threads")).toBe(last?.after);
-      expect([first?.author, last?.author].sort()).toEqual(["chat", "dashboard"]);
+      expect(deploys.newest()).toBe(second.id);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(versions.count()).toBe(2);
+      const settings = new SettingsStore(host, versions);
+      const [later, earlier] = settings.changes({ key: "factory.limits.threads" });
+      expect(earlier?.before).toBe(4);
+      expect(later?.before).toBe(earlier?.after);
+      expect(settings.get("factory.limits.threads")).toBe(later?.after);
+      expect([earlier?.author, later?.author].sort()).toEqual(["chat", "dashboard"]);
     } finally {
-      db.close();
+      finish();
+      await deploys.settled();
+      host.close();
     }
   }, 90_000);
 });
