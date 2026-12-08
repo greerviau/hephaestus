@@ -79,6 +79,9 @@ describe("parseFoundNotFixed", () => {
     expect(
       parseFoundNotFixed("### Found, not fixed\nThe docs page is stale.\nSo is the README."),
     ).toEqual(["The docs page is stale. So is the README."]);
+    expect(parseFoundNotFixed(`## Found, not fixed\n- src/a.ts:3 typo\n\n${FOOTER}`)).toEqual([
+      "src/a.ts:3 typo",
+    ]);
   });
 
   it("reads nothing when the body has no such section or it says none", () => {
@@ -211,6 +214,8 @@ describe("decideMerge for a task held for the owner", () => {
 });
 
 const NONE_BODY = "Closes #5.\n\n## Deploy requirements\n\nnone\n";
+const FOOTER = "\u{1F916} Generated with [Claude Code](https://claude.com/claude-code)";
+const FOOTER_BODY = `## Summary\n\nFixes it.\n\n## Deploy requirements\nnone\n\n${FOOTER}\n`;
 
 describe("parseDeployRequirements", () => {
   it.each([
@@ -223,6 +228,37 @@ describe("parseDeployRequirements", () => {
     ["Summary.\n\n## Tests\n\n- ok\n\n## Deploy requirements\n\nnone\n", "none"],
   ])("reads %j as none", (body, expected) => {
     expect(parseDeployRequirements(body).kind).toBe(expected);
+  });
+
+  it("reads none when a footer follows it, with or without a rule between", () => {
+    expect(parseDeployRequirements(FOOTER_BODY)).toEqual({ kind: "none" });
+    expect(parseDeployRequirements(`## Deploy requirements\nnone\n\n---\n\n${FOOTER}`)).toEqual({
+      kind: "none",
+    });
+    expect(parseDeployRequirements(`## Deploy requirements\nnone\n---\n${FOOTER}`)).toEqual({
+      kind: "none",
+    });
+    for (const rule of ["- - -", "* * *"]) {
+      expect(
+        parseDeployRequirements(`## Deploy requirements\nnone\n\n${rule}\n\n${FOOTER}`),
+      ).toEqual({ kind: "none" });
+    }
+  });
+
+  it("ends a list at a paragraph that is not indented under it", () => {
+    const list = "## Deploy requirements\n\n- Run migration 0042\n- Set `CACHE_URL`\n";
+    const items = { kind: "items", items: ["Run migration 0042", "Set `CACHE_URL`"] };
+    expect(parseDeployRequirements(`${list}\n${FOOTER}`)).toEqual(items);
+    expect(parseDeployRequirements(`${list}\n---\n\n${FOOTER}`)).toEqual(items);
+    expect(parseDeployRequirements(`${list}---\n${FOOTER}`)).toEqual(items);
+    expect(parseDeployRequirements(`${list}\n- - -\n\n${FOOTER}`)).toEqual(items);
+    expect(parseDeployRequirements(`${list}* * *\n${FOOTER}`)).toEqual(items);
+    expect(
+      parseDeployRequirements("## Deploy requirements\n- Run migration 0042\n\n  before deploy"),
+    ).toEqual({ kind: "items", items: ["Run migration 0042 before deploy"] });
+    expect(
+      parseDeployRequirements("## Deploy requirements\n- Run migration 0042\nbefore deploy"),
+    ).toEqual({ kind: "items", items: ["Run migration 0042 before deploy"] });
   });
 
   it("lists each declared item, wherever the section sits in the body", () => {
@@ -268,6 +304,39 @@ describe("parseDeployRequirements", () => {
     expect(
       parseDeployRequirements("## Deploy requirements\nnone\n\n## Deploy requirements\n- a"),
     ).toEqual({ kind: "unparseable", why: "the body has more than one" });
+    expect(
+      parseDeployRequirements(
+        `## Deploy requirements\nnone\n\n## Deploy requirements\n- a\n\n${FOOTER}`,
+      ),
+    ).toEqual({ kind: "unparseable", why: "the body has more than one" });
+    expect(
+      parseDeployRequirements(`## Deploy requirements\nprobably nothing\n\n${FOOTER}`),
+    ).toEqual({
+      kind: "unparseable",
+      why: "it is neither none nor a list",
+    });
+    expect(parseDeployRequirements(`## Deploy requirements\n\n- - -\n\n${FOOTER}`)).toEqual({
+      kind: "unparseable",
+      why: "it is neither none nor a list",
+    });
+    expect(parseDeployRequirements(`## Deploy requirements\n\n---\n\n${FOOTER}`)).toEqual({
+      kind: "unparseable",
+      why: "it is neither none nor a list",
+    });
+    expect(parseDeployRequirements("## Deploy requirements\nnone\nuntil the next release")).toEqual(
+      {
+        kind: "unparseable",
+        why: "it is neither none nor a list",
+      },
+    );
+    // A none that a list follows does not say which it means.
+    expect(parseDeployRequirements("## Deploy requirements\nnone\n\n- Run migration 0042")).toEqual(
+      {
+        kind: "unparseable",
+        why: "it is neither none nor a list",
+      },
+    );
+    expect(parseDeployRequirements(`Closes #5.\n\n${FOOTER}`)).toEqual({ kind: "missing" });
   });
 });
 
@@ -300,6 +369,10 @@ describe("decideMerge with deploy requirements", () => {
       to: "owner",
       reason: "the PR's Deploy requirements section cannot be read: it is neither none nor a list",
     });
+  });
+
+  it("merges a PR that declares none above a footer", () => {
+    expect(decideMerge(input("standard", { body: FOOTER_BODY }))).toEqual({ action: "merge" });
   });
 
   it("keeps escalating on paths when the PR declares none", () => {
