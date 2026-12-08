@@ -53,8 +53,8 @@ const TURN_COLUMNS =
  * Runs each worker's setup jobs as turns in one long-lived T3 thread per factory instance, instead
  * of a thread per job. A job waits while that thread runs another turn. A thread past
  * SETUP_THREAD_MAX_AGE_MS, one whose last turn ended other than completed, one whose turn hung,
- * and one T3 refuses a message to are retired, and the next job starts a fresh thread. A retired
- * thread that has ended is settled like any other factory thread; the current ones are held.
+ * and one T3 refuses a message to are retired, and the next job starts a fresh thread. A setup
+ * thread is settled like any other factory thread once it ends with no turn under way or to send.
  */
 export class SetupThreads {
   constructor(
@@ -77,7 +77,19 @@ export class SetupThreads {
       return recorded.thread_id === null ? this.launch(turn) : this.resend(turn, recorded);
     }
     const current = this.usable(turn);
-    if (current === "busy") return { busy: true };
+    if (current === "busy") {
+      this.db
+        .prepare(
+          `INSERT INTO setup_waits (client_request_id, environment_id, provider_instance_id)
+           VALUES (?, ?, ?)
+           ON CONFLICT (client_request_id) DO UPDATE SET
+             environment_id = excluded.environment_id,
+             provider_instance_id = excluded.provider_instance_id`,
+        )
+        .run(turn.clientRequestId, turn.environmentId, turn.providerInstanceId);
+      return { busy: true };
+    }
+    this.unwait(turn.clientRequestId);
     if (current === undefined) return this.launch(turn);
     return this.send(turn, current);
   }
@@ -116,6 +128,7 @@ export class SetupThreads {
    * after a turn that hung, hit a usage limit, or got no answer.
    */
   end(clientRequestId: string, retire: boolean): void {
+    this.unwait(clientRequestId);
     const row = this.turn(clientRequestId);
     if (row === undefined) return;
     this.db.prepare("DELETE FROM setup_turns WHERE client_request_id = ?").run(clientRequestId);
@@ -127,15 +140,25 @@ export class SetupThreads {
   }
 
   /**
-   * The setup threads that may take another turn, which Hephaestus does not settle. One past
-   * its age takes none, so it is settled even on a worker that runs no more setup jobs.
+   * The setup threads Hephaestus does not settle: those with a turn under way or still to be
+   * sent, and the current one of each factory instance a job waits on to send its turn.
+   * An idle one is settled, and T3 brings it back to the active list when its next turn runs.
    */
   held(): Set<string> {
-    const since = new Date(this.now().getTime() - SETUP_THREAD_MAX_AGE_MS).toISOString();
-    const rows = this.db
-      .prepare("SELECT thread_id FROM setup_threads WHERE started_at > ?")
-      .all(since) as { thread_id: string }[];
-    return new Set(rows.map((row) => row.thread_id));
+    const turns = this.db
+      .prepare("SELECT thread_id FROM setup_turns WHERE thread_id IS NOT NULL")
+      .all() as { thread_id: string }[];
+    const waited = this.db
+      .prepare(
+        `SELECT t.thread_id FROM setup_waits w JOIN setup_threads t
+           ON t.environment_id = w.environment_id AND t.provider_instance_id = w.provider_instance_id`,
+      )
+      .all() as { thread_id: string }[];
+    return new Set([...turns, ...waited].map((row) => row.thread_id));
+  }
+
+  private unwait(clientRequestId: string): void {
+    this.db.prepare("DELETE FROM setup_waits WHERE client_request_id = ?").run(clientRequestId);
   }
 
   private turn(clientRequestId: string): TurnRow | undefined {

@@ -258,12 +258,46 @@ export class ThreadEvents {
     ).map(toThread);
   }
 
-  markSettled(environmentId: string, threadId: string): void {
+  /** How many messages Hephaestus has sent the thread, which a settle checks are unchanged. */
+  sends(environmentId: string, threadId: string): number {
+    const row = this.db
+      .prepare("SELECT sends FROM factory_threads WHERE environment_id = ? AND thread_id = ?")
+      .get(environmentId, threadId) as { sends: number } | undefined;
+    return row?.sends ?? 0;
+  }
+
+  /**
+   * Records a thread as settled while it is still ended and has been sent nothing since `sends`
+   * was read: T3 runs a newer message in its active list, so the thread is settled again after.
+   */
+  markSettled(environmentId: string, threadId: string, sends: number): void {
+    const ended = [...ENDED_STATUSES];
     this.db
       .prepare(
-        "UPDATE factory_threads SET settled_at = ? WHERE environment_id = ? AND thread_id = ?",
+        `UPDATE factory_threads SET settled_at = ? WHERE environment_id = ? AND thread_id = ?
+         AND sends = ? AND status IN (${ended.map(() => "?").join(", ")})`,
       )
-      .run(this.now().toISOString(), environmentId, threadId);
+      .run(this.now().toISOString(), environmentId, threadId, sends, ...ended);
+  }
+
+  /**
+   * Records a message sent to the thread, which counts as active from then, as T3 makes it for
+   * the run. Says whether it was settled before.
+   */
+  markSent(environmentId: string, threadId: string): boolean {
+    const settled = this.db
+      .prepare(
+        `SELECT settled_at IS NOT NULL AS settled FROM factory_threads
+         WHERE environment_id = ? AND thread_id = ?`,
+      )
+      .get(environmentId, threadId) as { settled: number } | undefined;
+    this.db
+      .prepare(
+        `UPDATE factory_threads SET settled_at = NULL, sends = sends + 1
+         WHERE environment_id = ? AND thread_id = ?`,
+      )
+      .run(environmentId, threadId);
+    return settled?.settled === 1;
   }
 
   /** Records the instance, model, and effort a thread was moved to. */

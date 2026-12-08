@@ -121,18 +121,21 @@ export class FactoryThreads {
    * thread is tried again later.
    */
   async settle(environmentId: string, threadId: string): Promise<void> {
+    const sends = this.events.sends(environmentId, threadId);
     try {
       await this.t3.settle(environmentId, threadId);
     } catch (error) {
       if (!(error instanceof T3ToolError && error.code === "thread_not_found")) throw error;
     }
-    this.events.markSettled(environmentId, threadId);
+    this.events.markSettled(environmentId, threadId, sends);
   }
 
   /**
    * Sends a message. The thread goes back on the follower's list first, so a
-   * run the message starts is followed even if T3's reply is lost. If T3
-   * refuses the message, the thread's earlier status comes back.
+   * run the message starts is followed even if T3's reply is lost, and a
+   * settled thread counts as active, as T3 makes it for the run, so it is
+   * settled again once the run ends. If T3 refuses the message, the thread's
+   * earlier status and settlement come back.
    */
   async send(
     environmentId: string,
@@ -142,11 +145,19 @@ export class FactoryThreads {
   ): Promise<void> {
     const before = this.events.thread(environmentId, threadId)?.status;
     this.events.setStatus(environmentId, threadId, "starting");
+    const settled = this.events.markSent(environmentId, threadId);
     try {
       await this.t3.send(environmentId, threadId, message, clientRequestId);
     } catch (error) {
       if (error instanceof T3ToolError && before !== undefined) {
         this.events.setStatusIf(environmentId, threadId, "starting", before);
+        if (settled) {
+          this.events.markSettled(
+            environmentId,
+            threadId,
+            this.events.sends(environmentId, threadId),
+          );
+        }
       }
       throw error;
     }
