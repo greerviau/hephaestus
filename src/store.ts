@@ -781,6 +781,22 @@ const MIGRATIONS: string[] = [
    CREATE INDEX setup_turns_by_instance ON setup_turns (environment_id, provider_instance_id);
    CREATE INDEX worker_tasks_by_thread ON worker_tasks (environment_id, thread_id, id);
    CREATE INDEX thread_items_by_position ON thread_items (environment_id, thread_id, position, item_id);`,
+  // Factory settings saved apart from config versions, by config path, and the audit log of each
+  // save with the value before and after, which the dashboard lists newest first, also by key.
+  `CREATE TABLE settings (
+     key TEXT PRIMARY KEY,
+     value TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   );
+   CREATE TABLE setting_changes (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     key TEXT NOT NULL,
+     author TEXT NOT NULL CHECK (author IN ('dashboard', 'chat')),
+     old_value TEXT,
+     new_value TEXT NOT NULL,
+     changed_at TEXT NOT NULL
+   );
+   CREATE INDEX setting_changes_by_key ON setting_changes (key, id);`,
 ];
 
 const depths = new WeakMap<Database, number>();
