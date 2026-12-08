@@ -99,6 +99,7 @@ type DeployRequirements =
 
 const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const FENCE = /^ {0,3}(?:```|~~~)/;
+const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/;
 
 interface SectionPatterns {
@@ -139,8 +140,8 @@ function sectionStart(line: string, patterns: SectionPatterns): string | undefin
 }
 
 /**
- * The non-blank lines of each section of a PR body with this name. A section
- * may sit anywhere in the body, outside code blocks, and runs to the next heading.
+ * The lines of each section of a PR body with this name, blank lines kept. A
+ * section may sit anywhere in the body, outside code blocks, and runs to the next heading.
  */
 function bodySections(body: string, name: string): string[][] {
   const patterns = sectionPatterns(name);
@@ -168,22 +169,49 @@ function bodySections(body: string, name: string): string[][] {
     }
     current?.push(line);
   }
-  return sections.map((section) => section.filter((line) => line.trim() !== ""));
+  return sections;
+}
+
+function filled(content: string[]): string[] {
+  return content.filter((line) => line.trim() !== "");
 }
 
 /**
- * A section's list items; a line that is not an item continues the one before it.
+ * A section's list items; a line that is not an item continues the one before it,
+ * and the list ends at a paragraph that is not indented under it, such as a footer.
  * Undefined when a line before the first item is not one.
  */
 function sectionItems(content: string[]): string[] | undefined {
   const items: string[] = [];
+  let afterBlank = false;
   for (const line of content) {
+    if (line.trim() === "") {
+      afterBlank = true;
+      continue;
+    }
     const item = LIST_ITEM.exec(line);
     if (item !== null) items.push((item[1] ?? "").trim());
-    else if (items.length > 0) items[items.length - 1] = `${items.at(-1) ?? ""} ${line.trim()}`;
-    else return undefined;
+    else if (items.length === 0) return undefined;
+    else if (RULE.test(line) || (afterBlank && !/^\s/.test(line))) break;
+    else items[items.length - 1] = `${items.at(-1) ?? ""} ${line.trim()}`;
+    afterBlank = false;
   }
   return items;
+}
+
+/**
+ * True when the section opens with a paragraph that is only `none` and no list
+ * follows it, so a footer under the section does not hide the answer.
+ */
+function opensWithNone(content: string[]): boolean {
+  const start = content.findIndex((line) => line.trim() !== "");
+  const next = content[start + 1];
+  return (
+    start >= 0 &&
+    saysNone(content[start] ?? "") &&
+    (next === undefined || next.trim() === "" || RULE.test(next)) &&
+    !content.slice(start + 1).some((line) => LIST_ITEM.test(line))
+  );
 }
 
 /** True for `none` as a PR body may write it: `None.`, `` `none` ``, `**none**`. */
@@ -197,8 +225,8 @@ export function parseDeployRequirements(body: string): DeployRequirements {
   if (sections.length === 0) return { kind: "missing" };
   if (sections.length > 1) return { kind: "unparseable", why: "the body has more than one" };
   const content = sections[0] ?? [];
-  if (content.length === 0) return { kind: "unparseable", why: "it is empty" };
-  if (content.length === 1 && saysNone(content[0] ?? "")) return { kind: "none" };
+  if (filled(content).length === 0) return { kind: "unparseable", why: "it is empty" };
+  if (opensWithNone(content)) return { kind: "none" };
   const items = sectionItems(content);
   if (items === undefined) return { kind: "unparseable", why: "it is neither none nor a list" };
   const declared = items.filter((item) => item !== "" && !saysNone(item));
@@ -211,7 +239,11 @@ export function parseDeployRequirements(body: string): DeployRequirements {
  */
 export function parseFoundNotFixed(body: string): string[] {
   return bodySections(body, "found, not fixed").flatMap((content) => {
-    const items = sectionItems(content) ?? [content.map((line) => line.trim()).join(" ")];
+    const items = sectionItems(content) ?? [
+      filled(content)
+        .map((line) => line.trim())
+        .join(" "),
+    ];
     return items.filter((item) => item !== "" && !saysNone(item));
   });
 }
