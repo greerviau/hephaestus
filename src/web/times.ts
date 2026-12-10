@@ -11,9 +11,9 @@ export const TIMES_SCRIPT_TAG = `<script src="${TIMES_SCRIPT_PATH}" defer></scri
 export const ZONE_COOKIE = "hephaestus_tz";
 
 /**
- * Rewrites each `time[data-local]` the server wrote in UTC into the
- * browser's zone, with no zone suffix. `data-local="day"` shows the date
- * alone and `data-local="hm"` the time alone, and `data-local="title"` keeps
+ * Rewrites each time[data-local] element the server wrote in UTC into the
+ * browser's zone, with no zone suffix. data-local="day" shows the date
+ * alone and data-local="hm" the time alone, and data-local="title" keeps
  * the text, such as a time left; otherwise a time from today shows alone and
  * any other shows with its date, as "Nov 28 12:00". A time the clock shows
  * twice, in the hour repeated when daylight saving ends, adds the zone's

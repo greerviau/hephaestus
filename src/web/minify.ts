@@ -9,7 +9,7 @@ function isSpace(char: string | undefined): boolean {
 /**
  * The stylesheet without comments and without the spaces no rule needs. Quoted
  * strings are kept as written. A space before a colon stays, since it starts a
- * descendant selector such as `a :hover`.
+ * descendant selector such as "a :hover".
  */
 export function minifyStyle(css: string): string {
   let out = "";

@@ -17,7 +17,7 @@ const SECURITY_HEADERS = {
 /** A body smaller than this fits in one packet anyway, so gzip would only cost time. */
 const GZIP_MIN_BYTES = 1024;
 
-/** Whether the request's Accept-Encoding takes gzip, with no `q=0` turning it down. */
+/** Whether the request's Accept-Encoding takes gzip, with no q=0 turning it down. */
 function takesGzip(request: Pick<IncomingMessage, "headers"> | undefined): boolean {
   const header = request?.headers["accept-encoding"];
   if (header === undefined) return false;
