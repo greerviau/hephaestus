@@ -235,7 +235,7 @@ describe("Factory tab resource alerts", () => {
 });
 
 describe("Factory tab save bar", () => {
-  it("is one sticky bar that says settings apply at once and a schedule saves a version, with Deploy now and Discard", async () => {
+  it("is one sticky bar that says a schedule saves a version, with Deploy now and Discard", async () => {
     await withConfig(sampleConfig());
 
     const html = await factoryTab();
@@ -243,7 +243,7 @@ describe("Factory tab save bar", () => {
     expect(html.match(/class="savebar/g)).toHaveLength(1);
     expect(html).toContain('<div class="savebar sticky">');
     expect(html).toContain(
-      '<span class="grow" data-unsaved role="status">Settings apply at once. A schedule change saves a version.</span>',
+      '<span class="grow" data-unsaved role="status">A schedule change saves a version.</span>',
     );
     expect(html).toMatch(/<input type="checkbox" name="deploy" value="on" checked>Deploy now/);
     expect(html).toContain('<button type="reset" class="link">Discard</button>');

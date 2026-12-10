@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { saveSettingsOf, sampleConfig } from "../config/fixtures.js";
-import { AT_ONCE } from "../../src/web/config-page.js";
 import { pageText, startDashboard, type Dashboard } from "./dashboard.js";
 
 let dashboard: Dashboard | undefined;
@@ -85,12 +84,12 @@ describe("Models tab backups", () => {
 });
 
 describe("Planning and chat model wording", () => {
-  it("says on the Models tab and the planning model page that a change applies at once", async () => {
-    const atOnce = AT_ONCE.slice(0, -1).toLowerCase();
+  it("does not explain on the Models tab or the planning model page when a change applies", async () => {
     const html = await models();
 
-    expect(pageText(html).toLowerCase()).toContain(atOnce);
+    expect(pageText(html)).not.toContain("at once");
+    expect(pageText(html)).not.toContain("config versions");
     const page = (await current().get("/settings/models/planning")).html;
-    expect(pageText(page).toLowerCase()).toContain(atOnce);
+    expect(pageText(page)).not.toContain("at once");
   });
 });

@@ -497,12 +497,11 @@ function platformRowOf(html: string, label: string): string {
 }
 
 describe("Chat tab layout", () => {
-  it("opens with the note that a change applies at once", async () => {
+  it("opens with the platforms, with no note on when a change applies", async () => {
     dashboard = await withMessaging();
     const { html } = await dashboard.get("/settings/chat");
-    expect(html).toMatch(
-      /<p class="tab-note">Applies at once, outside config versions\.<\/p><section/,
-    );
+    expect(html).toContain('<section class="sec"><div class="sec-head"><h2>Platforms');
+    expect(html).not.toContain("Applies at once");
     expect(platformRowOf(html, "Telegram")).toContain('<span class="subline">not connected</span>');
   });
 

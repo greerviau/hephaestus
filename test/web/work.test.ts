@@ -734,7 +734,7 @@ describe("Issue actions", () => {
     expect(issue?.state).toBe("admitted");
     expect(issue?.taskId).not.toBeNull();
     const { html } = await dashboard.get("/work?tab=needs&notice=admitted");
-    expect(html).toContain("It has a task now.");
+    expect(html).toContain("Issue admitted");
   });
 
   it("rejects an issue", async () => {
@@ -1933,7 +1933,7 @@ describe("Send to lead", () => {
     expect(response.headers.get("location")).toBe("/work?tab=needs&notice=sent-to-lead");
     expect(dashboard.h.tasks.get(task).escalatedTo).toBe("lead");
     const { html } = await dashboard.get("/work?tab=needs&notice=sent-to-lead");
-    expect(html).toContain("The lead picks the task up with your note.");
+    expect(html).toContain("Sent to the lead");
   });
 
   it("takes a note as long as its field allows, in any script", async () => {

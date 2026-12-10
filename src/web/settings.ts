@@ -46,12 +46,6 @@ interface Draft {
   errors: string[];
 }
 
-const FACTORY_SAVED = {
-  title: "Saved",
-  effect:
-    "the limits, accounts, reserves, triage, research, alerts, and samples apply from the next check",
-};
-
 /**
  * The Settings page: the factory's settings by tab. A setting applies at once when saved; a
  * change to skills, roles, instructions, or schedules saves a config version.
@@ -101,7 +95,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
     const body =
       current === undefined
         ? empty("No config version yet.")
-        : `${savedNotice(context.url, factory, FACTORY_SAVED)}${problems("Not saved", errors)}<form method="post" action="/settings/factory">${baseFields(factory, current)}${factoryFields(
+        : `${savedNotice(context.url, factory)}${problems("Not saved", errors)}<form method="post" action="/settings/factory">${baseFields(factory, current)}${factoryFields(
             {
               config: current.document,
               submitted,
@@ -115,7 +109,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
               research: researchFields(current.document, submitted),
               alerts: `${resourceAlertFields(current.document, submitted)}${metricsFields(current.document, submitted)}`,
             },
-          )}${mixedSaveBar(current, submitted, "Settings apply at once. A schedule change saves a version.")}</form>${OVERRIDES_SCRIPT_TAG}`;
+          )}${mixedSaveBar(current, submitted, "A schedule change saves a version.")}</form>${OVERRIDES_SCRIPT_TAG}`;
     configTab(factory, context, "factory", body, errors === undefined ? 200 : 400);
   }
 
@@ -178,7 +172,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
       factory,
       context,
       "changes",
-      `<div class="facts"><span class="muted">Settings apply at once when saved, with no version. The newest ${String(CHANGES_SHOWN)} saves.</span></div>${body}`,
+      `<div class="facts"><span class="muted">The newest ${String(CHANGES_SHOWN)} saves.</span></div>${body}`,
     );
   }
 
@@ -200,7 +194,7 @@ export function configRoutes(factory: FactoryPages): Route[] {
       factory,
       context,
       "json",
-      `${savedNotice(context.url, factory)}${problems("The draft was not saved", draft?.errors)}<form class="form wide" method="post" action="/settings/json"><div class="facts"><span class="muted">The whole versioned config, for changes the other tabs do not cover. Saves a draft built on ${base}. The settings the other tabs save at once, such as limits, models, and projects, are not part of it.</span></div><input type="hidden" name="parentId" value="${escapeHtml(parentId)}"><textarea id="document" class="config" name="document" spellcheck="false" aria-label="Config">${escapeHtml(text)}</textarea>${bar}</form>`,
+      `${savedNotice(context.url, factory)}${problems("The draft was not saved", draft?.errors)}<form class="form wide" method="post" action="/settings/json"><div class="facts"><span class="muted">Saves a draft built on ${base}. The settings the other tabs save, such as limits, models, and projects, are not part of it.</span></div><input type="hidden" name="parentId" value="${escapeHtml(parentId)}"><textarea id="document" class="config" name="document" spellcheck="false" aria-label="Config">${escapeHtml(text)}</textarea>${bar}</form>`,
       draft === undefined ? 200 : 400,
     );
   }

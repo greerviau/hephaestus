@@ -42,9 +42,6 @@ const REPO_PATH = "/settings/repo";
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REPO_HINT = "As owner/name. Created, private, on the first deploy.";
 
-/** What the pages that change the chat and planning model say about when a change applies. */
-export const AT_ONCE = "Applies at once, outside config versions.";
-
 export const STALE =
   "The config changed since the page was loaded. Check what you changed and save again.";
 
@@ -164,61 +161,34 @@ export function shownVersion(
   );
 }
 
-/** What a page's save notice calls the change, and what it does once deployed. */
-export interface SavedChange {
-  /** The notice's title, escaped. */
-  title: string;
-  /** A clause that starts in lower case and ends without a stop, such as "the policy applies to the next merge". Escaped. */
-  effect: string;
-}
-
 /**
- * The callout a page shows after a save: one that created a version, from the
- * `saved` query the save redirects with, which says where that version's deploy
- * stands now, or one that changed nothing, from `unchanged`. `change` names the
- * change in place of a plain "Saved".
+ * The callout a page shows after a save: one that applied settings, from `applied`, one that
+ * created a version, from the `saved` query the save redirects with, which says where that
+ * version's deploy stands now, or one that changed nothing, from `unchanged`. `title` names the
+ * change in place of a plain "Saved", and is escaped.
  */
 export function savedNotice(
   url: URL,
   factory: Pick<FactoryPages, "store" | "deploys">,
-  change?: SavedChange,
+  title = "Saved",
 ): string {
   const same = url.searchParams.get("unchanged") ?? "";
-  if (same === "settings") {
-    return callout("info", "Nothing to save", "The settings already hold what the form has.");
-  }
+  if (same === "settings") return callout("info", "Nothing to save");
   if (url.searchParams.get("applied") === "1") {
-    const effect = change === undefined ? "" : ` ${escapeHtml(change.effect)}`;
-    return callout(
-      "info",
-      change?.title ?? "Saved",
-      `Saved and applied at once, with no version to deploy${effect === "" ? "" : `:${effect}`}. <a href="/settings/changes">See the log of changes</a>.`,
-    );
+    return callout("info", title, '<a href="/settings/changes">See the log of changes</a>.');
   }
   if (/^\d{1,9}$/.test(same)) {
-    return callout(
-      "info",
-      "Nothing to save",
-      `The config is the same as version ${same}. No version was created.`,
-    );
+    return callout("info", "Nothing to save", `The config is the same as version ${same}.`);
   }
   const id = url.searchParams.get("saved") ?? "";
   if (!/^\d{1,9}$/.test(id)) return "";
   const version = Number(id);
-  const title = change?.title ?? "Saved";
   const link = `<a href="/settings/versions/${id}">`;
-  const effect = (deployed: boolean): string => {
-    if (change === undefined) return "";
-    const text = escapeHtml(change.effect);
-    return deployed
-      ? ` ${text.charAt(0).toUpperCase()}${text.slice(1)}.`
-      : ` Once it is deployed, ${text}.`;
-  };
   if (factory.deploys?.has(version) === true) {
     return callout(
       "info",
       title,
-      `Version ${id} is saved and deploying.${effect(false)} The sidebar shows how the deploy ends. ${link}See what changed</a>.`,
+      `Version ${id} is saved and deploying. ${link}See what changed</a>.`,
     );
   }
   const last = factory.deploys?.status().last;
@@ -233,7 +203,7 @@ export function savedNotice(
     return callout(
       "warn",
       title,
-      `Version ${id} is saved and deployed, but not applied to the factory Hermes root.${effect(true)} The service log has the error. ${link}Open the version</a> to deploy it again.`,
+      `Version ${id} is saved and deployed, but not applied to the factory Hermes root. The service log has the error. ${link}Open the version</a> to deploy it again.`,
     );
   }
   let state;
@@ -246,7 +216,7 @@ export function savedNotice(
   return callout(
     "info",
     title,
-    `Version ${id} is saved${deployed ? " and deployed" : ""}.${effect(deployed)} ${link}See what changed</a>.`,
+    `Version ${id} is saved${deployed ? " and deployed" : ""}. ${link}See what changed</a>.`,
   );
 }
 
@@ -329,7 +299,6 @@ export function settingsSaveBar(submitted: URLSearchParams | undefined): string 
     label: "Save",
     hold: undefined,
     deploy: "",
-    hint: AT_ONCE,
     attributes:
       submitted === undefined
         ? ' data-unchanged="Nothing to save: the form holds the settings as they are."'
