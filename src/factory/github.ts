@@ -1405,7 +1405,6 @@ export class GitHub {
     return summarize(JSON.parse(after) as RestIssue);
   }
 
-  /** Closes a PR without merging it; false when it was already closed or merged. */
   async closePullRequest(repo: string, number: number): Promise<boolean> {
     const current = await this.pullOnly(repo, number);
     if (current.state === "closed") return false;

@@ -842,6 +842,19 @@ export class Pipeline {
     }
   }
 
+  /** Refuses a change that would leave an escalated task's running thread unwatched. */
+  private refuseWhileRunning(task: Task, change: string, verb: string): void {
+    const id = String(task.id);
+    if (
+      task.stage === "Escalated" &&
+      this.options.events.busy().some((each) => each.taskId === id)
+    ) {
+      throw new Error(
+        `Task ${id} still has a thread running, which ${change} would leave unwatched. ${verb} it once the thread ends, or restart it with start_work.`,
+      );
+    }
+  }
+
   /**
    * The lead's defer_work: keeps a task out of the queue, as an admitted task, until `after` is
    * Done or Abandoned, or with no `after`, until any task is. An escalated task leaves its
@@ -863,14 +876,7 @@ export class Pipeline {
     this.refuseUnmovable(task, "defer_work");
     // T3 may already have its thread, which a deferral would leave running unwatched.
     this.refuseWhileStarting(task, "deferred");
-    if (
-      task.stage === "Escalated" &&
-      this.options.events.busy().some((each) => each.taskId === String(taskId))
-    ) {
-      throw new Error(
-        `Task ${String(taskId)} still has a thread running, which a deferral would leave unwatched. Defer it once the thread ends, or restart it with start_work.`,
-      );
-    }
+    this.refuseWhileRunning(task, "a deferral", "Defer");
     if (after !== undefined) {
       if (after === taskId) throw new Error("A task cannot be deferred until itself finishes.");
       const target = this.tasks.find(after);
@@ -1438,6 +1444,7 @@ export class Pipeline {
       if (!repeated) {
         this.refuseUnmovable(task, "drop_task");
         this.refuseWhileStarting(task, "dropped");
+        this.refuseWhileRunning(task, "a drop", "Drop");
         await this.refuseOnUnrecordedMerge(task);
       }
       const closed: string[] = [];

@@ -820,7 +820,7 @@ describe("the lead moving escalated and deferred tasks", () => {
     expect(h.tasks.get(parked).stage).toBe("Parked");
   });
 
-  it("refuses to defer an escalated task whose thread still runs", async () => {
+  it("refuses to defer or drop an escalated task whose thread still runs", async () => {
     const h = harness();
     const id = admitted(h, "Still running");
     await h.pipeline.queue(id, "brief");
@@ -829,7 +829,13 @@ describe("the lead moving escalated and deferred tasks", () => {
     await expect(h.pipeline.defer(id, "later")).rejects.toThrow(
       /still has a thread running.*once the thread ends/,
     );
+    // The owner's answer goes back to the lead while the thread still runs.
+    await h.pipeline.sendToLead(id, "drop it");
+    await expect(h.pipeline.drop(id, "drop it")).rejects.toThrow(
+      /still has a thread running, which a drop would leave unwatched/,
+    );
     expect(h.tasks.get(id).stage).toBe("Escalated");
+    expect(h.github.closed).toEqual([]);
   });
 });
 
