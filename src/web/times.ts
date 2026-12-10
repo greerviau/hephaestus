@@ -10,9 +10,6 @@ export const TIMES_SCRIPT_TAG = `<script src="${TIMES_SCRIPT_PATH}" defer></scri
 /** The cookie the times script keeps the browser's zone in, so the server can group by the viewer's day. */
 export const ZONE_COOKIE = "hephaestus_tz";
 
-/** The localStorage key under which the times script notes the zone it last stored and its offsets. */
-export const ZONE_CHECK_KEY = "hephaestus-tz-check";
-
 /**
  * Rewrites each `time[data-local]` the server wrote in UTC into the
  * browser's zone, with no zone suffix. `data-local="day"` shows the date
@@ -27,55 +24,21 @@ export const ZONE_CHECK_KEY = "hephaestus-tz-check";
  * rewritten too.
  *
  * The first Intl call on a page costs tens of milliseconds on a slow machine,
- * so the zone is read through Intl only when the stored cookie and the
- * offsets noted with it in localStorage no longer match the clock.
+ * so the zone is read when the browser is next idle, after the page has
+ * rendered and its times show, rather than while the page loads.
  */
 export const TIMES_SCRIPT = `(function () {
   var MONTHS = ${JSON.stringify(MONTHS)};
-  var CHECK = "${ZONE_CHECK_KEY}";
 
-  function storage() {
-    try {
-      return window.localStorage || null;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  // Two offsets a month over this year, which change when the zone does.
-  function offsets() {
-    var year = new Date().getFullYear();
-    var seen = [];
-    for (var month = 0; month < 12; month++) {
-      seen.push(new Date(year, month, 1).getTimezoneOffset(), new Date(year, month, 15).getTimezoneOffset());
-    }
-    return seen.join(",");
-  }
-
-  var stored = "";
-  var cookies = document.cookie.split("; ");
-  for (var c = 0; c < cookies.length; c++) {
-    if (cookies[c].indexOf("${ZONE_COOKIE}=") === 0) stored = cookies[c].slice(${String(ZONE_COOKIE.length + 1)});
-  }
-  var clock = offsets();
-  var store = storage();
-  var noted = null;
-  try {
-    noted = store ? store.getItem(CHECK) : null;
-  } catch (e) {}
-  if (!stored || noted !== stored + "|" + clock) {
+  function storeZone() {
     var zone = "";
     try {
       zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
     } catch (e) {}
-    if (zone) {
-      var value = encodeURIComponent(zone);
-      if (value !== stored) {
-        document.cookie = "${ZONE_COOKIE}=" + value + "; Path=/; SameSite=Strict; Max-Age=31536000";
-      }
-      try {
-        if (store) store.setItem(CHECK, value + "|" + clock);
-      } catch (e) {}
+    if (!zone) return;
+    var want = "${ZONE_COOKIE}=" + encodeURIComponent(zone);
+    if (document.cookie.split("; ").indexOf(want) < 0) {
+      document.cookie = want + "; Path=/; SameSite=Strict; Max-Age=31536000";
     }
   }
 
@@ -151,6 +114,8 @@ export const TIMES_SCRIPT = `(function () {
   }
 
   all();
+  if (window.requestIdleCallback) window.requestIdleCallback(storeZone, { timeout: 2000 });
+  else setTimeout(storeZone, 0);
   document.addEventListener("pointerover", titled);
   document.addEventListener("focusin", titled);
   if (window.MutationObserver) {

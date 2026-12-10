@@ -73,29 +73,29 @@ Before:
 
 Now:
 
-| Page                       | HTML (gzip)   | Script (gzip) | CSS (gzip)     | Server | DCL    | Load   | TTI     |
-| -------------------------- | ------------- | ------------- | -------------- | ------ | ------ | ------ | ------- |
-| Home, `/`                  | 12.7 KB (2.4) | 8.3 KB (3.4)  | 52.5 KB (11.2) | 29 ms  | 324 ms | 343 ms | 324 ms  |
-| Work, `/work`              | 12.1 KB (2.2) | 8.3 KB (3.4)  | 52.5 KB (11.2) | 15 ms  | 292 ms | 315 ms | 292 ms  |
-| Work, finished tab         | 29.2 KB (3.1) | 8.3 KB (3.4)  | 52.5 KB (11.2) | 16 ms  | 298 ms | 322 ms | 298 ms  |
-| Task with a running thread | 8.9 KB (2.3)  | 8.3 KB (3.4)  | 52.5 KB (11.2) | 7 ms   | 249 ms | 260 ms | 249 ms  |
-| Analytics, `/analytics`    | 86.8 KB (7.9) | 7.3 KB (3.0)  | 52.5 KB (11.2) | 26 ms  | 327 ms | 348 ms | 1402 ms |
-| Triage, `/triage`          | 27.9 KB (3.3) | 14.9 KB (5.5) | 52.5 KB (11.2) | 21 ms  | 313 ms | 342 ms | 313 ms  |
+| Page                       | HTML (gzip)   | Script (gzip) | CSS (gzip)     | Server | DCL    | Load   | TTI    |
+| -------------------------- | ------------- | ------------- | -------------- | ------ | ------ | ------ | ------ |
+| Home, `/`                  | 12.7 KB (2.4) | 7.6 KB (3.2)  | 52.5 KB (11.2) | 27 ms  | 278 ms | 298 ms | 399 ms |
+| Work, `/work`              | 12.1 KB (2.2) | 7.6 KB (3.2)  | 52.5 KB (11.2) | 14 ms  | 255 ms | 275 ms | 378 ms |
+| Work, finished tab         | 29.2 KB (3.1) | 7.6 KB (3.2)  | 52.5 KB (11.2) | 14 ms  | 289 ms | 317 ms | 419 ms |
+| Task with a running thread | 8.9 KB (2.3)  | 7.6 KB (3.2)  | 52.5 KB (11.2) | 6 ms   | 254 ms | 266 ms | 361 ms |
+| Analytics, `/analytics`    | 86.8 KB (7.9) | 6.7 KB (2.8)  | 52.5 KB (11.2) | 23 ms  | 317 ms | 359 ms | 456 ms |
+| Triage, `/triage`          | 27.9 KB (3.3) | 14.3 KB (5.3) | 52.5 KB (11.2) | 20 ms  | 309 ms | 340 ms | 451 ms |
 
-Every page meets the server, script, and load targets, and every page but Analytics the time to interactive target. Every page still misses the CSS target, since all of them load the one 52.5 KB stylesheet.
+Every page meets the server, script, load, and time to interactive targets. Every page still misses the CSS target, since all of them load the one 52.5 KB stylesheet.
 
 What moved the numbers:
 
 - The server gzips each page and file, so a page's HTML and the stylesheet reach the browser at a fifth or less of their size. The throttled network sends far fewer bytes before load.
-- The scripts lose their indentation, blank lines, and comment lines, and the stylesheet its comments and spare spaces: Triage's script drops from 17.4 KB to 14.9 KB, and the stylesheet from 64.8 KB to 52.5 KB.
-- The first Intl call on a page costs about 85 ms of main thread under the 4 times CPU slowdown. The times script made it on every page to read the browser's zone, and once per time for the title. It now notes the zone and the clock's offsets in localStorage and reads Intl only when they no longer match the cookie, and writes a time's full title when the pointer or focus first reaches it.
+- The scripts lose their indentation, blank lines, and comment lines, and the stylesheet its comments and spare spaces: Triage's script drops from 17.4 KB to 14.3 KB, and the stylesheet from 64.8 KB to 52.5 KB.
+- The first Intl call on a page costs about 85 ms of main thread under the 4 times CPU slowdown. The times script made it while the page loaded, to store the browser's zone, and once per time for the title. It now reads the zone when the browser is next idle, after the page has rendered, and writes a time's full title when the pointer or focus first reaches it. The idle read is the long task that puts each page's time to interactive about 100 ms after its DOMContentLoaded.
 - Chart coordinates drop a trailing ".0", which takes 2 KB off Analytics' HTML.
 
 ### Slowest pages
 
-1. Analytics: time to interactive 1402 ms, from one main-thread task about a second after load. A trace of that task names Chrome's own page content extraction (`AIPageContentAgent::ContentBuilder::Build`), which walks the whole page, and the style and layout it forces. It runs 45 to 60 ms on Analytics, around the 50 ms line for a long task, so a run's time to interactive is either about 340 ms or about 1400 ms. Its cost grows with the page's elements, and Analytics, at 86.8 KB of HTML, has the most. Drawing the chart sections only near the screen with `content-visibility` made that task longer, since the walk renders them anyway.
-2. Home: load 343 ms, with 29 ms of server time, the longest of any page.
-3. Triage: load 342 ms. It loads the most script, 14.9 KB.
+1. Analytics: time to interactive 456 ms, but one run in three reads about 1400 ms. A trace of that run's late task names Chrome's own page content extraction (`AIPageContentAgent::ContentBuilder::Build`), which walks the whole page about a second after load, and the style and layout it forces. It runs 45 to 60 ms on Analytics, around the 50 ms line for a long task. Its cost grows with the page's elements, and Analytics, at 86.8 KB of HTML, has the most. Drawing the chart sections only near the screen with `content-visibility` made that task longer, since the walk renders them anyway.
+2. Triage: time to interactive 451 ms and load 340 ms. It loads the most script, 14.3 KB.
+3. Work, finished tab: time to interactive 419 ms and load 317 ms.
 
 ## Thread usage
 

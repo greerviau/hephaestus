@@ -2,7 +2,7 @@ import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { dayIn } from "../../src/time.js";
 import { minifyScript } from "../../src/web/minify.js";
-import { TIMES_SCRIPT, ZONE_CHECK_KEY, ZONE_COOKIE, zoneOf } from "../../src/web/times.js";
+import { TIMES_SCRIPT, ZONE_COOKIE, zoneOf } from "../../src/web/times.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 
 function request(cookie?: string): { headers: { cookie?: string } } {
@@ -93,7 +93,9 @@ describe("the times script in the browser", () => {
   interface Ran {
     /** The cookie header the document holds after the run. */
     cookie: string;
-    /** How many times the script reached for Intl. */
+    /** How many times the script reached for Intl before the browser went idle. */
+    intlBeforeIdle: number;
+    /** How many times the script reached for Intl in all. */
     intlReads: number;
     /** Sends an event of `type` from `target` to the document's listeners. */
     fire(type: string, target: FakeElement): void;
@@ -101,8 +103,9 @@ describe("the times script in the browser", () => {
 
   /**
    * Runs the script in `zone` over `elements` in a fake document whose cookie
-   * keeps each write's name=value, as a browser does. `cookie` is the header the
-   * document starts with and `storage`, when given, is its localStorage.
+   * keeps each write's name=value, as a browser does, then runs what it left
+   * for the browser's idle time. `cookie` is the header the document starts with
+   * and `storage` its localStorage, kept across runs as a browser keeps it.
    */
   function run(
     zone: string,
@@ -132,16 +135,15 @@ describe("the times script in the browser", () => {
         listeners.set(type, [...(listeners.get(type) ?? []), listener]);
       },
     };
-    const storage = options.storage;
-    const window =
-      storage === undefined
-        ? {}
-        : {
-            localStorage: {
-              getItem: (key: string) => storage.get(key) ?? null,
-              setItem: (key: string, value: string) => storage.set(key, value),
-            },
-          };
+    const idle: (() => void)[] = [];
+    const storage = options.storage ?? new Map<string, string>();
+    const window = {
+      requestIdleCallback: (callback: () => void) => idle.push(callback),
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      },
+    };
     let intlReads = 0;
     const counted = new Proxy(Intl, {
       get(target, key: keyof typeof Intl) {
@@ -151,8 +153,11 @@ describe("the times script in the browser", () => {
     });
     try {
       runInNewContext(TIMES_SCRIPT, { document, window, Intl: counted });
+      const intlBeforeIdle = intlReads;
+      for (const callback of idle.splice(0)) callback();
       return {
         cookie: document.cookie,
+        intlBeforeIdle,
         intlReads,
         fire: (type, target) => {
           const previous = process.env.TZ;
@@ -195,22 +200,27 @@ describe("the times script in the browser", () => {
     expect(zoneOf(request(cookie))).toBe("Asia/Tokyo");
   });
 
-  it("skips Intl once the stored zone and the clock's offsets are noted, and reads it again when they change", () => {
-    const storage = new Map<string, string>();
-    const first = run("Asia/Tokyo", [], { storage });
-    const noted = storage.get(ZONE_CHECK_KEY);
-    const again = run("Asia/Tokyo", [], { cookie: first.cookie, storage });
-    const moved = run("America/New_York", [], { cookie: first.cookie, storage });
-    const cleared = run("America/New_York", [], { storage });
+  it("reads the zone only once the browser is idle, after the page's times show", () => {
+    const iso = "2026-11-25T15:00:00.000Z";
+    const time = element("time", { datetime: iso, "data-local": "hm" });
 
-    expect(first.intlReads).toBeGreaterThan(0);
-    expect(noted).toMatch(/^Asia%2FTokyo\|-540(,-540){23}$/);
-    expect(again.intlReads).toBe(0);
-    expect(again.cookie).toBe(first.cookie);
-    expect(moved.intlReads).toBeGreaterThan(0);
-    expect(zoneOf(request(moved.cookie))).toBe("America/New_York");
-    expect(cleared.intlReads).toBeGreaterThan(0);
-    expect(zoneOf(request(cleared.cookie))).toBe("America/New_York");
+    const ran = run("Asia/Tokyo", [time]);
+
+    expect(time.textContent).toBe("00:00");
+    expect(ran.intlBeforeIdle).toBe(0);
+    expect(ran.intlReads).toBeGreaterThan(0);
+    expect(zoneOf(request(ran.cookie))).toBe("Asia/Tokyo");
+  });
+
+  it("stores the new zone after a move to a zone with the same offsets all year", () => {
+    const storage = new Map<string, string>();
+    const tokyo = run("Asia/Tokyo", [], { storage });
+    const seoul = run("Asia/Seoul", [], { cookie: tokyo.cookie, storage });
+    const again = run("Asia/Seoul", [], { cookie: seoul.cookie, storage });
+
+    expect(zoneOf(request(tokyo.cookie))).toBe("Asia/Tokyo");
+    expect(zoneOf(request(seoul.cookie))).toBe("Asia/Seoul");
+    expect(again.cookie).toBe(seoul.cookie);
   });
 
   it("puts the full time in a time's title, over the server's UTC one, when the pointer or focus first reaches it", () => {
