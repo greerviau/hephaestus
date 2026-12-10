@@ -16,7 +16,10 @@ type Notification = ReturnType<TaskStore["notifications"]>[number];
 interface OwnerSources {
   /** The project's escalated tasks. */
   tasks: Read<Task[]>;
+  /** The project's factory-filed issues that wait for the owner outside Triage. */
   issues: Read<TrackedIssue[]>;
+  /** The project's issues that wait on Triage. */
+  outside: Read<TrackedIssue[]>;
   proposals: Read<ConfigVersion[]>;
   /** The project's script proposals that wait for the owner. */
   scripts: Read<ScriptProposal[]>;
@@ -65,7 +68,12 @@ export function ownerSources(
       factory.tasks.list(["Escalated"]).filter((item) => inProject(item.repo)),
     ),
     issues: reads.read("issues", () =>
-      factory.intake.issues(["awaiting-owner"]).filter((issue) => inProject(issue.repo)),
+      factory.intake
+        .issues(["awaiting-owner"])
+        .filter((issue) => inProject(issue.repo) && !waitsOnTriage(issue)),
+    ),
+    outside: reads.read("issues", () =>
+      factory.intake.waiting().filter((issue) => inProject(issue.repo)),
     ),
     proposals: reads.read("proposals", () => factory.store.draftProposals()),
     scripts: reads.read("script proposals", () =>
@@ -135,11 +143,10 @@ function machineProblems(
  */
 export function ownerItems(sources: OwnerSources, now: number): OwnerItems {
   const tasks = sources.tasks.ok ? sources.tasks.value : [];
-  const issues = sources.issues.ok ? sources.issues.value : [];
   return {
     tasks: tasks.filter((item) => item.stage === "Escalated" && item.escalatedTo === "owner"),
-    issues: issues.filter((issue) => !waitsOnTriage(issue)),
-    outside: treeTops(issues.filter(waitsOnTriage)),
+    issues: sources.issues.ok ? sources.issues.value : [],
+    outside: treeTops(sources.outside.ok ? sources.outside.value : []),
     proposals: sources.proposals.ok ? sources.proposals.value : [],
     scripts: sources.scripts.ok ? sources.scripts.value : [],
     machines: machineProblems(

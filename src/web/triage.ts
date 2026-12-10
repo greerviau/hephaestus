@@ -850,9 +850,7 @@ export function triageRoutes(factory: FactoryPages): Route[] {
     const project = shell?.project;
     const admissions = admissionsFor(factory.intake);
     // Every project's, since a tree can hold a waiting sub-issue of a project the picker leaves out.
-    const everyOutside = context.store.read("issues", () =>
-      factory.intake.issues(["awaiting-owner"]).filter(waitsOnTriage),
-    );
+    const everyOutside = context.store.read("issues", () => factory.intake.waiting());
     const issues = everyOutside.ok
       ? {
           ok: true as const,

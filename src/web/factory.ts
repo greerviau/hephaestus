@@ -82,6 +82,7 @@ export interface FactoryPages {
   intake: Pick<
     Intake,
     | "issue"
+    | "waiting"
     | "issues"
     | "approve"
     | "reject"
