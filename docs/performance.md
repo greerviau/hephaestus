@@ -33,9 +33,11 @@ PERF_CHROME=/path/to/chrome npm run perf:dashboard
 
 - HTML, Script, and CSS: the bytes of the page's HTML and of the same-origin scripts and stylesheets it loads, as served and gzipped.
 - Server: the median time, over five fetches after one warm-up, from the request to the last byte of the HTML.
-- DCL, Load, and TTI: browser timings, only when `PERF_CHROME` names a Chrome or Chromium binary. Each is the median of five loads of the page in a fresh headless tab with the cache off, in milliseconds from navigation start.
+- DCL, Load, and TTI: browser timings, only when `PERF_CHROME` names a Chrome or Chromium binary. Each is the median of five loads of the page in milliseconds from navigation start. Every load runs in the same headless tab, with the cache disabled and the tab's sessionStorage cleared after each load, so no load reuses a file or a kept lazy section from the one before.
 
 The browser run talks to Chrome over the DevTools Protocol, so it needs no browser package. It takes about two minutes. The run fails when a page passes the byte budget below.
+
+`test/perf/browser.test.ts` checks the time to interactive rule on given readings in every `npm test`. With `PERF_CHROME` set, it also runs the browser measurement on a page that blocks its main thread after load and checks that time to interactive ends after that long task; without it, `npm test` skips that part.
 
 Definitions:
 

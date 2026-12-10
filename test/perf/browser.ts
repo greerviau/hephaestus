@@ -27,14 +27,31 @@ new PerformanceObserver(function (list) {
 
 const READ_TIMINGS = `JSON.stringify((function () {
   var nav = performance.getEntriesByType("navigation")[0];
-  var ends = window.__perfLongTasks || [];
-  var lastLong = ends.length ? Math.max.apply(null, ends) : 0;
   return {
     domContentLoaded: nav.domContentLoadedEventEnd,
     load: nav.loadEventEnd,
-    interactive: Math.max(nav.domContentLoadedEventEnd, lastLong)
+    longTaskEnds: window.__perfLongTasks || []
   };
 })())`;
+
+/** What one load reads from the page, in milliseconds from navigation start. */
+export interface LoadReading {
+  domContentLoaded: number;
+  load: number;
+  longTaskEnds: number[];
+}
+
+/**
+ * One load's timings. Time to interactive is the later of DOMContentLoaded, by
+ * which every deferred script has run, and the end of the last long task.
+ */
+export function loadTiming(reading: LoadReading): Omit<PageTiming, "path"> {
+  return {
+    domContentLoaded: reading.domContentLoaded,
+    load: reading.load,
+    interactive: Math.max(reading.domContentLoaded, ...reading.longTaskEnds),
+  };
+}
 
 interface Message {
   id?: number;
@@ -112,9 +129,9 @@ async function devToolsPort(stderr: NodeJS.ReadableStream): Promise<string> {
 }
 
 /**
- * Loads each page `runs` times in a fresh, throttled headless Chrome tab with
- * the cache off, and gives the median DOMContentLoaded, load, and time to
- * interactive for each.
+ * Loads each page `runs` times in one throttled headless Chrome tab, reused for
+ * every load with the cache disabled and its sessionStorage cleared after each
+ * load, and gives the median DOMContentLoaded, load, and time to interactive.
  */
 export async function browserTimings(options: {
   chrome: string;
@@ -171,7 +188,7 @@ export async function browserTimings(options: {
             returnByValue: true,
           });
           runs.push(
-            JSON.parse((read.result as { value: string }).value) as Omit<PageTiming, "path">,
+            loadTiming(JSON.parse((read.result as { value: string }).value) as LoadReading),
           );
           await tab.send("Runtime.evaluate", { expression: "sessionStorage.clear()" });
         }
