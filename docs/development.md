@@ -8,6 +8,7 @@ npm test
 npx titer check          # checks that the change's tests test the change; see below
 npm run test:container   # needs Docker; boots systemd in a privileged container
 npm run test:hermes      # needs Docker; runs the Hermes integration test against a real Hermes
+npm run perf:dashboard   # dashboard bytes and timings on a seeded data set; see docs/performance.md
 ```
 
 ## titer
@@ -31,6 +32,10 @@ The `titer` workflow runs it on every pull request and writes the report to the 
 `npm test` loads `test/setup.ts`, which wraps node:sqlite's `prepare` for the whole run. The first time a statement from `src/` is prepared, the guard asks SQLite for its query plan, with every parameter unbound and so null. A test fails when the plan scans a table that grows with history, as `LARGE_TABLES` in `test/query-plan-guard.ts` lists them, through no index or through a whole index. Its failure gives the SQL and the plan. A scan of a partial index passes, since it reads only the rows the index holds. Statements tests prepare themselves are not checked, and the service never loads the guard.
 
 Fix a caught statement with an index it can use. A statement that must scan, such as a chart over every task, goes on `ALLOWED_SCANS` in the same file, keyed by its SQL with whitespace collapsed, with the reason it scans.
+
+## Dashboard byte budget
+
+`npm test` runs `test/perf/budget.test.ts`, which seeds a month of factory history, loads the main dashboard pages, and fails when a page loads more script or CSS than `BUDGET` in `test/perf/measure.ts` allows. [Performance](performance.md) gives the targets, the budget, and the `npm run perf:dashboard` command that reports the bytes and browser timings.
 
 ## Integration tests
 
