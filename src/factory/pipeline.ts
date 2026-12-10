@@ -125,6 +125,8 @@ interface PipelineOptions {
     | "workflowRuns"
     | "revertPullRequest"
     | "reopenIssue"
+    | "closePullRequest"
+    | "setIssueState"
     | "rateLimitedAt"
   >;
   workers: Pick<WorkerManager, "readyWorkers" | "worker" | "heldThreads">;
@@ -753,7 +755,10 @@ export class Pipeline {
    * finished task, one the owner parked, one whose work is in flight, which a move would run
    * twice, and a rollback.
    */
-  private refuseUnmovable(task: Task, tool: "queue_work" | "start_work" | "defer_work"): void {
+  private refuseUnmovable(
+    task: Task,
+    tool: "queue_work" | "start_work" | "defer_work" | "drop_task",
+  ): void {
     const id = String(task.id);
     if (task.stage === "Done" || task.stage === "Abandoned") {
       throw new Error(
@@ -1415,6 +1420,53 @@ export class Pipeline {
         throw new Error(`Task ${String(taskId)} changed since the page was loaded.`);
       }
       return this.toAbandoned(taskId, reason);
+    });
+  }
+
+  /**
+   * The lead's drop_task: closes a task's open PR and its issue, then abandons the task, on the
+   * owner's decision. The task's reason names each close that failed and why, so the owner sees
+   * it; a repeated call, as after a lost reply, tries the closes again.
+   */
+  drop(
+    taskId: number,
+    reason: string,
+  ): Promise<{ task: Task; closed: string[]; notClosed: string[] }> {
+    return this.withTask(taskId, async () => {
+      const task = this.tasks.get(taskId);
+      const repeated = task.stage === "Abandoned" && task.reason?.startsWith(LEAD_DROPPED) === true;
+      if (!repeated) {
+        this.refuseUnmovable(task, "drop_task");
+        this.refuseWhileStarting(task, "dropped");
+        await this.refuseOnUnrecordedMerge(task);
+      }
+      const closed: string[] = [];
+      const notClosed: string[] = [];
+      const close = async (what: string, run: () => Promise<unknown>): Promise<void> => {
+        try {
+          await run();
+          closed.push(what);
+        } catch (error) {
+          notClosed.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      };
+      const { repo, prNumber, issueNumber } = task;
+      if (prNumber !== null) {
+        await close(`PR #${String(prNumber)}`, () =>
+          this.options.github.closePullRequest(repo, prNumber),
+        );
+      }
+      if (issueNumber !== null) {
+        await close(`issue #${String(issueNumber)}`, () =>
+          this.options.github.setIssueState(repo, issueNumber, "closed", "not_planned"),
+        );
+      }
+      const why = `${LEAD_DROPPED}${reason.trim().replace(/[.!?]+$/, "")}${
+        notClosed.length === 0 ? "" : `. Not closed: ${notClosed.join("; ")}`
+      }`;
+      if (repeated) this.tasks.update(taskId, { reason: why });
+      else await this.toAbandoned(taskId, why);
+      return { task: this.tasks.get(taskId), closed, notClosed };
     });
   }
 
@@ -3529,6 +3581,9 @@ function workBegan(task: Task): boolean {
 
 /** The stages the lead's tools move a task from, which hold no work in flight. */
 const MOVABLE: readonly Stage[] = ["Admitted", "Queued", "Escalated"];
+
+/** How the reason of a task the lead dropped on the owner's decision starts. */
+const LEAD_DROPPED = "Dropped on the owner's decision: ";
 
 /** The stage change detail of the lead's restart, which a repeated call with the same brief finds. */
 const LEAD_RESTARTED = "the lead restarted the work";

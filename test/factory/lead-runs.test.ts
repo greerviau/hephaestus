@@ -212,6 +212,8 @@ describe("Lead runs", () => {
     expect(text).toContain("Waits for the parser.");
     expect(text).toContain("Which parser should it use?");
     expect(text).toContain("Use the new parser.");
+    // The owner's answer may be to drop the task, which the lead can carry out.
+    expect(text).toContain("drop it with drop_task when the owner decided to drop it");
     expect(text).toContain("provider refused the request");
   });
 

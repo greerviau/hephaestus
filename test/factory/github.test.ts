@@ -1892,3 +1892,31 @@ describe("GitHub rate limits and concurrency", () => {
     await searchesDone;
   });
 });
+
+describe("closePullRequest", () => {
+  function pulls(state: "open" | "closed"): { github: GitHub; writes: string[] } {
+    const writes: string[] = [];
+    const exec: CommandRun = (_file, args, _cwd, _timeoutMs, input) => {
+      if (args.includes("PATCH")) {
+        writes.push(`${args[args.indexOf("PATCH") + 1] ?? ""} ${input ?? ""}`);
+        return Promise.resolve("{}");
+      }
+      return Promise.resolve(
+        JSON.stringify({ number: 6, html_url: "u", title: "t", state, head: {}, base: {} }),
+      );
+    };
+    return { github: new GitHub("gh", exec), writes };
+  }
+
+  it("closes an open PR", async () => {
+    const { github, writes } = pulls("open");
+    expect(await github.closePullRequest("octo/app", 6)).toBe(true);
+    expect(writes).toEqual(['repos/octo/app/pulls/6 {"state":"closed"}']);
+  });
+
+  it("leaves a closed or merged PR as it is", async () => {
+    const { github, writes } = pulls("closed");
+    expect(await github.closePullRequest("octo/app", 6)).toBe(false);
+    expect(writes).toEqual([]);
+  });
+});

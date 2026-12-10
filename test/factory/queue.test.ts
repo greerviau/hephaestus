@@ -828,3 +828,103 @@ describe("the lead moving escalated and deferred tasks", () => {
     expect(h.tasks.get(id).stage).toBe("Escalated");
   });
 });
+
+describe("the lead dropping a task on the owner's decision", () => {
+  /** A task with an open PR, escalated to the owner, whose answer to drop it goes back to the lead. */
+  async function droppedByOwner(h: Harness, title: string): Promise<number> {
+    const id = admitted(h, title);
+    await escalatedToLead(h, id, 6);
+    await h.pipeline.escalateToOwner(id, "16 review rounds; restart, defer, or drop it?");
+    await h.pipeline.sendToLead(id, "drop it");
+    return id;
+  }
+
+  it("abandons a task with an open PR and closes the PR and the issue, without escalating again", async () => {
+    const h = harness();
+    const id = await droppedByOwner(h, "Endless review");
+    const issue = h.tasks.get(id).issueNumber ?? 0;
+
+    const dropped = await h.pipeline.drop(id, "the owner decided to drop it");
+
+    expect(dropped.task).toMatchObject({ stage: "Abandoned", prNumber: 6 });
+    expect(dropped.closed).toEqual([`PR #6`, `issue #${String(issue)}`]);
+    expect(dropped.notClosed).toEqual([]);
+    expect(h.github.prs.get(6)?.state).toBe("CLOSED");
+    expect(h.github.closed).toEqual([{ number: issue, reason: "not_planned" }]);
+    await h.pipeline.tick();
+    expect(h.tasks.get(id).stage).toBe("Abandoned");
+    expect(h.tasks.events(id).at(-1)).toMatchObject({ kind: "stage:Abandoned" });
+    expect(h.board.at(-1)).toBe(`h${String(id)} Abandoned`);
+  });
+
+  it("abandons the task and says which of the PR and issue it could not close, and why", async () => {
+    const h = harness();
+    const id = await droppedByOwner(h, "Close fails");
+    const issue = h.tasks.get(id).issueNumber ?? 0;
+    h.github.closeFailures.set(6, new Error("Resource not accessible by integration"));
+    h.github.closeFailures.set(issue, new Error("GitHub is down"));
+
+    const dropped = await h.pipeline.drop(id, "the owner decided to drop it");
+
+    expect(dropped.task.stage).toBe("Abandoned");
+    expect(dropped.closed).toEqual([]);
+    expect(dropped.notClosed).toEqual([
+      "PR #6: Resource not accessible by integration",
+      `issue #${String(issue)}: GitHub is down`,
+    ]);
+    expect(h.github.prs.get(6)?.state).toBe("OPEN");
+    // The reason the owner sees on the task says what stays open and why.
+    expect(dropped.task.reason).toBe(
+      `Dropped on the owner's decision: the owner decided to drop it. Not closed: PR #6: Resource not accessible by integration; issue #${String(issue)}: GitHub is down`,
+    );
+
+    // A repeated call, as after a lost reply, tries the closes again instead of refusing.
+    h.github.closeFailures.clear();
+    const again = await h.pipeline.drop(id, "the owner decided to drop it");
+    expect(again.closed).toEqual([`PR #6`, `issue #${String(issue)}`]);
+    expect(h.github.prs.get(6)?.state).toBe("CLOSED");
+    expect(again.task).toMatchObject({
+      stage: "Abandoned",
+      reason: "Dropped on the owner's decision: the owner decided to drop it",
+    });
+  });
+
+  it("abandons a task with no PR and closes its issue", async () => {
+    const h = harness();
+    const id = admitted(h, "Never started");
+    const issue = h.tasks.get(id).issueNumber ?? 0;
+    await h.pipeline.escalateToOwner(id, "is this still wanted?");
+
+    const dropped = await h.pipeline.drop(id, "the owner no longer wants it");
+
+    expect(dropped.task.stage).toBe("Abandoned");
+    expect(dropped.closed).toEqual([`issue #${String(issue)}`]);
+    expect(dropped.notClosed).toEqual([]);
+  });
+
+  it("refuses to drop a finished, parked, or running task", async () => {
+    const h = harness();
+    const done = admitted(h, "Done");
+    const parked = admitted(h, "Parked");
+    const running = admitted(h, "Running");
+    await h.pipeline.abandon(done, "dropped");
+    await h.pipeline.escalateToOwner(parked, "needs a decision");
+    await h.pipeline.park(parked, {});
+    await h.pipeline.queue(running, "brief");
+
+    await expect(h.pipeline.drop(done, "drop")).rejects.toThrow(/Abandoned, so drop_task/);
+    await expect(h.pipeline.drop(parked, "drop")).rejects.toThrow(/parked/);
+    await expect(h.pipeline.drop(running, "drop")).rejects.toThrow(/Implementing/);
+    expect(h.github.closed).toEqual([]);
+  });
+
+  it("settles a PR merged outside Hephaestus instead of dropping the task", async () => {
+    const h = harness();
+    const id = await droppedByOwner(h, "Merged meanwhile");
+    h.github.prs.set(6, pr(6, SHA, { state: "MERGED", mergeSha: MERGE }));
+
+    await expect(h.pipeline.drop(id, "drop")).rejects.toThrow(/merged outside Hephaestus/);
+    expect(h.tasks.get(id).stage).toBe("Done");
+    expect(h.github.closed).toEqual([]);
+  });
+});

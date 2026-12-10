@@ -151,7 +151,7 @@ sequenceDiagram
 6. The merge gate (`src/factory/gate.ts`) merges when the project's policy allows: checks passed, the review approved the head, no escalation path matched, the deploy requirements allow it, and no merge hold is set. Otherwise it escalates with the reason.
 7. Validation watches the merge commit's checks on the default branch. When they pass, or the repo runs none there, the task is done. When they fail and the policy has `autoRevert`, Hephaestus merges a revert PR under the same gate and starts the task again.
 
-A thread that fails, asks a question, or gives no valid result block escalates its task to the lead, which restarts it with `start_work` or escalates it to the owner. A thread that stops on a usage limit waits for the reset, or moves to the job's backup model, and is not counted as a failure. [The factory](factory.md) covers each rule.
+A thread that fails, asks a question, or gives no valid result block escalates its task to the lead, which restarts it with `start_work`, drops it with `drop_task` on the owner's decision, or escalates it to the owner. A thread that stops on a usage limit waits for the reset, or moves to the job's backup model, and is not counted as a failure. [The factory](factory.md) covers each rule.
 
 ## Config versions and deploys
 
