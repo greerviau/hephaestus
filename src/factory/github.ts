@@ -1405,6 +1405,17 @@ export class GitHub {
     return summarize(JSON.parse(after) as RestIssue);
   }
 
+  async closePullRequest(repo: string, number: number): Promise<boolean> {
+    const current = await this.pullOnly(repo, number);
+    if (current.state === "closed") return false;
+    await this.gh(
+      ["api", "--method", "PATCH", `repos/${repo}/pulls/${String(number)}`, "--input", "-"],
+      undefined,
+      JSON.stringify({ state: "closed" }),
+    );
+    return true;
+  }
+
   /** One pull request, from the pulls API, which answers 404 for an issue's number too. */
   private async pullOnly(repo: string, number: number): Promise<RestPull> {
     try {

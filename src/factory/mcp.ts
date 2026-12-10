@@ -281,6 +281,21 @@ const FACTORY_TOOLS = [
       summary(await pipeline.escalateToOwner(task_id, reason)),
   }),
   tool({
+    name: "drop_task",
+    description:
+      "Abandon a task the owner decided to drop, closing its open PR without merging and its issue as not planned: an admitted or queued task, or one escalated to you or to the owner. Use it only on the owner's decision. The answer lists what was closed in `closed` and each close that failed, with why, in `not_closed`; the task is abandoned either way, and its reason, which the owner sees, names each close that failed, so do not escalate it again. Calling it again on the dropped task tries the failed closes again. A finished task, one the owner parked, and one whose work is under way are refused, and the error says what to do instead.",
+    shape: {
+      task_id: z.number().int(),
+      reason: z.string().min(1).describe("the owner's decision to drop it, in their words"),
+    },
+    roles: ["lead"],
+    readOnly: false,
+    run: async ({ task_id, reason }, { pipeline, summary }) => {
+      const { task, closed, notClosed } = await pipeline.drop(task_id, reason);
+      return { ...summary(task), closed, not_closed: notClosed };
+    },
+  }),
+  tool({
     name: "park_task",
     description: `Set aside a task that waits on the owner's answer, only when the owner asks for it in the conversation. Its worker is freed and its branch and PR stay. The owner is alerted again after the hours given, ${String(DEFAULT_PARK_HOURS)} when none are, and the task waits on them again. A task that waits for a merge approval, or for a decision on a failed step, cannot be parked; relay the error as given.`,
     shape: {

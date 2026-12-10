@@ -1234,6 +1234,14 @@ describe("FactoryMcp", () => {
       await c.callTool({ name: "escalate", arguments: { task_id: task.id, reason: "owner call" } }),
     );
     expect(escalated).toMatchObject({ stage: "Escalated", escalated_to: "owner" });
+    const dropped = json(
+      await c.callTool({ name: "drop_task", arguments: { task_id: task.id, reason: "drop it" } }),
+    );
+    expect(dropped).toMatchObject({
+      stage: "Abandoned",
+      closed: ["issue #5"],
+      not_closed: [],
+    });
     await c.close();
   });
 

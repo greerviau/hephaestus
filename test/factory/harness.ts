@@ -139,6 +139,8 @@ export class FakeGitHub {
   }
   /** Issues closed through `setIssueState`, in order. */
   closed: { number: number; reason: string | undefined }[] = [];
+  /** Closes of these issue or PR numbers fail with the error given. */
+  closeFailures = new Map<number, Error>();
   setIssueState(
     _repo: string,
     number: number,
@@ -147,6 +149,8 @@ export class FakeGitHub {
   ): Promise<{ issue: IssueSummary; changed: boolean }> {
     const issue = this.issues.get(number);
     if (issue === undefined) return Promise.reject(new Error("no issue"));
+    const failure = state === "closed" ? this.closeFailures.get(number) : undefined;
+    if (failure !== undefined) return Promise.reject(failure);
     this.writes.push(state === "closed" ? "close" : "open");
     if (state === "closed") this.closed.push({ number, reason });
     issue.state = state === "closed" ? "CLOSED" : "OPEN";
@@ -399,6 +403,15 @@ export class FakeGitHub {
     this.ghReads.push(`runs:${sha}`);
     if (this.runningWorkflows.has(sha)) return Promise.resolve("unfinished");
     return Promise.resolve(this.finishedWorkflows.has(sha) ? "finished" : "none");
+  }
+  closePullRequest(_repo: string, number: number): Promise<boolean> {
+    const pr = this.prs.get(number);
+    if (pr === undefined) return Promise.reject(new Error(`no PR ${String(number)}`));
+    const failure = this.closeFailures.get(number);
+    if (failure !== undefined) return Promise.reject(failure);
+    if (pr.state !== "OPEN") return Promise.resolve(false);
+    pr.state = "CLOSED";
+    return Promise.resolve(true);
   }
   revertPullRequest(_repo: string, number: number): Promise<number> {
     this.reverted.push(number);

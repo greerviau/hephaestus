@@ -361,6 +361,12 @@ describe("rolePrompt", () => {
     expect(rolePrompt("improver", "")).toContain("propose_version");
   });
 
+  it("tell the lead to drop a task on the owner's decision and to offer the owner only choices its tools carry out", () => {
+    const lead = collapse(shippedInstructions("lead"));
+    expect(lead).toContain("`drop_task` it when the owner decided to drop it");
+    expect(lead).toContain("offer only choices you can carry out with your tools");
+  });
+
   it("tell the improver to load a new skill in the same proposal and to say what loads it", () => {
     const improver = shippedInstructions("improver");
     expect(improver).toContain("`factory.threadSkills`");
