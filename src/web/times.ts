@@ -11,24 +11,31 @@ export const TIMES_SCRIPT_TAG = `<script src="${TIMES_SCRIPT_PATH}" defer></scri
 export const ZONE_COOKIE = "hephaestus_tz";
 
 /**
- * Rewrites each `time[data-local]` the server wrote in UTC into the
- * browser's zone, with no zone suffix, and puts the full date, time, and
- * zone name in its title. `data-local="day"` shows the date alone and
- * `data-local="hm"` the time alone, and `data-local="title"` keeps the text,
- * such as a time left, and sets only the title; otherwise a time from today shows alone
- * and any other shows with its date, as "Nov 28 12:00". A time the clock
- * shows twice, in the hour repeated when daylight saving ends, adds the
- * zone's short name, as "Nov 1 01:00 EDT" and "Nov 1 01:00 EST". It keeps the
- * browser's zone in a cookie for the server, and watches the page, so times
- * a live refresh or a swapped pane brings in are rewritten too.
+ * Rewrites each time[data-local] element the server wrote in UTC into the
+ * browser's zone, with no zone suffix. data-local="day" shows the date
+ * alone and data-local="hm" the time alone, and data-local="title" keeps
+ * the text, such as a time left; otherwise a time from today shows alone and
+ * any other shows with its date, as "Nov 28 12:00". A time the clock shows
+ * twice, in the hour repeated when daylight saving ends, adds the zone's
+ * short name, as "Nov 1 01:00 EDT" and "Nov 1 01:00 EST". The full date,
+ * time, and zone name go in a time's title when the pointer or focus first
+ * reaches it. It keeps the browser's zone in a cookie for the server, and
+ * watches the page, so times a live refresh or a swapped pane brings in are
+ * rewritten too.
+ *
+ * The first Intl call on a page costs tens of milliseconds on a slow machine,
+ * so the zone is read when the browser is next idle, after the page has
+ * rendered and its times show, rather than while the page loads.
  */
 export const TIMES_SCRIPT = `(function () {
   var MONTHS = ${JSON.stringify(MONTHS)};
-  var zone = "";
-  try {
-    zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-  } catch (e) {}
-  if (zone) {
+
+  function storeZone() {
+    var zone = "";
+    try {
+      zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch (e) {}
+    if (!zone) return;
     var want = "${ZONE_COOKIE}=" + encodeURIComponent(zone);
     if (document.cookie.split("; ").indexOf(want) < 0) {
       document.cookie = want + "; Path=/; SameSite=Strict; Max-Age=31536000";
@@ -76,7 +83,6 @@ export const TIMES_SCRIPT = `(function () {
     var at = new Date(el.getAttribute("datetime"));
     if (isNaN(at.getTime())) return;
     var mode = el.getAttribute("data-local");
-    el.title = full(at);
     el.setAttribute("data-shown", "");
     if (mode === "title") return;
     var hm = pad(at.getHours()) + ":" + pad(at.getMinutes());
@@ -90,6 +96,17 @@ export const TIMES_SCRIPT = `(function () {
     el.textContent = text;
   }
 
+  // The browser reads a title when its tooltip opens, after the pointer has rested, so setting it on arrival is in time.
+  function titled(event) {
+    var target = event.target;
+    var el = target && target.closest ? target.closest("time[data-local]") : null;
+    if (!el || el.hasAttribute("data-titled")) return;
+    var at = new Date(el.getAttribute("datetime"));
+    if (isNaN(at.getTime())) return;
+    el.title = full(at);
+    el.setAttribute("data-titled", "");
+  }
+
   function all() {
     var now = new Date();
     var els = document.querySelectorAll("time[data-local]:not([data-shown])");
@@ -97,6 +114,10 @@ export const TIMES_SCRIPT = `(function () {
   }
 
   all();
+  if (window.requestIdleCallback) window.requestIdleCallback(storeZone, { timeout: 2000 });
+  else setTimeout(storeZone, 0);
+  document.addEventListener("pointerover", titled);
+  document.addEventListener("focusin", titled);
   if (window.MutationObserver) {
     new MutationObserver(all).observe(document.documentElement, { childList: true, subtree: true });
   }

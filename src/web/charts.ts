@@ -19,6 +19,11 @@ export interface Series {
   hatch?: boolean;
 }
 
+/** A drawing coordinate to a tenth, with no ".0" on a whole number, since charts hold hundreds. */
+function coord(value: number): string {
+  return String(Number(value.toFixed(1)));
+}
+
 function plain(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
 }
@@ -40,7 +45,7 @@ function gridline(
   value: number,
   format: (value: number) => string = plain,
 ): string {
-  return `<line x1="${String(left)}" x2="${String(width)}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${value === 0 ? "var(--axis)" : "var(--grid)"}"/><text x="${String(left - 8)}" y="${(y + 4).toFixed(1)}" text-anchor="end">${escapeHtml(format(Number(value.toFixed(2))))}</text>`;
+  return `<line x1="${String(left)}" x2="${String(width)}" y1="${coord(y)}" y2="${coord(y)}" stroke="${value === 0 ? "var(--axis)" : "var(--grid)"}"/><text x="${String(left - 8)}" y="${coord(y + 4)}" text-anchor="end">${escapeHtml(format(Number(value.toFixed(2))))}</text>`;
 }
 
 /** Which labels to print so they do not collide: evenly spaced, always the last. */
@@ -66,7 +71,7 @@ function hit(
   tip: readonly string[],
   mark = "",
 ): string {
-  return `<g class="hit" data-tip="${escapeHtml(tip.join("\n"))}"><rect x="${rect.x.toFixed(1)}" y="${rect.y.toFixed(1)}" width="${rect.width.toFixed(1)}" height="${rect.height.toFixed(1)}"/>${mark}</g>`;
+  return `<g class="hit" data-tip="${escapeHtml(tip.join("\n"))}"><rect x="${coord(rect.x)}" y="${coord(rect.y)}" width="${coord(rect.width)}" height="${coord(rect.height)}"/>${mark}</g>`;
 }
 
 function hatchFill(color: string): string {
@@ -142,7 +147,7 @@ export function columns(options: ColumnsOptions): string {
         y -= barHeight;
         // A 1px gap keeps stacked segments apart without leaning on their colors.
         parts.push(
-          `<rect x="${x}" y="${(y + 1).toFixed(1)}" width="${barWidth}" height="${Math.max(1, barHeight - 1).toFixed(1)}" rx="2" fill="${series.hatch === true ? `url(#${escapeHtml(hatchId)})` : series.color}"/>`,
+          `<rect x="${x}" y="${coord(y + 1)}" width="${barWidth}" height="${coord(Math.max(1, barHeight - 1))}" rx="2" fill="${series.hatch === true ? `url(#${escapeHtml(hatchId)})` : series.color}"/>`,
         );
       }
     });
@@ -164,8 +169,8 @@ export function columns(options: ColumnsOptions): string {
       gridline(left, width, top + plotHeight - (value / scale.max) * plotHeight, value, tick),
     ),
     ...stacks(wideHatch, (index) => ({
-      x: barX(index).toFixed(1),
-      width: barWidth.toFixed(1),
+      x: coord(barX(index)),
+      width: coord(barWidth),
     })),
   ];
   options.labels.forEach((label, index) => {
@@ -173,7 +178,7 @@ export function columns(options: ColumnsOptions): string {
     const last = index === count - 1 && count > 1;
     const x = barX(index);
     wide.push(
-      `<text x="${(last ? x + barWidth : x + barWidth / 2).toFixed(1)}" y="${String(height - 6)}" text-anchor="${last ? "end" : "middle"}">${escapeHtml(label)}</text>`,
+      `<text x="${coord(last ? x + barWidth : x + barWidth / 2)}" y="${String(height - 6)}" text-anchor="${last ? "end" : "middle"}">${escapeHtml(label)}</text>`,
     );
   });
   // Drawn last so they sit above the bars and gridlines and take the pointer.
@@ -192,8 +197,8 @@ export function columns(options: ColumnsOptions): string {
   const narrow: string[] = [
     pattern(narrowHatch),
     ...ticks.map((value) => {
-      const y = (top + plotHeight - (value / scale.max) * plotHeight).toFixed(1);
-      return `<line x1="0" x2="100%" y1="${y}" y2="${y}" stroke="${value === 0 ? "var(--axis)" : "var(--grid)"}"/><text x="-8" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end">${escapeHtml(tick(Number(value.toFixed(2))))}</text>`;
+      const y = coord(top + plotHeight - (value / scale.max) * plotHeight);
+      return `<line x1="0" x2="100%" y1="${y}" y2="${y}" stroke="${value === 0 ? "var(--axis)" : "var(--grid)"}"/><text x="-8" y="${coord(Number(y) + 4)}" text-anchor="end">${escapeHtml(tick(Number(value.toFixed(2))))}</text>`;
     }),
     ...stacks(narrowHatch, (index) => ({ x: pct(shareX(index)), width: pct(shareBar) })),
   ];
@@ -207,7 +212,7 @@ export function columns(options: ColumnsOptions): string {
   });
   options.labels.forEach((label, index) => {
     narrow.push(
-      `<g class="hit" data-tip="${escapeHtml(tip(label, index).join("\n"))}"><rect x="${pct(share * index)}" y="${top.toFixed(1)}" width="${pct(share)}" height="${plotHeight.toFixed(1)}"/></g>`,
+      `<g class="hit" data-tip="${escapeHtml(tip(label, index).join("\n"))}"><rect x="${pct(share * index)}" y="${coord(top)}" width="${pct(share)}" height="${coord(plotHeight)}"/></g>`,
     );
   });
 
@@ -260,7 +265,7 @@ export function line(options: LineOptions): string {
       pen = "M";
       return;
     }
-    path += `${pen}${x(index).toFixed(1)},${y(value).toFixed(1)}`;
+    path += `${pen}${coord(x(index))},${coord(y(value))}`;
     pen = "L";
     // A reading with no reading on either side has no line segment, so it needs a mark of its own.
     if (
@@ -268,7 +273,7 @@ export function line(options: LineOptions): string {
       (options.values[index + 1] ?? null) === null
     ) {
       dots.push(
-        `<circle cx="${x(index).toFixed(1)}" cy="${y(value).toFixed(1)}" r="3" fill="${options.color}"/>`,
+        `<circle cx="${coord(x(index))}" cy="${coord(y(value))}" r="3" fill="${options.color}"/>`,
       );
     }
   });
@@ -292,7 +297,7 @@ export function line(options: LineOptions): string {
         ],
         value === null
           ? ""
-          : `<circle class="pt" cx="${x(index).toFixed(1)}" cy="${y(value).toFixed(1)}" r="4" fill="${options.color}"/>`,
+          : `<circle class="pt" cx="${coord(x(index))}" cy="${coord(y(value))}" r="4" fill="${options.color}"/>`,
       ),
     );
   });
@@ -405,7 +410,7 @@ export function plot(figure: PlotFigure): string {
     parts.push(gridline(left, width - right, y(value), value, tick));
   }
   const dot = (cx: number, cy: number, index: number, tip: readonly string[]): string =>
-    `<g class="hit" data-tip="${escapeHtml(tip.join("\n"))}"><circle class="dot" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4" fill="${color(index)}" stroke="var(--bg)" stroke-width="2"/></g>`;
+    `<g class="hit" data-tip="${escapeHtml(tip.join("\n"))}"><circle class="dot" cx="${coord(cx)}" cy="${coord(cy)}" r="4" fill="${color(index)}" stroke="var(--bg)" stroke-width="2"/></g>`;
   const path = (points: readonly { x: number; y: number | null }[], index: number): string => {
     let d = "";
     let pen = "M";
@@ -414,7 +419,7 @@ export function plot(figure: PlotFigure): string {
         pen = "M";
         continue;
       }
-      d += `${pen}${point.x.toFixed(1)},${y(point.y).toFixed(1)}`;
+      d += `${pen}${coord(point.x)},${coord(y(point.y))}`;
       pen = "L";
     }
     return d === ""
@@ -439,7 +444,7 @@ export function plot(figure: PlotFigure): string {
           const x = center(index) - group / 2 + barWidth * at;
           // A 2px gap keeps neighbouring bars apart without leaning on their colors.
           parts.push(
-            `<rect class="bar" x="${(x + 1).toFixed(1)}" y="${y(value).toFixed(1)}" width="${Math.max(1, barWidth - 2).toFixed(1)}" height="${(top + plotHeight - y(value)).toFixed(1)}" rx="2" fill="${color(at)}"/>`,
+            `<rect class="bar" x="${coord(x + 1)}" y="${coord(y(value))}" width="${coord(Math.max(1, barWidth - 2))}" height="${coord(top + plotHeight - y(value))}" rx="2" fill="${color(at)}"/>`,
           );
         });
       });
@@ -456,7 +461,7 @@ export function plot(figure: PlotFigure): string {
         for (const point of series.points) {
           if (point.y !== null) {
             parts.push(
-              `<circle cx="${center(point.x).toFixed(1)}" cy="${y(point.y).toFixed(1)}" r="${figure.mark === "point" ? "4" : "2"}" fill="${color(at)}"/>`,
+              `<circle cx="${coord(center(point.x))}" cy="${coord(y(point.y))}" r="${figure.mark === "point" ? "4" : "2"}" fill="${color(at)}"/>`,
             );
           }
         }
@@ -470,7 +475,7 @@ export function plot(figure: PlotFigure): string {
     labels.forEach((label, index) => {
       if (shown.has(index)) {
         parts.push(
-          `<text x="${center(index).toFixed(1)}" y="${String(height - 8)}" text-anchor="middle">${escapeHtml(label)}</text>`,
+          `<text x="${coord(center(index))}" y="${String(height - 8)}" text-anchor="middle">${escapeHtml(label)}</text>`,
         );
       }
     });
@@ -511,7 +516,7 @@ export function plot(figure: PlotFigure): string {
     for (let step = 0; step <= 4; step++) {
       const value = from + (span * step) / 4;
       parts.push(
-        `<text x="${x(value).toFixed(1)}" y="${String(height - 8)}" text-anchor="${step === 0 ? "start" : step === 4 ? "end" : "middle"}">${escapeHtml(time ? timeReading(value) : tick(value))}</text>`,
+        `<text x="${coord(x(value))}" y="${String(height - 8)}" text-anchor="${step === 0 ? "start" : step === 4 ? "end" : "middle"}">${escapeHtml(time ? timeReading(value) : tick(value))}</text>`,
       );
     }
     const xName = figure.xLabel ?? "";

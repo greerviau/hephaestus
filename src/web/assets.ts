@@ -2,10 +2,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { BRAND_FILES, brandPath, readBrandFile } from "./brand.js";
 import { CHART_TIP_SCRIPT, CHART_TIP_SCRIPT_PATH } from "./chart-tip.js";
 import { STYLESHEET_PATH } from "./html.js";
-import { contentTag, sendAsset } from "./http.js";
+import { encodings, sendAsset, type Encoded } from "./http.js";
 import { LAZY_SCRIPT, LAZY_SCRIPT_PATH } from "./lazy.js";
 import { LIGHTBOX_SCRIPT, LIGHTBOX_SCRIPT_PATH } from "./lightbox.js";
 import { LIVE_SCRIPT, LIVE_SCRIPT_PATH } from "./live.js";
+import { minifyScript, minifyStyle } from "./minify.js";
 import { OVERRIDES_SCRIPT, OVERRIDES_SCRIPT_PATH } from "./overrides.js";
 import { PENDING_SCRIPT, PENDING_SCRIPT_PATH } from "./pending.js";
 import { PROJECT_FILTER_SCRIPT, PROJECT_FILTER_SCRIPT_PATH } from "./project-filter.js";
@@ -26,10 +27,12 @@ interface Asset {
   image?: true;
 }
 
-const SCRIPT = "text/javascript; charset=utf-8";
+function script(text: string): Asset {
+  return { contentType: "text/javascript; charset=utf-8", body: () => minifyScript(text) };
+}
 
-function code(contentType: string, text: string): Asset {
-  return { contentType, body: () => text };
+function style(text: string): Asset {
+  return { contentType: "text/css; charset=utf-8", body: () => minifyStyle(text) };
 }
 
 /**
@@ -37,27 +40,27 @@ function code(contentType: string, text: string): Asset {
  * login page needs the stylesheet and icons before a session exists.
  */
 export const ASSETS: ReadonlyMap<string, Asset> = new Map([
-  [STYLESHEET_PATH, code("text/css; charset=utf-8", STYLESHEET)],
-  [LIVE_SCRIPT_PATH, code(SCRIPT, LIVE_SCRIPT)],
-  [PENDING_SCRIPT_PATH, code(SCRIPT, PENDING_SCRIPT)],
-  [UNCHANGED_SCRIPT_PATH, code(SCRIPT, UNCHANGED_SCRIPT)],
-  [LAZY_SCRIPT_PATH, code(SCRIPT, LAZY_SCRIPT)],
-  [LIGHTBOX_SCRIPT_PATH, code(SCRIPT, LIGHTBOX_SCRIPT)],
-  [CHART_TIP_SCRIPT_PATH, code(SCRIPT, CHART_TIP_SCRIPT)],
-  [PROJECT_FILTER_SCRIPT_PATH, code(SCRIPT, PROJECT_FILTER_SCRIPT)],
-  [PROVIDER_CHOICE_SCRIPT_PATH, code(SCRIPT, PROVIDER_CHOICE_SCRIPT)],
-  [TRIAGE_SCRIPT_PATH, code(SCRIPT, TRIAGE_SCRIPT)],
-  [TIMES_SCRIPT_PATH, code(SCRIPT, TIMES_SCRIPT)],
-  [OVERRIDES_SCRIPT_PATH, code(SCRIPT, OVERRIDES_SCRIPT)],
-  [SUGGEST_SCRIPT_PATH, code(SCRIPT, SUGGEST_SCRIPT)],
-  [SCHEDULE_PICKER_SCRIPT_PATH, code(SCRIPT, SCHEDULE_PICKER_SCRIPT)],
+  [STYLESHEET_PATH, style(STYLESHEET)],
+  [LIVE_SCRIPT_PATH, script(LIVE_SCRIPT)],
+  [PENDING_SCRIPT_PATH, script(PENDING_SCRIPT)],
+  [UNCHANGED_SCRIPT_PATH, script(UNCHANGED_SCRIPT)],
+  [LAZY_SCRIPT_PATH, script(LAZY_SCRIPT)],
+  [LIGHTBOX_SCRIPT_PATH, script(LIGHTBOX_SCRIPT)],
+  [CHART_TIP_SCRIPT_PATH, script(CHART_TIP_SCRIPT)],
+  [PROJECT_FILTER_SCRIPT_PATH, script(PROJECT_FILTER_SCRIPT)],
+  [PROVIDER_CHOICE_SCRIPT_PATH, script(PROVIDER_CHOICE_SCRIPT)],
+  [TRIAGE_SCRIPT_PATH, script(TRIAGE_SCRIPT)],
+  [TIMES_SCRIPT_PATH, script(TIMES_SCRIPT)],
+  [OVERRIDES_SCRIPT_PATH, script(OVERRIDES_SCRIPT)],
+  [SUGGEST_SCRIPT_PATH, script(SUGGEST_SCRIPT)],
+  [SCHEDULE_PICKER_SCRIPT_PATH, script(SCHEDULE_PICKER_SCRIPT)],
   ...Object.entries(BRAND_FILES).map(([name, contentType]): [string, Asset] => [
     brandPath(name),
     { contentType, body: () => readBrandFile(name), image: true },
   ]),
 ]);
 
-const bodies = new Map<string, { body: string | Buffer; etag: string }>();
+const bodies = new Map<string, Encoded>();
 
 /** Answers a GET or HEAD for the asset at `path`. False when no asset is there. */
 export function serveAsset(
@@ -70,20 +73,19 @@ export function serveAsset(
   if (asset === undefined || (method !== "GET" && method !== "HEAD")) return false;
   let served = bodies.get(path);
   if (served === undefined) {
-    const body = asset.body();
-    served = { body, etag: contentTag(body) };
+    // An image is compressed already, so only scripts and styles get a gzip copy.
+    served = encodings(asset.body(), asset.image !== true);
     bodies.set(path, served);
   }
-  const { body, etag } = served;
   if (asset.image === true) {
     response.writeHead(200, {
       "content-type": asset.contentType,
       "cache-control": "public, max-age=86400",
       "x-content-type-options": "nosniff",
     });
-    response.end(method === "HEAD" ? undefined : body);
+    response.end(method === "HEAD" ? undefined : served.plain.body);
   } else {
-    sendAsset(request, response, asset.contentType, body, etag);
+    sendAsset(request, response, asset.contentType, served);
   }
   return true;
 }
