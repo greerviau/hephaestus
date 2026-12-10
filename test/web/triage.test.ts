@@ -487,6 +487,22 @@ describe("Triage after a project is removed", () => {
     expect(row).toContain("Not workable");
     expect(row).not.toContain('name="pick"');
   });
+
+  it("lists an issue under a removed project's container once, as its own tree", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    projects(dashboard, ["octo/site"]);
+    h.github.add({ number: 1, title: "Root" });
+    h.github.addIn("octo/site", { number: 20, title: "Middle", parent: 1 });
+    h.github.add({ number: 3, title: "Leaf", parent: { repo: "octo/site", number: 20 } });
+    await h.intake.poll();
+
+    projects(dashboard, []);
+    const triage = (await dashboard.get("/triage")).html;
+
+    expect(listed(triage).filter((number) => number === 3)).toEqual([3]);
+    expect(triage).toMatch(/data-key="octo\/app#3">[\s\S]*?Listed on its own/);
+  });
 });
 
 describe("Home with outside issues", () => {

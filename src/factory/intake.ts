@@ -134,7 +134,8 @@ type IssueChild = { tracked: TrackedIssue; sub?: SubIssue } | { sub: SubIssue };
  * Where an issue in a waiting tree stands for Hephaestus: an issue that waits on Triage with it; a
  * factory-filed issue that waits for admission; admitted, rejected, or closed; open in a repo that
  * is not a factory project; open in a factory project that intake has not read; or tracked under a
- * sub-issue Hephaestus does not track, which breaks intake's links, so it heads a tree of its own.
+ * sub-issue in a repo that is not a factory project, which breaks intake's links, so it heads a
+ * tree of its own.
  */
 export type TreeStatus =
   | "waiting"
@@ -1453,10 +1454,11 @@ export class Intake {
     this.walk(repo, number, ({ ref, above, depth, tracked, sub, title }) => {
       let status: TreeStatus;
       if (tracked !== undefined) {
-        // The walk goes below an issue intake does not track only when it is a container issue
-        // outside the factory's projects.
+        // The walk goes below an issue outside the factory's projects only when it is a container,
+        // and intake breaks its tree there, so a tracked issue under it heads a tree of its own.
         status =
-          above !== undefined && above.tracked === undefined
+          above !== undefined &&
+          (above.tracked === undefined || projectFor(projects, above.ref.repo) === undefined)
             ? "own-tree"
             : onTriage(tracked, projects)
               ? "waiting"
