@@ -229,7 +229,7 @@ describe("the lead's queue", () => {
     await expect(h.pipeline.defer(id, "later", 999)).rejects.toThrow(/no task 999/);
   });
 
-  it("refuses to defer a queued task whose launch may already have started a thread", async () => {
+  it("refuses to defer or drop a queued task whose launch may already have started a thread", async () => {
     const h = harness();
     const id = admitted(h, "Launching");
     h.pipeline.setPaused(true);
@@ -238,7 +238,11 @@ describe("the lead's queue", () => {
     lostLaunch(h, id);
     await expect(h.pipeline.defer(id, "later")).rejects.toThrow(/starting/);
     await expect(h.pipeline.queue(id, "another brief")).rejects.toThrow(/starting/);
+    await expect(h.pipeline.drop(id, "drop it")).rejects.toThrow(
+      /starting, so it can no longer be dropped/,
+    );
     expect(h.tasks.get(id)).toMatchObject({ stage: "Queued", brief: "brief" });
+    expect(h.github.closed).toEqual([]);
   });
 
   it("replays a queued task's lost launch though tasks ahead of it are held back", async () => {
