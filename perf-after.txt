@@ -1,0 +1,24 @@
+Page                                 HTML     HTML gzip  Script   Script gzip  CSS      CSS gzip  Server  DCL     Load    TTI
+Home (/)                             12.7 KB  2.4 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   27 ms   283 ms  307 ms  408 ms
+Work (/work)                         12.1 KB  2.2 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   14 ms   268 ms  290 ms  391 ms
+Work, finished (/work?tab=finished)  29.2 KB  3.1 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   13 ms   278 ms  303 ms  400 ms
+Task (/work/244)                     8.9 KB   2.3 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   6 ms    254 ms  266 ms  361 ms
+Analytics (/analytics)               86.8 KB  7.9 KB     6.7 KB   2.8 KB       52.5 KB  11.2 KB   23 ms   302 ms  328 ms  443 ms
+Triage (/triage)                     27.9 KB  3.3 KB     14.3 KB  5.3 KB       52.5 KB  11.2 KB   21 ms   309 ms  340 ms  451 ms
+
+Page                                 HTML     HTML gzip  Script   Script gzip  CSS      CSS gzip  Server  DCL     Load    TTI
+Home (/)                             12.7 KB  2.4 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   28 ms   252 ms  271 ms  371 ms
+Work (/work)                         12.1 KB  2.2 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   15 ms   254 ms  275 ms  377 ms
+Work, finished (/work?tab=finished)  29.2 KB  3.1 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   14 ms   294 ms  318 ms  419 ms
+Task (/work/244)                     8.9 KB   2.3 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   6 ms    238 ms  251 ms  348 ms
+Analytics (/analytics)               86.8 KB  7.9 KB     6.7 KB   2.8 KB       52.5 KB  11.2 KB   24 ms   326 ms  374 ms  1468 ms
+Triage (/triage)                     27.9 KB  3.3 KB     14.3 KB  5.3 KB       52.5 KB  11.2 KB   20 ms   330 ms  356 ms  463 ms
+
+Page                                 HTML     HTML gzip  Script   Script gzip  CSS      CSS gzip  Server  DCL     Load    TTI
+Home (/)                             12.7 KB  2.4 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   27 ms   278 ms  298 ms  399 ms
+Work (/work)                         12.1 KB  2.2 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   14 ms   255 ms  275 ms  378 ms
+Work, finished (/work?tab=finished)  29.2 KB  3.1 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   14 ms   289 ms  317 ms  419 ms
+Task (/work/244)                     8.9 KB   2.3 KB     7.6 KB   3.2 KB       52.5 KB  11.2 KB   5 ms    257 ms  271 ms  372 ms
+Analytics (/analytics)               86.8 KB  7.9 KB     6.7 KB   2.8 KB       52.5 KB  11.2 KB   23 ms   317 ms  359 ms  456 ms
+Triage (/triage)                     27.9 KB  3.3 KB     14.3 KB  5.3 KB       52.5 KB  11.2 KB   20 ms   309 ms  331 ms  433 ms
+
