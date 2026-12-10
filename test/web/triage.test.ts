@@ -452,6 +452,7 @@ describe("Triage after a project is removed", () => {
     projects(dashboard, []);
     const triage = (await dashboard.get("/triage")).html;
     const home = (await dashboard.get("/")).html;
+    const work = (await dashboard.get("/work?tab=needs")).html;
 
     expect(new Set(listed(triage))).toEqual(new Set([42]));
     expect(triage).not.toContain("Site issue");
@@ -461,9 +462,30 @@ describe("Triage after a project is removed", () => {
     );
     expect(triage).not.toContain('value="octo/site"');
     expect(home).toContain('<h2>Triage<span class="n you">1</span></h2>');
+    expect(work).toContain('<span class="grow">1 issue waits in Triage.</span>');
 
     projects(dashboard, ["octo/site"]);
     expect(new Set(listed((await dashboard.get("/triage")).html))).toEqual(new Set([20, 21, 42]));
+  });
+
+  it("shows a removed project's sub-issue in a remaining project's tree as not workable", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    projects(dashboard, ["octo/site"]);
+    await outside(h, 42, 5);
+    h.github.addIn("octo/site", { number: 20, title: "Site part", parent: 42 });
+    await h.intake.poll();
+
+    projects(dashboard, []);
+    const triage = (await dashboard.get("/triage")).html;
+
+    expect(new Set(listed(triage))).toEqual(new Set([42]));
+    const row =
+      /<li class="q[^"]*" data-depth="1" data-key="octo\/site#20"[\s\S]*?<\/li>/.exec(
+        triage,
+      )?.[0] ?? "";
+    expect(row).toContain("Not workable");
+    expect(row).not.toContain('name="pick"');
   });
 });
 

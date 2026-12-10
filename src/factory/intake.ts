@@ -184,6 +184,11 @@ export function waitsOnTriage(issue: TrackedIssue): boolean {
   );
 }
 
+/** An issue Triage lists: one that waits on Triage in a repo that is a factory project now. */
+function onTriage(issue: TrackedIssue, projects: FactoryConfig["projects"] | undefined): boolean {
+  return waitsOnTriage(issue) && projectFor(projects, issue.repo) !== undefined;
+}
+
 /** {@link waitsOnTriage} as SQL over `issues`, under the alias `table` when one is given. */
 function waitsOnTriageSql(table?: string): string {
   const column = (name: string): string => (table === undefined ? name : `${table}.${name}`);
@@ -412,9 +417,7 @@ export class Intake {
    */
   waiting(): TrackedIssue[] {
     const projects = this.options.config()?.projects;
-    return this.issues(["awaiting-owner"]).filter(
-      (issue) => waitsOnTriage(issue) && projectFor(projects, issue.repo) !== undefined,
-    );
+    return this.issues(["awaiting-owner"]).filter((issue) => onTriage(issue, projects));
   }
 
   private policy(repo: string): ReturnType<typeof resolvePolicy> {
@@ -1455,13 +1458,15 @@ export class Intake {
         status =
           above !== undefined && above.tracked === undefined
             ? "own-tree"
-            : waitsOnTriage(tracked)
+            : onTriage(tracked, projects)
               ? "waiting"
               : tracked.closed
                 ? "closed"
-                : tracked.state === "awaiting-owner"
-                  ? "filed"
-                  : tracked.state;
+                : projectFor(projects, tracked.repo) === undefined
+                  ? "not-workable"
+                  : tracked.state === "awaiting-owner"
+                    ? "filed"
+                    : tracked.state;
       } else {
         status =
           sub?.state === "CLOSED"
