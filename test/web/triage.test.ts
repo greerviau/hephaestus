@@ -427,6 +427,46 @@ describe("Triage with issue trees", () => {
   });
 });
 
+describe("Triage after a project is removed", () => {
+  const SITE = { policy: { preset: "standard" as const, overrides: {} } };
+
+  /** Sets the factory's projects, in the deployed config and in the one intake reads. */
+  function projects(running: Dashboard, repos: readonly string[]): void {
+    const document = sampleConfig();
+    for (const repo of repos) document.projects[repo] = structuredClone(SITE);
+    deployConfig(running.store, document);
+    for (const repo of repos) running.h.config.projects[repo] = structuredClone(SITE);
+    if (!repos.includes("octo/site")) delete running.h.config.projects["octo/site"];
+  }
+
+  it("leaves its issues out of the list, the counts, and Home, and lists them again once it is back", async () => {
+    dashboard = await startDashboard(setUp());
+    const { h } = dashboard;
+    projects(dashboard, ["octo/site"]);
+    await outside(h, 42, 5);
+    h.github.addIn("octo/site", { number: 20, title: "Site issue" });
+    h.github.addIn("octo/site", { number: 21, title: "Other site issue" });
+    await h.intake.poll();
+    expect(new Set(listed((await dashboard.get("/triage")).html))).toEqual(new Set([20, 21, 42]));
+
+    projects(dashboard, []);
+    const triage = (await dashboard.get("/triage")).html;
+    const home = (await dashboard.get("/")).html;
+
+    expect(new Set(listed(triage))).toEqual(new Set([42]));
+    expect(triage).not.toContain("Site issue");
+    expect(triage).toContain('All<span class="muted">&nbsp;1</span>');
+    expect(triage).toContain(
+      '<a href="/triage" aria-current="page"><span class="lbl">Triage</span><span class="count">1<span class="sr-only"> wait</span></span></a>',
+    );
+    expect(triage).not.toContain('value="octo/site"');
+    expect(home).toContain('<h2>Triage<span class="n you">1</span></h2>');
+
+    projects(dashboard, ["octo/site"]);
+    expect(new Set(listed((await dashboard.get("/triage")).html))).toEqual(new Set([20, 21, 42]));
+  });
+});
+
 describe("Home with outside issues", () => {
   it("shows a Triage section with the count and a Triage issues button, and no issue rows", async () => {
     dashboard = await startDashboard(setUp());

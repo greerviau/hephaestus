@@ -1544,7 +1544,11 @@ export function workRoutes(factory: FactoryPages): Route[] {
         const filed = issues.filter(
           (issue) => !issue.closed && issue.state === "awaiting-owner" && !waitsOnTriage(issue),
         );
-        const outside = treeTops(issues.filter(waitsOnTriage)).length;
+        const outside = store.value(
+          "issues",
+          () => treeTops(factory.intake.waiting().filter(inProject)).length,
+          0,
+        );
         const rejected = issues.filter((issue) => issue.state === "rejected");
         const needsCount = mine.length + filed.length;
 

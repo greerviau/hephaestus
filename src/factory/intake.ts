@@ -406,6 +406,17 @@ export class Intake {
     return rows.map(toIssue);
   }
 
+  /**
+   * The issues that wait on Triage, in repos that are factory projects now. A removed project's
+   * issues stay recorded, so they wait again once the project is added back.
+   */
+  waiting(): TrackedIssue[] {
+    const projects = this.options.config()?.projects;
+    return this.issues(["awaiting-owner"]).filter(
+      (issue) => waitsOnTriage(issue) && projectFor(projects, issue.repo) !== undefined,
+    );
+  }
+
   private policy(repo: string): ReturnType<typeof resolvePolicy> {
     const project = projectFor(this.options.config()?.projects, repo);
     if (project === undefined) throw new NotAFactoryProjectError(repo);
