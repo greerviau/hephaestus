@@ -79,7 +79,7 @@ describe("Projects list", () => {
 });
 
 describe("Project page", () => {
-  it("has one form with one save bar that says which parts apply at once, and no save per section", async () => {
+  it("has one form with one save bar that says which part saves a version, and no save per section", async () => {
     dashboard = await startDashboard({ github });
     const { html } = await current().get("/projects/octo/app");
 
@@ -88,7 +88,7 @@ describe("Project page", () => {
     ).toHaveLength(1);
     expect(html.match(/class="savebar sticky"/g)).toHaveLength(1);
     expect(html).toContain(
-      '<span class="grow" data-unsaved role="status">The policy and T3 title apply at once. A change to the skills saves a version.</span>',
+      '<span class="grow" data-unsaved role="status">A change to the skills saves a version.</span>',
     );
     expect(html).toMatch(/<button type="submit" class="primary"[^>]*>Save<\/button><\/div>/);
     for (const old of ["Save policy", "Save skills", "Save title", "Save survey"]) {

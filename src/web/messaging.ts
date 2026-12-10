@@ -9,7 +9,7 @@ import {
   type PlatformState,
 } from "../messaging.js";
 import type { FactoryPages } from "./factory.js";
-import { AT_ONCE, configTab } from "./config-page.js";
+import { configTab } from "./config-page.js";
 import {
   buttonLink,
   callout,
@@ -362,12 +362,10 @@ export function messagingRoutes(factory: FactoryPages): Route[] {
               ? postButton("/settings/chat/restart", "Restart the gateway", { variant: "primary" })
               : undefined,
           )
-    }<p class="tab-note">${AT_ONCE}</p>${section({ title: "Platforms", body: rowList(states.map(platformRow)) })}${section(
-      {
-        title: "Alerts",
-        body: alertsBody,
-      },
-    )}${connected.map(disconnectDialog).join("")}`;
+    }${section({ title: "Platforms", body: rowList(states.map(platformRow)) })}${section({
+      title: "Alerts",
+      body: alertsBody,
+    })}${connected.map(disconnectDialog).join("")}`;
     tab(body);
   }
 

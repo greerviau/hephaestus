@@ -56,7 +56,6 @@ import {
   saveConfig,
   settingsSaveBar,
   shownVersion,
-  type SavedChange,
 } from "./config-page.js";
 import {
   SCHEDULE_PICKER_SCRIPT_TAG,
@@ -78,9 +77,9 @@ const ADMISSION_TEXT: Record<AuditAdmission, string> = {
 };
 
 /** The change each audit save makes, by the change its redirect to the project page carries. */
-const CHANGES: Record<string, SavedChange> = {
-  audit: { title: "Audit saved", effect: "its schedule applies within a minute" },
-  "audit-removed": { title: "Audit removed", effect: "it runs no more" },
+const CHANGES: Record<string, string> = {
+  audit: "Audit saved",
+  "audit-removed": "Audit removed",
 };
 
 /** The notice the project page shows after an audit save sent the owner back to it. */

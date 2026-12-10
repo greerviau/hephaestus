@@ -42,14 +42,12 @@ import {
 } from "./html.js";
 import { redirect, type Route, type RouteContext } from "./http.js";
 import {
-  AT_ONCE,
   baseFields,
   isFresh,
   mixedSaveBar,
   saveConfig,
   savedNotice,
   shownVersion,
-  type SavedChange,
 } from "./config-page.js";
 import { SUGGEST_SCRIPT_TAG } from "./suggest.js";
 import { UNCHANGED_SCRIPT_TAG } from "./unchanged.js";
@@ -135,22 +133,13 @@ const ADD_DIALOG = "add-project";
  * The change each save on this page makes, by the `change` its redirect carries. It is not a
  * `notice`, which a live refresh drops, since the notice follows the deploy until it ends.
  */
-const CHANGES: Record<string, SavedChange> = {
-  added: {
-    title: "Project added",
-    effect: "intake reads the repo's issues on its next poll",
-  },
-  saved: { title: "Policy saved", effect: "it applies to the next merge decision" },
-  edited: {
-    title: "Project saved",
-    effect: "the next merge decision and the project's next threads use it",
-  },
-  skills: { title: "Skills saved", effect: "the project's next factory threads load them" },
-  title: {
-    title: "T3 title saved",
-    effect: "workers that clone the project from then on register it under this title",
-  },
-  removed: { title: "Project removed", effect: "no new work starts on the repo" },
+const CHANGES: Record<string, string> = {
+  added: "Project added",
+  saved: "Policy saved",
+  edited: "Project saved",
+  skills: "Skills saved",
+  title: "T3 title saved",
+  removed: "Project removed",
 };
 
 /** The Projects page: the repos the factory works on, and each one's merge policy. */
@@ -230,7 +219,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
         repos.length === 0
           ? ""
           : `<datalist id="repos">${repos.map((repo) => `<option value="${escapeHtml(repo)}"></option>`).join("")}</datalist>${SUGGEST_SCRIPT_TAG}`
-      }${policyControls(problem?.policy ?? { preset: "standard", overrides: {} })}<span class="hint">${escapeHtml(AT_ONCE)}</span>`,
+      }${policyControls(problem?.policy ?? { preset: "standard", overrides: {} })}`,
       action: "/projects/save",
       fields: {
         mode: "add",
@@ -349,7 +338,7 @@ ${section({
     })}${audits.section}${section({
       title: "Remove project",
       body: `<div class="row"><div class="main"><span class="subline">Stops new work on the repo. The repo itself is not changed.</span></div><div class="aside">${dialogButton(removeId, "Remove project", { variant: "danger" })}</div></div>`,
-    })}${mixedSaveBar(base, problem?.form, "The policy and T3 title apply at once. A change to the skills saves a version.")}</form>`;
+    })}${mixedSaveBar(base, problem?.form, "A change to the skills saves a version.")}</form>`;
     const body = `${store.banner}${notice(url)}${auditSavedNotice(url, factory)}${notSaved(problem?.errors ?? [])}${waiting?.kind === "undeployed" ? waiting.html : ""}${form}${audits.forms}${pause.dialog}${removeDialog(removeId, repo, stamp(parentId), active.ok ? active.value : undefined)}${UNCHANGED_SCRIPT_TAG}`;
     const crumbs: Crumb[] = [["Projects", "/projects"], [repo]];
     context.render(repo, body, {

@@ -462,7 +462,7 @@ describe("The new audit page", () => {
 });
 
 describe("Saving an audit", () => {
-  it("adds a Design drift audit from the preset, turned on, which applies at once, and goes back to the project", async () => {
+  it("adds a Design drift audit from the preset, turned on, and goes back to the project", async () => {
     const deployed: number[] = [];
     dashboard = await startDashboard({
       deploy: (id) => {
@@ -487,7 +487,8 @@ describe("Saving an audit", () => {
     ]);
     const back = (await current().get(saved.headers.get("location") ?? "")).html;
     expect(back).toContain("Audit saved");
-    expect(back).toContain("Saved and applied at once, with no version to deploy");
+    expect(back).toContain('<a href="/settings/changes">See the log of changes</a>');
+    expect(back).not.toContain("applied at once");
   });
 
   it("saves the owner's edit to the Test cleanup text, which a later change to the preset leaves as saved", async () => {

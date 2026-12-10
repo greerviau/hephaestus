@@ -114,7 +114,7 @@ describe("Projects", () => {
     expect((await dashboard.get("/projects/edit?repo=octo%2Fapp")).status).toBe(404);
   });
 
-  it("adds a project, which applies at once with no version to deploy", async () => {
+  it("adds a project, and says only that it was added", async () => {
     const deployed: number[] = [];
     dashboard = await startDashboard({
       github,
@@ -138,7 +138,9 @@ describe("Projects", () => {
     expect(deployed).toEqual([]);
     const notice = (await dashboard.get(response.headers.get("location") ?? "")).html;
     expect(notice).toContain("Project added");
-    expect(notice).toContain("Saved and applied at once, with no version to deploy");
+    expect(notice).toContain('<a href="/settings/changes">See the log of changes</a>');
+    expect(notice).not.toContain("applied at once");
+    expect(notice).not.toContain("no version to deploy");
   });
 
   it("adds a project at once whether or not the form asks to deploy", async () => {
@@ -464,7 +466,7 @@ describe("Projects, under concurrent changes", () => {
     expect(dashboard.store.settings.deployed()?.document.projects["octo/app"]).toBeUndefined();
   });
 
-  it("checks for a stale form before other errors, and says a refused add applies at once", async () => {
+  it("checks for a stale form before other errors", async () => {
     dashboard = await startDashboard({ github, deploy: markDeployed });
     const old = (await dashboard.get("/projects/octo/app")).html;
     await postProject(dashboard, { preset: "strict", deploy: "on" }, old);
@@ -488,7 +490,6 @@ describe("Projects, under concurrent changes", () => {
       })
     ).text();
     expect(draft).toContain("Not saved");
-    expect(draft).toContain('<span class="hint">Applies at once, outside config versions.</span>');
   });
 
   it("says when no version is deployed, so the projects listed are not live yet", async () => {

@@ -9,7 +9,7 @@ import {
   type ScheduledReport,
   type ScheduledReports,
 } from "../factory/reports.js";
-import { AT_ONCE, configPage, configTab, problems } from "./config-page.js";
+import { configPage, configTab, problems } from "./config-page.js";
 import type { FactoryPages } from "./factory.js";
 import {
   buttonLink,
@@ -245,17 +245,15 @@ export function reportRoutes(factory: FactoryPages): Route[] {
       factory,
       context,
       "reports",
-      `${notice === undefined ? "" : callout("info", notice)}<p class="tab-note">${AT_ONCE} Every report the chat or this page made, each posted on its own schedule.</p>${section(
-        {
-          title: "Scheduled reports",
-          count: all.value.length,
-          right: buttonLink(`${LIST}/new`, "New report", { variant: "primary" }),
-          body:
-            rows.length === 0
-              ? empty("No scheduled reports. Make one here, or ask for one in the chat.")
-              : rowList(rows),
-        },
-      )}${all.value.map(deleteDialog).join("")}`,
+      `${notice === undefined ? "" : callout("info", notice)}${section({
+        title: "Scheduled reports",
+        count: all.value.length,
+        right: buttonLink(`${LIST}/new`, "New report", { variant: "primary" }),
+        body:
+          rows.length === 0
+            ? empty("No scheduled reports. Make one here, or ask for one in the chat.")
+            : rowList(rows),
+      })}${all.value.map(deleteDialog).join("")}`,
     );
   }
 
@@ -325,7 +323,7 @@ export function reportRoutes(factory: FactoryPages): Route[] {
     const action = report === undefined ? `${LIST}/new` : `${LIST}/${String(report.id)}`;
     const form = `<form class="form" method="post" action="${action}">
 ${select("type", "Type", TYPES, fields.type)}
-${select("scope", "Project", [["", "All projects"], ...scopes.map((repo) => [repo, repo] as const)], fields.scope, { hint: "A report of one project, or of every factory project." })}
+${select("scope", "Project", [["", "All projects"], ...scopes.map((repo) => [repo, repo] as const)], fields.scope)}
 ${input("window", "Window (optional)", { value: fields.window, required: false, placeholder: "7d", hint: "How far back each run looks, such as 24h, 7d, or 30d. Empty is 24h for a changelog and 7d for the rest." })}
 ${schedulePicker(fields, { placeholder: "09:00", timeHint: "HH:MM on a 24-hour clock, read in the time zone below." })}
 ${input("time_zone", "Time zone", { value: fields.timeZone, list: "zones", autocomplete: "off", hint: "An IANA time zone, such as Europe/Berlin. A new report starts with yours." })}

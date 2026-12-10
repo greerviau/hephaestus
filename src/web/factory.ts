@@ -525,26 +525,25 @@ export function runningThreads(threads: StoredThread[], labels: Map<string, stri
 }
 
 /** Results of owner actions, shown as a banner on the page the action returns to. */
-const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: string }> = {
+const NOTICES: Record<string, { kind: "err" | "info"; title: string; text?: string }> = {
   paused: {
     kind: "info",
     title: "The factory is paused",
-    text: "No factory thread starts or resumes until you resume it. Running threads finish.",
+    text: "Running threads finish.",
   },
   resumed: {
     kind: "info",
     title: "The factory is running",
-    text: "Tasks start and resume as caps allow. A project paused on its own stays paused.",
+    text: "A project paused on its own stays paused.",
   },
   "project-paused": {
     kind: "info",
     title: "The project is paused",
-    text: "No factory thread starts or resumes for its tasks until you resume it. Running threads finish, and other projects keep running.",
+    text: "Running threads finish.",
   },
   "project-resumed": {
     kind: "info",
     title: "The project is running",
-    text: "Its tasks start and resume as caps allow.",
   },
   "project-pause-failed": {
     kind: "err",
@@ -554,7 +553,6 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   "merge-approved": {
     kind: "info",
     title: "Merge approved",
-    text: "The task goes back through the merge gate at the commit you approved.",
   },
   "merge-refused": {
     kind: "err",
@@ -564,19 +562,17 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   "sent-to-lead": {
     kind: "info",
     title: "Sent to the lead",
-    text: "The lead picks the task up with your note.",
   },
   "sending-to-lead": {
     kind: "info",
     title: "Sending the task to the lead",
-    text: "The lead gets your note in a moment. Until then the page shows the task as sending.",
   },
   "send-failed": {
     kind: "err",
     title: "The task was not sent to the lead",
     text: "It is no longer escalated, or the Hermes board could not be updated. The service log has the error.",
   },
-  abandoned: { kind: "info", title: "Task abandoned", text: "No more threads start for it." },
+  abandoned: { kind: "info", title: "Task abandoned" },
   parked: {
     kind: "info",
     title: "Task parked",
@@ -587,11 +583,7 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     title: "The task was not parked",
     text: "It no longer waits on your answer. The page shows its current state.",
   },
-  unparked: {
-    kind: "info",
-    title: "Task resumed",
-    text: "The work goes on with your answer.",
-  },
+  unparked: { kind: "info", title: "Task resumed" },
   "unpark-failed": {
     kind: "err",
     title: "The task was not resumed",
@@ -617,17 +609,13 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     title: "The task was not abandoned",
     text: "Its stage no longer allows it. The page shows its current state.",
   },
-  admitted: { kind: "info", title: "Issue admitted", text: "It has a task now." },
+  admitted: { kind: "info", title: "Issue admitted" },
   "merge-held": {
     kind: "info",
     title: "Merge held for your approval",
-    text: "The task's PR waits for you on Home before it merges, whatever the project's policy.",
+    text: "The PR waits for you on Home, whatever the project's policy.",
   },
-  "merge-hold-cleared": {
-    kind: "info",
-    title: "Merge hold cleared",
-    text: "The task's PR merges under the project's policy again.",
-  },
+  "merge-hold-cleared": { kind: "info", title: "Merge hold cleared" },
   "merge-hold-failed": {
     kind: "err",
     title: "The merge hold was not changed",
@@ -643,22 +631,14 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     title: "The new issue text was not accepted",
     text: "The issue changed again, or the task's kept text already matches it. The page shows its current state.",
   },
-  admitting: {
-    kind: "info",
-    title: "Admitting the issue",
-    text: "It gets a task in a moment. Until then the page shows it as admitting.",
-  },
+  admitting: { kind: "info", title: "Admitting the issue" },
   "admit-failed": {
     kind: "err",
     title: "The issue was not admitted",
     text: "GitHub could not confirm that the issue is still open. The service log has the error.",
   },
-  rejected: { kind: "info", title: "Issue rejected", text: "The factory will not work on it." },
-  "rejected-several": {
-    kind: "info",
-    title: "Issues rejected",
-    text: "The factory will not work on them.",
-  },
+  rejected: { kind: "info", title: "Issue rejected" },
+  "rejected-several": { kind: "info", title: "Issues rejected" },
   "rejected-some": {
     kind: "err",
     title: "Some issues were not rejected",
@@ -674,16 +654,12 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
     title: "Some issues were not admitted",
     text: "The page marks each one whose admission failed, and the service log has the error. The others have tasks, or get them in a moment.",
   },
-  "admitted-several": { kind: "info", title: "Issues admitted", text: "Each has a task now." },
-  "admitting-several": {
-    kind: "info",
-    title: "Admitting the issues",
-    text: "They get tasks in a moment. Until then the page shows them as admitting.",
-  },
+  "admitted-several": { kind: "info", title: "Issues admitted" },
+  "admitting-several": { kind: "info", title: "Admitting the issues" },
   "suggesting-again": {
     kind: "info",
     title: "Suggesting again",
-    text: "Hephaestus reads the issue and its comments again. The page shows the new suggestion when it is ready.",
+    text: "The new suggestion shows here when it is ready.",
   },
   "suggestions-off": {
     kind: "err",
@@ -693,7 +669,7 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   asked: {
     kind: "info",
     title: "Question posted",
-    text: "It is a comment on the issue now. The issue stays here, marked Asked, until someone answers.",
+    text: "The issue stays here, marked Asked, until someone answers.",
   },
   "ask-empty": {
     kind: "err",
@@ -723,7 +699,6 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   "issue-filed": {
     kind: "info",
     title: "Issue filed and admitted",
-    text: "It has a task. The lead queues it or defers it, and it starts when its turn in the queue comes.",
   },
   "issue-waiting": {
     kind: "info",
@@ -739,7 +714,7 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
   "audit-queued": {
     kind: "info",
     title: "Run queued",
-    text: "The audit runs within a minute, or after the run in progress ends. Its schedule stays as it is.",
+    text: "The audit runs within a minute, or after the run in progress ends.",
   },
   "audit-already-queued": {
     kind: "info",
@@ -766,13 +741,21 @@ const NOTICES: Record<string, { kind: "err" | "info"; title: string; text: strin
 /** The banner for `?notice=` after an action, or nothing. */
 export function notice(url: URL): string {
   const found = lookup(NOTICES, url.searchParams.get("notice"));
-  return found === undefined ? "" : callout(found.kind, found.title, escapeHtml(found.text));
+  return found === undefined ? "" : noticeCallout(found);
 }
 
 /** One notice by its key, for a page rendered straight from a post. */
 export function noticeFor(key: NoticeKey): string {
   const found = lookup(NOTICES, key);
-  return found === undefined ? "" : callout(found.kind, found.title, escapeHtml(found.text));
+  return found === undefined ? "" : noticeCallout(found);
+}
+
+function noticeCallout(found: { kind: "err" | "info"; title: string; text?: string }): string {
+  return callout(
+    found.kind,
+    found.title,
+    found.text === undefined ? undefined : escapeHtml(found.text),
+  );
 }
 
 export type NoticeKey = keyof typeof NOTICES;

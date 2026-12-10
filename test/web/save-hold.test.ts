@@ -198,7 +198,7 @@ describe("a settings page while its save deploys", () => {
     expect(dashboard.store.settings.current()?.document.factory.limits.threads).toBe(6);
     const html = (await dashboard.get("/settings?applied=1")).html;
     expect(html).toContain('name="limits.threads" min="0" step="1" value="6"');
-    expect(html).toContain("Saved and applied at once, with no version to deploy");
+    expect(html).toContain('<a href="/settings/changes">See the log of changes</a>');
     await succeed();
     expect(dashboard.store.settings.deployed()?.document.factory.limits.threads).toBe(6);
   });
@@ -417,7 +417,7 @@ describe("the notice a save leads to, once its deploy ends", () => {
       // The live refresh fetches this address, so the notice follows the deploy to its end.
       expect(during).toContain('data-live-url="/projects?change=skills&amp;saved=2"');
       expect(during).toContain(
-        "Version 2 is saved and deploying. Once it is deployed, the project&#39;s next factory threads load them.",
+        'Version 2 is saved and deploying. <a href="/settings/versions/2">See what changed</a>.',
       );
 
       await run[ending]();
@@ -425,7 +425,7 @@ describe("the notice a save leads to, once its deploy ends", () => {
       expect(after).not.toContain("is saved and deploying");
       if (ending === "succeed") {
         expect(after).toContain(
-          "Version 2 is saved and deployed. The project&#39;s next factory threads load them.",
+          'Version 2 is saved and deployed. <a href="/settings/versions/2">See what changed</a>.',
         );
       } else {
         expect(after).toContain("Version 2 is saved, but its deploy failed.");

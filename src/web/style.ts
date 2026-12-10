@@ -406,7 +406,6 @@ details.menu .pop .danger { color: var(--crit); }
 details.menu .pop .menu-info { padding: 4px 12px; font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow-wrap: anywhere; }
 details.menu .pop .menu-info .k { color: var(--muted); }
 details.menu .pop .menu-info + :not(.menu-info) { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 4px; }
-.tab-note { font-size: 13px; color: var(--muted); margin: -4px 0 16px; }
 details.menu .pop button:hover, details.menu .pop a:hover { background: var(--sunk); }
 /* an input's suggestions, drawn like the menu a select opens: the input's width, a check by the current value, the active row in the accent */
 .suggest { position: relative; display: grid; }

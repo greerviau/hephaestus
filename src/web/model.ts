@@ -7,7 +7,7 @@ import {
   type ProviderRow,
 } from "../hermes/factory-model.js";
 import { RestartError } from "../messaging.js";
-import { AT_ONCE, configPage } from "./config-page.js";
+import { configPage } from "./config-page.js";
 import type { FactoryPages } from "./factory.js";
 import {
   buttonLink,
@@ -261,7 +261,7 @@ export function modelRoutes(factory: FactoryPages): Route[] {
     notice: string,
     problem: Problem | undefined,
   ): Promise<void> {
-    const options = { status, crumbs: CRUMBS, lede: escapeHtml(AT_ONCE) };
+    const options = { status, crumbs: CRUMBS };
     if (model === undefined) {
       configPage(
         context,

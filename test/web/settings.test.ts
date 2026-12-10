@@ -186,7 +186,7 @@ describe("Factory tab", () => {
     expect(html).toContain('name="cron.improver.nightly.time" value="03:00"');
     expect(html).toContain('<label for="f-threads">Threads in total</label>');
     expect(html).toContain("Deploy now");
-    expect(html).toContain("Settings apply at once. A schedule change saves a version.");
+    expect(html).toContain('data-unsaved role="status">A schedule change saves a version.</span>');
     expect(html).toMatch(/<button type="submit" class="primary"[^>]*>Save<\/button>/);
     expect(html).not.toContain('name="claude.model"');
   });
@@ -920,8 +920,8 @@ describe("Factory tab shared accounts", () => {
     expect(dashboard.store.count()).toBe(1);
     expect(dashboard.store.settings.deployed()?.document.factory.limits.threads).toBe(6);
     const { html } = await dashboard.get("/settings?applied=1");
-    expect(html).toContain("Saved and applied at once, with no version to deploy");
-    expect(html).toContain('href="/settings/changes"');
+    expect(html).toContain('<a href="/settings/changes">See the log of changes</a>');
+    expect(html).not.toContain("applied at once");
     expect(html).toContain('name="limits.threads" min="0" step="1" value="6"');
   });
 
@@ -2443,7 +2443,7 @@ describe("Changes tab", () => {
 
     expect(status).toBe(200);
     expect(html).toContain('<a href="/settings/changes" aria-current="page">');
-    expect(html).toContain("Settings apply at once when saved, with no version.");
+    expect(html).toContain("The newest 100 saves.");
     const triage = html.indexOf("<code>factory.triageAlertMinutes</code>");
     const limits = html.indexOf("<code>factory.limits</code>");
     expect(triage).toBeGreaterThan(-1);
@@ -2482,7 +2482,7 @@ describe("a save that changes no setting", () => {
     const { html } = await dashboard.get("/settings?unchanged=settings");
 
     expect(html).toContain("Nothing to save");
-    expect(html).toContain("The settings already hold what the form has.");
+    expect(html).not.toContain("The settings already hold what the form has.");
     expect(dashboard.store.count()).toBe(1);
     expect(dashboard.store.settings.changes()).toHaveLength(logged);
   });
@@ -2773,7 +2773,7 @@ describe("Saving a config that did not change", () => {
     expect(deployed).toEqual([]);
     const { html } = await dashboard.get(`${tab}?unchanged=settings`);
     expect(html).toContain("Nothing to save");
-    expect(html).toContain("The settings already hold what the form has.");
+    expect(html).not.toContain("The settings already hold what the form has.");
   });
 
   it("creates no version from an instructions page that saves the same text and skills", async () => {
