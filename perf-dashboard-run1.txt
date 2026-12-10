@@ -1,0 +1,9 @@
+stdout | test/perf/dashboard.perf.ts > reports the dashboard's bytes and timings
+Page                                 HTML     HTML gzip  Script   Script gzip  CSS      CSS gzip  Server  DCL     Load    TTI
+Home (/)                             12.7 KB  2.4 KB     8.9 KB   3.6 KB       64.8 KB  13.7 KB   24 ms   648 ms  662 ms  648 ms
+Work (/work)                         12.1 KB  2.2 KB     8.9 KB   3.6 KB       64.8 KB  13.7 KB   13 ms   453 ms  462 ms  453 ms
+Work, finished (/work?tab=finished)  29.2 KB  3.1 KB     8.9 KB   3.6 KB       64.8 KB  13.7 KB   15 ms   585 ms  594 ms  585 ms
+Task (/work/244)                     8.9 KB   2.3 KB     8.9 KB   3.6 KB       64.8 KB  13.7 KB   7 ms    533 ms  535 ms  533 ms
+Analytics (/analytics)               88.9 KB  8.0 KB     7.2 KB   2.9 KB       64.8 KB  13.7 KB   23 ms   542 ms  555 ms  1576 ms
+Triage (/triage)                     27.9 KB  3.3 KB     17.4 KB  6.2 KB       64.8 KB  13.7 KB   20 ms   705 ms  726 ms  705 ms
+ Test Files  1 passed (1)
