@@ -19,6 +19,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
+    "perf:dashboard": "vitest run --config test/perf/vitest.config.ts",
     "test:container": "sh test/container/run.sh",
     "test:hermes": "sh test/container/hermes.sh"
   },

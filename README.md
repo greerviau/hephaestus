@@ -84,4 +84,5 @@ Uninstall removes Hephaestus from every worker and the host. Afterwards, revoke 
 - [The factory](docs/factory.md)
 - [Factory Hermes](docs/hermes.md)
 - [T3 integration](docs/t3.md)
+- [Performance](docs/performance.md)
 - [Development](docs/development.md)
