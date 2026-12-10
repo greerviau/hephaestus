@@ -44,7 +44,7 @@ export function dashboardPages(runningTask: number): Visit[] {
 }
 
 /** The byte budgets `npm test` holds every measured page to; docs/performance.md states them. */
-export const BUDGET: Budget = { scriptBytes: 20_000, styleBytes: 72_000 };
+export const BUDGET: Budget = { scriptBytes: 15_000, styleBytes: 54_000 };
 
 /** The same-origin scripts and stylesheets a page's HTML loads, in document order. */
 export function pageAssets(html: string): { scripts: string[]; styles: string[] } {

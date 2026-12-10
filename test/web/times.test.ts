@@ -1,7 +1,8 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { dayIn } from "../../src/time.js";
-import { TIMES_SCRIPT, ZONE_COOKIE, zoneOf } from "../../src/web/times.js";
+import { minifyScript } from "../../src/web/minify.js";
+import { TIMES_SCRIPT, ZONE_CHECK_KEY, ZONE_COOKIE, zoneOf } from "../../src/web/times.js";
 import { startDashboard, type Dashboard } from "./dashboard.js";
 
 function request(cookie?: string): { headers: { cookie?: string } } {
@@ -45,7 +46,7 @@ describe("the times script", () => {
 
     expect(html).toContain('<script src="/assets/times.js" defer></script>');
     expect(response.headers.get("content-type")).toContain("javascript");
-    expect(await response.text()).toBe(TIMES_SCRIPT);
+    expect(await response.text()).toBe(minifyScript(TIMES_SCRIPT));
   });
 });
 
@@ -57,6 +58,7 @@ describe("the times script in the browser", () => {
     getAttribute(name: string): string | null;
     hasAttribute(name: string): boolean;
     setAttribute(name: string, value: string): void;
+    closest(selector: string): FakeElement | null;
   }
 
   function element(
@@ -65,14 +67,16 @@ describe("the times script in the browser", () => {
     textContent = "",
   ): FakeElement {
     const values = new Map(Object.entries(attributes));
-    return {
+    const el: FakeElement = {
       tagName,
       textContent,
       title: "",
       getAttribute: (name) => values.get(name) ?? null,
       hasAttribute: (name) => values.has(name),
       setAttribute: (name, value) => values.set(name, value),
+      closest: (selector) => (matches(el, selector) ? el : null),
     };
+    return el;
   }
 
   /** Whether `el` matches `selector`, a tag with `[attr]` and `:not([attr])` parts; any other selector throws. */
@@ -86,14 +90,33 @@ describe("the times script in the browser", () => {
     return true;
   }
 
+  interface Ran {
+    /** The cookie header the document holds after the run. */
+    cookie: string;
+    /** How many times the script reached for Intl. */
+    intlReads: number;
+    /** Sends an event of `type` from `target` to the document's listeners. */
+    fire(type: string, target: FakeElement): void;
+  }
+
   /**
    * Runs the script in `zone` over `elements` in a fake document whose cookie
-   * keeps each write's name=value, as a browser does, and gives the cookie header.
+   * keeps each write's name=value, as a browser does. `cookie` is the header the
+   * document starts with and `storage`, when given, is its localStorage.
    */
-  function run(zone: string, elements: FakeElement[]): string {
+  function run(
+    zone: string,
+    elements: FakeElement[],
+    options: { cookie?: string; storage?: Map<string, string> } = {},
+  ): Ran {
     const saved = process.env.TZ;
     process.env.TZ = zone;
     const cookies = new Map<string, string>();
+    for (const pair of (options.cookie ?? "").split("; ").filter(Boolean)) {
+      const at = pair.indexOf("=");
+      cookies.set(pair.slice(0, at), pair.slice(at + 1));
+    }
+    const listeners = new Map<string, ((event: { target: FakeElement }) => void)[]>();
     const document = {
       get cookie(): string {
         return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
@@ -105,10 +128,43 @@ describe("the times script in the browser", () => {
       },
       documentElement: {},
       querySelectorAll: (selector: string) => elements.filter((el) => matches(el, selector)),
+      addEventListener: (type: string, listener: (event: { target: FakeElement }) => void) => {
+        listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+      },
     };
+    const storage = options.storage;
+    const window =
+      storage === undefined
+        ? {}
+        : {
+            localStorage: {
+              getItem: (key: string) => storage.get(key) ?? null,
+              setItem: (key: string, value: string) => storage.set(key, value),
+            },
+          };
+    let intlReads = 0;
+    const counted = new Proxy(Intl, {
+      get(target, key: keyof typeof Intl) {
+        intlReads += 1;
+        return target[key];
+      },
+    });
     try {
-      runInNewContext(TIMES_SCRIPT, { document, window: {} });
-      return document.cookie;
+      runInNewContext(TIMES_SCRIPT, { document, window, Intl: counted });
+      return {
+        cookie: document.cookie,
+        intlReads,
+        fire: (type, target) => {
+          const previous = process.env.TZ;
+          process.env.TZ = zone;
+          try {
+            for (const listener of listeners.get(type) ?? []) listener({ target });
+          } finally {
+            if (previous === undefined) delete process.env.TZ;
+            else process.env.TZ = previous;
+          }
+        },
+      };
     } finally {
       if (saved === undefined) delete process.env.TZ;
       else process.env.TZ = saved;
@@ -124,7 +180,8 @@ describe("the times script in the browser", () => {
         mode === "title" ? "resets in 3h" : "",
       ),
     );
-    run(zone, elements);
+    const ran = run(zone, elements);
+    for (const el of elements) ran.fire("pointerover", el);
     return elements.map((el) =>
       el.getAttribute("data-local") === "title"
         ? `${el.textContent} | ${el.title}`
@@ -133,9 +190,48 @@ describe("the times script in the browser", () => {
   }
 
   it("stores the browser's zone in the cookie the server reads", () => {
-    const header = run("Asia/Tokyo", []);
+    const { cookie } = run("Asia/Tokyo", []);
 
-    expect(zoneOf(request(header))).toBe("Asia/Tokyo");
+    expect(zoneOf(request(cookie))).toBe("Asia/Tokyo");
+  });
+
+  it("skips Intl once the stored zone and the clock's offsets are noted, and reads it again when they change", () => {
+    const storage = new Map<string, string>();
+    const first = run("Asia/Tokyo", [], { storage });
+    const noted = storage.get(ZONE_CHECK_KEY);
+    const again = run("Asia/Tokyo", [], { cookie: first.cookie, storage });
+    const moved = run("America/New_York", [], { cookie: first.cookie, storage });
+    const cleared = run("America/New_York", [], { storage });
+
+    expect(first.intlReads).toBeGreaterThan(0);
+    expect(noted).toMatch(/^Asia%2FTokyo\|-540(,-540){23}$/);
+    expect(again.intlReads).toBe(0);
+    expect(again.cookie).toBe(first.cookie);
+    expect(moved.intlReads).toBeGreaterThan(0);
+    expect(zoneOf(request(moved.cookie))).toBe("America/New_York");
+    expect(cleared.intlReads).toBeGreaterThan(0);
+    expect(zoneOf(request(cleared.cookie))).toBe("America/New_York");
+  });
+
+  it("puts the full time in a time's title, over the server's UTC one, when the pointer or focus first reaches it", () => {
+    const iso = "2026-11-25T15:00:00.000Z";
+    const hovered = element("time", { datetime: iso, "data-local": "hm" });
+    hovered.title = "2026-11-25 15:00:00 UTC";
+    const focused = element("time", { datetime: iso, "data-local": "" });
+    const other = element("span", { datetime: iso, "data-local": "hm" });
+
+    const ran = run("America/New_York", [hovered, focused, other]);
+
+    expect([hovered.title, focused.title]).toEqual(["2026-11-25 15:00:00 UTC", ""]);
+    ran.fire("pointerover", hovered);
+    ran.fire("focusin", focused);
+    ran.fire("pointerover", other);
+    expect(hovered.title).toBe("Nov 25, 2026, 10:00:00 Eastern Standard Time");
+    expect(focused.title).toBe(hovered.title);
+    expect(other.title).toBe("");
+    hovered.title = "kept";
+    ran.fire("pointerover", hovered);
+    expect(hovered.title).toBe("kept");
   });
 
   it("rewrites only the times the server marked and has not shown yet", () => {

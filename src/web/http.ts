@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { gzipSync } from "node:zlib";
 import { MAX_CONFIG_BYTES } from "../config/document.js";
 import type { LayoutOptions, Shell } from "./html.js";
 import type { Read } from "./factory.js";
@@ -13,18 +14,39 @@ const SECURITY_HEADERS = {
     "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; form-action 'self'",
 };
 
+/** A body smaller than this fits in one packet anyway, so gzip would only cost time. */
+const GZIP_MIN_BYTES = 1024;
+
+/** Whether the request's Accept-Encoding takes gzip, with no `q=0` turning it down. */
+function takesGzip(request: Pick<IncomingMessage, "headers"> | undefined): boolean {
+  const header = request?.headers["accept-encoding"];
+  if (header === undefined) return false;
+  return header.split(",").some((part) => {
+    const [name = "", ...params] = part.split(";").map((piece) => piece.trim().toLowerCase());
+    const weight = params.find((param) => param.startsWith("q="));
+    return name === "gzip" && (weight === undefined || Number(weight.slice(2)) > 0);
+  });
+}
+
+/**
+ * Sends a response. A body of a kilobyte or more goes gzipped to a browser that
+ * takes gzip, which shrinks a dashboard page several times over.
+ */
 export function send(
   response: ServerResponse,
   status: number,
   contentType: string,
   body: string | Buffer,
 ): void {
+  const gzip = Buffer.byteLength(body) >= GZIP_MIN_BYTES && takesGzip(response.req);
   response.writeHead(status, {
     "content-type": contentType,
     "cache-control": "no-store",
+    vary: "accept-encoding",
+    ...(gzip ? { "content-encoding": "gzip" } : {}),
     ...SECURITY_HEADERS,
   });
-  response.end(body);
+  response.end(gzip ? gzipSync(body) : body);
 }
 
 /** A strong ETag made from a hash of `body`'s bytes. */
@@ -41,19 +63,46 @@ function namesTag(header: string | undefined, etag: string): boolean {
     .some((tag) => tag === "*" || tag === etag);
 }
 
+/** A body with its ETag, as sent in one encoding. */
+interface Variant {
+  body: string | Buffer;
+  etag: string;
+}
+
+/** A fixed body as sent plain and, when it is worth compressing, gzipped. */
+export interface Encoded {
+  plain: Variant;
+  gzip?: Variant;
+}
+
+/** Both encodings of a fixed body, each with its own ETag, made once for every request to share. */
+export function encodings(body: string | Buffer, compress: boolean): Encoded {
+  const plain = { body, etag: contentTag(body) };
+  if (!compress || Buffer.byteLength(body) < GZIP_MIN_BYTES) return { plain };
+  const gzipped = gzipSync(body);
+  return { plain, gzip: { body: gzipped, etag: contentTag(gzipped) } };
+}
+
 /**
- * A script or stylesheet. The browser keeps it but asks again on each use, so
- * a new build's asset shows at once, and a request that still holds `etag`
- * gets 304 with no body.
+ * A script or stylesheet, gzipped to a browser that takes gzip. The browser
+ * keeps it but asks again on each use, so a new build's asset shows at once,
+ * and a request that still holds the sent encoding's ETag gets 304 with no body.
  */
 export function sendAsset(
   request: Pick<IncomingMessage, "method" | "headers">,
   response: ServerResponse,
   contentType: string,
-  body: string | Buffer,
-  etag: string,
+  served: Encoded,
 ): void {
-  const headers = { "cache-control": "no-cache", etag, ...SECURITY_HEADERS };
+  const gzip = served.gzip !== undefined && takesGzip(request) ? served.gzip : undefined;
+  const { body, etag } = gzip ?? served.plain;
+  const headers = {
+    "cache-control": "no-cache",
+    etag,
+    vary: "accept-encoding",
+    ...(gzip === undefined ? {} : { "content-encoding": "gzip" }),
+    ...SECURITY_HEADERS,
+  };
   if (namesTag(request.headers["if-none-match"], etag)) {
     response.writeHead(304, headers);
     response.end();

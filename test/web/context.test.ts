@@ -1,5 +1,6 @@
 import type { AddressInfo } from "node:net";
-import type { Server } from "node:http";
+import { request, type Server } from "node:http";
+import { gunzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Sessions } from "../../src/auth.js";
 import { SESSION_COOKIE, createDashboardServer } from "../../src/server.js";
@@ -196,6 +197,69 @@ describe("static assets", () => {
 
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("");
+  });
+});
+
+/** A raw GET, so the test sees the bytes on the wire rather than what fetch decodes. */
+function raw(
+  path: string,
+  headers: Record<string, string>,
+): Promise<{
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: Buffer;
+}> {
+  return new Promise((resolve, reject) => {
+    request(`${base}${path}`, { headers }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => {
+        resolve({
+          status: response.statusCode ?? 0,
+          headers: response.headers,
+          body: Buffer.concat(chunks),
+        });
+      });
+    })
+      .on("error", reject)
+      .end();
+  });
+}
+
+describe("compression", () => {
+  it("sends a page gzipped to a browser that takes gzip, and plain to one that does not", async () => {
+    const zipped = await raw("/clean", { cookie, "accept-encoding": "gzip, deflate, br" });
+    const plain = await raw("/clean", { cookie });
+    const refused = await raw("/clean", { cookie, "accept-encoding": "br, gzip;q=0" });
+
+    expect(zipped.headers["content-encoding"]).toBe("gzip");
+    expect(zipped.headers.vary).toBe("accept-encoding");
+    expect(gunzipSync(zipped.body).toString()).toBe(plain.body.toString());
+    expect(zipped.body.length).toBeLessThan(plain.body.length / 2);
+    expect(plain.headers["content-encoding"]).toBeUndefined();
+    expect(plain.body.toString()).toContain("<html");
+    expect(refused.headers["content-encoding"]).toBeUndefined();
+  });
+
+  it("sends an image as it is, since it is compressed already", async () => {
+    const response = await raw("/assets/brand/favicon-32.png", { "accept-encoding": "gzip" });
+
+    expect(response.status).toBe(200);
+    expect(response.headers["content-encoding"]).toBeUndefined();
+  });
+
+  it("gives an asset's gzip copy an ETag of its own, and answers each tag in its own encoding", async () => {
+    const zipped = await raw("/assets/app.css", { "accept-encoding": "gzip" });
+    const plain = await raw("/assets/app.css", {});
+    const zipTag = String(zipped.headers.etag);
+
+    expect(zipped.headers["content-encoding"]).toBe("gzip");
+    expect(gunzipSync(zipped.body).toString()).toBe(plain.body.toString());
+    expect(zipTag).not.toBe(String(plain.headers.etag));
+    expect(
+      (await raw("/assets/app.css", { "accept-encoding": "gzip", "if-none-match": zipTag })).status,
+    ).toBe(304);
+    expect((await raw("/assets/app.css", { "if-none-match": zipTag })).status).toBe(200);
   });
 });
 

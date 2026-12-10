@@ -71,7 +71,7 @@ describe("dashboard byte budget", () => {
     expect(work).toMatch(/^Work \(\/work\)\s+.*\s+0\.0 KB\s+0\.0 KB\s+12 ms\s+-\s+-\s+-$/);
   });
 
-  it("holds every page of the seeded dashboard to the budget", async () => {
+  it("holds every page of the seeded dashboard to the budget, and sends each page and file gzipped", async () => {
     const { dashboard, pages, get } = await seededDashboard();
     try {
       const measured = await measurePages(get, pages, 1);
@@ -89,6 +89,21 @@ describe("dashboard byte budget", () => {
         expect(p.scripts.length).toBeGreaterThan(0);
       }
       expect(overBudget(measured, BUDGET)).toEqual([]);
+      const files = [
+        ...measured.map((p) => p.path),
+        ...new Set(
+          measured.flatMap((p) =>
+            // A file under a kilobyte goes plain, since gzip would not save a packet.
+            [...p.scripts, ...p.styles].filter((f) => f.bytes >= 1024).map((f) => f.path),
+          ),
+        ),
+      ];
+      for (const path of files) {
+        const response = await fetch(`${dashboard.base}${path}`, {
+          headers: { cookie: dashboard.cookie, "accept-encoding": "gzip" },
+        });
+        expect(response.headers.get("content-encoding"), path).toBe("gzip");
+      }
     } finally {
       await dashboard.close();
     }

@@ -10,28 +10,72 @@ export const TIMES_SCRIPT_TAG = `<script src="${TIMES_SCRIPT_PATH}" defer></scri
 /** The cookie the times script keeps the browser's zone in, so the server can group by the viewer's day. */
 export const ZONE_COOKIE = "hephaestus_tz";
 
+/** The localStorage key under which the times script notes the zone it last stored and its offsets. */
+export const ZONE_CHECK_KEY = "hephaestus-tz-check";
+
 /**
  * Rewrites each `time[data-local]` the server wrote in UTC into the
- * browser's zone, with no zone suffix, and puts the full date, time, and
- * zone name in its title. `data-local="day"` shows the date alone and
- * `data-local="hm"` the time alone, and `data-local="title"` keeps the text,
- * such as a time left, and sets only the title; otherwise a time from today shows alone
- * and any other shows with its date, as "Nov 28 12:00". A time the clock
- * shows twice, in the hour repeated when daylight saving ends, adds the
- * zone's short name, as "Nov 1 01:00 EDT" and "Nov 1 01:00 EST". It keeps the
- * browser's zone in a cookie for the server, and watches the page, so times
- * a live refresh or a swapped pane brings in are rewritten too.
+ * browser's zone, with no zone suffix. `data-local="day"` shows the date
+ * alone and `data-local="hm"` the time alone, and `data-local="title"` keeps
+ * the text, such as a time left; otherwise a time from today shows alone and
+ * any other shows with its date, as "Nov 28 12:00". A time the clock shows
+ * twice, in the hour repeated when daylight saving ends, adds the zone's
+ * short name, as "Nov 1 01:00 EDT" and "Nov 1 01:00 EST". The full date,
+ * time, and zone name go in a time's title when the pointer or focus first
+ * reaches it. It keeps the browser's zone in a cookie for the server, and
+ * watches the page, so times a live refresh or a swapped pane brings in are
+ * rewritten too.
+ *
+ * The first Intl call on a page costs tens of milliseconds on a slow machine,
+ * so the zone is read through Intl only when the stored cookie and the
+ * offsets noted with it in localStorage no longer match the clock.
  */
 export const TIMES_SCRIPT = `(function () {
   var MONTHS = ${JSON.stringify(MONTHS)};
-  var zone = "";
+  var CHECK = "${ZONE_CHECK_KEY}";
+
+  function storage() {
+    try {
+      return window.localStorage || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Two offsets a month over this year, which change when the zone does.
+  function offsets() {
+    var year = new Date().getFullYear();
+    var seen = [];
+    for (var month = 0; month < 12; month++) {
+      seen.push(new Date(year, month, 1).getTimezoneOffset(), new Date(year, month, 15).getTimezoneOffset());
+    }
+    return seen.join(",");
+  }
+
+  var stored = "";
+  var cookies = document.cookie.split("; ");
+  for (var c = 0; c < cookies.length; c++) {
+    if (cookies[c].indexOf("${ZONE_COOKIE}=") === 0) stored = cookies[c].slice(${String(ZONE_COOKIE.length + 1)});
+  }
+  var clock = offsets();
+  var store = storage();
+  var noted = null;
   try {
-    zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    noted = store ? store.getItem(CHECK) : null;
   } catch (e) {}
-  if (zone) {
-    var want = "${ZONE_COOKIE}=" + encodeURIComponent(zone);
-    if (document.cookie.split("; ").indexOf(want) < 0) {
-      document.cookie = want + "; Path=/; SameSite=Strict; Max-Age=31536000";
+  if (!stored || noted !== stored + "|" + clock) {
+    var zone = "";
+    try {
+      zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch (e) {}
+    if (zone) {
+      var value = encodeURIComponent(zone);
+      if (value !== stored) {
+        document.cookie = "${ZONE_COOKIE}=" + value + "; Path=/; SameSite=Strict; Max-Age=31536000";
+      }
+      try {
+        if (store) store.setItem(CHECK, value + "|" + clock);
+      } catch (e) {}
     }
   }
 
@@ -76,7 +120,6 @@ export const TIMES_SCRIPT = `(function () {
     var at = new Date(el.getAttribute("datetime"));
     if (isNaN(at.getTime())) return;
     var mode = el.getAttribute("data-local");
-    el.title = full(at);
     el.setAttribute("data-shown", "");
     if (mode === "title") return;
     var hm = pad(at.getHours()) + ":" + pad(at.getMinutes());
@@ -90,6 +133,17 @@ export const TIMES_SCRIPT = `(function () {
     el.textContent = text;
   }
 
+  // The browser reads a title when its tooltip opens, after the pointer has rested, so setting it on arrival is in time.
+  function titled(event) {
+    var target = event.target;
+    var el = target && target.closest ? target.closest("time[data-local]") : null;
+    if (!el || el.hasAttribute("data-titled")) return;
+    var at = new Date(el.getAttribute("datetime"));
+    if (isNaN(at.getTime())) return;
+    el.title = full(at);
+    el.setAttribute("data-titled", "");
+  }
+
   function all() {
     var now = new Date();
     var els = document.querySelectorAll("time[data-local]:not([data-shown])");
@@ -97,6 +151,8 @@ export const TIMES_SCRIPT = `(function () {
   }
 
   all();
+  document.addEventListener("pointerover", titled);
+  document.addEventListener("focusin", titled);
   if (window.MutationObserver) {
     new MutationObserver(all).observe(document.documentElement, { childList: true, subtree: true });
   }

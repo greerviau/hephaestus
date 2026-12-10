@@ -30,6 +30,19 @@ describe("columns", () => {
     expect(svg.match(/<g class="hit"/g)).toHaveLength(4);
   });
 
+  it("writes whole coordinates without a decimal and others to a tenth", () => {
+    const svg = columns({
+      id: "c",
+      labels: ["Nov 1", "Nov 2", "Nov 3"],
+      series: [{ name: "Merged", values: [3, 1, 2], color: "red" }],
+      aria: "a",
+    });
+
+    expect(svg).not.toMatch(/="-?\d+\.0"/);
+    expect(svg).toMatch(/<line x1="32" x2="860" y1="196" y2="196"/);
+    expect(svg).toMatch(/="\d+\.\d"/);
+  });
+
   it("spaces longer labels further apart so they do not collide", () => {
     const labels = Array.from(
       { length: 13 },
@@ -138,7 +151,7 @@ describe("line", () => {
     const svg = line({ labels: ["Nov 1"], values: [2], color: "red", aria: "a", name: "PRs" });
 
     expect(tips(svg)).toEqual(["Nov 1\nPRs 2"]);
-    expect(svg).toMatch(/<rect x="32\.0" y="8\.0" width="240\.0" height="92\.0"/);
+    expect(svg).toMatch(/<rect x="32" y="8" width="240" height="92"/);
   });
 
   it("draws no hover targets when there are no days", () => {

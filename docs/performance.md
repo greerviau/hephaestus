@@ -8,7 +8,7 @@ Each section below gives numeric targets, the baselines measured against them, a
 
 ## Dashboard speed
 
-The dashboard is server-rendered HTML. Each page loads one stylesheet, `/assets/app.css`, and a few small deferred scripts from `/assets`, with no bundler and no client framework. So the dashboard's "bundle" is the scripts and CSS one page loads, counted as served, since the server does not compress them, and gzipped, as a compressing proxy would send them.
+The dashboard is server-rendered HTML. Each page loads one stylesheet, `/assets/app.css`, and a few small deferred scripts from `/assets`, with no bundler and no client framework. So the dashboard's "bundle" is the scripts and CSS one page loads. The server serves the scripts and the stylesheet minified, by `minifyScript` and `minifyStyle` in `src/web/minify.ts`, and gzips every page, script, and stylesheet of a kilobyte or more to a browser that takes gzip. The measurement counts each file both as its bytes before compression and gzipped, as the browser receives it.
 
 ### Targets
 
@@ -31,7 +31,7 @@ PERF_CHROME=/path/to/chrome npm run perf:dashboard
 
 `npm run perf:dashboard` runs `test/perf/dashboard.perf.ts` through its own vitest config, `test/perf/vitest.config.ts`. It starts the test dashboard in `test/web/dashboard.ts`, set up as a working factory, on the seeded data set, and prints one row per page:
 
-- HTML, Script, and CSS: the bytes of the page's HTML and of the same-origin scripts and stylesheets it loads, as served and gzipped.
+- HTML, Script, and CSS: the bytes of the page's HTML and of the same-origin scripts and stylesheets it loads, before compression and gzipped.
 - Server: the median time, over five fetches after one warm-up, from the request to the last byte of the HTML.
 - DCL, Load, and TTI: browser timings, only when `PERF_CHROME` names a Chrome or Chromium binary. Each is the median of five loads of the page in milliseconds from navigation start. Every load runs in the same headless tab, with the cache disabled and the tab's sessionStorage cleared after each load, so no load reuses a file or a kept lazy section from the one before.
 
@@ -54,11 +54,13 @@ Data set, built by `seedFactory` in `test/perf/seed.ts`, all on one project:
 
 ### Byte budget
 
-`npm test` runs `test/perf/budget.test.ts`, which builds the same seeded dashboard and fails when any measured page loads more than 20 KB of script or 72 KB of CSS, as served. `BUDGET` in `test/perf/measure.ts` holds the two limits. The CSS limit sits above the 50 KB target, just over today's stylesheet, so the stylesheet cannot grow while it is brought down to the target; lower it as the stylesheet shrinks.
+`npm test` runs `test/perf/budget.test.ts`, which builds the same seeded dashboard and fails when any measured page loads more than 15 KB of script or 54 KB of CSS before compression, or when a page, script, or stylesheet of a kilobyte or more comes back without gzip. `BUDGET` in `test/perf/measure.ts` holds the two limits. Both sit just over today's largest page, so the minified files cannot grow back; the CSS limit is above the 50 KB target, so lower it as the stylesheet shrinks.
 
 ### Baselines
 
-Measured with `PERF_CHROME` set to Chrome for Testing 159, headless, on an 8-core 2.4 GHz x86 Linux machine. Timings are the median of three runs of the command, each itself a median of five loads; between runs a timing moved by up to 30 percent.
+Measured with `PERF_CHROME` set to Chrome for Testing 159, headless, on an 8-core 2.4 GHz x86 Linux machine. Timings are the median of three runs of the command, each itself a median of five loads; between runs a timing moved by up to 30 percent. The first table is the dashboard before minifying, gzip, and the times script's deferred Intl reads; the second is the dashboard now.
+
+Before:
 
 | Page                       | HTML (gzip)   | Script (gzip) | CSS (gzip)     | Server | DCL    | Load   | TTI     |
 | -------------------------- | ------------- | ------------- | -------------- | ------ | ------ | ------ | ------- |
@@ -69,15 +71,31 @@ Measured with `PERF_CHROME` set to Chrome for Testing 159, headless, on an 8-cor
 | Analytics, `/analytics`    | 88.9 KB (8.0) | 7.2 KB (2.9)  | 64.8 KB (13.7) | 34 ms  | 542 ms | 555 ms | 1590 ms |
 | Triage, `/triage`          | 27.9 KB (3.3) | 17.4 KB (6.2) | 64.8 KB (13.7) | 20 ms  | 673 ms | 698 ms | 673 ms  |
 
-Every page meets the server and script targets. Every page misses the CSS target, since all of them load the one 64.8 KB stylesheet, and every page but Work misses the load target.
+Now:
+
+| Page                       | HTML (gzip)   | Script (gzip) | CSS (gzip)     | Server | DCL    | Load   | TTI     |
+| -------------------------- | ------------- | ------------- | -------------- | ------ | ------ | ------ | ------- |
+| Home, `/`                  | 12.7 KB (2.4) | 8.3 KB (3.4)  | 52.5 KB (11.2) | 29 ms  | 324 ms | 343 ms | 324 ms  |
+| Work, `/work`              | 12.1 KB (2.2) | 8.3 KB (3.4)  | 52.5 KB (11.2) | 15 ms  | 292 ms | 315 ms | 292 ms  |
+| Work, finished tab         | 29.2 KB (3.1) | 8.3 KB (3.4)  | 52.5 KB (11.2) | 16 ms  | 298 ms | 322 ms | 298 ms  |
+| Task with a running thread | 8.9 KB (2.3)  | 8.3 KB (3.4)  | 52.5 KB (11.2) | 7 ms   | 249 ms | 260 ms | 249 ms  |
+| Analytics, `/analytics`    | 86.8 KB (7.9) | 7.3 KB (3.0)  | 52.5 KB (11.2) | 26 ms  | 327 ms | 348 ms | 1402 ms |
+| Triage, `/triage`          | 27.9 KB (3.3) | 14.9 KB (5.5) | 52.5 KB (11.2) | 21 ms  | 313 ms | 342 ms | 313 ms  |
+
+Every page meets the server, script, and load targets, and every page but Analytics the time to interactive target. Every page still misses the CSS target, since all of them load the one 52.5 KB stylesheet.
+
+What moved the numbers:
+
+- The server gzips each page and file, so a page's HTML and the stylesheet reach the browser at a fifth or less of their size. The throttled network sends far fewer bytes before load.
+- The scripts lose their indentation, blank lines, and comment lines, and the stylesheet its comments and spare spaces: Triage's script drops from 17.4 KB to 14.9 KB, and the stylesheet from 64.8 KB to 52.5 KB.
+- The first Intl call on a page costs about 85 ms of main thread under the 4 times CPU slowdown. The times script made it on every page to read the browser's zone, and once per time for the title. It now notes the zone and the clock's offsets in localStorage and reads Intl only when they no longer match the cookie, and writes a time's full title when the pointer or focus first reaches it.
+- Chart coordinates drop a trailing ".0", which takes 2 KB off Analytics' HTML.
 
 ### Slowest pages
 
-1. Analytics: time to interactive 1590 ms, 990 ms over the target, from a long main-thread task that ends about a second after the load event. Its HTML, 88.9 KB, is the largest of any page, three times the next, and its server time, 34 ms, the longest.
-2. Triage: load 698 ms and time to interactive 673 ms, the slowest load of any page. It loads the most script, 17.4 KB, near the 20 KB target.
-3. Home: load 608 ms and time to interactive 596 ms, with 25 ms of server time, the second longest.
-
-The 64.8 KB stylesheet every page loads is the largest single file on each page but Analytics, so it weighs on all three.
+1. Analytics: time to interactive 1402 ms, from one main-thread task about a second after load. A trace of that task names Chrome's own page content extraction (`AIPageContentAgent::ContentBuilder::Build`), which walks the whole page, and the style and layout it forces. It runs 45 to 60 ms on Analytics, around the 50 ms line for a long task, so a run's time to interactive is either about 340 ms or about 1400 ms. Its cost grows with the page's elements, and Analytics, at 86.8 KB of HTML, has the most. Drawing the chart sections only near the screen with `content-visibility` made that task longer, since the walk renders them anyway.
+2. Home: load 343 ms, with 29 ms of server time, the longest of any page.
+3. Triage: load 342 ms. It loads the most script, 14.9 KB.
 
 ## Thread usage
 
