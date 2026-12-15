@@ -159,4 +159,51 @@ describe("a hand-back to the lead while paused", () => {
     expect(handBacks(h)).toEqual([`t_1 hand back: ${RATE_LIMIT_NOTE}`]);
     expect(h.tasks.get(id)).toMatchObject({ stage: "Admitted", escalatedTo: null });
   });
+
+  it("hands back no more tasks once the factory is paused again during an earlier task's hand-back", async () => {
+    const h = harness();
+    const first = admitted(h, "First");
+    const second = admitted(h, "Second");
+    h.pipeline.pause.setPaused(true);
+    await h.pipeline.followPause();
+    expect(h.tasks.get(first).pauseParked).toBe(true);
+    expect(h.tasks.get(second).pauseParked).toBe(true);
+
+    const handBack = h.hermesBoard.handBack.bind(h.hermesBoard);
+    h.hermesBoard.handBack = async (id, note) => {
+      await handBack(id, note);
+      // The owner pauses again while the board call for the first task is still out.
+      h.pipeline.pause.setPaused(true);
+    };
+    h.pipeline.pause.setPaused(false);
+    await h.pipeline.followPause();
+
+    expect(handBacks(h)).toHaveLength(1);
+    const marks = [first, second].map((id) => h.tasks.get(id).pauseParked);
+    expect(marks.sort()).toEqual([false, true]);
+  });
+
+  it("marks a task sent to the lead while a worker still has it claimed only once the pause parks it", async () => {
+    const h = harness();
+    const id = admitted(h, "Claimed");
+    await h.pipeline.escalateToOwner(id, "unclear");
+    // The lead's run still holds the board task, as after a board update that failed.
+    h.hermes.claimed.add(`h${String(id)}`);
+    h.pipeline.pause.setPaused(true);
+
+    await h.pipeline.sendToLead(id, "it is clear now");
+    expect(h.tasks.get(id)).toMatchObject({ escalatedTo: "lead", pauseParked: false });
+    expect(h.board.filter((line) => line.includes("park:"))).toEqual([]);
+
+    h.hermes.claimed.delete(`h${String(id)}`);
+    await h.pipeline.tick();
+    expect(h.board.at(-1)).toBe(`h${String(id)} park: The factory is paused. ${NOTE}`);
+    expect(h.tasks.get(id).pauseParked).toBe(true);
+
+    h.pipeline.pause.setPaused(false);
+    await h.pipeline.tick();
+    expect(handBacks(h)).toEqual([
+      `h${String(id)} hand back: The pause is over, so this task is yours again.`,
+    ]);
+  });
 });

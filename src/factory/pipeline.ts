@@ -416,8 +416,10 @@ export class Pipeline {
       await board.handBack(hermesTaskId, note);
       return;
     }
-    await board.holdWaiting(hermesTaskId, `${note}\n\n${pauseParkNote(held)}`);
-    this.tasks.update(task.id, { pauseParked: true });
+    // A task a worker still has claimed stays unmarked, so the pause parks it once the run ends.
+    if (await board.holdWaiting(hermesTaskId, `${note}\n\n${pauseParkNote(held)}`)) {
+      this.tasks.update(task.id, { pauseParked: true });
+    }
   }
 
   /**
@@ -441,6 +443,8 @@ export class Pipeline {
               this.tasks.update(id, { pauseParked: true });
             }
           } else if (held === undefined && task.pauseParked) {
+            // Read again, since a pause set during an earlier task's board call holds this one.
+            if (this.pause.pausedBecause(task.repo) !== undefined) return;
             if (waitsOnLead(task)) {
               await board.handBack(
                 task.hermesTaskId,
