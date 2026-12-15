@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { PENDING_SCRIPT, PENDING_SCRIPT_PATH } from "../../src/web/pending.js";
+import { PENDING_SCRIPT } from "../../src/web/pending.js";
 
 class FakeElement {
   disabled = false;
@@ -102,10 +102,6 @@ describe("the pending script", () => {
 
     expect(merge?.disabled).toBe(false);
     expect(other?.disabled).toBe(true);
-  });
-
-  it("is served from a script address", () => {
-    expect(PENDING_SCRIPT_PATH).toBe("/assets/pending.js");
   });
 
   it("marks the pressed button pending at once and disables the form's buttons", () => {

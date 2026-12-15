@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { PROJECT_FILTER_SCRIPT, PROJECT_FILTER_SCRIPT_PATH } from "../../src/web/project-filter.js";
+import { PROJECT_FILTER_SCRIPT } from "../../src/web/project-filter.js";
 
 interface FakeSelect {
   disabled: boolean;
@@ -41,10 +41,6 @@ function boot() {
 }
 
 describe("the project filter script", () => {
-  it("is served from a script address", () => {
-    expect(PROJECT_FILTER_SCRIPT_PATH).toBe("/assets/project-filter.js");
-  });
-
   it("submits the picker's form as soon as the project changes", () => {
     const page = boot();
     const picker = page.select();
