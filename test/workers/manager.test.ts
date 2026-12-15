@@ -3044,6 +3044,45 @@ describe("WorkerManager while the factory is paused", () => {
     expect(jobsSince(from)).toEqual(["Hephaestus: deploy config"]);
   });
 
+  it("sends no usage read when the factory pauses while T3 moves the setup thread to its model", async () => {
+    await makeReady();
+    // Each setup thread is on another model, so the read's send first moves it, and the owner
+    // pauses during that call.
+    for (const launch of t3.launches) {
+      const thread = events.thread(launch.environmentId, launch.threadId);
+      if (thread === undefined) continue;
+      events.setModel(launch.environmentId, launch.threadId, {
+        providerInstanceId: thread.providerInstanceId,
+        model: "an-older-model",
+        effort: thread.effort ?? null,
+      });
+    }
+    const configure = t3.configure.bind(t3);
+    let pauseOnMove = true;
+    t3.configure = async (environmentId, threadId, selection) => {
+      await configure(environmentId, threadId, selection);
+      if (pauseOnMove) pause().setPaused(true);
+    };
+    const from = t3.launches.length;
+
+    await manager.startUsageRead("env-1");
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+    clock += 20 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+
+    pauseOnMove = false;
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+    expect(manager.latestTask("env-1", "usage")?.status).toBe("running");
+  });
+
   it("review: holds a scheduled redeploy queued behind a check until resume", async () => {
     await makeReady();
     // A usage read holds the setup thread when the timed redeploy falls due.

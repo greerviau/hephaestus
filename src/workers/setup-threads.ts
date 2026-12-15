@@ -27,13 +27,18 @@ interface SetupTurn {
   /** The job's own request id, which keys its turn and makes a replay of a lost reply one turn. */
   clientRequestId: string;
   configVersion: number;
+  /**
+   * Whether the job may not be sent now, such as a scheduled job while the factory is paused. It
+   * is asked again just before the message goes, after any call to T3 that comes first.
+   */
+  held?: () => boolean;
 }
 
 /**
  * What a run of a turn came to: the thread it runs in, the setup thread being busy with another
- * turn, or T3 refusing to start a thread for it.
+ * turn, T3 refusing to start a thread for it, or the job held back unsent.
  */
-type TurnOutcome = { threadId: string } | { busy: true } | { refused: string };
+type TurnOutcome = { threadId: string } | { busy: true } | { refused: string } | { held: true };
 
 interface TurnRow {
   client_request_id: string;
@@ -322,6 +327,11 @@ export class SetupThreads {
         model: turn.model,
         effort,
       });
+    }
+    // Nothing was sent, so the turn is dropped and the thread is free; the job runs it again later.
+    if (turn.held?.() === true) {
+      this.end(clientRequestId, false);
+      return { held: true };
     }
     return this.deliver(turn, threadId);
   }

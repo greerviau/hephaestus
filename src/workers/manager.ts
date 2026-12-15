@@ -1072,6 +1072,8 @@ export class WorkerManager {
           message: row.message,
           clientRequestId,
           configVersion,
+          // Asked again as the message goes, since a pause can land while T3 moves the thread.
+          held: () => this.paused() && scheduledJob(kind, this.task(id)?.detail ?? {}),
         });
       } catch (error) {
         console.error(`Running ${kind} on ${environmentId} got no reply from T3`, error);
