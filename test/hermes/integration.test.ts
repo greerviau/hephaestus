@@ -256,7 +256,15 @@ describe.runIf(enabled)("Hermes integration", () => {
       expect(existsSync(join(factoryRoot, "profiles", "communicator", "skills", "triage"))).toBe(
         false,
       );
-      expect(await run(["-p", "improver", "cron", "list"])).toContain("hephaestus-nightly");
+      const jobs = await run(["-p", "improver", "cron", "list"]);
+      expect(jobs).toContain("hephaestus-nightly");
+      // Hermes runs the gate first as the job falls due, from the improver's own scripts folder.
+      expect(jobs).toMatch(/Script:\s+hephaestus-pause-gate\.py/);
+      expect(
+        existsSync(
+          join(factoryRoot, "profiles", "improver", "scripts", "hephaestus-pause-gate.py"),
+        ),
+      ).toBe(true);
 
       // A profile set up before the allowlist, or changed by hand, gets the allowlist back.
       await run([

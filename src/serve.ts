@@ -19,7 +19,7 @@ import type { Audits } from "./factory/audit.js";
 import type { LeadRuns } from "./factory/lead-runs.js";
 import { USAGE_POLL_MS, type UsageMonitor } from "./factory/usage.js";
 import { hermesRunner } from "./hermes/cli.js";
-import { FactoryProfiles } from "./hermes/profiles.js";
+import type { FactoryPause } from "./factory/pause.js";
 import { FactoryModel, spawnLogin } from "./hermes/factory-model.js";
 import { hermesModel } from "./hermes/model.js";
 import { PLUGIN_NAME } from "./hermes/plugin.js";
@@ -57,8 +57,7 @@ export interface LoopParts {
   sampler: Pick<MetricsSampler, "tick">;
   /** Absent when Hephaestus has no Hermes. */
   applyShipped?: (() => Promise<unknown>) | undefined;
-  /** Absent when Hephaestus has no Hermes. */
-  cronPause?: (() => Promise<unknown>) | undefined;
+  pause: Pick<FactoryPause, "syncMarker">;
   offerStarters: () => void;
   versionCheck: Pick<VersionCheck, "refresh">;
   usage: Pick<UsageMonitor, "poll">;
@@ -79,7 +78,7 @@ export interface LoopParts {
 
 /** Every loop the service runs. */
 export function serviceLoops(parts: LoopParts): Loop[] {
-  const { applyShipped, cronPause, messaging, requests } = parts;
+  const { applyShipped, messaging, requests } = parts;
   return [
     {
       failure: "Sampling resource use failed",
@@ -101,17 +100,16 @@ export function serviceLoops(parts: LoopParts): Loop[] {
             pass: applyShipped,
           },
         ]),
-    // The roles' cron jobs, such as the improver's nightly run, follow the factory's pause.
-    ...(cronPause === undefined
-      ? []
-      : [
-          {
-            failure: "Pausing or resuming the factory's Hermes cron jobs failed",
-            every: 20_000,
-            now: true,
-            pass: cronPause,
-          },
-        ]),
+    // The gate of the roles' cron jobs reads the marker, which a pause writes at once; this
+    // brings it back if anything else removed or left it.
+    {
+      failure: "Writing the pause marker failed",
+      every: 60_000,
+      now: true,
+      pass: () => {
+        parts.pause.syncMarker();
+      },
+    },
     // An update that ships new starter skills offers them in Settings, on the Versions tab, and a draft that a
     // deploy left behind is offered again on the deployed version.
     {
@@ -280,14 +278,6 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
           github: engine.github,
           dashboardUrl: () => dashboardUrl(config.host, config.port),
         });
-  const cronJobs =
-    hermesPath === undefined
-      ? undefined
-      : new FactoryProfiles(
-          { root: paths.hermes, run: hermesRunner(hermesPath, paths.hermes) },
-          db,
-          engine.pipeline.pause,
-        );
   const loops = new LoopRunner();
   for (const loop of serviceLoops({
     sampler,
@@ -301,7 +291,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
               hermesRoot: paths.hermes,
               sync: () => workers.resyncHermes(),
             }),
-    cronPause: cronJobs === undefined ? undefined : () => cronJobs.applyPause(),
+    pause: engine.pipeline.pause,
     offerStarters: () => {
       offerStarterSkills({ db, store });
     },

@@ -119,7 +119,7 @@ describe("controlling the factory from chat", () => {
     const asked = await call(c, "pause_factory", {});
     expect(asked.body.done).toBe(false);
     expect(asked.body.action).toBe(
-      "Pause the factory: no factory thread starts or resumes, and no scheduled audit, Triage suggestion, self-improvement run, or worker check starts, until it is resumed. Running work finishes.",
+      "Pause the factory: no factory thread starts or resumes, and no task planning, scheduled audit, Triage suggestion, self-improvement run, or worker check starts, until it is resumed. Running work finishes.",
     );
     expect(h.pipeline.pause.paused()).toBe(false);
 
@@ -132,7 +132,7 @@ describe("controlling the factory from chat", () => {
 
     const resume = await call(c, "resume_factory", {});
     expect(resume.body.action).toBe(
-      "Resume the factory: tasks start and resume as caps allow, and audits, Triage suggestions, self-improvement runs, and worker checks run on their schedules again. A project paused on its own stays paused.",
+      "Resume the factory: tasks start and resume as caps allow, and task planning, audits, Triage suggestions, self-improvement runs, and worker checks run again. A project paused on its own stays paused.",
     );
     expect((await confirmed(c, "resume_factory", {})).body).toMatchObject({
       result: { paused: false },
@@ -146,7 +146,7 @@ describe("controlling the factory from chat", () => {
 
     const asked = await call(c, "pause_factory", { repo: "OCTO/app" });
     expect(asked.body.action).toBe(
-      "Pause the project octo/app: no factory thread starts or resumes for its tasks, and none of its scheduled audits or Triage suggestions start, until it is resumed. Running work finishes, and other projects keep running.",
+      "Pause the project octo/app: no factory thread starts or resumes for its tasks, and none of its task planning, scheduled audits, or Triage suggestions start, until it is resumed. Running work finishes, and other projects keep running.",
     );
     expect(h.pipeline.pause.pausedProjects()).toEqual([]);
     // A confirmation for the project's pause does not pause the whole factory.

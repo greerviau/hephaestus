@@ -39,6 +39,7 @@ function parts(): LoopParts {
     resourceAlerts: { check: vi.fn() },
     workers: { tick: vi.fn(done) },
     reports: { tick: vi.fn(done) },
+    pause: { syncMarker: vi.fn() },
     backups: { store: new ConfigStore(openStore(":memory:")), dir },
     checkpoint: vi.fn(done),
   };
@@ -157,12 +158,12 @@ describe("serviceLoops", () => {
     db.close();
   });
 
-  it("follows the factory's pause with the Hermes cron jobs at once and every 20 seconds", async () => {
-    const cronPause = vi.fn(() => Promise.resolve());
-    start({ ...parts(), cronPause });
-    expect(cronPause).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(cronPause).toHaveBeenCalledTimes(2);
+  it("brings the pause marker in line at once and every minute", async () => {
+    const loopParts = parts();
+    start(loopParts);
+    expect(loopParts.pause.syncMarker).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(loopParts.pause.syncMarker).toHaveBeenCalledTimes(2);
   });
 
   it("runs the startup passes at once and the rest after their interval", () => {

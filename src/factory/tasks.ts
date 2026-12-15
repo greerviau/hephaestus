@@ -101,6 +101,8 @@ export interface Task {
    * issue on GitHub; such a deferral ends only when none does.
    */
   deferBlocked: boolean;
+  /** Whether Hephaestus parked the task's board task because a pause holds it; resuming hands it back. */
+  pauseParked: boolean;
   /** When the task last went to the lead to be queued or deferred; null means since it was admitted. */
   triageSince: string | null;
   /** Whether the owner was told the task waits too long for the lead, since triageSince. */
@@ -374,6 +376,7 @@ const FIELDS: { readonly [K in keyof Task]: readonly [column: string, kind: Kind
   holdMerge: ["hold_merge", "boolean"],
   deferMark: ["defer_mark", "number"],
   deferBlocked: ["defer_blocked", "boolean"],
+  pauseParked: ["pause_parked", "boolean"],
   triageSince: ["triage_since", "text"],
   triageAlerted: ["triage_alerted", "boolean"],
   issueTitle: ["issue_title", "text"],

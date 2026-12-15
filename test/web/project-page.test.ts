@@ -215,7 +215,7 @@ describe("Pausing a project from its page", () => {
     const page = await current().get("/projects/octo/app");
     expect(page.html).toContain('popovertarget="pause-project"');
     expect(page.html).toContain(
-      "<p>No task thread starts or resumes for <strong>octo/app</strong>, and none of its scheduled audits or Triage suggestions start, until you resume it. Running threads finish, and other projects keep running.</p>",
+      "<p>No task thread starts or resumes for <strong>octo/app</strong>, and none of its task planning, scheduled audits, or Triage suggestions start, until you resume it. Running threads finish, and other projects keep running.</p>",
     );
     expect(page.html).toContain('action="/factory/project/pause"');
     expect(page.html).toContain('<span class="facts"><span>0 active tasks</span>');

@@ -1,3 +1,5 @@
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import type { Database } from "../store.js";
 import { projectKey, type ProjectConfig } from "../config/document.js";
 import { getMeta, setMeta } from "../meta.js";
@@ -5,6 +7,11 @@ import { getMeta, setMeta } from "../meta.js";
 const PAUSED_KEY = "factory_paused";
 /** The repos paused on their own, as a JSON array in the config's spelling. */
 const PAUSED_PROJECTS_KEY = "factory_paused_projects";
+
+/** The note on a board task a pause parked, which the lead reads when the task comes back. */
+export function pauseParkNote(reason: string): string {
+  return `${reason} Hephaestus parked this task and hands it back when the pause ends.`;
+}
 
 /**
  * The factory's pause and each project's own pause. While one holds, no task thread starts or
@@ -18,6 +25,13 @@ export class FactoryPause {
       db: Database;
       /** The deployed config's projects. */
       projects: () => Record<string, ProjectConfig> | undefined;
+      /**
+       * A file that exists exactly while the factory is paused, which the gate of the roles'
+       * Hermes cron jobs reads as each job falls due. Written only once its folder exists.
+       */
+      marker?: string;
+      /** Called after either pause changes, so the Hermes board follows at once. */
+      changed?: () => void;
     },
   ) {}
 
@@ -27,6 +41,16 @@ export class FactoryPause {
 
   setPaused(paused: boolean): void {
     setMeta(this.options.db, PAUSED_KEY, paused ? "1" : "0");
+    this.syncMarker();
+    this.options.changed?.();
+  }
+
+  /** Brings the marker in line with the factory's pause, as after a sync that created its folder. */
+  syncMarker(): void {
+    const { marker } = this.options;
+    if (marker === undefined || !existsSync(dirname(marker))) return;
+    if (this.paused()) writeFileSync(marker, "", { mode: 0o600 });
+    else rmSync(marker, { force: true });
   }
 
   /**
@@ -52,6 +76,7 @@ export class FactoryPause {
     const others = this.pausedProjects().filter((name) => name !== key);
     const next = paused ? [...others, key].sort((a, b) => a.localeCompare(b)) : others;
     setMeta(this.options.db, PAUSED_PROJECTS_KEY, JSON.stringify(next));
+    this.options.changed?.();
     return next;
   }
 

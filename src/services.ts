@@ -21,6 +21,7 @@ import { UsageMonitor, claudeReader, codexReader } from "./factory/usage.js";
 import { FactoryBoard } from "./hermes/board.js";
 import { chatCacheDirs } from "./hermes/cache.js";
 import { hermesRunner } from "./hermes/cli.js";
+import { pauseMarker } from "./hermes/profiles.js";
 import { mcpTokenSecret, syncFactoryHermes } from "./hermes/setup.js";
 import type { Messaging } from "./messaging.js";
 import { getMeta } from "./meta.js";
@@ -96,7 +97,13 @@ export function factoryEngine(
       ? new FactoryBoard({ root: paths.hermes, run: hermesRunner(hermesPath, paths.hermes) })
       : undefined;
   const deployed = (): ConfigVersion | undefined => store.settings.deployed();
-  const pause = factoryPause(db, store);
+  // Intake abandons through the pipeline, which is built after it, and a pause change reaches it.
+  const late: { pipeline?: Pipeline } = {};
+  const pause = factoryPause(db, store, paths, () => {
+    void late.pipeline?.followPause().catch((error: unknown) => {
+      console.error("Holding the lead's board tasks for a pause failed", error);
+    });
+  });
   const usage = new UsageMonitor({
     config: () => deployed()?.document,
     readers: { claude: claudeReader(), codex: codexReader() },
@@ -106,12 +113,11 @@ export function factoryEngine(
       start: (environmentId) => workers.startUsageRead(environmentId),
     },
   });
-  // Intake abandons through the pipeline, which is built next.
-  const late: { pipeline?: Pipeline } = {};
   const intake = new Intake({
     db,
     tasks,
     github,
+    pause,
     config: () => deployed()?.document,
     board,
     abandon: (taskId, reason) =>
@@ -192,6 +198,7 @@ export function factoryEngine(
         ? hermesRunner(hermesPath, paths.hermes)
         : undefined,
     pipeline,
+    pause,
   });
   // Runs still open belong to a Hephaestus that stopped during them.
   suggestions.recover();
@@ -214,8 +221,18 @@ export function factoryEngine(
 }
 
 /** The factory's pause and each project's own, as the deployed config names the projects. */
-function factoryPause(db: Database, store: ConfigStore): FactoryPause {
-  return new FactoryPause({ db, projects: () => store.settings.deployed()?.document.projects });
+function factoryPause(
+  db: Database,
+  store: ConfigStore,
+  paths: Paths,
+  changed?: () => void,
+): FactoryPause {
+  return new FactoryPause({
+    db,
+    projects: () => store.settings.deployed()?.document.projects,
+    marker: pauseMarker(paths.hermes),
+    ...(changed === undefined ? {} : { changed }),
+  });
 }
 
 /** The worker manager the service and uninstall share. */
@@ -230,7 +247,7 @@ export function workerManager(
   const gitPath = config.gitPath ?? findExecutable("git", process.env.PATH) ?? "git";
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
   const hermesPath = config.hermesPath;
-  const pause = factoryPause(db, store);
+  const pause = factoryPause(db, store, paths);
   return new WorkerManager({
     db,
     store,

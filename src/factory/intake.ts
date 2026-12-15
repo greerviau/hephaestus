@@ -2,6 +2,7 @@ import { type Database, transaction } from "../store.js";
 import { ThreadEvents } from "../t3/events.js";
 import { projectFor, projectKey, type FactoryConfig } from "../config/document.js";
 import { NotAFactoryProjectError } from "./projects.js";
+import { pauseParkNote, type FactoryPause } from "./pause.js";
 import { resolvePolicy } from "../config/policy.js";
 import { projectAudits, type AuditAdmission } from "../config/audit.js";
 import type { CreatedTask, FactoryBoard } from "../hermes/board.js";
@@ -271,6 +272,8 @@ interface Boarding {
   note: string | undefined;
   /** Why the task is deferred; its board task is created parked with this note. */
   park: string | undefined;
+  /** Whether `park` is a pause's, which the pipeline ends when the pause does. */
+  pauseParked?: boolean;
 }
 
 interface IntakeOptions {
@@ -292,6 +295,8 @@ interface IntakeOptions {
   /** The config in force: the deployed version. */
   config: () => FactoryConfig | undefined;
   board?: () => Board | undefined;
+  /** The factory's and each project's pause; a held task's board task is created parked. */
+  pause?: Pick<FactoryPause, "check">;
   /** Abandons a task through the pipeline, so it cannot race a launch for the same task. */
   abandon?: (taskId: number, reason: string) => Promise<unknown>;
   now?: () => Date;
@@ -1867,9 +1872,15 @@ export class Intake {
    * makes a repeat of a call whose reply was lost find the same board task. Says whether they have
    * them now. A deferred task's board task that the key finds still with the lead is parked then.
    */
-  private async createBoardTasks(boarding: readonly Boarding[]): Promise<boolean> {
+  private async createBoardTasks(requested: readonly Boarding[]): Promise<boolean> {
     const board = this.options.board?.();
-    if (board === undefined || boarding.length === 0) return true;
+    if (board === undefined || requested.length === 0) return true;
+    // A held task is parked from the start, so the board's dispatcher never gives it to the lead.
+    const paused = this.options.pause?.check() ?? (() => undefined);
+    const boarding = requested.map((each) => {
+      const held = each.park === undefined ? paused(each.issue.repo) : undefined;
+      return held === undefined ? each : { ...each, park: pauseParkNote(held), pauseParked: true };
+    });
     let created: CreatedTask[];
     try {
       created = await board.createTasks(
@@ -1886,9 +1897,11 @@ export class Intake {
       return false;
     }
     transaction(this.db, () => {
-      boarding.forEach(({ taskId }, index) => {
+      boarding.forEach(({ taskId, pauseParked }, index) => {
         const hermesTaskId = created[index]?.id;
-        if (hermesTaskId !== undefined) this.options.tasks.update(taskId, { hermesTaskId });
+        if (hermesTaskId !== undefined) {
+          this.options.tasks.update(taskId, { hermesTaskId, pauseParked: pauseParked === true });
+        }
       });
     });
     for (const [index, { taskId, park }] of boarding.entries()) {

@@ -30,7 +30,7 @@ function fakeHermes(): { calls: Call[]; run: HermesRun } {
   return { calls, run };
 }
 
-function admit(h: Harness, number: number): number {
+function admit(h: Harness, number: number, repo = "octo/app"): number {
   h.github.issues.set(number, {
     number,
     title: `Issue ${String(number)}`,
@@ -38,8 +38,7 @@ function admit(h: Harness, number: number): number {
     author: "owner",
     state: "OPEN",
   });
-  return h.tasks.create({ repo: "octo/app", issueNumber: number, title: `Issue ${String(number)}` })
-    .id;
+  return h.tasks.create({ repo, issueNumber: number, title: `Issue ${String(number)}` }).id;
 }
 
 function leadRuns(h: Harness, run: HermesRun): LeadRuns {
@@ -48,6 +47,7 @@ function leadRuns(h: Harness, run: HermesRun): LeadRuns {
     tasks: h.tasks,
     hermes: () => run,
     pipeline: h.pipeline,
+    pause: h.pipeline.pause,
   });
 }
 
@@ -117,6 +117,42 @@ function withRunHistory(h: Harness, other: number): number {
 const prompt = (call: Call | undefined): string => call?.args.at(-1) ?? "";
 
 describe("Lead runs", () => {
+  it("starts no run while the factory is paused, and runs the waiting task after resume", () => {
+    const h = harness();
+    const id = admit(h, 5);
+    const hermes = fakeHermes();
+    const runs = leadRuns(h, hermes.run);
+    h.pipeline.pause.setPaused(true);
+
+    runs.tick();
+    expect(hermes.calls).toHaveLength(0);
+
+    h.pipeline.pause.setPaused(false);
+    runs.tick();
+    expect(hermes.calls).toHaveLength(1);
+    expect(prompt(hermes.calls[0])).toContain(`task ${String(id)} `);
+  });
+
+  it("starts no run for a paused project's task and still runs another project's", () => {
+    const h = harness((config) => {
+      config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+    });
+    const app = admit(h, 5);
+    const lib = admit(h, 6, "octo/lib");
+    const hermes = fakeHermes();
+    const runs = leadRuns(h, hermes.run);
+    h.pipeline.pause.setProjectPaused("octo/app", true);
+
+    runs.tick();
+    expect(hermes.calls).toHaveLength(1);
+    expect(prompt(hermes.calls[0])).toContain(`task ${String(lib)} `);
+
+    h.pipeline.pause.setProjectPaused("octo/app", false);
+    runs.tick();
+    expect(hermes.calls).toHaveLength(2);
+    expect(prompt(hermes.calls[1])).toContain(`task ${String(app)} `);
+  });
+
   it("runs the lead once for each task that waits on it, at most three at once", async () => {
     const h = harness();
     const ids = [5, 6, 7, 8, 9].map((number) => admit(h, number));

@@ -335,7 +335,7 @@ function holdLines(holds: readonly ShellHold[], now: number): string {
 
 /** What a paused factory holds, for the Pause dialog and Home's paused callout. */
 export const PAUSE_HOLDS =
-  "No task thread starts or resumes, and no scheduled audit, Triage suggestion, self-improvement run, or worker check starts, until you resume.";
+  "No task thread starts or resumes, and no task planning, scheduled audit, Triage suggestion, self-improvement run, or worker check starts, until you resume.";
 
 /** The running state with its Pause or Resume control, and the dialog Pause opens. */
 function pauseControl(shell: Shell, back: string): { line: string; dialog: string } {

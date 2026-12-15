@@ -10,7 +10,7 @@ import { ENDED_STATUSES, type Busy, type ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
 import { FACTORY_INSTANCES, type WorkerManager } from "../workers/manager.js";
 import type { UsageMonitor } from "./usage.js";
-import { FactoryPause } from "./pause.js";
+import { FactoryPause, pauseParkNote } from "./pause.js";
 import { waitsOnLead } from "./lead-runs.js";
 import { LIMIT_CONTINUED, LimitRecovery, NO_LIMIT, limitKey, type Selection } from "./limits.js";
 import {
@@ -397,6 +397,44 @@ export class Pipeline {
     const next = this.launches.then(work, work);
     this.launches = next.catch(() => undefined);
     return next;
+  }
+
+  /**
+   * Parks on the Hermes board each task that waits on the lead while a pause holds it, so the
+   * board's dispatcher starts no lead run for it, and hands each one back once no pause holds it.
+   * A task that stopped waiting on the lead meanwhile, such as an abandoned one, is only unmarked.
+   */
+  async followPause(): Promise<void> {
+    const board = this.options.board?.();
+    if (board === undefined) return;
+    const paused = this.pause.check();
+    for (const { id } of this.tasks.list(["Admitted", "Escalated"])) {
+      await this.withTask(id, async () => {
+        const task = this.tasks.get(id);
+        if (task.hermesTaskId === null) return;
+        const held = waitsOnLead(task) ? paused(task.repo) : undefined;
+        try {
+          if (held !== undefined && !task.pauseParked) {
+            await board.park(task.hermesTaskId, pauseParkNote(held));
+            this.tasks.update(id, { pauseParked: true });
+          } else if (held === undefined && task.pauseParked) {
+            if (waitsOnLead(task)) {
+              await board.handBack(
+                task.hermesTaskId,
+                "The pause is over, so this task is yours again.",
+              );
+            }
+            this.tasks.update(id, { pauseParked: false });
+          }
+        } catch (error) {
+          // The mark is unchanged, so the next pass tries again.
+          console.error(
+            `Following the pause for task ${String(id)} on the Hermes board failed`,
+            error,
+          );
+        }
+      });
+    }
   }
 
   /**
@@ -1463,6 +1501,8 @@ export class Pipeline {
             }
           });
         }
+        // After the tasks moved, so one handed back to the lead above is held at once.
+        await this.followPause();
         // Tasks already in progress took their slots above; the queue gets what is left.
         await this.startQueued();
         await this.flagForeignMerges();

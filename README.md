@@ -50,7 +50,7 @@ Install asks for a dashboard password of 12 or more characters, then starts the 
 
 ## Use it
 
-Ask for work in chat, with **Request work** on the **Work** page, or by opening an issue on a factory repo and admitting it. **Home** lists everything that needs you: merges to approve, self-improvement proposals, workers to sign in, and how many issues opened outside Hephaestus wait on **Triage**, where you admit or reject them. **Pause** in the sidebar stops the factory starting new work: no task thread starts or resumes, and no scheduled audit, Triage suggestion, self-improvement run, or worker check starts until you resume. **Pause project** on a project's page does the same for that project's tasks, audits, and suggestions alone. Running work finishes. [The factory](docs/factory.md#pause) lists what each pause holds.
+Ask for work in chat, with **Request work** on the **Work** page, or by opening an issue on a factory repo and admitting it. **Home** lists everything that needs you: merges to approve, self-improvement proposals, workers to sign in, and how many issues opened outside Hephaestus wait on **Triage**, where you admit or reject them. **Pause** in the sidebar stops the factory starting new work: no task thread starts or resumes, and no task planning, scheduled audit, Triage suggestion, self-improvement run, or worker check starts until you resume. **Pause project** on a project's page does the same for that project's tasks, planning, audits, and suggestions alone. Running work finishes. [The factory](docs/factory.md#pause) lists what each pause holds.
 
 Each project's policy starts from a preset, and you can change any setting:
 

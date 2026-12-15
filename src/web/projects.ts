@@ -688,7 +688,7 @@ function pauseProject(
     dialog: dialog({
       id: PAUSE_PROJECT_DIALOG,
       title: "Pause project",
-      body: `<p>No task thread starts or resumes for <strong>${escapeHtml(repo)}</strong>, and none of its scheduled audits or Triage suggestions start, until you resume it. Running threads finish, and other projects keep running.</p>`,
+      body: `<p>No task thread starts or resumes for <strong>${escapeHtml(repo)}</strong>, and none of its task planning, scheduled audits, or Triage suggestions start, until you resume it. Running threads finish, and other projects keep running.</p>`,
       action: "/factory/project/pause",
       fields: { repo, back },
       submit: "Pause project",
