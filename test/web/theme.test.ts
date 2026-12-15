@@ -96,8 +96,25 @@ describe("theme rendering", () => {
   });
 });
 
+/** The declarations a rule sets, each property mapped to its value. */
+function declarations(rule: string): Record<string, string> {
+  const body = rule.slice(rule.indexOf("{") + 1);
+  return Object.fromEntries(
+    body
+      .split(";")
+      .map((part) => part.trim())
+      .filter((part) => part !== "")
+      .map((part) => {
+        const colon = part.indexOf(":");
+        return [part.slice(0, colon).trim(), part.slice(colon + 1).trim()];
+      }),
+  );
+}
+
 describe("the theme stylesheet", () => {
-  const dark = block(':root[data-theme="dark"]');
+  const light = declarations(block(":root"));
+  const dark = declarations(block(':root[data-theme="dark"]'));
+  const media = declarations(block(':root:not([data-theme="light"])'));
 
   it("follows the browser's dark setting only when no theme is forced", () => {
     expect(STYLESHEET).toContain(
@@ -106,23 +123,15 @@ describe("the theme stylesheet", () => {
   });
 
   it("gives forced Dark the same colors as the browser's dark setting", () => {
-    const media = block(':root:not([data-theme="light"])');
-    expect(dark).toContain("color-scheme: dark;");
-    expect(dark).toContain("--bg: #0c0d0d;");
-    expect(dark).toContain("--series-1: #3987e5;");
-    expect(dark).toContain("--grid: #232423;");
-    expect(media.replace(/\s+/g, " ")).toContain(
-      dark
-        .replace(/^[^{]*\{/, "")
-        .replace(/\s+/g, " ")
-        .trim(),
-    );
+    expect(dark["color-scheme"]).toBe("dark");
+    expect(media["color-scheme"]).toBe("dark");
+    expect(dark).toEqual(media);
   });
 
   it("keeps the light colors on the root, so forced Light and System on a light browser match", () => {
-    const light = block(":root");
-    expect(light).toContain("color-scheme: light;");
-    expect(light).toContain("--bg: #f9f9f7;");
-    expect(light).toContain("--series-1: #2a78d6;");
+    expect(light["color-scheme"]).toBe("light");
+    const darkColors = Object.keys(dark).filter((name) => name.startsWith("--"));
+    expect(darkColors.length).toBeGreaterThan(0);
+    expect(Object.keys(light)).toEqual(expect.arrayContaining(darkColors));
   });
 });

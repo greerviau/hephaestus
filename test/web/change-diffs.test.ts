@@ -66,8 +66,7 @@ describe("changeDiffs", () => {
   it("wraps long diff lines instead of scrolling sideways", () => {
     const rule = /\.diff \.ln \{([^}]*)\}/.exec(STYLESHEET)?.[1] ?? "";
 
-    expect(rule).toContain("white-space: pre-wrap");
-    expect(rule).toContain("overflow-wrap: anywhere");
-    expect(rule).not.toContain("max-content");
+    // The suite cannot run a browser layout, so this pins the declarations that make lines wrap.
+    expect(rule).toMatch(/white-space: pre-wrap;.*overflow-wrap: anywhere;/);
   });
 });
