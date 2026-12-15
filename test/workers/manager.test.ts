@@ -2967,6 +2967,8 @@ describe("WorkerManager while the factory is paused", () => {
   const pause = (): FactoryPause =>
     new FactoryPause({ db, projects: () => sampleConfig().projects });
   const jobsSince = (from: number): string[] => t3.launches.slice(from).map((launch) => launch.job);
+  const usageReply = (percent: number): string =>
+    `\`\`\`\nUSAGE claude-usage ${JSON.stringify({ five_hour: { utilization: percent, resets_at: "2026-11-25T15:00:00Z" } })}\n\`\`\``;
 
   it("starts no usage read until the factory is resumed", async () => {
     await makeReady();
@@ -3040,6 +3042,86 @@ describe("WorkerManager while the factory is paused", () => {
     pause().setPaused(false);
     await manager.tick();
     expect(jobsSince(from)).toEqual(["Hephaestus: deploy config"]);
+  });
+
+  it("review: holds a scheduled redeploy queued behind a check until resume", async () => {
+    await makeReady();
+    // A usage read holds the setup thread when the timed redeploy falls due.
+    clock += 7 * 60 * 60_000;
+    await manager.startUsageRead("env-1");
+    await manager.tick();
+    expect(manager.latestTask("env-1", "deploy")).toMatchObject({
+      status: "running",
+      threadId: null,
+      detail: { scheduled: true },
+    });
+    pause().setPaused(true);
+    const from = t3.launches.length;
+    const usageRun = `t${String(from)}`;
+
+    // The read ends, and the pause outlasts the deploy's own timeout.
+    finishThread(usageRun, usageReply(5));
+    await manager.tick();
+    clock += 40 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.latestTask("env-1", "deploy")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+
+    pause().setPaused(false);
+    await manager.tick();
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: deploy config"]);
+    expect(manager.latestTask("env-1", "deploy")?.status).toBe("running");
+  });
+
+  it("runs the owner's deploy in place of a timed redeploy a pause holds", async () => {
+    await makeReady();
+    clock += 7 * 60 * 60_000;
+    await manager.startUsageRead("env-1");
+    const usageRun = `t${String(t3.launches.length)}`;
+    await manager.tick();
+    const held = manager.latestTask("env-1", "deploy");
+    expect(held).toMatchObject({ threadId: null, detail: { scheduled: true } });
+    pause().setPaused(true);
+    finishThread(usageRun, usageReply(5));
+    await manager.tick();
+    const from = t3.launches.length;
+
+    const task = await manager.deploy("env-1");
+    expect(task.id).not.toBe(held?.id);
+    expect(task.detail.scheduled).toBeUndefined();
+    expect(jobsSince(from)).toEqual(["Hephaestus: deploy config"]);
+    expect(manager.task(held?.id ?? 0)).toMatchObject({
+      status: "failed",
+      detail: { reason: "a deploy the owner started took its place" },
+    });
+  });
+
+  it("holds the checks that follow a timed redeploy which ends during a pause", async () => {
+    await makeReady();
+    clock += 7 * 60 * 60_000;
+    await manager.tick();
+    const deploy = t3.launches.length;
+    expect(jobsSince(deploy - 1)).toEqual(["Hephaestus: deploy config"]);
+    pause().setPaused(true);
+    const from = t3.launches.length;
+
+    finishThread(`t${String(deploy)}`, deployed(1, SHA));
+    await manager.tick();
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({
+      status: "running",
+      threadId: null,
+      detail: { scheduled: true },
+    });
+
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from).sort()).toEqual(["Hephaestus: check Claude", "Hephaestus: check Codex"]);
   });
 
   it("still rolls out a version the owner deploys while paused", async () => {
