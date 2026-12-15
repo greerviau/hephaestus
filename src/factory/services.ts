@@ -1,4 +1,4 @@
-import type { RoleName } from "../config/document.js";
+import { sameRepo, type RoleName } from "../config/document.js";
 import { researchSettings } from "../config/research.js";
 import type { ConfigStore } from "../config/store.js";
 import type { Fetch } from "../discord.js";
@@ -174,8 +174,7 @@ export class FactoryServices {
           .list()
           .find(
             (each) =>
-              each.repo.toLowerCase() === repo.toLowerCase() &&
-              (each.prNumber === number || each.revertPr === number),
+              sameRepo(each.repo, repo) && (each.prNumber === number || each.revertPr === number),
           );
         if (task === undefined) return undefined;
         return {

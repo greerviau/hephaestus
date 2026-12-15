@@ -318,6 +318,30 @@ describe("the screener's tools", () => {
     expect(screener.run(run)?.rateLimited).toBe(true);
   });
 
+  it("reads an issue GitHub gives under its repo spelled in another case", async () => {
+    const { call, screener, h } = await start();
+    await outside(h, 7);
+    ISSUES.set(7, {
+      number: 7,
+      title: "Same issue",
+      body: "Text from the same repo",
+      state: "open",
+      stateReason: null,
+      labels: [],
+      author: "stranger",
+      url: "https://github.com/Octo/App/issues/7",
+      commentCount: 0,
+      updatedAt: "",
+      comments: [],
+    });
+    screener.open("octo/app", 7);
+
+    const result = await call("read_issue", { repo: "octo/app", issue_number: 7 });
+
+    expect(result.error).toBe(false);
+    expect(JSON.stringify(result.value)).toContain("Text from the same repo");
+  });
+
   it("refuses an issue GitHub gives from another repo or number, as after a transfer", async () => {
     const { call, screener, h } = await start();
     await outside(h, 7);

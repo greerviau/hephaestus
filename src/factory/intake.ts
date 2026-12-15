@@ -1,6 +1,12 @@
 import { type Database, transaction } from "../store.js";
 import { ThreadEvents } from "../t3/events.js";
-import { projectFor, projectKey, type FactoryConfig } from "../config/document.js";
+import {
+  projectFor,
+  projectKey,
+  repoKey,
+  sameRepo,
+  type FactoryConfig,
+} from "../config/document.js";
 import { NotAFactoryProjectError } from "./projects.js";
 import { resolvePolicy } from "../config/policy.js";
 import { projectAudits, type AuditAdmission } from "../config/audit.js";
@@ -77,11 +83,12 @@ interface Candidate {
 
 /** How the factory names an issue in its maps and sets: GitHub ignores the case of a repo's name. */
 export function issueKey(ref: { repo: string; number: number }): string {
-  return `${ref.repo.toLowerCase()}#${String(ref.number)}`;
+  return `${repoKey(ref.repo)}#${String(ref.number)}`;
 }
 
-function same(a: string, b: string): boolean {
-  return a.toLowerCase() === b.toLowerCase();
+/** How a message names an issue: its repo as given, then its number. */
+export function issueLabel(ref: { repo: string; number: number }): string {
+  return `${ref.repo}#${String(ref.number)}`;
 }
 
 /** An admitted issue's task that no thread has started, which closing the issue abandons. */
@@ -201,8 +208,7 @@ function waitsOnTriageSql(table?: string): string {
  * keeps running, so the lead decides how the sub-issues fit with it.
  */
 function startedNote(above: IssueRef, taskId: number, under: readonly IssueRef[]): string {
-  const label = (ref: IssueRef): string => `${ref.repo}#${String(ref.number)}`;
-  return `Issue ${label(above)} gained new sub-issues after task ${String(taskId)} started work on it: ${under.map(label).join(", ")}. Task ${String(taskId)} keeps running, and each new sub-issue without sub-issues of its own gets its own task. Decide how this one fits with it.`;
+  return `Issue ${issueLabel(above)} gained new sub-issues after task ${String(taskId)} started work on it: ${under.map(issueLabel).join(", ")}. Task ${String(taskId)} keeps running, and each new sub-issue without sub-issues of its own gets its own task. Decide how this one fits with it.`;
 }
 
 /** A title as filing compares it with open issues: in lower case, with its spacing collapsed. */
@@ -314,7 +320,7 @@ export class RejectedWithoutGitHubError extends Error {
     readonly failed: readonly ("comment" | "close")[],
   ) {
     super(
-      `${repo}#${String(number)} is rejected, but GitHub refused the ${failed.join(" and the ")}.`,
+      `${issueLabel({ repo, number })} is rejected, but GitHub refused the ${failed.join(" and the ")}.`,
     );
   }
 }
@@ -878,7 +884,7 @@ export class Intake {
       rows
         .filter(
           (row) =>
-            same(row.repo, filing.repo) &&
+            sameRepo(row.repo, filing.repo) &&
             row.title === filing.title &&
             row.kept_body !== null &&
             sameText(row.kept_body, filing.body),
@@ -1623,7 +1629,7 @@ export class Intake {
       if (task.stage === "Done" || task.stage === "Abandoned") continue;
       const under = admitted.filter((each) =>
         this.ancestors(each.repo, each.number).some(
-          (other) => same(other.repo, above.repo) && other.number === above.number,
+          (other) => sameRepo(other.repo, above.repo) && other.number === above.number,
         ),
       );
       return startedNote(above, task.id, under);

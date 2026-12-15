@@ -1,3 +1,4 @@
+import { FactoryProjects } from "../../src/factory/projects.js";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { AUDIT_PRESETS, type AuditConfig } from "../../src/config/audit.js";
 import { AuditRuns, Audits, type AuditRun, type AuditStatus } from "../../src/factory/audit.js";
@@ -667,6 +668,7 @@ async function withScheduler(): Promise<{ audits: Audits; hermes: Mock<HermesRun
     runs: new AuditRuns({ db: live.h.db, now: () => clock.now }),
     intake: live.h.intake,
     config: () => live.store.settings.deployed()?.document,
+    projects: new FactoryProjects(() => live.store.settings.deployed()?.document.projects),
     hermes: () => hermes,
     timeZone: () => "UTC",
     now: () => clock.now,
@@ -934,6 +936,7 @@ describe("An audit added on the dashboard", () => {
       runs,
       intake: live.h.intake,
       config: () => live.store.settings.deployed()?.document,
+      projects: new FactoryProjects(() => live.store.settings.deployed()?.document.projects),
       hermes: () => hermes,
       timeZone: () => "UTC",
       now: () => clock.now,

@@ -1,3 +1,4 @@
+import { sameRepo } from "../config/document.js";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   RejectedWithoutGitHubError,
@@ -807,10 +808,9 @@ function treeRows(factory: FactoryPages): (top: TrackedIssue) => Row[] {
         repo: member.repo,
         number: member.number,
         title: member.title,
-        parent:
-          member.parent.repo.toLowerCase() === member.repo.toLowerCase()
-            ? `#${String(member.parent.number)}`
-            : `${member.parent.repo}#${String(member.parent.number)}`,
+        parent: sameRepo(member.parent.repo, member.repo)
+          ? `#${String(member.parent.number)}`
+          : `${member.parent.repo}#${String(member.parent.number)}`,
       };
       const issue =
         member.status === "waiting" ? factory.intake.issue(member.repo, member.number) : undefined;

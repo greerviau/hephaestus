@@ -13,6 +13,7 @@ import { Pipeline } from "./factory/pipeline.js";
 import { ScheduledReports } from "./factory/reports.js";
 import { Screener } from "./factory/screener.js";
 import { AuditRuns, Audits } from "./factory/audit.js";
+import { FactoryProjects } from "./factory/projects.js";
 import { ScriptProposals } from "./factory/script-proposals.js";
 import { Suggestions } from "./factory/suggestions.js";
 import { TaskStore } from "./factory/tasks.js";
@@ -169,6 +170,7 @@ export function factoryEngine(
     runs: new AuditRuns({ db }),
     intake,
     config: () => deployed()?.document,
+    projects: new FactoryProjects(() => deployed()?.document.projects),
     // A deploy, or the sync after an update that added the role, creates the auditor's profile.
     hermes: () =>
       hermesPath !== undefined && existsSync(join(paths.hermes, "profiles", "auditor"))

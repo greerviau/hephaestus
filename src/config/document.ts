@@ -224,6 +224,16 @@ export interface FactoryConfig {
   skills: Record<string, Record<string, string>>;
 }
 
+/** A repo's name as the factory compares it: GitHub ignores the case of a repo's name. */
+export function repoKey(repo: string): string {
+  return repo.toLowerCase();
+}
+
+/** Whether two spellings name the same repo. */
+export function sameRepo(a: string, b: string): boolean {
+  return repoKey(a) === repoKey(b);
+}
+
 /**
  * A project's config by repo. GitHub repo names are not case-sensitive, so a
  * task or issue recorded under another casing still finds its project.
@@ -243,7 +253,7 @@ export function projectKey(
 ): string | undefined {
   if (projects === undefined) return undefined;
   if (projects[repo] !== undefined) return repo;
-  return Object.keys(projects).find((name) => name.toLowerCase() === repo.toLowerCase());
+  return Object.keys(projects).find((name) => sameRepo(name, repo));
 }
 
 /** The longest `ProjectConfig.t3Title`, in characters. */
@@ -263,7 +273,7 @@ export function t3ProjectTitle(repo: string, project: ProjectConfig | undefined)
  * `owner__repo`, in lower case, since GitHub repo names are not case-sensitive.
  */
 export function projectFolder(repo: string): string {
-  return repo.toLowerCase().replace("/", "__");
+  return repoKey(repo).replace("/", "__");
 }
 
 export class ConfigValidationError extends Error {
