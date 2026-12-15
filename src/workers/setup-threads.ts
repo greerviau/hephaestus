@@ -357,6 +357,13 @@ export class SetupThreads {
       this.confirm(turn.clientRequestId);
       return { threadId };
     }
+    // No run of it started, so a held job drops the turn and is sent anew once it may run. The
+    // thread is on the run T3 just reported ended, not on the lost send's, so it takes turns again.
+    if (turn.held?.() === true) {
+      this.end(turn.clientRequestId, false);
+      this.events.setStatusIf(row.environment_id, threadId, "starting", state.status);
+      return { held: true };
+    }
     return this.deliver(turn, threadId);
   }
 

@@ -146,6 +146,69 @@ describe("the lead's board tasks while paused", () => {
     expect(h.tasks.get(id).pauseParked).toBe(true);
   });
 
+  it("parks a new board task when the factory pauses during the board call that creates it", async () => {
+    const h = harness();
+    const made = intakeBoard(() => "hb-new");
+    const createTasks = made.board().createTasks;
+    const intake = new Intake({
+      db: h.db,
+      tasks: h.tasks,
+      github: h.github,
+      config: () => h.config,
+      board: () => ({
+        ...made.board(),
+        createTasks: async (tasks) => {
+          const created = await createTasks(tasks);
+          h.pipeline.pause.setPaused(true);
+          return created;
+        },
+      }),
+      pause: h.pipeline.pause,
+    });
+
+    const issue = await intake.fileIssue("communicator", "octo/app", "Add a flag", "Body");
+    expect(made.batches[0]?.[0]?.park).toBeUndefined();
+    expect(made.held).toEqual([`hb-new The factory is paused. ${NOTE}`]);
+    expect(made.parked).toEqual([]);
+    expect(h.tasks.get(issue.taskId ?? 0)).toMatchObject({
+      hermesTaskId: "hb-new",
+      pauseParked: true,
+    });
+
+    h.pipeline.pause.setPaused(false);
+    await h.pipeline.followPause();
+    expect(h.board).toEqual(["hb-new hand back: The pause is over, so this task is yours again."]);
+  });
+
+  it("leaves a board task the key finds claimed by a worker running while paused, unmarked", async () => {
+    const h = harness();
+    const made = intakeBoard(() => "hb-old");
+    made.claimed.add("hb-old");
+    const createTasks = made.board().createTasks;
+    const intake = new Intake({
+      db: h.db,
+      tasks: h.tasks,
+      github: h.github,
+      config: () => h.config,
+      board: () => ({
+        ...made.board(),
+        // A board task an earlier call made, which the lead's worker claimed since.
+        createTasks: async (tasks) =>
+          (await createTasks(tasks)).map((task) => ({ ...task, status: "running" })),
+      }),
+      pause: h.pipeline.pause,
+    });
+    h.pipeline.pause.setPaused(true);
+
+    const issue = await intake.fileIssue("communicator", "octo/app", "Add a flag", "Body");
+    expect(made.parked).toEqual([]);
+    expect(made.held).toEqual([]);
+    expect(h.tasks.get(issue.taskId ?? 0)).toMatchObject({
+      hermesTaskId: "hb-old",
+      pauseParked: false,
+    });
+  });
+
   it("creates the board task of a task admitted while paused already parked, and hands it back on resume", async () => {
     const h = harness();
     const made = intakeBoard(() => "hb-new");

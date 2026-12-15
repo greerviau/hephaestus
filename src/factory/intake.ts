@@ -262,7 +262,7 @@ interface TreeNode {
 }
 
 /** What admission does on the Hermes board; absent when the factory Hermes root is not set up. */
-type Board = Pick<FactoryBoard, "createTasks" | "park">;
+type Board = Pick<FactoryBoard, "createTasks" | "park" | "holdWaiting">;
 
 /** An admitted task that needs its board task, and the notes that task carries. */
 interface Boarding {
@@ -1898,19 +1898,35 @@ export class Intake {
     }
     transaction(this.db, () => {
       boarding.forEach(({ taskId, pauseParked }, index) => {
-        const hermesTaskId = created[index]?.id;
-        if (hermesTaskId !== undefined) {
-          this.options.tasks.update(taskId, { hermesTaskId, pauseParked: pauseParked === true });
+        const made = created[index];
+        if (made !== undefined) {
+          this.options.tasks.update(taskId, {
+            hermesTaskId: made.id,
+            pauseParked: pauseParked === true && made.status === "scheduled",
+          });
         }
       });
     });
-    for (const [index, { taskId, park }] of boarding.entries()) {
+    // Asked again after the board call, so a pause that landed during it parks the new tasks too.
+    const pausedNow = this.options.pause?.check() ?? (() => undefined);
+    for (const [index, { taskId, issue, park, pauseParked }] of boarding.entries()) {
       const made = created[index];
-      if (park === undefined || made === undefined || made.status === "scheduled") continue;
+      if (made === undefined || made.status === "scheduled") continue;
+      const reason = park === undefined ? pausedNow(issue.repo) : undefined;
+      const held =
+        pauseParked === true ? park : reason === undefined ? undefined : pauseParkNote(reason);
       try {
-        await board.park(made.id, park);
+        if (held !== undefined) {
+          // A pause parks only a task no worker claimed; a claimed run goes on, and the
+          // pipeline parks the task once it waits again.
+          if (await board.holdWaiting(made.id, held)) {
+            this.options.tasks.update(taskId, { pauseParked: true });
+          }
+        } else if (park !== undefined) {
+          await board.park(made.id, park);
+        }
       } catch (error) {
-        console.error(`Parking the Hermes task of deferred task ${String(taskId)} failed`, error);
+        console.error(`Parking the Hermes task of task ${String(taskId)} failed`, error);
       }
     }
     return true;

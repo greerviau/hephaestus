@@ -1508,6 +1508,10 @@ export class WorkerManager {
         this.update(task.id, { threadId: launch.threadId });
       } else if (turn === undefined && launch?.status === "failed") {
         this.fail(task, "T3 would not start the thread");
+      } else if (this.paused() && scheduledJob(task.kind, task.detail)) {
+        // A send or launch whose reply was lost is not tried again while paused; the touch keeps
+        // its tries and its grace counting from resume.
+        this.update(task.id, { detail: { ...task.detail, waitFrom: this.now().toISOString() } });
       } else if (this.now().getTime() - Date.parse(task.updatedAt) > LAUNCH_GRACE_MS) {
         const attempts = typeof task.detail.attempts === "number" ? task.detail.attempts : 1;
         if (attempts >= LAUNCH_ATTEMPTS) {
