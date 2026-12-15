@@ -1017,6 +1017,29 @@ export async function checkpoint(db: Database, hold?: Int32Array): Promise<Check
 
 /** Opens Hephaestus's SQLite state database and applies any pending migrations. */
 export function openStore(path: string): Database {
+  return openStoreAt(path, MIGRATIONS.length);
+}
+
+/**
+ * The position in the migration list of the one migration whose SQL contains the marker, which is
+ * the schema version a database has just before that migration. Throws unless exactly one does.
+ */
+export function migrationIndex(marker: string): number {
+  const matches = [...MIGRATIONS.keys()].filter((index) => MIGRATIONS[index]?.includes(marker));
+  const [index] = matches;
+  if (index === undefined || matches.length > 1) {
+    throw new Error(
+      `"${marker}" names ${String(matches.length)} migrations, at ${matches.join(", ") || "none"}; a marker must name exactly one`,
+    );
+  }
+  return index;
+}
+
+/**
+ * Opens the state database with only the first version migrations applied, so a test can start
+ * an upgrade from the schema an older build left. openStore applies the rest.
+ */
+export function openStoreAt(path: string, version: number): Database {
   const db = new sqlite.DatabaseSync(path) as unknown as Database;
   // Writers from other processes, such as a CLI command beside the service, wait for the lock.
   db.exec("PRAGMA busy_timeout = 5000");
@@ -1025,7 +1048,7 @@ export function openStore(path: string): Database {
   // An OS crash can lose the last commits, but nothing can corrupt the database.
   db.exec("PRAGMA synchronous = NORMAL");
   const applied = userVersion(db);
-  for (const [index, sql] of MIGRATIONS.entries()) {
+  for (const [index, sql] of MIGRATIONS.slice(0, version).entries()) {
     if (index < applied) continue;
     transaction(db, () => {
       db.exec(sql);
