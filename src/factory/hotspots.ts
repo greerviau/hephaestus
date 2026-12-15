@@ -1,3 +1,4 @@
+import { repoKey } from "../config/document.js";
 /** One of the newest commits on a project's default branch. */
 export interface CommitChange {
   /** A merge commit, whose changes its other parents' commits already list. */
@@ -55,7 +56,7 @@ export class ChangeHotspots {
   ) {}
 
   read(repo: string): Promise<Hotspots> {
-    const key = repo.toLowerCase();
+    const key = repoKey(repo);
     const at = this.now();
     const kept = this.cache.get(key);
     if (kept !== undefined && at.getTime() - kept.at < CACHE_MS) return kept.result;

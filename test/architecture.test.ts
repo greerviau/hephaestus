@@ -117,6 +117,10 @@ function projectTool(file: string, source: string): boolean {
   );
 }
 
+/** A repo's name lowercased by hand, as a value or the expression a member chain ends in. */
+const REPO_FOLD =
+  /\b(?:\w+\??\.)*\w*(?:repo|Repo)(?:sitory)?(?:_url|_name|Name|Url)?\??\.toLowerCase\(\)/g;
+
 /** A repo matched against the config's projects by hand, or the refusal of one written out. */
 const PROJECT_LOOKUP =
   /\bprojectKey\(|\bprojectFor\(|\bnew NotAFactoryProjectError\(|is not a factory project\.`|\bprojects\b[^;\n]*\)\s*\.find\(/g;
@@ -201,6 +205,13 @@ const RULES: Rule[] = [
         .split("\n")
         .filter((line) => line.includes("toLowerCase()") && line.includes("}#${"))
         .map((line) => line.trim().slice(0, 80)),
+    baseline: {},
+  },
+  {
+    name: "repo case folded outside sameRepo",
+    fix: "Compare repos with sameRepo, or fold one with repoKey, from src/config/document.ts.",
+    applies: (file) => inSrc(file) && file !== "src/config/document.ts",
+    find: (source) => matches(source, REPO_FOLD),
     baseline: {},
   },
   {
@@ -656,6 +667,33 @@ describe("architecture ratchet", () => {
         expect(measure(rule, new Map([["src/factory/stats.ts", code]])).size, code).toBe(0);
       const owned = "const match = /^to the (owner|lead): ([\\s\\S]*)$/.exec(detail);";
       expect(measure(rule, new Map([["src/factory/tasks.ts", owned]])).size).toBe(0);
+    });
+
+    it("catches a repo's case folded outside its owner", () => {
+      const rule = RULES.find((item) => item.name === "repo case folded outside sameRepo");
+      if (rule === undefined) throw new Error("no rule");
+      for (const code of [
+        "if (repo.toLowerCase() !== run.repo.toLowerCase()) throw new Error(repo);",
+        "tasks.filter((task) => task.repo.toLowerCase() === name);",
+        "const key = repo.toLowerCase();",
+        "const own = `/repos/${repo.toLowerCase()}`;",
+        'issue.repository_url?.toLowerCase().endsWith("/repos/octo/app");',
+        "const same = (a: string) => a === ownerRepo.toLowerCase();",
+      ])
+        expect([...measure(rule, new Map([["src/factory/audit.ts", code]])).keys()], code).toEqual([
+          "src/factory/audit.ts",
+        ]);
+      for (const code of [
+        "if (!sameRepo(repo, run.repo)) throw new Error(repo);",
+        "const key = repoKey(repo);",
+        "escapeHtml(typeLabel(report).toLowerCase());",
+        "const reports = all.map((item) => item.label.toLowerCase());",
+        "worker.ownerLabels.filter((each) => each.toLowerCase() !== name);",
+      ])
+        expect(measure(rule, new Map([["src/factory/audit.ts", code]])).size, code).toBe(0);
+      expect(
+        measure(rule, new Map([["src/config/document.ts", "return repo.toLowerCase();"]])).size,
+      ).toBe(0);
     });
 
     it("catches a copy of a numbers helper outside its owner", () => {

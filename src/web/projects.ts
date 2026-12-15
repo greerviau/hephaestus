@@ -2,6 +2,7 @@ import { skillDescription } from "../config/agents.js";
 import {
   MAX_T3_TITLE,
   projectKey,
+  sameRepo,
   t3ProjectTitle,
   type FactoryConfig,
 } from "../config/document.js";
@@ -184,9 +185,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     const paused = store.read("paused projects", () => factory.pipeline.pausedProjects());
     const dialogs: string[] = [];
     const rows = projects.map(([repo, project], index) => {
-      const mine = active.ok
-        ? active.value.filter((task) => task.repo.toLowerCase() === repo.toLowerCase())
-        : undefined;
+      const mine = active.ok ? active.value.filter((task) => sameRepo(task.repo, repo)) : undefined;
       const removeId = `remove-${String(index)}`;
       dialogs.push(removeDialog(removeId, repo, stamp(parentId), mine));
       return {
@@ -290,10 +289,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     const active = store.read("tasks", () =>
       factory.tasks
         .list()
-        .filter(
-          (task) =>
-            task.repo.toLowerCase() === repo.toLowerCase() && ACTIVE_STAGES.includes(task.stage),
-        ),
+        .filter((task) => sameRepo(task.repo, repo) && ACTIVE_STAGES.includes(task.stage)),
     );
     const base = version.value;
     if (base === undefined) return;
@@ -394,13 +390,11 @@ ${section({
       const known = [
         ...factory.tasks.list().map((task) => task.repo),
         ...factory.intake.issues().map((issue) => issue.repo),
-      ].find((name) => name.toLowerCase() === repo.toLowerCase());
+      ].find((name) => sameRepo(name, repo));
       if (known !== undefined) repo = known;
     }
     const document = structuredClone(base.document);
-    const existing = Object.keys(document.projects).find(
-      (name) => name.toLowerCase() === repo.toLowerCase(),
-    );
+    const existing = projectKey(document.projects, repo);
     if (existing !== undefined) {
       return back([`${existing} is already a factory project. Edit it from the list instead.`]);
     }

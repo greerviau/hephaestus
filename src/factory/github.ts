@@ -1,5 +1,5 @@
 import { commandRunner, type CommandRun } from "../exec.js";
-import { sameRepo } from "../config/document.js";
+import { repoKey, sameRepo } from "../config/document.js";
 import { ATTACHMENT_BRANCH, blobSha, type Attachment } from "./attachments.js";
 import { issueKey } from "./intake.js";
 import {
@@ -1232,10 +1232,11 @@ export class GitHub {
       ],
       INTAKE_READ_TIMEOUT_MS,
     );
-    const own = `/repos/${repo.toLowerCase()}`;
+    const own = `/repos/${repoKey(repo)}`;
     const found = result.items.filter(
       (issue) =>
-        issue.state === "open" && issue.repository_url?.toLowerCase().endsWith(own) !== false,
+        issue.state === "open" &&
+        (issue.repository_url === undefined || repoKey(issue.repository_url).endsWith(own)),
     );
     const total = result.total_count - (result.items.length - found.length);
     const issues = found.filter((issue) => issue.pull_request === undefined).map(summarize);
