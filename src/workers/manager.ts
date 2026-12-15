@@ -301,6 +301,8 @@ const TIMEOUTS: Record<TaskKind, number> = {
   cleanup: 15 * MINUTE,
   worktrees: 15 * MINUTE,
 };
+/** Jobs only Hephaestus's own schedule starts, which a pause holds even after they were queued. */
+const SCHEDULED_JOBS: ReadonlySet<TaskKind> = new Set(["usage", "worktrees"]);
 /** A launch whose reply never came is replayed, with the same request id, after this. */
 const LAUNCH_GRACE_MS = 2 * MINUTE;
 /** How long after a check hit a usage limit it runs again, when T3 does not say when the limit resets. */
@@ -1444,17 +1446,25 @@ export class WorkerManager {
   }
 
   private async advance(task: WorkerTask): Promise<void> {
-    const age = this.now().getTime() - Date.parse(task.createdAt);
     if (task.threadId === null) {
       const turn = this.setup.turnOf(task.clientRequestId);
       const launch = this.options.events.launch(task.clientRequestId);
       if (turn?.sent === true && turn.threadId !== null) {
         this.update(task.id, { threadId: turn.threadId });
       } else if (turn === undefined && launch === undefined) {
+        // A job Hephaestus queued on its own schedule stays unsent through a pause, and its wait
+        // for the setup thread counts again from resume, so resuming does not fail it.
+        if (SCHEDULED_JOBS.has(task.kind) && this.paused()) {
+          this.update(task.id, { detail: { ...task.detail, waitFrom: this.now().toISOString() } });
+          return;
+        }
+        const waitFrom =
+          typeof task.detail.waitFrom === "string" ? task.detail.waitFrom : undefined;
+        const waited = this.now().getTime() - Date.parse(waitFrom ?? task.createdAt);
         // Nothing was sent: the job waits for its setup thread to finish another turn. A check
         // that never ran says nothing about the sign-in, so it waits, as the turn ahead of it ends.
         const check = task.kind === "test-claude" || task.kind === "test-codex";
-        if (!check && age > TIMEOUTS[task.kind]) {
+        if (!check && waited > TIMEOUTS[task.kind]) {
           this.fail(task, "its setup thread stayed busy with other jobs; try again");
         } else await this.launch(task.id);
       } else if (turn === undefined && launch?.status === "launched" && launch.threadId !== null) {

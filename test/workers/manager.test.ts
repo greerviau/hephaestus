@@ -2980,6 +2980,36 @@ describe("WorkerManager while the factory is paused", () => {
     expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
   });
 
+  it("keeps a usage read queued behind a busy setup thread unsent through a pause, and sends it after resume", async () => {
+    await makeReady();
+    // The owner's check runs in Claude's setup thread, so the read waits for it, unsent.
+    await manager.startTests("env-1");
+    await manager.startUsageRead("env-1");
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+    pause().setPaused(true);
+    const from = t3.launches.length;
+
+    // The check ends, which frees the setup thread, and the pause outlasts the read's timeout.
+    passOpenTests();
+    await manager.tick();
+    clock += 20 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+
+    pause().setPaused(false);
+    await manager.tick();
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+    expect(manager.latestTask("env-1", "usage")?.status).toBe("running");
+  });
+
   it("holds the check of a limited instance until the factory is resumed", async () => {
     await manager.deployVersion(1);
     finishThread("t1", deployed(1, SHA));
