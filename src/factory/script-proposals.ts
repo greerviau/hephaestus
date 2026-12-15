@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MAX_TITLE_LENGTH } from "../config/store.js";
+import { sameRepo } from "../config/document.js";
 import { type Database, transaction } from "../store.js";
 import type { ThreadEvents } from "../t3/events.js";
 import { issueKey, type Intake, type TrackedIssue } from "./intake.js";
@@ -217,7 +218,7 @@ export class ScriptProposals {
       );
     }
     const tasks = ids.map((id) => this.options.tasks.get(id));
-    const other = tasks.find((task) => task.repo.toLowerCase() !== input.repo.toLowerCase());
+    const other = tasks.find((task) => !sameRepo(task.repo, input.repo));
     if (other !== undefined) {
       throw new Error(
         `Task ${String(other.id)} is on ${other.repo}, not ${input.repo}. Cite only tasks of the project the script is for.`,

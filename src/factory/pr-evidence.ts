@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { sameRepo } from "../config/document.js";
 import type { GitHub } from "./github.js";
 
 /** A screenshot on a PR. `key` names it in the dashboard's address for it; `alt` is its caption or alt text. */
@@ -230,7 +231,7 @@ export class PullRequestEvidence {
       const file = repoFile(url);
       if (file !== undefined) {
         // The gh login reaches only the PR's own repo, whatever a comment links to.
-        if (file.repo.toLowerCase() !== repo.toLowerCase()) return undefined;
+        if (!sameRepo(file.repo, repo)) return undefined;
         data = await this.options.github.fileAt(repo, file.ref, file.path, MAX_IMAGE_BYTES);
       } else if (
         DOWNLOAD_HOSTS.has(url.hostname) ||

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Database } from "../store.js";
-import type { FactoryConfig } from "../config/document.js";
+import { sameRepo, type FactoryConfig } from "../config/document.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
 import { isRateLimited, type GitHub } from "./github.js";
 import {
@@ -242,9 +242,7 @@ export class Suggestions {
   }
 
   private inProject(repo: string): boolean {
-    return Object.keys(this.options.config()?.projects ?? {}).some(
-      (key) => key.toLowerCase() === repo.toLowerCase(),
-    );
+    return Object.keys(this.options.config()?.projects ?? {}).some((key) => sameRepo(key, repo));
   }
 
   private async read(row: IssueRow): Promise<void> {

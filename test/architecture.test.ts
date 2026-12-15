@@ -201,7 +201,7 @@ const RULES: Rule[] = [
         .split("\n")
         .filter((line) => line.includes("toLowerCase()") && line.includes("}#${"))
         .map((line) => line.trim().slice(0, 80)),
-    baseline: { "src/factory/issue-tools.ts": 1 },
+    baseline: {},
   },
   {
     name: "task stage changed outside Pipeline.changeStage",
@@ -379,7 +379,7 @@ const RULES: Rule[] = [
     fix: "Resolve the repo with FactoryProjects.resolve from src/factory/projects.ts.",
     applies: inSrc,
     find: (source, file) => (projectTool(file, source) ? matches(source, PROJECT_LOOKUP) : []),
-    baseline: { "src/factory/audit.ts": 1 },
+    baseline: {},
   },
   {
     name: "repo argument schema outside FactoryProjects",
