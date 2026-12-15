@@ -1021,7 +1021,7 @@ export function openStore(path: string): Database {
 }
 
 /**
- * The position in the migration list of the one migration whose SQL contains `marker`, which is
+ * The position in the migration list of the one migration whose SQL contains the marker, which is
  * the schema version a database has just before that migration. Throws unless exactly one does.
  */
 export function migrationIndex(marker: string): number {
@@ -1036,7 +1036,7 @@ export function migrationIndex(marker: string): number {
 }
 
 /**
- * Opens the state database with only the first `version` migrations applied, so a test can start
+ * Opens the state database with only the first version migrations applied, so a test can start
  * an upgrade from the schema an older build left. openStore applies the rest.
  */
 export function openStoreAt(path: string, version: number): Database {
