@@ -3207,6 +3207,44 @@ describe("WorkerManager while the factory is paused", () => {
     expect(manager.task(read?.id ?? 0)?.threadId).toBe(t3.launches.at(-1)?.threadId);
   });
 
+  it("review: holds a replay of a lost launch when the factory pauses during its thread lookup", async () => {
+    await makeReady();
+    // The setup threads are past their age, so the read starts a new thread, whose launch is lost.
+    clock += 5 * 60 * 60_000;
+    t3.hang = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await manager.startUsageRead("env-1");
+    const read = manager.latestTask("env-1", "usage");
+    t3.hang = false;
+    const threadsTitled = t3.threadsTitled.bind(t3);
+    let pauseOnLookup = true;
+    t3.threadsTitled = async (environmentId, title) => {
+      const found = await threadsTitled(environmentId, title);
+      if (pauseOnLookup) pause().setPaused(true);
+      return found;
+    };
+    const from = t3.launches.length;
+
+    // Past the grace, the replay looks for the thread T3 may have started, and the owner pauses
+    // during that lookup.
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.task(read?.id ?? 0)).toMatchObject({ status: "running", threadId: null });
+    expect(events.launch(read?.clientRequestId ?? "")?.status).toBe("pending");
+
+    pauseOnLookup = false;
+    pause().setPaused(false);
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+    expect(t3.launches.at(-1)?.clientRequestId).toBe(read?.clientRequestId);
+    expect(manager.task(read?.id ?? 0)?.threadId).toBe(t3.launches.at(-1)?.threadId);
+  });
+
   it("review: holds a scheduled redeploy queued behind a check until resume", async () => {
     await makeReady();
     // A usage read holds the setup thread when the timed redeploy falls due.

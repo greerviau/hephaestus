@@ -3,7 +3,7 @@ import { effortOf } from "../config/effort.js";
 import type { LaunchOptions, T3Adapter, ThreadItem } from "../t3/adapter.js";
 import { T3ToolError } from "../t3/connection.js";
 import { ENDED_STATUSES, type StoredThread, type ThreadEvents } from "../t3/events.js";
-import type { FactoryThreads } from "../t3/threads.js";
+import { LaunchHeldError, type FactoryThreads } from "../t3/threads.js";
 
 const MINUTE = 60_000;
 /** A setup thread takes no new turn once it is this old, so its context stays small. */
@@ -263,12 +263,22 @@ export class SetupThreads {
             message: turn.message,
             clientRequestId,
           },
-          { configVersion: turn.configVersion, taskId: null, kind: "setup" },
+          {
+            configVersion: turn.configVersion,
+            taskId: null,
+            kind: "setup",
+            ...(turn.held === undefined ? {} : { held: turn.held }),
+          },
         );
       } catch (error) {
         if (error instanceof T3ToolError) {
           this.end(clientRequestId, false);
           return { refused: error.message };
+        }
+        // Nothing went to T3, so the turn is dropped; a pending launch is replayed once it may run.
+        if (error instanceof LaunchHeldError) {
+          this.end(clientRequestId, false);
+          return { held: true };
         }
         throw error;
       }
