@@ -716,7 +716,8 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
       return Promise.resolve();
     },
     holdWaiting: (id, note) => {
-      if (hermes.claimed.has(id)) return Promise.resolve(false);
+      // A task a worker claimed, or one Hermes or the lead blocked, is not waiting, so it stays.
+      if (hermes.claimed.has(id) || hermes.parked.has(id)) return Promise.resolve(false);
       board.push(`${id} park: ${note}`);
       return Promise.resolve(true);
     },

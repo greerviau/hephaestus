@@ -402,6 +402,25 @@ export class Pipeline {
   }
 
   /**
+   * Gives a task back to the lead's queue on the board, unless a pause holds it: then the board
+   * task stays where no worker claims it, with the note, and the pause hands it back when it ends.
+   */
+  private async handBackToLead(
+    board: PipelineBoard,
+    task: Task,
+    hermesTaskId: string,
+    note: string,
+  ): Promise<void> {
+    const held = this.pause.pausedBecause(task.repo);
+    if (held === undefined) {
+      await board.handBack(hermesTaskId, note);
+      return;
+    }
+    await board.holdWaiting(hermesTaskId, `${note}\n\n${pauseParkNote(held)}`);
+    this.tasks.update(task.id, { pauseParked: true });
+  }
+
+  /**
    * Parks on the Hermes board each task that waits on the lead while a pause holds it, so the
    * board's dispatcher starts no lead run for it, and hands each one back once no pause holds it.
    * A task that stopped waiting on the lead meanwhile, such as an abandoned one, is only unmarked.
@@ -1103,7 +1122,7 @@ export class Pipeline {
       // of waiting on a lead that never runs on it.
       const board = this.options.board?.();
       if (board !== undefined && task.hermesTaskId !== null) {
-        await board.handBack(task.hermesTaskId, `Escalated to the lead: ${note}`);
+        await this.handBackToLead(board, task, task.hermesTaskId, `Escalated to the lead: ${note}`);
       }
       this.tasks.update(taskId, { escalatedTo: "lead", reason: note, ownerAction: null });
       this.tasks.event(taskId, "escalated:lead", note);
@@ -1241,6 +1260,8 @@ export class Pipeline {
     // Kept before any wait, so the hold keeps its cause after the evidence ages out.
     if (!pending) this.tasks.event(task.id, RATE_LIMITED_EVENT, hold.reason);
     if (this.rateLimitCooling()) return;
+    // Retried after resume: a retry counted now would send the still-parked task to the owner.
+    if (this.pause.pausedBecause(task.repo) !== undefined) return;
     const board = this.options.board?.();
     if (board === undefined || task.hermesTaskId === null) return;
     try {
@@ -1361,7 +1382,7 @@ export class Pipeline {
     // a task the board did not take back stays parked instead of waiting on a lead that never runs.
     const board = this.options.board?.();
     if (board !== undefined && task.hermesTaskId !== null) {
-      await board.handBack(task.hermesTaskId, `The owner answered: ${text}`);
+      await this.handBackToLead(board, task, task.hermesTaskId, `The owner answered: ${text}`);
     }
     return this.changeStage(
       taskId,
@@ -3310,7 +3331,12 @@ export class Pipeline {
     try {
       if (handBack) {
         const reason = next.reason ?? escalationReason(detail);
-        await after.handBack(next.hermesTaskId, `Escalated to the lead: ${reason}`);
+        await this.handBackToLead(
+          after,
+          next,
+          next.hermesTaskId,
+          `Escalated to the lead: ${reason}`,
+        );
       } else {
         await after.setStage(next.hermesTaskId, to, change.thread);
       }
@@ -3515,6 +3541,9 @@ export class Pipeline {
       await this.deferOnBlockers(task, blockers);
       return;
     }
+    // A paused task stays deferred and parked, so no worker can claim it before the pause would
+    // park it; the first pass after resume ends the deferral.
+    if (this.pause.pausedBecause(task.repo) !== undefined) return;
     note = `${note}, so this task is no longer deferred. It was deferred because: ${task.deferReason ?? ""}`;
     const board = this.options.board?.();
     if (board !== undefined && task.hermesTaskId !== null) {
