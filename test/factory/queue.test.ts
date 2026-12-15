@@ -135,12 +135,12 @@ describe("the lead's queue", () => {
   it("queues a task while paused and starts it on resume", async () => {
     const h = harness();
     const id = admitted(h, "Paused");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(id, "Use the v2 parser.");
     expect(h.tasks.get(id)).toMatchObject({ stage: "Queued", waiting: "The factory is paused." });
     expect(h.t3.launches).toHaveLength(0);
 
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     await h.pipeline.tick();
     expect(h.tasks.get(id).stage).toBe("Implementing");
     expect(h.t3.launches[0]?.message).toContain("Use the v2 parser.");
@@ -174,10 +174,10 @@ describe("the lead's queue", () => {
     const parent = admitted(h, "Parent");
     const child = admitted(h, "Child");
     // Paused, the queued task stays queued until the lead defers it.
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(child, "brief");
     await h.pipeline.defer(child, "needs the parser from the parent", parent);
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     expect(h.tasks.get(child)).toMatchObject({
       stage: "Admitted",
       queueOrder: null,
@@ -232,7 +232,7 @@ describe("the lead's queue", () => {
   it("refuses to defer or drop a queued task whose launch may already have started a thread", async () => {
     const h = harness();
     const id = admitted(h, "Launching");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(id, "brief");
     // A launch was recorded and its reply never came, so T3 may have the thread.
     lostLaunch(h, id);
@@ -249,11 +249,11 @@ describe("the lead's queue", () => {
     const h = oneThread(harness());
     const a = admitted(h, "A");
     const b = admitted(h, "B");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(a, "brief a");
     lostLaunch(h, a);
     await h.pipeline.queue(b, "brief b", a);
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
 
     await h.pipeline.tick();
     expect(h.tasks.get(a).stage).toBe("Implementing");
@@ -283,10 +283,10 @@ describe("the lead's queue", () => {
     const h = harness();
     const a = admitted(h, "A");
     const b = admitted(h, "B");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(a, "brief a");
     await h.pipeline.queue(b, "brief b");
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     const read = h.github.issue.bind(h.github);
     h.github.issue = (repo, number) =>
       number === h.tasks.get(a).issueNumber
@@ -352,7 +352,7 @@ describe("the lead's queue", () => {
     const h = oneThread(harness());
     const a = admitted(h, "A");
     const b = admitted(h, "B");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(a, "brief a");
     await h.pipeline.queue(b, "brief b");
     // T3 started A's thread and Hephaestus recorded it, but the task never learned of it.
@@ -369,7 +369,7 @@ describe("the lead's queue", () => {
     });
     h.events.finishLaunch(`hephaestus-implement-${String(a)}-0`, { threadId: "t-a" });
     await expect(h.pipeline.defer(a, "later")).rejects.toThrow(/starting/);
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
 
     await h.pipeline.tick();
     expect(h.tasks.get(a)).toMatchObject({
@@ -385,10 +385,10 @@ describe("the lead's queue", () => {
     const h = oneThread(harness());
     const a = admitted(h, "A");
     const b = admitted(h, "B");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(a, "brief a");
     await h.pipeline.queue(b, "brief b");
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     const branch = h.github.defaultBranch.bind(h.github);
     let moved = false;
     h.github.defaultBranch = async () => {
@@ -464,12 +464,12 @@ describe("the lead's queue", () => {
     });
     const a = admitted(h, "A");
     const b = admitted(h, "B");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(a, "brief a");
     await h.pipeline.queue(b, "brief b");
     recordedThread(h, a, "t-a");
     h.tasks.enqueue(b, a, "the lead queued the work", { brief: "brief b" });
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
 
     await h.pipeline.tick();
 
@@ -484,7 +484,7 @@ describe("the lead's queue", () => {
   it("closes the pending launch of a thread it takes up, so the thread holds one slot", async () => {
     const h = harness();
     const a = admitted(h, "A");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(a, "brief a");
     lostLaunch(h, a);
     h.events.recordThread({
@@ -497,7 +497,7 @@ describe("the lead's queue", () => {
       taskId: String(a),
       kind: "implement",
     });
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
 
     await h.pipeline.tick();
 
@@ -513,9 +513,9 @@ describe("the lead's queue", () => {
     const a = admitted(h, "A");
     const b = admitted(h, "B");
     const c = admitted(h, "C");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     for (const id of [a, b, c]) await h.pipeline.queue(id, "brief");
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     const branch = h.github.defaultBranch.bind(h.github);
     let moved = false;
     h.github.defaultBranch = async () => {
@@ -586,7 +586,7 @@ describe("the lead's queue", () => {
     expect(h.tasks.get(a)).toMatchObject({ stage: "Admitted", brief: null });
 
     h.hermesBoard.setStage = setStage;
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(a, "brief");
     expect(h.board.at(-1)).toBe(`h${String(a)} Queued`);
   });
@@ -727,11 +727,11 @@ describe("the lead moving escalated and deferred tasks", () => {
     const fresh = admitted(h, "Fresh");
     const started = admitted(h, "Started");
     const thread = await escalatedToLead(h, started, 6);
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.defer(fresh, "later");
     await h.pipeline.startWork(fresh, "Go.");
     expect(h.tasks.get(fresh)).toMatchObject({ stage: "Queued", deferReason: null, brief: "Go." });
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
 
     await h.pipeline.queue(started, "Try the other parser.");
     expect(h.tasks.get(started)).toMatchObject({ stage: "Implementing", implementThread: thread });
@@ -743,7 +743,7 @@ describe("the lead moving escalated and deferred tasks", () => {
     const id = admitted(h, "Unclear");
     await h.pipeline.escalateToOwner(id, "needs a product decision");
     expect(h.tasks.get(id).ownerQuestion).toBe(true);
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
 
     await h.pipeline.startWork(id, "Go with the simple option.");
     expect(h.tasks.get(id)).toMatchObject({
@@ -788,7 +788,7 @@ describe("the lead moving escalated and deferred tasks", () => {
     await h.pipeline.park(parked, {});
     await h.pipeline.queue(running, "brief");
     await escalatedToLead(h, started, 6);
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(queued, "brief");
 
     for (const move of [

@@ -371,8 +371,8 @@ const FACTORY_TOOLS = [
         return { ...summary(tasks.get(task_id)), events: tasks.events(task_id).slice(-20) };
       }
       const config = store.settings.deployed()?.document;
-      const paused = pipeline.paused();
-      const pausedProjects = pipeline.pausedProjects();
+      const paused = pipeline.pause.paused();
+      const pausedProjects = pipeline.pause.pausedProjects();
       const projects = Object.keys(config?.projects ?? {}).map((repo) => ({
         repo,
         paused: paused || pausedProjects.includes(repo),

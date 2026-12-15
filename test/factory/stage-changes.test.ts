@@ -26,7 +26,7 @@ describe("pipeline stage changes", () => {
   it("moves the board task when the lead queues a task", async () => {
     const h = harness();
     const id = admitted(h);
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(id, "brief");
     expect(h.tasks.get(id).stage).toBe("Queued");
     expect(h.board).toEqual([`h${String(id)} Queued`]);

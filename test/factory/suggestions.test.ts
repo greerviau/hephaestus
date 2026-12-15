@@ -105,6 +105,7 @@ function setUp(configure?: Parameters<typeof harness>[0]): {
     screener,
     config: () => h.config,
     hermes: () => (hermes.off ? undefined : hermes.run),
+    pause: h.pipeline.pause,
   });
   return { h, screener, hermes, suggestions };
 }
@@ -147,6 +148,42 @@ describe("Suggestions", () => {
     expect(SUGGESTION_TIMEOUT_MS).toBe(300_000);
     expect(screener.suggestion("octo/app", 7)?.verdict).toBe("admit");
     expect(suggestions.state("octo/app", 7).kind).toBe("ready");
+  });
+
+  it("runs no screener while the factory is paused, and runs the queued issue after resume", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    h.pipeline.pause.setPaused(true);
+
+    await poll(h, suggestions);
+    expect(hermes.calls).toHaveLength(0);
+    expect(suggestions.state("octo/app", 7).kind).toBe("reading");
+
+    h.pipeline.pause.setPaused(false);
+    await poll(h, suggestions);
+    expect(runsFor(hermes)).toEqual(["-p screener chat -q Check issue octo/app#7."]);
+  });
+
+  it("holds a paused project's screener runs and still runs another project's", async () => {
+    const { h, hermes, suggestions } = setUp((config) => {
+      config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+    });
+    const body =
+      "## Problem\n\nTwo modules build it.\n\n## Acceptance criteria\n\n1. One module builds it.";
+    const app = await h.intake.fileFinding("octo/app", "Design drift", "Built twice", body);
+    const lib = await h.intake.fileFinding("octo/lib", "Design drift", "Read twice", body);
+    h.pipeline.pause.setProjectPaused("octo/app", true);
+
+    await suggestions.sweep();
+    expect(runsFor(hermes)).toEqual([
+      `-p screener chat -q Check issue octo/lib#${String(lib.number)}.`,
+    ]);
+
+    h.pipeline.pause.setProjectPaused("octo/app", false);
+    await suggestions.sweep();
+    expect(runsFor(hermes).slice(1)).toEqual([
+      `-p screener chat -q Check issue octo/app#${String(app.number)}.`,
+    ]);
   });
 
   it("runs the screener for an audit finding that waits for the owner", async () => {

@@ -23,6 +23,7 @@ import {
   escapeHtml,
   icon,
   loading,
+  PAUSE_HOLDS,
   postButton,
   rowList,
   section,
@@ -190,7 +191,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
         const { render, store, url } = context;
         const workersRead = store.read("workers", () => factory.workers?.views() ?? []);
         const setupWorkers = workersRead.ok ? workersRead.value : [];
-        const paused = store.read("the pause switch", () => factory.pipeline.paused());
+        const paused = store.read("the pause switch", () => factory.pipeline.pause.paused());
         const isPaused = paused.ok && paused.value;
         const setup = setupChecklist(factory, setupWorkers);
 
@@ -288,7 +289,7 @@ export function overviewRoutes(factory: FactoryPages): Route[] {
             ? callout(
                 "warn",
                 "The factory is paused",
-                "No thread starts or resumes until you resume it. Running threads finish.",
+                `${PAUSE_HOLDS} Running threads finish.`,
                 postButton("/factory/resume", "Resume", {
                   fields: { back: "/" },
                   variant: "primary",

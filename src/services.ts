@@ -9,6 +9,7 @@ import { GitHub } from "./factory/github.js";
 import { Intake } from "./factory/intake.js";
 import { LeadRuns } from "./factory/lead-runs.js";
 import { FactoryMcp } from "./factory/mcp.js";
+import { FactoryPause } from "./factory/pause.js";
 import { Pipeline } from "./factory/pipeline.js";
 import { ScheduledReports } from "./factory/reports.js";
 import { Screener } from "./factory/screener.js";
@@ -95,6 +96,7 @@ export function factoryEngine(
       ? new FactoryBoard({ root: paths.hermes, run: hermesRunner(hermesPath, paths.hermes) })
       : undefined;
   const deployed = (): ConfigVersion | undefined => store.settings.deployed();
+  const pause = factoryPause(db, store);
   const usage = new UsageMonitor({
     config: () => deployed()?.document,
     readers: { claude: claudeReader(), codex: codexReader() },
@@ -127,6 +129,7 @@ export function factoryEngine(
     install: config.instanceId,
     board,
     usage,
+    pause,
   });
   late.pipeline = pipeline;
   const secrets = new SecretsFile(paths.secrets);
@@ -158,6 +161,7 @@ export function factoryEngine(
     github,
     screener: new Screener({ db, tasks, intake }),
     config: () => deployed()?.document,
+    pause,
     // A deploy, or the sync after an update that added the role, creates the screener's profile.
     hermes: () =>
       hermesPath !== undefined && existsSync(join(paths.hermes, "profiles", "screener"))
@@ -169,6 +173,7 @@ export function factoryEngine(
     runs: new AuditRuns({ db }),
     intake,
     config: () => deployed()?.document,
+    pause,
     // A deploy, or the sync after an update that added the role, creates the auditor's profile.
     hermes: () =>
       hermesPath !== undefined && existsSync(join(paths.hermes, "profiles", "auditor"))
@@ -208,6 +213,11 @@ export function factoryEngine(
   };
 }
 
+/** The factory's pause and each project's own, as the deployed config names the projects. */
+function factoryPause(db: Database, store: ConfigStore): FactoryPause {
+  return new FactoryPause({ db, projects: () => store.settings.deployed()?.document.projects });
+}
+
 /** The worker manager the service and uninstall share. */
 export function workerManager(
   db: Database,
@@ -220,9 +230,11 @@ export function workerManager(
   const gitPath = config.gitPath ?? findExecutable("git", process.env.PATH) ?? "git";
   const ghPath = config.ghPath ?? findExecutable("gh", process.env.PATH) ?? "gh";
   const hermesPath = config.hermesPath;
+  const pause = factoryPause(db, store);
   return new WorkerManager({
     db,
     store,
+    pause,
     t3,
     threads: new FactoryThreads(t3, events),
     events,
@@ -256,6 +268,7 @@ export function workerManager(
               service: new SystemdUserService(gatewayUnitPath),
               gatewayUnitPath,
               mcpUrl: `http://127.0.0.1:${String(config.port + 1)}/mcp`,
+              pause,
             });
           },
         }),

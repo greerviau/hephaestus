@@ -118,8 +118,10 @@ describe("controlling the factory from chat", () => {
 
     const asked = await call(c, "pause_factory", {});
     expect(asked.body.done).toBe(false);
-    expect(String(asked.body.action)).toMatch(/^Pause the factory/);
-    expect(h.pipeline.paused()).toBe(false);
+    expect(asked.body.action).toBe(
+      "Pause the factory: no factory thread starts or resumes, and no scheduled audit, Triage suggestion, self-improvement run, or worker check starts, until it is resumed. Running work finishes.",
+    );
+    expect(h.pipeline.pause.paused()).toBe(false);
 
     const paused = await call(c, "pause_factory", {
       confirmation_id: asked.body.confirmation_id,
@@ -128,6 +130,10 @@ describe("controlling the factory from chat", () => {
     expect(paused.body).toMatchObject({ done: true, result: { paused: true } });
     expect((await call(c, "get_status", {})).body.paused).toBe(true);
 
+    const resume = await call(c, "resume_factory", {});
+    expect(resume.body.action).toBe(
+      "Resume the factory: tasks start and resume as caps allow, and audits, Triage suggestions, self-improvement runs, and worker checks run on their schedules again. A project paused on its own stays paused.",
+    );
     expect((await confirmed(c, "resume_factory", {})).body).toMatchObject({
       result: { paused: false },
     });
@@ -139,15 +145,17 @@ describe("controlling the factory from chat", () => {
     const { h, c } = await start();
 
     const asked = await call(c, "pause_factory", { repo: "OCTO/app" });
-    expect(String(asked.body.action)).toMatch(/^Pause the project octo\/app:/);
-    expect(h.pipeline.pausedProjects()).toEqual([]);
+    expect(asked.body.action).toBe(
+      "Pause the project octo/app: no factory thread starts or resumes for its tasks, and none of its scheduled audits or Triage suggestions start, until it is resumed. Running work finishes, and other projects keep running.",
+    );
+    expect(h.pipeline.pause.pausedProjects()).toEqual([]);
     // A confirmation for the project's pause does not pause the whole factory.
     const wrong = await call(c, "pause_factory", {
       confirmation_id: asked.body.confirmation_id,
       confirmation: "ok",
     });
     expect(wrong.isError).toBe(true);
-    expect(h.pipeline.paused()).toBe(false);
+    expect(h.pipeline.pause.paused()).toBe(false);
 
     expect((await confirmed(c, "pause_factory", { repo: "octo/app" })).body).toMatchObject({
       done: true,
@@ -178,8 +186,8 @@ describe("controlling the factory from chat", () => {
       expect(refused.isError).toBe(true);
       expect(String(refused.body.error)).toMatch(/octo\/elsewhere is not a factory project/);
     }
-    expect(h.pipeline.paused()).toBe(false);
-    expect(h.pipeline.pausedProjects()).toEqual([]);
+    expect(h.pipeline.pause.paused()).toBe(false);
+    expect(h.pipeline.pause.pausedProjects()).toEqual([]);
     await c.close();
   });
 
@@ -210,7 +218,7 @@ describe("controlling the factory from chat", () => {
     });
     expect(expired.isError).toBe(true);
 
-    expect(h.pipeline.paused()).toBe(false);
+    expect(h.pipeline.pause.paused()).toBe(false);
     expect(mcp.calls()[0]).toMatchObject({ tool: "pause_factory", ok: false });
     await c.close();
   });
@@ -416,7 +424,7 @@ describe("controlling the factory from chat", () => {
       await other.close();
     }
     expect(mcp.calls()[0]).toMatchObject({ tool: "pause_factory", ok: false });
-    expect(h.pipeline.paused()).toBe(false);
+    expect(h.pipeline.pause.paused()).toBe(false);
     const owner = await as(TOKENS.communicator);
     const names = (await owner.listTools()).tools.map((tool) => tool.name);
     for (const { name } of CONTROL_TOOLS) expect(names).toContain(name);

@@ -12,6 +12,7 @@ import {
 import type { ConfigStore } from "../config/store.js";
 import { getMeta, setMeta } from "../meta.js";
 import type { T3Adapter } from "../t3/adapter.js";
+import type { FactoryPause } from "../factory/pause.js";
 import { TaskStore } from "../factory/tasks.js";
 import { parseUsageRead, type WorkerUsage } from "../factory/usage.js";
 import { utcMinute } from "../time.js";
@@ -248,6 +249,8 @@ interface WorkerManagerOptions {
   activeThreads?: (environmentId: string, title: string) => Promise<string[]>;
   /** T3's provider list on a worker, when T3 offers it to Hephaestus; undefined when it does not. */
   instances?: (environmentId: string) => Promise<InstanceReport[] | undefined>;
+  /** The factory's pause, which holds the jobs Hephaestus starts on its own schedule. */
+  pause?: Pick<FactoryPause, "paused">;
   now?: () => Date;
 }
 
@@ -837,13 +840,15 @@ export class WorkerManager {
   /**
    * Deploys the desired version to each enabled worker that does not run it,
    * once its factory threads have finished. A failed deploy is retried after
-   * a pause, and a worker is deployed again every few hours.
+   * a wait, and a worker is deployed again every few hours, except while the
+   * factory is paused.
    */
   private reconcile(): Promise<void> {
     return this.serialized(() => this.reconcileNow(false));
   }
 
   private async reconcileNow(now: boolean): Promise<void> {
+    const paused = !now && this.paused();
     for (const { environmentId } of this.workers()) {
       // The target and the worker are read again for each launch.
       const desired = this.desired();
@@ -854,6 +859,8 @@ export class WorkerManager {
       if (this.runningFactoryThreads(environmentId) > 0) continue;
       const current =
         worker.deployedVersion === desired.version && worker.deployedSha === desired.sha;
+      // A version the owner deployed still rolls out; only the timed redeploys and repairs wait.
+      if (current && paused) continue;
       const age = last === undefined ? Infinity : this.now().getTime() - Date.parse(last.updatedAt);
       if (
         current &&
@@ -889,9 +896,11 @@ export class WorkerManager {
   /**
    * Starts a thread that reads the usage of the worker's own Claude and Codex sign-ins, when the
    * last read is older than WORKER_USAGE_MS or came before a deploy or sign-in that finished
-   * since. A worker not deployed, or with a deploy, sign-in, or read under way, waits.
+   * since. A worker not deployed, or with a deploy, sign-in, or read under way, waits, and so
+   * does every worker while the factory is paused.
    */
   async startUsageRead(environmentId: string): Promise<void> {
+    if (this.paused()) return;
     const worker = this.worker(environmentId);
     if (worker?.enabled !== true || worker.deployedVersion === null) return;
     const busy = (["deploy", "claude-sign-in", "codex-sign-in", "usage"] as const).some(
@@ -1276,8 +1285,14 @@ export class WorkerManager {
     }
     await this.reconcile();
     await this.checkInstances();
+    // Both start threads on Hephaestus's own schedule, which a pause holds until resume.
+    if (this.paused()) return;
     await this.recheckLimited();
     await this.removeWorktrees();
+  }
+
+  private paused(): boolean {
+    return this.options.pause?.paused() === true;
   }
 
   /**

@@ -316,7 +316,7 @@ describe("Unparking a task", () => {
     const h = harness();
     const id = await askedBeforeWork(h, "Add the flag.");
     await h.pipeline.park(id, {});
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
 
     const requeued = await h.pipeline.unpark(id, "The build command.");
 

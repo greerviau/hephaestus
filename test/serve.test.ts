@@ -157,6 +157,14 @@ describe("serviceLoops", () => {
     db.close();
   });
 
+  it("follows the factory's pause with the Hermes cron jobs at once and every 20 seconds", async () => {
+    const cronPause = vi.fn(() => Promise.resolve());
+    start({ ...parts(), cronPause });
+    expect(cronPause).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(cronPause).toHaveBeenCalledTimes(2);
+  });
+
   it("runs the startup passes at once and the rest after their interval", () => {
     const loopParts = parts();
     const applyShipped = vi.fn(() => Promise.resolve());

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rolePrompt } from "../../src/config/shipped.js";
+import { FactoryPause } from "../../src/factory/pause.js";
 import { FactoryProfiles, shippedInstructionsChanged } from "../../src/hermes/profiles.js";
 import { type Database, openStore } from "../../src/store.js";
 import { sampleConfig } from "../config/fixtures.js";
@@ -63,7 +64,11 @@ beforeEach(() => {
       return `\u001b[32mCreated job: job-${String(next)}\u001b[0m\n`;
     },
   );
-  profiles = new FactoryProfiles({ root, run: hermes.run }, db);
+  profiles = new FactoryProfiles(
+    { root, run: hermes.run },
+    db,
+    new FactoryPause({ db, projects: () => sampleConfig().projects }),
+  );
 });
 
 afterEach(() => {
@@ -258,6 +263,76 @@ describe("FactoryProfiles.sync", () => {
     expect(cron).toEqual([
       "-p improver cron edit --schedule=30 2 * * * --prompt=Improve. --name=hephaestus-nightly -- lost123",
     ]);
+  });
+
+  describe("while the factory is paused", () => {
+    const pause = (): FactoryPause =>
+      new FactoryPause({ db, projects: () => sampleConfig().projects });
+    const cronCalls = (): string[] =>
+      hermes.lines().filter((line) => line.includes(" cron ") && !line.endsWith("cron list"));
+
+    async function nightly(): Promise<void> {
+      const config = sampleConfig();
+      config.roles.improver.cron = [
+        { name: "nightly", schedule: "30 2 * * *", prompt: "Improve." },
+      ];
+      await profiles.sync(config, 1, mcp);
+    }
+
+    it("pauses the roles' cron jobs in Hermes, resumes them after, and calls Hermes only when the pause changed", async () => {
+      await nightly();
+      await profiles.applyPause();
+      expect(cronCalls()).toEqual([
+        "-p improver cron create --name=hephaestus-nightly -- 30 2 * * * Improve.",
+      ]);
+
+      pause().setPaused(true);
+      await profiles.applyPause();
+      await profiles.applyPause();
+      // A project's own pause leaves the factory-wide jobs running.
+      pause().setPaused(false);
+      pause().setProjectPaused("octo/app", true);
+      await profiles.applyPause();
+      await profiles.applyPause();
+      expect(cronCalls().slice(1)).toEqual([
+        "-p improver cron pause -- job-1",
+        "-p improver cron resume -- job-1",
+      ]);
+    });
+
+    it("creates a job paused while the factory is paused, so it waits for resume", async () => {
+      pause().setPaused(true);
+      await profiles.applyPause();
+      await nightly();
+      expect(cronCalls()).toEqual([
+        "-p improver cron create --name=hephaestus-nightly -- 30 2 * * * Improve.",
+        "-p improver cron pause -- job-1",
+      ]);
+
+      pause().setPaused(false);
+      await profiles.applyPause();
+      expect(cronCalls().at(-1)).toBe("-p improver cron resume -- job-1");
+    });
+
+    it("leaves the pause unrecorded when Hermes fails, so the next pass tries again", async () => {
+      await nightly();
+      let fail = true;
+      hermes.answer(
+        (args) => args.includes("pause"),
+        () => {
+          if (fail) throw new Error("hermes -p improver cron failed: database is locked");
+          return "";
+        },
+      );
+      pause().setPaused(true);
+      await expect(profiles.applyPause()).rejects.toThrow(/locked/);
+      fail = false;
+      await profiles.applyPause();
+      expect(cronCalls().filter((line) => line.includes("pause"))).toEqual([
+        "-p improver cron pause -- job-1",
+        "-p improver cron pause -- job-1",
+      ]);
+    });
   });
 
   it("treats removing a job Hermes no longer has as done", async () => {

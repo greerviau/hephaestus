@@ -14,6 +14,7 @@ import { join, relative, sep } from "node:path";
 import type { Database } from "../store.js";
 import { ROLE_NAMES, type CronJob, type FactoryConfig, type RoleName } from "../config/document.js";
 import { rolePrompt, shippedDigest } from "../config/shipped.js";
+import type { FactoryPause } from "../factory/pause.js";
 import { getMeta, setMeta } from "../meta.js";
 import { stripAnsi, type FactoryHermes } from "./cli.js";
 import { hermesModel, hermesModelBlock } from "./model.js";
@@ -86,6 +87,8 @@ const CHAT_DISPLAY = [
   ["long_running_notifications", "generic"],
 ] as const;
 const CRON_PREFIX = "hephaestus-";
+/** Whether the roles' cron jobs were last paused in Hermes, "1", or resumed, "0" or absent. */
+const CRON_PAUSED_KEY = "hermes_cron_paused";
 /** The shipped role instructions the last sync applied, as {@link shippedDigest} names them. */
 const SHIPPED_KEY = "hermes_shipped_instructions";
 
@@ -133,7 +136,35 @@ export class FactoryProfiles {
   constructor(
     private readonly hermes: FactoryHermes,
     private readonly db: Database,
+    /** The factory's pause, which pauses the roles' cron jobs in Hermes until resume. */
+    private readonly pause?: Pick<FactoryPause, "paused">,
   ) {}
+
+  /**
+   * Pauses the roles' cron jobs in Hermes while the factory is paused, and resumes them after,
+   * calling Hermes only when the pause changed since the jobs were last set.
+   */
+  async applyPause(): Promise<void> {
+    const paused = this.pause?.paused() === true;
+    const want = paused ? "1" : "0";
+    if ((getMeta(this.db, CRON_PAUSED_KEY) ?? "0") === want) return;
+    const jobs = this.db
+      .prepare("SELECT role, job_id FROM hermes_cron_jobs ORDER BY role, name")
+      .all() as { role: string; job_id: string }[];
+    for (const { role, job_id: id } of jobs) {
+      await this.setJobPaused(role, id, paused);
+    }
+    setMeta(this.db, CRON_PAUSED_KEY, want);
+  }
+
+  private async setJobPaused(role: string, id: string, paused: boolean): Promise<void> {
+    try {
+      await this.hermes.run(["-p", role, "cron", paused ? "pause" : "resume", "--", id]);
+    } catch (error) {
+      // A job removed from Hermes by hand has nothing left to pause; the next sync creates it again.
+      if (!/not found/i.test(String(error))) throw error;
+    }
+  }
 
   get root(): string {
     return this.hermes.root;
@@ -336,6 +367,8 @@ export class FactoryProfiles {
         const created = /Created job:\s*(\S+)/.exec(stripAnsi(output))?.[1];
         if (created === undefined) throw new Error(`hermes cron create gave no job id: ${output}`);
         record.run(role, job.name, created);
+        // Hermes creates a job running; one created while the factory is paused waits for resume.
+        if (this.pause?.paused() === true) await this.setJobPaused(role, created, true);
       } else {
         await run([
           "-p",

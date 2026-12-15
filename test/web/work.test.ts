@@ -330,7 +330,7 @@ describe("Work", () => {
 
   it("says why no thread starts when the factory is paused", async () => {
     dashboard = await startDashboard();
-    dashboard.h.pipeline.setPaused(true);
+    dashboard.h.pipeline.pause.setPaused(true);
 
     const { html } = await dashboard.get("/work");
     expect(html).toContain("No thread starts now");
@@ -363,7 +363,7 @@ describe("Work", () => {
   it("lists the queue in the lead's order, then the tasks waiting for the lead, then the deferred ones", async () => {
     dashboard = await startDashboard();
     const { h } = dashboard;
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     const later = h.tasks.create({ repo: "octo/app", issueNumber: 20, title: "Queued later" }).id;
     const first = h.tasks.create({ repo: "octo/app", issueNumber: 21, title: "Queued first" }).id;
     const untriaged = h.tasks.create({ repo: "octo/app", issueNumber: 22, title: "Untriaged" }).id;
@@ -408,7 +408,7 @@ describe("Work", () => {
   it("says why a queued task waits only where it differs from the row above", async () => {
     dashboard = await startDashboard();
     const { h } = dashboard;
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     const ids = [30, 31, 32].map(
       (n) => h.tasks.create({ repo: "octo/app", issueNumber: n, title: `Q${String(n)}` }).id,
     );
@@ -436,7 +436,7 @@ describe("Work", () => {
   it("shows a queued task's place in the queue and a deferred task's reason on its page", async () => {
     dashboard = await startDashboard();
     const { h } = dashboard;
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     const queued = h.tasks.create({ repo: "octo/app", issueNumber: 20, title: "Queued" }).id;
     const deferred = h.tasks.create({ repo: "octo/app", issueNumber: 21, title: "Deferred" }).id;
     await h.pipeline.queue(queued, "brief");
@@ -635,7 +635,7 @@ describe("Work", () => {
   it("shows each task's ID on its row, apart from its issue and PR numbers", async () => {
     dashboard = await startDashboard();
     const { h } = dashboard;
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     // Issue numbers run ahead of task IDs, as they do when not every issue becomes a task.
     const fillers = Array.from({ length: 59 }, (_, n) =>
       h.tasks.create({ repo: "octo/app", issueNumber: 100 + n, title: `Filler ${String(n)}` }),

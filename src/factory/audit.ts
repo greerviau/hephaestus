@@ -8,6 +8,7 @@ import { nextRun, parseCron } from "../web/schedule-time.js";
 import { titleKey, type Intake } from "./intake.js";
 import { hostTimeZone } from "./reports.js";
 import { HOTSPOT_COMMITS } from "./hotspots.js";
+import type { FactoryPause } from "./pause.js";
 import { CI_TIMING_COMMITS } from "./pr-tools.js";
 import { tool } from "./tool.js";
 
@@ -350,6 +351,8 @@ interface AuditsOptions {
   config: () => FactoryConfig | undefined;
   /** Runs hermes against the factory root; undefined while it has no auditor profile. */
   hermes: () => HermesRun | undefined;
+  /** The factory's and each project's pause, which skip the audits they hold. */
+  pause?: Pick<FactoryPause, "pausedBecause">;
   /** The time zone schedules are read in; the Hephaestus host's by default. */
   timeZone?: () => string;
   now?: () => Date;
@@ -492,6 +495,16 @@ export class Audits {
       if (hermes === undefined) return;
       const { repo, audit, scheduled } = due;
       launched.add(scheduleKey(repo, audit.name));
+      const paused = this.options.pause?.pausedBecause(repo);
+      if (paused !== undefined) {
+        // A paused audit's scheduled run is skipped, so resuming starts no backlog, while a Run
+        // now request stays queued for the first pass after resume.
+        if (scheduled) {
+          this.options.runs.skip(repo, audit.name, paused);
+          this.schedule(repo, audit.name, audit.schedule, this.now().getTime());
+        }
+        continue;
+      }
       // A scheduled run answers a request too, so the audit does not run twice in a row.
       this.unrequest(repo, audit.name);
       if (scheduled) this.schedule(repo, audit.name, audit.schedule, this.now().getTime());

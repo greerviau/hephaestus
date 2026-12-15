@@ -214,6 +214,9 @@ describe("Pausing a project from its page", () => {
     dashboard = await startDashboard({ github });
     const page = await current().get("/projects/octo/app");
     expect(page.html).toContain('popovertarget="pause-project"');
+    expect(page.html).toContain(
+      "<p>No task thread starts or resumes for <strong>octo/app</strong>, and none of its scheduled audits or Triage suggestions start, until you resume it. Running threads finish, and other projects keep running.</p>",
+    );
     expect(page.html).toContain('action="/factory/project/pause"');
     expect(page.html).toContain('<span class="facts"><span>0 active tasks</span>');
 
@@ -223,8 +226,8 @@ describe("Pausing a project from its page", () => {
     });
     expect(paused.status).toBe(303);
     expect(paused.headers.get("location")).toBe("/projects/octo/app?notice=project-paused");
-    expect(current().h.pipeline.pausedProjects()).toEqual(["octo/app"]);
-    expect(current().h.pipeline.paused()).toBe(false);
+    expect(current().h.pipeline.pause.pausedProjects()).toEqual(["octo/app"]);
+    expect(current().h.pipeline.pause.paused()).toBe(false);
 
     const shown = await current().get("/projects/octo/app?notice=project-paused");
     expect(shown.html).toContain("The project is paused");
@@ -241,7 +244,7 @@ describe("Pausing a project from its page", () => {
       back: "/projects/octo/app",
     });
     expect(resumed.headers.get("location")).toBe("/projects/octo/app?notice=project-resumed");
-    expect(current().h.pipeline.pausedProjects()).toEqual([]);
+    expect(current().h.pipeline.pause.pausedProjects()).toEqual([]);
   });
 
   it("changes nothing for a repo that is not a factory project", async () => {
@@ -251,8 +254,8 @@ describe("Pausing a project from its page", () => {
       back: "/projects",
     });
     expect(refused.headers.get("location")).toBe("/projects?notice=project-pause-failed");
-    expect(current().h.pipeline.pausedProjects()).toEqual([]);
-    expect(current().h.pipeline.paused()).toBe(false);
+    expect(current().h.pipeline.pause.pausedProjects()).toEqual([]);
+    expect(current().h.pipeline.pause.paused()).toBe(false);
     const { html } = await current().get("/projects?notice=project-pause-failed");
     expect(html).toContain("That repo is not a factory project");
   });

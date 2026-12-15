@@ -1,16 +1,16 @@
 import { type Database, transaction } from "../store.js";
-import { projectFor, projectKey, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
+import { projectFor, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
 import { EFFORT, launchModel, providerOfInstance } from "../config/effort.js";
 import { jobBackup, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
 import { resolvePolicy, type PolicySettings } from "../config/policy.js";
 import type { BoardHold, Stage } from "../hermes/board.js";
-import { getMeta, setMeta } from "../meta.js";
 import type { LaunchOptions, T3Adapter, ThreadState } from "../t3/adapter.js";
 import { T3ToolError } from "../t3/connection.js";
 import { ENDED_STATUSES, type Busy, type ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
 import { FACTORY_INSTANCES, type WorkerManager } from "../workers/manager.js";
 import type { UsageMonitor } from "./usage.js";
+import { FactoryPause } from "./pause.js";
 import { waitsOnLead } from "./lead-runs.js";
 import { LIMIT_CONTINUED, LimitRecovery, NO_LIMIT, limitKey, type Selection } from "./limits.js";
 import {
@@ -145,11 +145,10 @@ interface PipelineOptions {
   resumeStallMs?: number;
   /** The shared accounts' usage reserve, which holds new threads on an account running low. */
   usage?: Pick<UsageMonitor, "holdBecause" | "refresh">;
+  /** The pauses; one on the same database by default. */
+  pause?: FactoryPause;
 }
 
-const PAUSED_KEY = "factory_paused";
-/** The repos paused on their own, as a JSON array in the config's spelling. */
-const PAUSED_PROJECTS_KEY = "factory_paused_projects";
 /** Stages whose tasks the pipeline watches. */
 const ACTIVE: readonly Stage[] = [
   "Admitted",
@@ -340,9 +339,14 @@ export class Pipeline {
   /** Tasks whose checks were running at their last read: the task's version then, and the next read's time. */
   private readonly checksPolls = new Map<number, { version: number; at: number }>();
   private readonly limits: LimitRecovery;
+  /** The factory's pause and each project's own, which hold new and resumed threads. */
+  readonly pause: FactoryPause;
 
   constructor(private readonly options: PipelineOptions) {
     this.now = options.now ?? (() => new Date());
+    this.pause =
+      options.pause ??
+      new FactoryPause({ db: options.db, projects: () => options.config()?.document.projects });
     this.limits = new LimitRecovery({
       tasks: options.tasks,
       events: options.events,
@@ -393,50 +397,6 @@ export class Pipeline {
     const next = this.launches.then(work, work);
     this.launches = next.catch(() => undefined);
     return next;
-  }
-
-  paused(): boolean {
-    return getMeta(this.options.db, PAUSED_KEY) === "1";
-  }
-
-  setPaused(paused: boolean): void {
-    setMeta(this.options.db, PAUSED_KEY, paused ? "1" : "0");
-  }
-
-  /**
-   * The factory projects paused on their own, in the config's spelling. A project's pause is
-   * apart from the factory's, so resuming the factory leaves it paused.
-   */
-  pausedProjects(): string[] {
-    const projects = this.options.config()?.document.projects;
-    const stored = JSON.parse(
-      getMeta(this.options.db, PAUSED_PROJECTS_KEY) ?? "[]",
-    ) as readonly string[];
-    const keys = stored.flatMap((repo) => projectKey(projects, repo) ?? []);
-    return [...new Set(keys)].sort((a, b) => a.localeCompare(b));
-  }
-
-  /**
-   * Pauses or resumes one factory project and returns the projects paused after it. A repo that
-   * is not a factory project is refused, and nothing changes.
-   */
-  setProjectPaused(repo: string, paused: boolean): string[] {
-    const key = projectKey(this.options.config()?.document.projects, repo);
-    if (key === undefined) throw new Error(`${repo} is not a factory project.`);
-    const others = this.pausedProjects().filter((name) => name !== key);
-    const next = paused ? [...others, key].sort((a, b) => a.localeCompare(b)) : others;
-    setMeta(this.options.db, PAUSED_PROJECTS_KEY, JSON.stringify(next));
-    return next;
-  }
-
-  /** Why no thread may start or continue for a task of `repo` because of a pause, if one holds. */
-  private pausedBecause(repo?: string): string | undefined {
-    if (this.paused()) return "The factory is paused.";
-    if (repo === undefined) return undefined;
-    const key = projectKey(this.options.config()?.document.projects, repo);
-    return key !== undefined && this.pausedProjects().includes(key)
-      ? `The project ${key} is paused.`
-      : undefined;
   }
 
   /**
@@ -608,7 +568,7 @@ export class Pipeline {
   }
 
   private haltedBecause(newStart: boolean, repo?: string): string | undefined {
-    const paused = this.pausedBecause(repo);
+    const paused = this.pause.pausedBecause(repo);
     if (paused !== undefined) return paused;
     const limits = this.options.config()?.document.factory.limits;
     if (limits === undefined) return "No config version is deployed.";
@@ -3360,7 +3320,7 @@ export class Pipeline {
         if (task.stage !== "Queued") return;
         // Again here, since a task can be queued, or linked on GitHub, after the first loop.
         if (await this.deferIfBlocked(task)) return;
-        const projectPause = this.paused() ? undefined : this.pausedBecause(task.repo);
+        const projectPause = this.pause.paused() ? undefined : this.pause.pausedBecause(task.repo);
         if (projectPause !== undefined) {
           this.wait(task, projectPause);
           return;
@@ -3408,7 +3368,7 @@ export class Pipeline {
         const pinned = current.workerEnv !== null && this.everLaunched(current.id);
         // Paused first, then a free task slot on a worker, then that worker's thread slots.
         const worker =
-          this.pausedBecause(current.repo) ??
+          this.pause.pausedBecause(current.repo) ??
           (pinned ? this.pinnedWorker(current, slots) : this.freeWorker(slots));
         const reason =
           typeof worker === "string"

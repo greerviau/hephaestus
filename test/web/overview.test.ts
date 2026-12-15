@@ -539,7 +539,7 @@ describe("Home", () => {
 
     expect(response.status).toBe(413);
     expect(await response.text()).toContain("The form is too large to read");
-    expect(dashboard.h.pipeline.paused()).toBe(false);
+    expect(dashboard.h.pipeline.pause.paused()).toBe(false);
   });
 
   it("reloads itself every 10 seconds", async () => {
@@ -571,7 +571,7 @@ describe("Home", () => {
     const paused = await dashboard.post("/factory/pause", { back: "/" });
     expect(paused.status).toBe(303);
     expect(paused.headers.get("location")).toBe("/?notice=paused");
-    expect(dashboard.h.pipeline.paused()).toBe(true);
+    expect(dashboard.h.pipeline.pause.paused()).toBe(true);
     // The result of pausing and the standing state are one box, not two.
     for (const path of ["/?notice=paused", "/"]) {
       const html = (await dashboard.get(path)).html;
@@ -583,7 +583,7 @@ describe("Home", () => {
     }
 
     await dashboard.post("/factory/resume", { back: "/" });
-    expect(dashboard.h.pipeline.paused()).toBe(false);
+    expect(dashboard.h.pipeline.pause.paused()).toBe(false);
   });
 
   it("approves a merge at the head commit, and refuses a stale one", async () => {
@@ -934,6 +934,6 @@ describe("Home", () => {
     });
 
     expect(response.status).toBe(403);
-    expect(dashboard.h.pipeline.paused()).toBe(false);
+    expect(dashboard.h.pipeline.pause.paused()).toBe(false);
   });
 });

@@ -11,6 +11,7 @@ import {
   type IssueTreeMember,
 } from "./intake.js";
 import { SCREENER_CALL_LIMIT, type Screener, type Suggestion } from "./screener.js";
+import type { FactoryPause } from "./pause.js";
 
 /** How long one screener run may take before Hephaestus stops it. */
 export const SUGGESTION_TIMEOUT_MS = 5 * 60_000;
@@ -43,6 +44,8 @@ interface SuggestionsOptions {
   config: () => FactoryConfig | undefined;
   /** Runs `hermes` against the factory root; undefined while it has no screener profile. */
   hermes: () => HermesRun | undefined;
+  /** The factory's and each project's pause; a held project's queued runs wait for its resume. */
+  pause?: Pick<FactoryPause, "check">;
   now?: () => Date;
 }
 
@@ -297,7 +300,7 @@ export class Suggestions {
       );
   }
 
-  /** The oldest queued top issue that still waits in a project of the config. */
+  /** The oldest queued top issue that still waits in a project of the config that no pause holds. */
   private next(): IssueRow | undefined {
     const queued = this.options.db
       .prepare(
@@ -305,7 +308,8 @@ export class Suggestions {
          ORDER BY created_at, number`,
       )
       .all() as IssueRow[];
-    return queued.find((row) => this.inProject(row.repo));
+    const paused = this.options.pause?.check() ?? (() => undefined);
+    return queued.find((row) => this.inProject(row.repo) && paused(row.repo) === undefined);
   }
 
   private async loop(): Promise<"empty" | "blocked"> {

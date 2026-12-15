@@ -14,6 +14,7 @@ import {
 } from "../../src/workers/manager.js";
 import { codingModelsFields, unavailableProviders } from "../../src/web/factory-settings.js";
 import { sampleConfig, saveSettingsOf } from "../config/fixtures.js";
+import { FactoryPause } from "../../src/factory/pause.js";
 import { TaskStore } from "../../src/factory/tasks.js";
 import type { Stage } from "../../src/hermes/board.js";
 
@@ -287,6 +288,7 @@ beforeEach(() => {
       asked.push(title);
       return Promise.resolve(active);
     },
+    pause: new FactoryPause({ db, projects: () => sampleConfig().projects }),
     now,
   });
   manager.setEnabled("env-1", "worker-1", true);
@@ -2958,5 +2960,100 @@ describe("WorkerManager setup thread reuse", () => {
     active = [read];
     clock += 31 * 60_000;
     await expect(manager.deploy("env-1")).resolves.toMatchObject({ kind: "deploy" });
+  });
+});
+
+describe("WorkerManager while the factory is paused", () => {
+  const pause = (): FactoryPause =>
+    new FactoryPause({ db, projects: () => sampleConfig().projects });
+  const jobsSince = (from: number): string[] => t3.launches.slice(from).map((launch) => launch.job);
+
+  it("starts no usage read until the factory is resumed", async () => {
+    await makeReady();
+    pause().setPaused(true);
+    const from = t3.launches.length;
+    await manager.startUsageRead("env-1");
+    expect(t3.launches).toHaveLength(from);
+
+    pause().setPaused(false);
+    await manager.startUsageRead("env-1");
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+  });
+
+  it("holds the check of a limited instance until the factory is resumed", async () => {
+    await manager.deployVersion(1);
+    finishThread("t1", deployed(1, SHA));
+    await manager.tick();
+    finishThread("t2", "FACTORY-READY");
+    finishThread("t3", "You've hit your usage limit.");
+    await manager.tick();
+    expect(viewOf("env-1").codex).toBe("limited");
+    clock += 31 * 60_000;
+    pause().setPaused(true);
+    const from = t3.launches.length;
+    await manager.tick();
+    expect(t3.launches).toHaveLength(from);
+
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: check Codex"]);
+  });
+
+  it("holds the periodic redeploy until the factory is resumed", async () => {
+    await makeReady();
+    clock += 7 * 60 * 60_000;
+    pause().setPaused(true);
+    const from = t3.launches.length;
+    await manager.tick();
+    expect(t3.launches).toHaveLength(from);
+
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: deploy config"]);
+  });
+
+  it("still rolls out a version the owner deploys while paused", async () => {
+    await makeReady();
+    pause().setPaused(true);
+    events.recordThread({
+      environmentId: "env-1",
+      threadId: "busy",
+      title: "Implement",
+      providerInstanceId: FACTORY_CLAUDE,
+      model: "m",
+      configVersion: 1,
+      taskId: "1",
+      kind: "implement",
+    });
+    const next = store.createVersion({
+      document: sampleConfig(),
+      author: "t",
+      message: "next",
+      parentId: 1,
+    });
+    store.approve(next.id);
+    const from = t3.launches.length;
+    await manager.deployVersion(next.id);
+    // The worker's running thread holds the rollout, which the tick after it ends starts.
+    expect(t3.launches).toHaveLength(from);
+    events.setStatus("env-1", "busy", "completed");
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: deploy config"]);
+  });
+
+  it("starts no worktree cleanup until the factory is resumed", async () => {
+    await makeReady();
+    const tasks = new TaskStore(db, () => new Date(clock));
+    const { id } = tasks.create({ repo: "octo/app", issueNumber: null, title: "a finished task" });
+    db.prepare("UPDATE tasks SET stage = 'Done' WHERE id = ?").run(id);
+    tasks.update(id, { workerEnv: "env-1", branch: `factory/x-task-${String(id)}`, headSha: SHA });
+    pause().setPaused(true);
+    const from = t3.launches.length;
+    await manager.tick();
+    expect(t3.launches).toHaveLength(from);
+
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: remove finished worktrees"]);
   });
 });

@@ -10,6 +10,7 @@ import type { HermesRun } from "./cli.js";
 import { gatewayUnitFile } from "./gateway.js";
 import { installModelPlugin, pluginDigest } from "./plugin.js";
 import { FactoryProfiles, shippedInstructionsChanged } from "./profiles.js";
+import type { FactoryPause } from "../factory/pause.js";
 
 import { ROLE_NAMES, type RoleName } from "../config/document.js";
 import { LEAD_RUNS } from "../factory/lead-runs.js";
@@ -61,6 +62,8 @@ interface SyncOptions {
   gatewayUnitPath: string;
   /** Where the factory profiles reach Hephaestus's MCP server. */
   mcpUrl: string;
+  /** The factory's pause, which a cron job created while it holds starts under. */
+  pause?: Pick<FactoryPause, "paused">;
 }
 
 /**
@@ -91,11 +94,15 @@ export async function syncFactoryHermes(options: SyncOptions): Promise<void> {
     }
     return token;
   };
-  await new FactoryProfiles(hermes, options.db).sync(version.document, version.id, (role) => ({
-    url: options.mcpUrl,
-    tokenEnv: MCP_TOKEN_ENV,
-    token: tokenFor(role),
-  }));
+  await new FactoryProfiles(hermes, options.db, options.pause).sync(
+    version.document,
+    version.id,
+    (role) => ({
+      url: options.mcpUrl,
+      tokenEnv: MCP_TOKEN_ENV,
+      token: tokenFor(role),
+    }),
+  );
   // After the profile sync, which can replace the profile's files.
   await installModelPlugin(hermes, CHAT_ROLE);
   // Kanban workers load plugins from the lead's home; the plugin names each call's board task.

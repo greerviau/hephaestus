@@ -181,7 +181,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     );
     const change = lookup(CHANGES, url.searchParams.get("change"));
     const parentId = version.value?.id;
-    const paused = store.read("paused projects", () => factory.pipeline.pausedProjects());
+    const paused = store.read("paused projects", () => factory.pipeline.pause.pausedProjects());
     const dialogs: string[] = [];
     const rows = projects.map(([repo, project], index) => {
       const mine = active.ok
@@ -301,7 +301,7 @@ export function projectsRoutes(factory: FactoryPages): Route[] {
     const removeId = "remove-project";
     const waiting = pending();
     const paused = store.read("paused projects", () =>
-      factory.pipeline.pausedProjects().includes(repo),
+      factory.pipeline.pause.pausedProjects().includes(repo),
     );
     const pause = pauseProject(repo, paused.ok ? paused.value : undefined);
     const facts = [
@@ -688,7 +688,7 @@ function pauseProject(
     dialog: dialog({
       id: PAUSE_PROJECT_DIALOG,
       title: "Pause project",
-      body: `<p>No thread starts or resumes for <strong>${escapeHtml(repo)}</strong> until you resume it. Running threads finish, and other projects keep running.</p>`,
+      body: `<p>No task thread starts or resumes for <strong>${escapeHtml(repo)}</strong>, and none of its scheduled audits or Triage suggestions start, until you resume it. Running threads finish, and other projects keep running.</p>`,
       action: "/factory/project/pause",
       fields: { repo, back },
       submit: "Pause project",

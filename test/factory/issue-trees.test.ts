@@ -1064,9 +1064,9 @@ describe("Blocked-by deferral", () => {
     h.github.add({ number: 4, title: "Parser" });
     const blocked = h.github.add({ number: 5, title: "Uses the parser" });
     const [parser = 0, user = 0] = await admitAll(h, 4, 5);
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(user, "brief");
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     blocked.blockedBy = blockers(4);
     await h.intake.poll();
 
@@ -1141,10 +1141,10 @@ describe("Blocked-by deferral", () => {
     const blocked = h.github.add({ number: 5, title: "Uses the parser" });
     h.github.add({ number: 6, title: "Unrelated" });
     const [parser = 0, user = 0, other = 0] = await admitAll(h, 4, 5, 6);
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(user, "brief");
     await h.pipeline.queue(other, "brief");
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     blocked.blockedBy = blockers(4);
     await h.intake.poll();
     h.hermesBoard.park = () => Promise.reject(new Error("hermes kanban timed out"));
@@ -1253,7 +1253,7 @@ describe("Filing sub-issues", () => {
   it("abandons the original's queued task when the second part is linked, before any poll", async () => {
     const h = harness();
     const task = await original(h);
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(task, "brief");
 
     const first = await h.intake.fileIssue(
