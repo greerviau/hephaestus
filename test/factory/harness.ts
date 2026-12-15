@@ -643,6 +643,8 @@ export interface FakeBoardState {
   readFails: boolean;
   /** Makes hand-backs fail, as for a task Hermes cannot move. */
   handBackFails: boolean;
+  /** The tasks a Hermes worker has claimed and is running now. */
+  claimed: Set<string>;
 }
 export function harness(configure: (config: FactoryConfig) => void = () => undefined): Harness {
   let clock = Date.parse("2026-11-25T12:00:00Z");
@@ -682,6 +684,7 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
     reads: 0,
     readFails: false,
     handBackFails: false,
+    claimed: new Set(),
   };
   const recordingBoard: PipelineBoard = {
     setStage: (id, stage, threadId) => {
@@ -711,6 +714,11 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
     park: (id, note) => {
       board.push(`${id} park: ${note}`);
       return Promise.resolve();
+    },
+    holdWaiting: (id, note) => {
+      if (hermes.claimed.has(id)) return Promise.resolve(false);
+      board.push(`${id} park: ${note}`);
+      return Promise.resolve(true);
     },
   };
   const usage: Harness["usage"] = { holds: new Map(), refreshes: 0 };

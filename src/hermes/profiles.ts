@@ -95,8 +95,8 @@ export function pauseMarker(root: string): string {
 }
 
 /**
- * Hermes runs a job's script as the job falls due and skips the agent when the script's last line
- * says wakeAgent false. Empty output also skips it, so a running factory prints true.
+ * Hermes runs a job's script as the job falls due and skips the agent when the script's last
+ * output line is JSON with wakeAgent false; any other output, empty included, wakes it.
  */
 function pauseGate(marker: string): string {
   return [

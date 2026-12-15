@@ -98,6 +98,22 @@ describe("the lead's board tasks while paused", () => {
     ]);
   });
 
+  it("leaves a run Hermes already claimed going, and parks the task once the run ends", async () => {
+    const h = harness();
+    const id = waiting(h, "octo/app", "hb-1");
+    h.hermes.claimed.add("hb-1");
+    h.pipeline.pause.setPaused(true);
+
+    await h.pipeline.followPause();
+    expect(h.board).toEqual([]);
+    expect(h.tasks.get(id).pauseParked).toBe(false);
+
+    h.hermes.claimed.delete("hb-1");
+    await h.pipeline.followPause();
+    expect(h.board).toEqual([`hb-1 park: The factory is paused. ${NOTE}`]);
+    expect(h.tasks.get(id).pauseParked).toBe(true);
+  });
+
   it("only unmarks a parked task that stopped waiting on the lead, such as one escalated to the owner", async () => {
     const h = harness();
     const id = waiting(h, "octo/app", "hb-1");
@@ -116,10 +132,10 @@ describe("the lead's board tasks while paused", () => {
   it("keeps the mark when the board refuses, so the next pass tries again", async () => {
     const h = harness();
     const id = waiting(h, "octo/app", "hb-1");
-    const park = h.hermesBoard.park.bind(h.hermesBoard);
+    const hold = h.hermesBoard.holdWaiting.bind(h.hermesBoard);
     let fail = true;
-    h.hermesBoard.park = (task, note) =>
-      fail ? Promise.reject(new Error("hermes timed out")) : park(task, note);
+    h.hermesBoard.holdWaiting = (task, note) =>
+      fail ? Promise.reject(new Error("hermes timed out")) : hold(task, note);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     h.pipeline.pause.setPaused(true);
 

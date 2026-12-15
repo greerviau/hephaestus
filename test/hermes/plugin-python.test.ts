@@ -251,16 +251,23 @@ function run(args: string[], input = ""): Record<string, unknown>[] {
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
-/** A kanban DB with these tasks and their statuses; tasks named in `waiting` have an unfinished parent. */
-function kanban(tasks: Record<string, string>, waiting: string[] = []): void {
+/**
+ * A kanban DB with these tasks and their statuses; tasks named in `waiting` have an unfinished
+ * parent, and tasks named in `claimed` hold a worker's claim.
+ */
+function kanban(
+  tasks: Record<string, string>,
+  waiting: string[] = [],
+  claimed: string[] = [],
+): void {
   const statements = [
-    "CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT, parents_done INTEGER, idempotency_key TEXT)",
+    "CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT, parents_done INTEGER, idempotency_key TEXT, claim_lock TEXT)",
     "CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, kind TEXT, payload TEXT)",
     "CREATE TABLE task_comments (id INTEGER PRIMARY KEY, task_id TEXT, author TEXT, body TEXT)",
     "CREATE TABLE opened (board TEXT)",
     ...Object.entries(tasks).map(
       ([id, status]) =>
-        `INSERT INTO tasks (id, status, parents_done) VALUES ('${id}', '${status}', ${waiting.includes(id) ? "0" : "1"})`,
+        `INSERT INTO tasks (id, status, parents_done, claim_lock) VALUES ('${id}', '${status}', ${waiting.includes(id) ? "0" : "1"}, ${claimed.includes(id) ? "'lock'" : "NULL"})`,
     ),
   ];
   execFileSync(PYTHON ?? "python3", [
@@ -652,6 +659,46 @@ describe.skipIf(PYTHON === undefined)("the Hephaestus Hermes plugin", () => {
       /title is required/,
     );
     expect(kanbanRows()).toMatchObject({ tasks: {}, events: [], comments: [] });
+  });
+
+  it("parks only a waiting task with --waiting, and leaves a task a worker claimed running", () => {
+    seed();
+    kanban(
+      { t_1: "ready", t_2: "todo", t_3: "triage", t_4: "running", t_5: "ready", t_6: "blocked" },
+      [],
+      ["t_4", "t_5"],
+    );
+
+    const park = (id: string): Record<string, unknown>[] =>
+      run(["park", "--board=factory", "--waiting", "--", id, `Paused ${id}`]);
+    for (const id of ["t_1", "t_2", "t_3"])
+      expect(park(id)).toEqual([{ ok: true, status: "scheduled" }]);
+    expect(park("t_4")).toEqual([{ ok: true, status: "running" }]);
+    expect(park("t_5")).toEqual([{ ok: true, status: "ready" }]);
+    expect(park("t_6")).toEqual([{ ok: true, status: "blocked" }]);
+    expect(kanbanRows()).toMatchObject({
+      tasks: {
+        t_1: "scheduled",
+        t_2: "scheduled",
+        t_3: "scheduled",
+        t_4: "running",
+        t_5: "ready",
+        t_6: "blocked",
+      },
+      events: [
+        ["t_1", "scheduled", { reason: "deferred" }],
+        ["t_1", "commented", { author: "hephaestus", len: 10 }],
+        ["t_2", "scheduled", { reason: "deferred" }],
+        ["t_2", "commented", { author: "hephaestus", len: 10 }],
+        ["t_3", "status", { status: "scheduled", requested_status: "scheduled", by: "hephaestus" }],
+        ["t_3", "commented", { author: "hephaestus", len: 10 }],
+      ],
+      comments: [
+        ["t_1", "hephaestus", "Paused t_1"],
+        ["t_2", "hephaestus", "Paused t_2"],
+        ["t_3", "hephaestus", "Paused t_3"],
+      ],
+    });
   });
 
   it("parks a task as scheduled from the lead's queue or from triage, with the note, in one action", () => {

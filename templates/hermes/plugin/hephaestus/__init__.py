@@ -381,7 +381,9 @@ def _create_tasks(args):
 
 def _park(args):
     """Parks a task as `scheduled`, which no worker claims, and adds the note saying why once it is
-    there; a task Hermes put in triage moves the way a drag on Hermes's dashboard moves it."""
+    there; a task Hermes put in triage moves the way a drag on Hermes's dashboard moves it. With
+    --waiting, a task a worker has claimed, or in any status but todo, ready, or triage, stays as it
+    is, so its run goes on."""
     from hermes_cli import kanban_db, kanban_db_connect
 
     conn = kanban_db_connect.connect(board=args.board)
@@ -389,7 +391,18 @@ def _park(args):
         task = kanban_db.get_task(conn, args.task)
         if task is None:
             raise Refused(f"Task {args.task} is not on board {args.board}.")
-        if task.status == "triage":
+        if args.waiting:
+            # One transaction, so a worker's claim between the read and the write is never ended.
+            with kanban_db_connect.write_txn(conn):
+                if conn.execute(
+                    "UPDATE tasks SET status = 'scheduled' "
+                    "WHERE id = ? AND status IN ('todo', 'ready') AND claim_lock IS NULL",
+                    (args.task,),
+                ).rowcount == 1:
+                    kanban_db._append_event(conn, args.task, "scheduled", {"reason": "deferred"})
+                else:
+                    _move(conn, args.board, args.task, "scheduled")
+        elif task.status == "triage":
             with kanban_db_connect.write_txn(conn):
                 _move(conn, args.board, args.task, "scheduled")
         elif task.status != "scheduled":
@@ -456,6 +469,7 @@ def _setup(parser):
     create_tasks.add_argument("--board", required=True)
     park = actions.add_parser("park", help="Park a kanban task as scheduled and note why")
     park.add_argument("--board", required=True)
+    park.add_argument("--waiting", action="store_true", help="Park only a task no worker has claimed")
     park.add_argument("task")
     park.add_argument("note")
 

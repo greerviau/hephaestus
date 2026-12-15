@@ -108,6 +108,8 @@ export interface PipelineBoard {
   outsideBlocks(ids: string[]): Promise<Map<string, BoardHold>>;
   /** Takes a deferred task off the lead's ready list until it is handed back. */
   park(id: string, note: string): Promise<void>;
+  /** Parks a task no worker has claimed, leaving a claimed one's run going; false when not parked. */
+  holdWaiting(id: string, note: string): Promise<boolean>;
 }
 
 interface PipelineOptions {
@@ -415,8 +417,10 @@ export class Pipeline {
         const held = waitsOnLead(task) ? paused(task.repo) : undefined;
         try {
           if (held !== undefined && !task.pauseParked) {
-            await board.park(task.hermesTaskId, pauseParkNote(held));
-            this.tasks.update(id, { pauseParked: true });
+            // A run already claimed goes on, and a later pass parks the task once it waits again.
+            if (await board.holdWaiting(task.hermesTaskId, pauseParkNote(held))) {
+              this.tasks.update(id, { pauseParked: true });
+            }
           } else if (held === undefined && task.pauseParked) {
             if (waitsOnLead(task)) {
               await board.handBack(
