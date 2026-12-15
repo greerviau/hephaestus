@@ -372,9 +372,13 @@ export class SetupThreads {
     return { threadId };
   }
 
-  /** Retires the thread a turn was meant for and starts a new thread with the turn. */
-  private replace(turn: SetupTurn): Promise<TurnOutcome> {
+  /**
+   * Retires the thread a turn was meant for and starts a new thread with the turn, unless the
+   * job is held now, as by a pause that landed during the T3 call that failed.
+   */
+  private async replace(turn: SetupTurn): Promise<TurnOutcome> {
     this.end(turn.clientRequestId, true);
+    if (turn.held?.() === true) return { held: true };
     return this.launch(turn);
   }
 

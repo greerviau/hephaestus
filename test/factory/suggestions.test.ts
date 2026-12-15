@@ -164,6 +164,30 @@ describe("Suggestions", () => {
     expect(runsFor(hermes)).toEqual(["-p screener chat -q Check issue octo/app#7."]);
   });
 
+  it("starts no screener when a pause lands during the run's read of the issue, and runs it after resume", async () => {
+    const { h, hermes, suggestions } = setUp();
+    open(h, 7, "2026-11-25T10:00:00Z");
+    h.pipeline.pause.setPaused(true);
+    await poll(h, suggestions);
+    h.pipeline.pause.setPaused(false);
+    const readIssue = h.github.readIssue.bind(h.github);
+    let pauseOnRead = true;
+    h.github.readIssue = async (repo, number) => {
+      const read = await readIssue(repo, number);
+      if (pauseOnRead) h.pipeline.pause.setProjectPaused("octo/app", true);
+      return read;
+    };
+
+    await suggestions.drain();
+    expect(hermes.calls).toHaveLength(0);
+    expect(suggestions.state("octo/app", 7).kind).toBe("reading");
+
+    pauseOnRead = false;
+    h.pipeline.pause.setProjectPaused("octo/app", false);
+    await suggestions.drain();
+    expect(runsFor(hermes)).toEqual(["-p screener chat -q Check issue octo/app#7."]);
+  });
+
   it("holds a paused project's screener runs and still runs another project's", async () => {
     const { h, hermes, suggestions } = setUp((config) => {
       config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };

@@ -360,6 +360,17 @@ export class Suggestions {
       );
       return;
     }
+    // Asked again after the read, since a pause can land during it; the request then waits for
+    // resume as it was queued, unless a newer one came meanwhile.
+    if (this.options.pause !== undefined && this.options.pause.check()(row.repo) !== undefined) {
+      this.options.db
+        .prepare(
+          `UPDATE issues SET suggest_queued_at = ?, suggest_manual = ?
+           WHERE repo = ? AND number = ? AND suggest_queued_at IS NULL`,
+        )
+        .run(row.suggest_queued_at, row.suggest_manual, row.repo, row.number);
+      return;
+    }
     const tree = this.treeOf(row);
     const treeHash = treeTextHash(tree);
     const hash = suggestionHash(issueHash, treeHash);
