@@ -1,4 +1,5 @@
 import { commandRunner, type CommandRun } from "../exec.js";
+import { repoKey, sameRepo } from "../config/document.js";
 import { ATTACHMENT_BRANCH, blobSha, type Attachment } from "./attachments.js";
 import { issueKey } from "./intake.js";
 import {
@@ -1072,7 +1073,7 @@ export class GitHub {
       throw new Error(`${label} is a pull request, not an issue, so it cannot be a parent.`);
     }
     const answered = found.repository.nameWithOwner;
-    if (answered.toLowerCase() !== repo.toLowerCase()) {
+    if (!sameRepo(answered, repo)) {
       throw new Error(
         `${label} answers from ${answered}; a parent must be an issue of the same project.`,
       );
@@ -1231,10 +1232,11 @@ export class GitHub {
       ],
       INTAKE_READ_TIMEOUT_MS,
     );
-    const own = `/repos/${repo.toLowerCase()}`;
+    const own = `/repos/${repoKey(repo)}`;
     const found = result.items.filter(
       (issue) =>
-        issue.state === "open" && issue.repository_url?.toLowerCase().endsWith(own) !== false,
+        issue.state === "open" &&
+        (issue.repository_url === undefined || repoKey(issue.repository_url).endsWith(own)),
     );
     const total = result.total_count - (result.items.length - found.length);
     const issues = found.filter((issue) => issue.pull_request === undefined).map(summarize);
@@ -1710,7 +1712,7 @@ export class GitHub {
       INTAKE_READ_TIMEOUT_MS,
     );
     return (found.items ?? [])
-      .filter((item) => item.repository?.full_name?.toLowerCase() === repo.toLowerCase())
+      .filter((item) => sameRepo(item.repository?.full_name ?? "", repo))
       .map((item) => ({
         path: item.path,
         fragments: (item.text_matches ?? [])

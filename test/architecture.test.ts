@@ -117,6 +117,17 @@ function projectTool(file: string, source: string): boolean {
   );
 }
 
+/** An owner/repo#number label written as a template, with the repo in the first placeholder. */
+const ISSUE_LABEL = /\$\{[^{}]*\b\w*[Rr]epo\w*\b[^{}]*\}#\$\{/g;
+
+/** A repo's name lowercased by hand, as a value or the expression a member chain ends in. */
+const REPO_FOLD =
+  /\b(?:\w+\??\.)*\w*(?:repo|Repo)(?:sitory)?(?:_url|_name|Name|Url)?\??\.toLowerCase\(\)/g;
+
+/** A scan of the config's projects that matches each name against a repo. */
+const PROJECT_SCAN =
+  /\bprojects\b[^;\n]*\)\s*\.(?:find|findIndex|some|every|filter)\(\s*\(?\s*\[?\s*\w+\s*\]?\s*\)?\s*=>[^;]*?\bsameRepo\(/g;
+
 /** A repo matched against the config's projects by hand, or the refusal of one written out. */
 const PROJECT_LOOKUP =
   /\bprojectKey\(|\bprojectFor\(|\bnew NotAFactoryProjectError\(|is not a factory project\.`|\bprojects\b[^;\n]*\)\s*\.find\(/g;
@@ -201,7 +212,57 @@ const RULES: Rule[] = [
         .split("\n")
         .filter((line) => line.includes("toLowerCase()") && line.includes("}#${"))
         .map((line) => line.trim().slice(0, 80)),
-    baseline: { "src/factory/issue-tools.ts": 1 },
+    baseline: {},
+  },
+  {
+    name: "issue label built outside issueLabel",
+    fix: "Name the issue with issueLabel from src/factory/intake.ts.",
+    applies: inSrc,
+    find: (source, file) =>
+      matches(
+        file === "src/factory/intake.ts"
+          ? without(
+              without(source, "export function issueKey(", "\n}\n"),
+              "export function issueLabel(",
+              "\n}\n",
+            )
+          : source,
+        ISSUE_LABEL,
+      ),
+    // Messages written before issueLabel existed; each new label calls it.
+    baseline: {
+      "src/factory/analytics.ts": 1,
+      "src/factory/chat-control-tools.ts": 2,
+      "src/factory/github.ts": 13,
+      "src/factory/intake.ts": 16,
+      "src/factory/lead-runs.ts": 1,
+      "src/factory/pipeline.ts": 2,
+      "src/factory/pr-evidence.ts": 2,
+      "src/factory/pr-tools.ts": 1,
+      "src/factory/suggestions.ts": 5,
+      "src/factory/tasks.ts": 2,
+      "src/request-threads.ts": 2,
+      "src/web/admissions.ts": 1,
+      "src/web/evidence.ts": 1,
+      "src/web/factory.ts": 1,
+      "src/web/script-pages.ts": 1,
+      "src/web/triage.ts": 4,
+      "src/web/work.ts": 1,
+    },
+  },
+  {
+    name: "repo case folded outside sameRepo",
+    fix: "Compare repos with sameRepo, or fold one with repoKey, from src/config/document.ts.",
+    applies: (file) => inSrc(file) && file !== "src/config/document.ts",
+    find: (source) => matches(source, REPO_FOLD),
+    baseline: {},
+  },
+  {
+    name: "project looked up by hand outside projectKey",
+    fix: "Find the project with projectKey or projectFor from src/config/document.ts, or FactoryProjects.",
+    applies: (file) => inSrc(file) && file !== "src/config/document.ts",
+    find: (source) => matches(source, PROJECT_SCAN),
+    baseline: {},
   },
   {
     name: "task stage changed outside Pipeline.changeStage",
@@ -379,7 +440,7 @@ const RULES: Rule[] = [
     fix: "Resolve the repo with FactoryProjects.resolve from src/factory/projects.ts.",
     applies: inSrc,
     find: (source, file) => (projectTool(file, source) ? matches(source, PROJECT_LOOKUP) : []),
-    baseline: { "src/factory/audit.ts": 1 },
+    baseline: {},
   },
   {
     name: "repo argument schema outside FactoryProjects",
@@ -663,6 +724,93 @@ describe("architecture ratchet", () => {
         expect(measure(rule, new Map([["src/factory/stats.ts", code]])).size, code).toBe(0);
       const owned = "const match = /^to the (owner|lead): ([\\s\\S]*)$/.exec(detail);";
       expect(measure(rule, new Map([["src/factory/tasks.ts", owned]])).size).toBe(0);
+    });
+
+    it("catches an issue label built outside issueLabel", () => {
+      const rule = RULES.find((item) => item.name === "issue label built outside issueLabel");
+      if (rule === undefined) throw new Error("no rule");
+      for (const code of [
+        "parent: `${member.parent.repo}#${String(member.parent.number)}`,",
+        "throw new Error(`${target.repo}#${String(number)} now answers as ${answered}.`);",
+        "const label = (ref: IssueRef): string => `${ref.repo}#${String(ref.number)}`;",
+      ])
+        expect(
+          [...measure(rule, new Map([["src/factory/issue-tools.ts", code]])).keys()],
+          code,
+        ).toEqual(["src/factory/issue-tools.ts"]);
+      for (const code of [
+        "parent: issueLabel(member.parent),",
+        "const key = issueKey({ repo, number });",
+        "const step = `${String(value)}#${String(which)}`;",
+        "const ref = `#${String(number)}`;",
+      ])
+        expect(measure(rule, new Map([["src/factory/issue-tools.ts", code]])).size, code).toBe(0);
+      const owner =
+        "export function issueLabel(ref: { repo: string; number: number }): string {\n  return `${ref.repo}#${String(ref.number)}`;\n}\n";
+      expect(measure(rule, new Map([["src/factory/intake.ts", owner]])).size).toBe(0);
+      expect(
+        measure(rule, new Map([["src/factory/audit.ts", owner]])).get("src/factory/audit.ts"),
+      ).toHaveLength(1);
+    });
+
+    it("catches a repo's case folded outside its owner", () => {
+      const rule = RULES.find((item) => item.name === "repo case folded outside sameRepo");
+      if (rule === undefined) throw new Error("no rule");
+      for (const code of [
+        "if (repo.toLowerCase() !== run.repo.toLowerCase()) throw new Error(repo);",
+        "tasks.filter((task) => task.repo.toLowerCase() === name);",
+        "const key = repo.toLowerCase();",
+        "const own = `/repos/${repo.toLowerCase()}`;",
+        'issue.repository_url?.toLowerCase().endsWith("/repos/octo/app");',
+        "const same = (a: string) => a === ownerRepo.toLowerCase();",
+      ])
+        expect([...measure(rule, new Map([["src/factory/audit.ts", code]])).keys()], code).toEqual([
+          "src/factory/audit.ts",
+        ]);
+      for (const code of [
+        "if (!sameRepo(repo, run.repo)) throw new Error(repo);",
+        "const key = repoKey(repo);",
+        "escapeHtml(typeLabel(report).toLowerCase());",
+        "const reports = all.map((item) => item.label.toLowerCase());",
+        "worker.ownerLabels.filter((each) => each.toLowerCase() !== name);",
+      ])
+        expect(measure(rule, new Map([["src/factory/audit.ts", code]])).size, code).toBe(0);
+      expect(
+        measure(rule, new Map([["src/config/document.ts", "return repo.toLowerCase();"]])).size,
+      ).toBe(0);
+    });
+
+    it("catches a project looked up by hand outside projectKey", () => {
+      const rule = RULES.find(
+        (item) => item.name === "project looked up by hand outside projectKey",
+      );
+      if (rule === undefined) throw new Error("no rule");
+      for (const code of [
+        "return Object.keys(this.options.config()?.projects ?? {}).some((key) => sameRepo(key, repo));",
+        "const name = Object.keys(config.projects).find((name) => sameRepo(name, repo));",
+        "const found = Object.entries(document.projects).find(([name]) =>\n  sameRepo(name, repo),\n)?.[1];",
+      ])
+        expect(
+          [...measure(rule, new Map([["src/factory/suggestions.ts", code]])).keys()],
+          code,
+        ).toEqual(["src/factory/suggestions.ts"]);
+      for (const code of [
+        "return projectKey(this.options.config()?.projects, repo) !== undefined;",
+        "Object.entries(base.document.projects).filter(([name]) => name !== repo);",
+        "tasks.filter((task) => sameRepo(task.repo, repo));",
+      ])
+        expect(measure(rule, new Map([["src/factory/suggestions.ts", code]])).size, code).toBe(0);
+      expect(
+        measure(
+          rule,
+          new Map([
+            [
+              "src/config/document.ts",
+              "return Object.keys(projects).find((name) => sameRepo(name, repo));",
+            ],
+          ]),
+        ).size,
+      ).toBe(0);
     });
 
     it("catches a copy of a numbers helper outside its owner", () => {

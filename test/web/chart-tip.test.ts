@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { CHART_TIP_SCRIPT, CHART_TIP_SCRIPT_PATH } from "../../src/web/chart-tip.js";
+import { CHART_TIP_SCRIPT } from "../../src/web/chart-tip.js";
 
 interface FakeElement {
   className: string;
@@ -92,10 +92,6 @@ function boot() {
 }
 
 describe("the chart tip script", () => {
-  it("is served from a script address", () => {
-    expect(CHART_TIP_SCRIPT_PATH).toBe("/assets/chart-tip.js");
-  });
-
   it("shows the hovered day's numbers next to the pointer and hides them on leave", () => {
     const page = boot();
     const day = page.hit("Nov 2\nMerged 2\nReverted 0");

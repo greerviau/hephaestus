@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
+import { sameRepo } from "../config/document.js";
 import type { Intake } from "./intake.js";
 import { OWNER_ABANDONED } from "./pipeline.js";
 import { TRANSITIONS, TransitionError, type Task } from "./tasks.js";
@@ -256,7 +257,7 @@ export const CONTROL_TOOLS = [
           if (
             tasks.length === 1 &&
             task?.issueNumber === args.issue_number &&
-            task.repo.toLowerCase() === args.repo.toLowerCase()
+            sameRepo(task.repo, args.repo)
           ) {
             return summary(task);
           }

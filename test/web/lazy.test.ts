@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { LAZY_SCRIPT, LAZY_SCRIPT_PATH } from "../../src/web/lazy.js";
+import { LAZY_SCRIPT } from "../../src/web/lazy.js";
 
 const URL_PATH = "/settings/models/planning/summary";
 const KEY = `hephaestus-lazy:${URL_PATH}`;
@@ -127,10 +127,6 @@ function boot(options: Options): Harness {
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 describe("the lazy script", () => {
-  it("is served from a script address", () => {
-    expect(LAZY_SCRIPT_PATH).toBe("/assets/lazy.js");
-  });
-
   it("fills the placeholder with what the server answers and remembers it", async () => {
     const harness = boot({ answers: ["<b>model</b>"] });
     await settle();

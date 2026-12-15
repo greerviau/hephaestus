@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Database } from "./store.js";
+import { sameRepo } from "./config/document.js";
 import { compareIds, DiscordApi, type Fetch } from "./discord.js";
 import { SlackApi, tsOrder } from "./slack.js";
 import {
@@ -305,9 +306,7 @@ export class RequestThreads {
     if (result.changes === 0) return;
     const task = this.options.tasks
       .list()
-      .find(
-        (item) => item.repo.toLowerCase() === repo.toLowerCase() && item.issueNumber === number,
-      );
+      .find((item) => sameRepo(item.repo, repo) && item.issueNumber === number);
     if (task !== undefined) await this.showStatus(thread, task.stage);
     const sent = await this.post(
       thread,

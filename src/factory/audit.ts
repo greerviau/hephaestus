@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import type { FactoryConfig } from "../config/document.js";
+import { repoKey, sameRepo, type FactoryConfig } from "../config/document.js";
 import { projectAudits, type AuditSettings } from "../config/audit.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
 import { type Database, transaction } from "../store.js";
@@ -9,6 +9,7 @@ import { titleKey, type Intake } from "./intake.js";
 import { hostTimeZone } from "./reports.js";
 import { HOTSPOT_COMMITS } from "./hotspots.js";
 import type { FactoryPause } from "./pause.js";
+import type { FactoryProjects } from "./projects.js";
 import { CI_TIMING_COMMITS } from "./pr-tools.js";
 import { tool } from "./tool.js";
 
@@ -97,8 +98,6 @@ export const RECENT_AUDIT_RUNS = 5;
 
 /** The tool the auditor ends each run with, which Hephaestus answers past the call limit too. */
 const SUMMARY_TOOL = "submit_summary";
-
-const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
 /** The arguments of file_finding. */
 const FINDING = {
@@ -235,7 +234,7 @@ export class AuditRuns {
       );
     }
     const repo = args.repo;
-    if (repo !== undefined && (typeof repo !== "string" || !same(repo, run.repo))) {
+    if (repo !== undefined && (typeof repo !== "string" || !sameRepo(repo, run.repo))) {
       throw new Error(`This run is only about ${run.repo}; no other project can be read.`);
     }
     return { ...args, repo: run.repo };
@@ -349,6 +348,8 @@ interface AuditsOptions {
   intake: Pick<Intake, "unhandledFindings">;
   /** The config in force: the deployed version. */
   config: () => FactoryConfig | undefined;
+  /** The deployed config's projects, which a project's audit status is read from. */
+  projects: FactoryProjects;
   /** Runs hermes against the factory root; undefined while it has no auditor profile. */
   hermes: () => HermesRun | undefined;
   /** The factory's and each project's pause, which skip the audits they hold. */
@@ -397,7 +398,7 @@ interface RequestRow {
   requested_at: string;
 }
 
-const scheduleKey = (repo: string, audit: string): string => `${repo.toLowerCase()}\n${audit}`;
+const scheduleKey = (repo: string, audit: string): string => `${repoKey(repo)}\n${audit}`;
 
 /** Runs the due audits one at a time across the factory, since each is a long Hermes session. */
 export class Audits {
@@ -420,9 +421,7 @@ export class Audits {
    * and no last run until a run of it has ended.
    */
   status(repo: string): Map<string, AuditStatus> {
-    const project = Object.entries(this.options.config()?.projects ?? {}).find(([name]) =>
-      same(name, repo),
-    )?.[1];
+    const project = this.options.projects.project(repo);
     const rows = this.options.db
       .prepare(
         "SELECT repo, audit, schedule, next_run_at FROM audit_schedules WHERE repo = ? COLLATE NOCASE",

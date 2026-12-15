@@ -1,3 +1,4 @@
+import { FactoryProjects } from "../../src/factory/projects.js";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -1095,6 +1096,7 @@ describe("Audits", () => {
         runs,
         intake: h.intake,
         config: () => h.config,
+        projects: new FactoryProjects(() => h.config.projects),
         hermes: () => hermes,
         pause: h.pipeline.pause,
         timeZone: () => "UTC",
@@ -1139,6 +1141,7 @@ describe("Audits", () => {
     expect(audit.status("octo/lib")).toEqual(
       new Map([["Design drift", { running: false, queued: false }]]),
     );
+    expect(audit.status("Octo/Lib")).toEqual(audit.status("octo/lib"));
   });
 
   it("runs the auditor on the audit's schedule, told the audit's goal, evidence bar, and cap", async () => {
@@ -1999,6 +2002,22 @@ Quote the lines.`,
     ).map((row) => row.detail);
     expect(plan.join("\n")).toMatch(/USING INDEX audit_runs_ended \(repo=\? AND audit=\?\)/);
     expect(plan.join("\n")).not.toContain("TEMP B-TREE");
+  });
+
+  it("finds a project's runs when the repo is spelled in another case than it was recorded", () => {
+    const h = harness();
+    const clock = { now: new Date("2026-12-07T03:00:00Z") };
+    const { runs } = audits(h, undefined, clock);
+    h.db
+      .prepare(
+        "INSERT INTO audit_runs (repo, audit, max_issues, started_at, ended_at, outcome, summary) VALUES ('Octo/App', 'Design drift', 3, 'x', 'x', 'finished', 'ended')",
+      )
+      .run();
+    runs.open("Octo/App", "Test cleanup", 3);
+
+    expect(runs.latest("octo/app", ["Design drift"]).get("Design drift")?.summary).toBe("ended");
+    expect(runs.recent("OCTO/app", "Design drift").map((run) => run.summary)).toEqual(["ended"]);
+    expect(runs.running("octo/APP")).toBe("Test cleanup");
   });
 
   it("ends a run a stopped Hephaestus left open as failed", () => {

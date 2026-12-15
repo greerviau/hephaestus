@@ -9,389 +9,15 @@ import { ConfigStore } from "../src/config/store.js";
 import { TaskStore, totalRounds } from "../src/factory/tasks.js";
 import { WAITING_SQL } from "../src/factory/intake.js";
 import { readSamples } from "../src/metrics.js";
-import { type Database, openStore, transaction, userVersion } from "../src/store.js";
+import {
+  type Database,
+  migrationIndex,
+  openStore,
+  openStoreAt,
+  transaction,
+  userVersion,
+} from "../src/store.js";
 import { pragma, writeMegabytes } from "./store-writes.js";
-
-/**
- * Puts a current database back into the shape it had before "card" became "task", so a test can
- * start an upgrade from an installed factory's schema. The old migrations are not kept as code,
- * so this is their last form: the same tables, columns, and index under their old names.
- */
-function backToCardSchema(db: Database): void {
-  backToBeforeQueue(db);
-  // queued_at came after the rename.
-  db.exec(`ALTER TABLE tasks DROP COLUMN queued_at;
-    ALTER TABLE tasks RENAME TO cards;
-    ALTER TABLE task_events RENAME TO card_events;
-    ALTER TABLE cards RENAME COLUMN hermes_task_id TO hermes_card_id;
-    ALTER TABLE card_events RENAME COLUMN task_id TO card_id;
-    ALTER TABLE review_results RENAME COLUMN task_id TO card_id;
-    ALTER TABLE factory_threads RENAME COLUMN task_id TO card_id;
-    ALTER TABLE factory_launches RENAME COLUMN task_id TO card_id;
-    ALTER TABLE issues RENAME COLUMN task_id TO card_id;
-    ALTER TABLE merges RENAME COLUMN task_id TO card_id;
-    ALTER TABLE notifications RENAME COLUMN task_id TO card_id;
-    DROP INDEX task_events_by_task;
-    CREATE INDEX card_events_by_card ON card_events (card_id, id);`);
-}
-
-/** Puts a current database back into the shape it had before pauses parked board tasks. */
-function backToBeforePauseParking(db: Database): void {
-  db.exec("ALTER TABLE tasks DROP COLUMN pause_parked;");
-}
-
-/** Puts a current database back into the shape it had before setup waits and thread send counts. */
-function backToBeforeSetupWaits(db: Database): void {
-  backToBeforePauseParking(db);
-  db.exec("DROP TABLE setup_waits; ALTER TABLE factory_threads DROP COLUMN sends;");
-}
-
-/** Puts a current database back into the shape it had before settings were saved apart from versions. */
-function backToBeforeSettings(db: Database): void {
-  backToBeforeSetupWaits(db);
-  db.exec("DROP TABLE settings; DROP TABLE setting_changes;");
-}
-
-/** Puts a current database back into the shape it had before setup threads took turns. */
-function backToBeforeSetupThreads(db: Database): void {
-  backToBeforeSettings(db);
-  db.exec(`DROP TABLE setup_threads;
-    DROP TABLE setup_turns;
-    DROP INDEX worker_tasks_by_thread;
-    DROP INDEX thread_items_by_position;`);
-}
-
-/** Puts a current database back into the shape it had before threads were indexed by start. */
-function backToBeforeThreadStarts(db: Database): void {
-  backToBeforeSetupThreads(db);
-  db.exec("DROP INDEX factory_threads_by_created;");
-}
-
-/** Puts a current database back into the shape it had before merges kept their PR's size. */
-function backToBeforePrSizes(db: Database): void {
-  backToBeforeThreadStarts(db);
-  db.exec(`ALTER TABLE merges DROP COLUMN additions;
-    ALTER TABLE merges DROP COLUMN deletions;
-    ALTER TABLE merges DROP COLUMN changed_files;`);
-}
-
-/** Puts a current database back into the shape it had before lead runs were recorded. */
-function backToBeforeLeadRuns(db: Database): void {
-  backToBeforePrSizes(db);
-  db.exec("DROP TABLE lead_runs; DROP INDEX task_events_by_task_kind;");
-}
-
-/** Puts a current database back into the shape it had before the park flag was dropped. */
-function backToParkFlag(db: Database): void {
-  backToBeforeLeadRuns(db);
-  db.exec("ALTER TABLE tasks ADD COLUMN park_pending INTEGER NOT NULL DEFAULT 0;");
-}
-
-/** Puts a current database back into the shape it had before audit runs kept a summary. */
-function backToBeforeRunSummaries(db: Database): void {
-  backToParkFlag(db);
-  db.exec("ALTER TABLE audit_runs DROP COLUMN summary;");
-}
-
-/** Puts a current database back into the shape it had before audits could be run now. */
-function backToBeforeAuditRequests(db: Database): void {
-  backToBeforeRunSummaries(db);
-  db.exec(`DROP INDEX issues_by_audit;
-    DROP TABLE audit_requests;`);
-}
-
-/** Puts a current database back into the shape it had before script proposals. */
-function backToBeforeScriptProposals(db: Database): void {
-  backToBeforeAuditRequests(db);
-  db.exec(`DROP INDEX issues_by_filed_title;
-    DROP TABLE script_evidence;
-    DROP TABLE script_proposals;`);
-}
-
-/** Puts a current database back into the shape it had before audits replaced the design survey. */
-function backToBeforeAudits(db: Database): void {
-  backToBeforeScriptProposals(db);
-  db.exec(`DROP TABLE audit_runs;
-    DROP TABLE audit_schedules;
-    ALTER TABLE issues DROP COLUMN audit;
-    ALTER TABLE pending_issues DROP COLUMN audit;
-    CREATE TABLE survey_runs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      repo TEXT NOT NULL COLLATE NOCASE,
-      max_issues INTEGER NOT NULL,
-      calls INTEGER NOT NULL DEFAULT 0,
-      filed TEXT NOT NULL DEFAULT '[]',
-      held TEXT NOT NULL DEFAULT '[]',
-      started_at TEXT NOT NULL,
-      ended_at TEXT,
-      duration_ms INTEGER,
-      outcome TEXT,
-      error TEXT
-    );
-    CREATE INDEX survey_runs_open ON survey_runs (ended_at);
-    CREATE INDEX survey_runs_by_repo ON survey_runs (repo, id);
-    CREATE TABLE survey_schedules (
-      repo TEXT PRIMARY KEY COLLATE NOCASE,
-      schedule TEXT NOT NULL,
-      next_run_at TEXT NOT NULL
-    );`);
-}
-
-/** Puts a current database back into the shape it had before merges kept their PR's title. */
-function backToBeforeMergeTitles(db: Database): void {
-  backToBeforeAudits(db);
-  db.exec(`DROP INDEX merges_by_at;
-    DROP INDEX merges_by_task;
-    ALTER TABLE merges DROP COLUMN title;`);
-}
-
-/** Puts a current database back into the shape it had before samples kept IO pressure. */
-function backToBeforeIoPressure(db: Database): void {
-  backToBeforeMergeTitles(db);
-  db.exec("ALTER TABLE metric_samples DROP COLUMN io_pressure;");
-}
-
-/** Puts a current database back into the shape it had before threads kept their working time. */
-function backToBeforeWorkTime(db: Database): void {
-  backToBeforeIoPressure(db);
-  db.exec(`ALTER TABLE factory_threads DROP COLUMN work_ms;
-    ALTER TABLE factory_threads DROP COLUMN status_at;`);
-}
-
-/** Puts a current database back into the shape it had before screener runs kept rate limits. */
-function backToBeforeScreenerRateLimits(db: Database): void {
-  backToBeforeWorkTime(db);
-  db.exec("ALTER TABLE screener_runs DROP COLUMN rate_limited;");
-}
-
-/** Puts a current database back into the shape it had before the design survey's tables. */
-function backToBeforeSurveys(db: Database): void {
-  backToBeforeScreenerRateLimits(db);
-  db.exec("DROP TABLE survey_runs; DROP TABLE survey_schedules;");
-}
-
-/** Puts a current database back into the shape it had before the history indexes. */
-function backToBeforeHistoryIndexes(db: Database): void {
-  backToBeforeSurveys(db);
-  db.exec(`DROP INDEX tasks_by_stage;
-    DROP INDEX issues_by_state;
-    DROP INDEX task_events_by_kind;
-    DROP INDEX factory_threads_by_thread;
-    DROP INDEX factory_threads_by_settled;
-    DROP INDEX factory_launches_by_created;
-    DROP INDEX issues_by_link_parent;
-    DROP INDEX issues_by_suggest_queued;
-    DROP INDEX mcp_calls_by_failure;
-    DROP INDEX tasks_by_repo;`);
-}
-
-/** Puts a current database back into the shape it had before reviews kept their advisory findings. */
-function backToBeforeOpenFindings(db: Database): void {
-  backToBeforeHistoryIndexes(db);
-  db.exec(`DROP TABLE not_fixed;
-    DROP INDEX review_results_by_task;
-    DROP INDEX review_results_advisory;
-    ALTER TABLE review_results DROP COLUMN advisory;`);
-}
-
-/** Puts a current database back into the shape it had before the lookup indexes. */
-function backToBeforeLookupIndexes(db: Database): void {
-  backToBeforeOpenFindings(db);
-  db.exec(`DROP INDEX issues_by_repo;
-    DROP INDEX tasks_by_issue;
-    DROP INDEX factory_threads_by_task;
-    DROP INDEX factory_launches_by_status;
-    DROP INDEX factory_launches_by_task;
-    DROP INDEX worker_tasks_by_status;`);
-}
-
-/** Puts a current database back into the shape it had before filings kept their parent. */
-function backToBeforeFilingParents(db: Database): void {
-  backToBeforeLookupIndexes(db);
-  db.exec(`ALTER TABLE pending_issues DROP COLUMN parent;
-    ALTER TABLE issues DROP COLUMN link_parent;`);
-}
-
-/** Puts a current database back into the shape it had before blocked-by deferrals. */
-function backToBeforeBlockedDeferral(db: Database): void {
-  backToBeforeFilingParents(db);
-  db.exec("ALTER TABLE tasks DROP COLUMN defer_blocked;");
-}
-
-/** Puts a current database back into the shape it had before container issues kept their closing list. */
-function backToBeforeClosedLists(db: Database): void {
-  backToBeforeBlockedDeferral(db);
-  db.exec("ALTER TABLE issues DROP COLUMN closed_list;");
-}
-
-/** Puts a current database back into the shape it had before tasks kept their issue's ancestors. */
-function backToBeforeIssueAncestors(db: Database): void {
-  backToBeforeClosedLists(db);
-  db.exec("ALTER TABLE tasks DROP COLUMN issue_ancestors;");
-}
-
-/** Puts a current database back into the shape it had before the screener read issue trees. */
-function backToBeforeScreenedTrees(db: Database): void {
-  backToBeforeIssueAncestors(db);
-  db.exec(`ALTER TABLE sub_issues DROP COLUMN body;
-    ALTER TABLE issues DROP COLUMN tree_hash;
-    ALTER TABLE screener_runs DROP COLUMN tree;`);
-}
-
-/** Puts a current database back into the shape it had before intake kept sub-issue lists. */
-function backToBeforeSubIssueLists(db: Database): void {
-  backToBeforeScreenedTrees(db);
-  db.exec("DROP TABLE sub_issues;");
-}
-
-/** Puts a current database back into the shape it had before intake kept each issue's links. */
-function backToBeforeIssueLinks(db: Database): void {
-  backToBeforeSubIssueLists(db);
-  db.exec(`DROP INDEX issues_parent;
-    ALTER TABLE issues DROP COLUMN parent_repo;
-    ALTER TABLE issues DROP COLUMN parent_number;
-    ALTER TABLE issues DROP COLUMN container;
-    ALTER TABLE issues DROP COLUMN blocked_by;`);
-}
-
-/** Puts a current database back into the shape it had before resource samples were kept. */
-function backToBeforeMetricSamples(db: Database): void {
-  backToBeforeIssueLinks(db);
-  db.exec("DROP TABLE metric_samples;");
-}
-
-/** Puts a current database back into the shape it had before tasks recorded worktree cleanups. */
-function backToBeforeWorktreeCleanup(db: Database): void {
-  backToBeforeMetricSamples(db);
-  db.exec(`ALTER TABLE tasks DROP COLUMN worktrees_removed_at;
-    ALTER TABLE tasks DROP COLUMN worktrees_kept;
-    ALTER TABLE tasks DROP COLUMN worktrees_failed_at;
-    ALTER TABLE tasks DROP COLUMN worktrees_failures;`);
-}
-
-/** Puts a current database back into the shape it had before tasks kept a merge hold. */
-function backToBeforeHoldMerge(db: Database): void {
-  backToBeforeWorktreeCleanup(db);
-  db.exec(`ALTER TABLE tasks DROP COLUMN hold_merge;
-    ALTER TABLE pending_issues DROP COLUMN hold_merge;
-    ALTER TABLE issues DROP COLUMN hold_merge;`);
-}
-
-/** Puts a current database back into the shape it had before workers kept facts and labels. */
-function backToBeforeWorkerFacts(db: Database): void {
-  backToBeforeHoldMerge(db);
-  db.exec(`ALTER TABLE workers DROP COLUMN facts;
-    ALTER TABLE workers DROP COLUMN owner_labels;`);
-}
-
-/** Puts a current database back into the shape it had before tasks kept their limited models. */
-function backToBeforeLimitedModels(db: Database): void {
-  backToBeforeWorkerFacts(db);
-  db.exec("ALTER TABLE tasks DROP COLUMN limited_models;");
-}
-
-/** Puts a current database back into the shape it had before Triage kept a posted question. */
-function backToBeforeQuestions(db: Database): void {
-  backToBeforeLimitedModels(db);
-  db.exec(`ALTER TABLE issues DROP COLUMN question_url;
-    ALTER TABLE issues DROP COLUMN question_at;
-    ALTER TABLE issues DROP COLUMN question_comments;`);
-}
-
-/** Puts a current database back into the shape it had before suggestion runs read changed issues. */
-function backToBeforeSuggestionRuns(db: Database): void {
-  backToBeforeQuestions(db);
-  db.exec(`ALTER TABLE issues DROP COLUMN github_updated_at;
-    ALTER TABLE issues DROP COLUMN checked_updated_at;
-    ALTER TABLE issues DROP COLUMN text_hash;
-    ALTER TABLE issues DROP COLUMN suggest_queued_at;
-    ALTER TABLE issues DROP COLUMN suggest_manual;`);
-}
-
-/** Puts a current database back into the shape it had before the screener's runs and suggestions. */
-function backToBeforeScreener(db: Database): void {
-  backToBeforeSuggestionRuns(db);
-  db.exec("DROP TABLE screener_runs; DROP TABLE issue_suggestions;");
-}
-
-/** Puts a current database back into the shape it had before issues kept their body for Triage. */
-function backToBeforeIssueBody(db: Database): void {
-  backToBeforeScreener(db);
-  db.exec("ALTER TABLE issues DROP COLUMN body;");
-}
-
-/** Puts a current database back into the shape it had before research requests were counted. */
-function backToBeforeResearchRequests(db: Database): void {
-  backToBeforeIssueBody(db);
-  db.exec("DROP TABLE research_requests;");
-}
-
-/** Puts a current database back into the shape it had before tasks counted their restarts. */
-function backToBeforeRestarts(db: Database): void {
-  backToBeforeResearchRequests(db);
-  db.exec(`ALTER TABLE tasks DROP COLUMN earlier_rounds;
-    ALTER TABLE tasks DROP COLUMN restarts;`);
-}
-
-/** Puts a current database back into the shape it had before tasks kept their issue's text. */
-function backToBeforeIssueText(db: Database): void {
-  backToBeforeRestarts(db);
-  db.exec(`ALTER TABLE tasks DROP COLUMN issue_title;
-    ALTER TABLE tasks DROP COLUMN issue_body;
-    ALTER TABLE tasks DROP COLUMN github_title;
-    ALTER TABLE tasks DROP COLUMN github_body;`);
-}
-
-/** Puts a current database back into the shape it had before the chat's scheduled reports. */
-function backToBeforeScheduledReports(db: Database): void {
-  backToBeforeIssueText(db);
-  db.exec("DROP TABLE scheduled_reports;");
-}
-
-/** Puts a current database back into the shape it had before threads recorded their effort. */
-function backToBeforeEffort(db: Database): void {
-  backToBeforeScheduledReports(db);
-  db.exec(`ALTER TABLE factory_threads DROP COLUMN effort;
-    ALTER TABLE factory_launches DROP COLUMN effort;`);
-}
-
-/** Puts a current database back into the shape it had before project skills. */
-function backToBeforeProjectSkills(db: Database): void {
-  backToBeforeEffort(db);
-  db.exec("ALTER TABLE worker_projects DROP COLUMN skills_cloned_at;");
-}
-
-/** Puts a current database back into the shape it had before tasks could be parked. */
-function backToBeforeParking(db: Database): void {
-  backToBeforeProjectSkills(db);
-  db.exec(`ALTER TABLE tasks DROP COLUMN defer_until;
-    ALTER TABLE tasks DROP COLUMN owner_question;`);
-}
-
-/** Puts a current database back into the shape it had before pending filings were kept. */
-function backToBeforePendingIssues(db: Database): void {
-  backToBeforeParking(db);
-  db.exec("DROP TABLE pending_issues;");
-}
-
-/** Puts a current database back into the shape it had before version titles. */
-function backToUntitledVersions(db: Database): void {
-  backToBeforePendingIssues(db);
-  db.exec("ALTER TABLE config_versions DROP COLUMN title;");
-}
-
-/** Puts a current database back into the shape it had before the lead's queue. */
-function backToBeforeQueue(db: Database): void {
-  backToUntitledVersions(db);
-  db.exec(`ALTER TABLE tasks DROP COLUMN queue_order;
-    ALTER TABLE tasks DROP COLUMN defer_reason;
-    ALTER TABLE tasks DROP COLUMN defer_after;
-    ALTER TABLE tasks DROP COLUMN defer_mark;
-    ALTER TABLE tasks DROP COLUMN triage_since;
-    ALTER TABLE tasks DROP COLUMN triage_alerted;
-    ALTER TABLE tasks DROP COLUMN park_pending;
-    ALTER TABLE tasks ADD COLUMN queued_at TEXT;`);
-}
 
 let dir: string | undefined;
 
@@ -400,34 +26,78 @@ afterEach(() => {
   dir = undefined;
 });
 
-describe("store migrations", () => {
-  it("keeps the tasks recorded before pauses parked board tasks, which read as not parked", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforePauseParking(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 1)}`);
-    const { id } = new TaskStore(db).create({ repo: "octo/app", issueNumber: null, title: "Old" });
-    db.close();
+/** A state database path in a new folder the test removes when it ends. */
+function statePath(): string {
+  dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
+  return join(dir, "state.db");
+}
 
-    db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
-    expect(new TaskStore(db).get(id).pauseParked).toBe(false);
+/** The schema version a database has once every migration is applied. */
+function latestVersion(): number {
+  const db = openStore(":memory:");
+  try {
+    return userVersion(db);
+  } finally {
     db.close();
+  }
+}
+
+describe("migrationIndex", () => {
+  it("gives the position of the one migration whose SQL holds the marker", () => {
+    const index = migrationIndex("CREATE TABLE setup_waits");
+    const before = openStoreAt(":memory:", index);
+    expect(() => before.prepare("SELECT 1 FROM setup_waits")).toThrow(/no such table/);
+    before.close();
+    const after = openStoreAt(":memory:", index + 1);
+    expect(after.prepare("SELECT COUNT(*) AS n FROM setup_waits").get()).toEqual({ n: 0 });
+    after.close();
   });
 
-  it("adds the setup waits table and thread send counts to an installed database", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeSetupWaits(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 2)}`);
+  it("refuses a marker no migration holds", () => {
+    expect(() => migrationIndex("CREATE TABLE no_such_table")).toThrow(
+      '"CREATE TABLE no_such_table" names 0 migrations, at none; a marker must name exactly one',
+    );
+  });
+
+  it("refuses a marker more than one migration holds, naming them", () => {
+    expect(() => migrationIndex("CREATE TABLE worker_tasks_next")).toThrow(
+      /^"CREATE TABLE worker_tasks_next" names 2 migrations, at \d+, \d+; a marker must name exactly one$/,
+    );
+  });
+});
+
+describe("openStoreAt", () => {
+  it("applies only the first migrations, and openStore applies the rest", () => {
+    const version = migrationIndex("CREATE TABLE settings (");
+    const path = statePath();
+    let db = openStoreAt(path, version);
+    expect(userVersion(db)).toBe(version);
+    const tables = (): string[] =>
+      (
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as {
+          name: string;
+        }[]
+      ).map((row) => row.name);
+    expect(tables()).toContain("setup_threads");
+    expect(tables()).not.toContain("settings");
+    expect(tables()).not.toContain("setup_waits");
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
+    expect(tables()).toEqual(expect.arrayContaining(["settings", "setup_waits"]));
+    db.close();
+  });
+});
+
+describe("store migrations", () => {
+  it("adds the setup waits table and thread send counts to an installed database", () => {
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("CREATE TABLE setup_waits"));
+    db.close();
+
+    db = openStore(path);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(
       db
         .prepare("SELECT client_request_id, environment_id, provider_instance_id FROM setup_waits")
@@ -438,16 +108,12 @@ describe("store migrations", () => {
   });
 
   it("adds the settings tables to an installed database", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeSettings(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 3)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("CREATE TABLE settings ("));
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT key, value, updated_at FROM settings").all()).toEqual([]);
     expect(
       db.prepare("SELECT id, key, author, old_value, new_value FROM setting_changes").all(),
@@ -456,30 +122,9 @@ describe("store migrations", () => {
   });
 
   it("upgrades a database that already had the notification kind, backfilling what it lacked", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    // Rebuild the state right after the kind column was added.
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToCardSchema(db);
-    db.exec(`ALTER TABLE merges DROP COLUMN foreign_merge;
-      ALTER TABLE issues DROP COLUMN closed;
-      ALTER TABLE issues DROP COLUMN read_order;
-      ALTER TABLE factory_threads DROP COLUMN settled_at;
-      ALTER TABLE cards DROP COLUMN policy;
-      DROP TABLE chat_changes;
-      DROP TABLE chat_threads;
-      DROP TABLE issue_attachments;
-      ALTER TABLE factory_threads DROP COLUMN input_tokens;
-      ALTER TABLE factory_threads DROP COLUMN output_tokens;
-      ALTER TABLE factory_threads DROP COLUMN cost_usd;
-      ALTER TABLE cards DROP COLUMN version;
-      ALTER TABLE cards DROP COLUMN reverting;
-      ALTER TABLE cards DROP COLUMN limit_until;
-      ALTER TABLE cards DROP COLUMN limit_run;
-      ALTER TABLE thread_items DROP COLUMN run_id;
-      ALTER TABLE factory_threads DROP COLUMN latest_run_id;
-      INSERT INTO notifications (at, card_id, text, kind)
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE notifications ADD COLUMN kind") + 1);
+    db.exec(`INSERT INTO notifications (at, card_id, text, kind)
       VALUES ('2026-11-25T12:00:00Z', 1, 'Card 1 needs you: approve the merge', 'info');
       INSERT INTO cards (id, repo, title, stage, created_at, updated_at)
       VALUES (1, 'octo/app', 'mid-revert', 'Escalated', 'x', 'x'),
@@ -490,7 +135,6 @@ describe("store migrations", () => {
       INSERT INTO card_events (card_id, at, kind, detail)
       VALUES (1, 'x', 'stage:Implementing', ''), (1, 'x', 'stage:Reverting', ''),
              (2, 'x', 'stage:Reverting', ''), (2, 'x', 'stage:Implementing', '');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 64)}`);
     db.close();
 
     db = openStore(path);
@@ -506,15 +150,12 @@ describe("store migrations", () => {
       { id: 3, stage: "Queued", queue_order: 1 },
       { id: 4, stage: "Admitted", queue_order: null },
     ]);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     db.close();
   });
   it("renames cards to tasks and keeps every row and its links", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToCardSchema(db);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE cards RENAME TO tasks"));
     db.exec(`INSERT INTO cards (id, repo, issue_number, title, stage, hermes_card_id, created_at, updated_at)
         VALUES (8, 'octo/app', 62, 'Rename', 'Implementing', 'kb-1', 'x', 'x');
       INSERT INTO card_events (card_id, at, kind, detail) VALUES (8, 'x', 'stage:Implementing', '');
@@ -528,11 +169,10 @@ describe("store migrations", () => {
         VALUES ('env', 't1', 'Rename', 'p', 'm', 1, '8', 'implement', 'running', 'x', 'x');
       INSERT INTO factory_launches (client_request_id, environment_id, title, provider_instance_id, model, config_version, card_id, kind, status, created_at, updated_at)
         VALUES ('hephaestus-implement-8-0', 'env', 'Rename', 'p', 'm', 1, '8', 'implement', 'pending', 'x', 'x');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 51)}`);
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%card%'").all()).toEqual([]);
     expect(db.prepare("SELECT * FROM tasks").get()).toMatchObject({
       id: 8,
@@ -563,20 +203,27 @@ describe("store migrations", () => {
     db.close();
   });
 
+  it("keeps the tasks recorded before pauses parked board tasks, which read as not parked", () => {
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE tasks ADD COLUMN pause_parked"));
+    const { id } = new TaskStore(db).create({ repo: "octo/app", issueNumber: null, title: "Old" });
+    db.close();
+    db = openStore(path);
+    expect(userVersion(db)).toBe(latestVersion());
+    expect(new TaskStore(db).get(id).pauseParked).toBe(false);
+    db.close();
+  });
+
   it("keeps the reviews recorded before advisory findings, which read as approvals with none", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeOpenFindings(db);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE review_results ADD COLUMN advisory"));
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, created_at, updated_at)
         VALUES (4, 'octo/app', 7, 'Crash', 'Merging', 'x', 'x');
       INSERT INTO review_results (task_id, head_sha, reviewer, author, verdict, thread_id, at)
         VALUES (4, 'abc', 'codex', 'claude', 'approve', 't2', 'x');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 20)}`);
     db.close();
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     const tasks = new TaskStore(db);
     expect(tasks.approvedAt(4, "abc")).toBe(true);
     expect(tasks.openNotes(4)).toEqual({ advisory: [], notFixed: undefined });
@@ -585,32 +232,24 @@ describe("store migrations", () => {
   });
 
   it("adds the table of scheduled reports to an installed database", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeScheduledReports(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 42)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("CREATE TABLE scheduled_reports"));
     db.close();
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT COUNT(*) AS n FROM scheduled_reports").get()).toEqual({ n: 0 });
     db.close();
   });
 
   it("keeps threads recorded before effort, which read as launched with no effort set", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeEffort(db);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE factory_threads ADD COLUMN effort"));
     db.exec(`INSERT INTO factory_threads (environment_id, thread_id, title, provider_instance_id, model,
         config_version, task_id, kind, status, created_at, updated_at)
       VALUES ('w1', 't1', 'Implement', 'hephaestus-claude', 'm', 1, '1', 'implement', 'completed', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 43)}`);
     db.close();
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT thread_id, effort FROM factory_threads").all()).toEqual([
       { thread_id: "t1", effort: null },
     ]);
@@ -618,17 +257,13 @@ describe("store migrations", () => {
   });
 
   it("keeps issues recorded before issues kept their body, which read with none until a poll", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeIssueBody(db);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE issues ADD COLUMN body"));
     db.exec(`INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Crash', 'stranger', 'external', 'awaiting-owner', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 38)}`);
     db.close();
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT number, title, body FROM issues").all()).toEqual([
       { number: 7, title: "Crash", body: null },
     ]);
@@ -636,48 +271,36 @@ describe("store migrations", () => {
   });
 
   it("adds the table of research requests to an installed database", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeResearchRequests(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 39)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("CREATE TABLE research_requests"));
     db.close();
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT COUNT(*) AS n FROM research_requests").get()).toEqual({ n: 0 });
     db.close();
   });
 
   it("keeps the review rounds of tasks from before restarts were counted, which read with none", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeRestarts(db);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE tasks ADD COLUMN restarts"));
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, rounds, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Implementing', 2, 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 40)}`);
     db.close();
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(new TaskStore(db).get(4)).toMatchObject({ rounds: 2, earlierRounds: 0, restarts: 0 });
     expect(totalRounds(new TaskStore(db).get(4))).toBe(2);
     db.close();
   });
 
   it("keeps tasks admitted before tasks kept their issue's text, which read with none kept", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeIssueText(db);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE tasks ADD COLUMN issue_title"));
     db.exec(`INSERT INTO tasks (id, repo, issue_number, title, stage, created_at, updated_at)
       VALUES (4, 'octo/app', 7, 'Crash', 'Queued', 'x', 'x')`);
-    db.exec(`PRAGMA user_version = ${String(latest - 41)}`);
     db.close();
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(
       db.prepare("SELECT id, issue_title, issue_body, github_title, github_body FROM tasks").all(),
     ).toEqual([
@@ -687,18 +310,17 @@ describe("store migrations", () => {
   });
 
   it("keeps a worker's cloned projects through the upgrade that records clones with skills", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeProjectSkills(db);
+    const path = statePath();
+    let db = openStoreAt(
+      path,
+      migrationIndex("ALTER TABLE worker_projects ADD COLUMN skills_cloned_at"),
+    );
     db.exec(
       "INSERT INTO worker_projects (environment_id, repo, project_id) VALUES ('w1', 'octo/app', 'p1')",
     );
-    db.exec(`PRAGMA user_version = ${String(latest - 44)}`);
     db.close();
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     // A clone from before is covered by the deploys since, so it holds nothing back.
     expect(db.prepare("SELECT project_id, skills_cloned_at FROM worker_projects").all()).toEqual([
       { project_id: "p1", skills_cloned_at: null },
@@ -707,25 +329,18 @@ describe("store migrations", () => {
   });
 
   it("adds the table of pending filings to an installed database", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforePendingIssues(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 46)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("CREATE TABLE pending_issues"));
     db.close();
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT COUNT(*) AS n FROM pending_issues").get()).toEqual({ n: 0 });
     db.close();
   });
 
   it("takes an escalation to the owner from before parking as a question only when it was one", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeParking(db);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE tasks ADD COLUMN owner_question"));
     db.exec(`INSERT INTO tasks (id, repo, title, stage, escalated_to, reason, owner_action, created_at, updated_at)
       VALUES (1, 'octo/app', 'handed on', 'Escalated', 'owner', 'Which format?', NULL, 'x', 'x'),
              (2, 'octo/app', 'held', 'Escalated', 'owner', 'It was put on hold on the Hermes board instead of being started', NULL, 'x', 'x'),
@@ -739,11 +354,10 @@ describe("store migrations", () => {
              (3, 'x', 'stage:Escalated', 'to the owner: strict policy'),
              (4, 'x', 'stage:Escalated', 'to the owner: PR #5 comes from another repository'),
              (5, 'x', 'escalated:owner', 'Which format?');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 45)}`);
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(
       db.prepare("SELECT id, owner_question, defer_until FROM tasks ORDER BY id").all(),
     ).toEqual([
@@ -757,11 +371,8 @@ describe("store migrations", () => {
   });
 
   it("moves a task that never launched a thread into the queue, oldest request first", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeQueue(db);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE tasks ADD COLUMN queue_order"));
     db.exec(`INSERT INTO tasks (id, repo, title, stage, brief, implement_thread, started_at, worker_env, waiting, queued_at, created_at, updated_at)
       VALUES (1, 'octo/app', 'waiting for a thread', 'Implementing', 'b', NULL, NULL, 'w1', 'The limit is reached.', NULL, 'x', '2026-11-25T12:03:00Z'),
              (2, 'octo/app', 'running', 'Implementing', 'b', 't1', 'x', 'w1', NULL, NULL, 'x', 'x'),
@@ -775,7 +386,6 @@ describe("store migrations", () => {
       VALUES ('hephaestus-implement-3-0', 'w1', 'Task 3', 'p', 'm', 1, '3', 'pending', 'x', 'x'),
              ('hephaestus-implement-7-0', 'w1', 'Task 7', 'p', 'm', 1, '7', 'launched', 'x', 'x'),
              ('hephaestus-implement-8-0', 'w1', 'Task 8', 'p', 'm', 1, '8', 'failed', 'x', 'x');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 48)}`);
     db.close();
 
     db = openStore(path);
@@ -831,14 +441,10 @@ describe("store migrations", () => {
   });
 
   it("keeps the workers recorded before facts and labels, which read with none", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeWorkerFacts(db);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE workers ADD COLUMN facts"));
     db.exec(`INSERT INTO workers (environment_id, label, enabled, deployed_version, created_at, updated_at)
       VALUES ('w1', 'worker-1', 1, 3, 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 32)}`);
     db.close();
 
     db = openStore(path);
@@ -854,18 +460,14 @@ describe("store migrations", () => {
   });
 
   it("keeps the merges recorded before PR sizes, which read with no size rather than zero", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforePrSizes(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 6)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE merges ADD COLUMN additions"));
     db.exec(`INSERT INTO merges (repo, pr_number, merge_sha, task_id, revert, at)
       VALUES ('octo/app', 5, 'm', 1, 0, 'x')`);
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(
       db.prepare("SELECT pr_number, additions, deletions, changed_files FROM merges").all(),
     ).toEqual([{ pr_number: 5, additions: null, deletions: null, changed_files: null }]);
@@ -873,18 +475,14 @@ describe("store migrations", () => {
   });
 
   it("drops the park flag from tasks, keeping each task", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToParkFlag(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 8)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE tasks DROP COLUMN park_pending"));
     db.exec(`INSERT INTO tasks (id, repo, title, stage, park_pending, created_at, updated_at)
       VALUES (1, 'octo/app', 'queued', 'Queued', 1, 'x', 'x')`);
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     const columns = db.prepare("SELECT name FROM pragma_table_info('tasks')").all();
     expect(columns).not.toContainEqual({ name: "park_pending" });
     expect(db.prepare("SELECT id, stage FROM tasks").all()).toEqual([{ id: 1, stage: "Queued" }]);
@@ -892,18 +490,14 @@ describe("store migrations", () => {
   });
 
   it("keeps the audit runs recorded before summaries, which read with none", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeRunSummaries(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 9)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE audit_runs ADD COLUMN summary"));
     db.exec(`INSERT INTO audit_runs (repo, audit, max_issues, started_at, ended_at, outcome)
       VALUES ('octo/app', 'Design drift', 3, 'x', 'y', 'finished')`);
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT audit, outcome, summary FROM audit_runs").all()).toEqual([
       { audit: "Design drift", outcome: "finished", summary: null },
     ]);
@@ -911,42 +505,30 @@ describe("store migrations", () => {
   });
 
   it("adds the table of audits queued to run now to an installed database", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeAuditRequests(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 11)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("CREATE TABLE audit_requests"));
     db.close();
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT COUNT(*) AS n FROM audit_requests").get()).toEqual({ n: 0 });
     db.close();
   });
 
   it("adds the tables of script proposals to an installed database", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeScriptProposals(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 12)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("CREATE TABLE script_proposals"));
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT COUNT(*) AS n FROM script_proposals").get()).toEqual({ n: 0 });
     expect(db.prepare("SELECT COUNT(*) AS n FROM script_evidence").get()).toEqual({ n: 0 });
     db.close();
   });
 
   it("drops the design survey's tables and their rows, and adds the audit tables", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeAudits(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 13)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("CREATE TABLE audit_runs"));
     db.exec(`INSERT INTO survey_runs (repo, max_issues, started_at) VALUES ('octo/app', 3, 'x');
       INSERT INTO survey_schedules (repo, schedule, next_run_at) VALUES ('octo/app', '0 3 * * 1', 'x');
       INSERT INTO issues (repo, number, title, author, provenance, filed_by, state, created_at, updated_at)
@@ -954,7 +536,7 @@ describe("store migrations", () => {
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     const tables = (
       db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]
     ).map((row) => row.name);
@@ -968,19 +550,15 @@ describe("store migrations", () => {
   });
 
   it("keeps the merges recorded before PR titles, which read with none", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeMergeTitles(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 14)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE merges ADD COLUMN title"));
     db.exec(
       "INSERT INTO merges (repo, pr_number, merge_sha, task_id, revert, at) VALUES ('octo/app', 5, 'abc', 1, 0, 'x')",
     );
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT pr_number, title FROM merges").all()).toEqual([
       { pr_number: 5, title: null },
     ]);
@@ -988,19 +566,15 @@ describe("store migrations", () => {
   });
 
   it("keeps the samples stored before IO pressure, which read with none", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeIoPressure(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 15)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE metric_samples ADD COLUMN io_pressure"));
     db.exec(
       "INSERT INTO metric_samples (source, at, cpu_load, memory_percent, disk_percent) VALUES ('host', '2026-11-25T12:00:00.000Z', 1.5, 40, 60)",
     );
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(
       readSamples(db, "host", new Date("2026-11-25T00:00:00Z"), new Date("2026-11-26T00:00:00Z")),
     ).toEqual([
@@ -1016,72 +590,48 @@ describe("store migrations", () => {
   });
 
   it("adds the table of resource samples to an installed database", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeMetricSamples(db);
-    db.exec(`PRAGMA user_version = ${String(latest - 29)}`);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("CREATE TABLE metric_samples"));
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT COUNT(*) AS n FROM metric_samples").get()).toEqual({ n: 0 });
     db.close();
   });
 
   it("keeps the tasks recorded before merge holds, which read as not held", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeHoldMerge(db);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE tasks ADD COLUMN hold_merge"));
     db.exec(`INSERT INTO tasks (id, repo, title, stage, created_at, updated_at)
       VALUES (4, 'octo/app', 'Before holds', 'Merging', 'a', 'b');
       INSERT INTO issues (repo, number, title, author, provenance, state, created_at, updated_at)
       VALUES ('octo/app', 7, 'Before holds', 'hephaestus', 'factory', 'awaiting-owner', 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 31)}`);
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(new TaskStore(db).get(4)).toMatchObject({ stage: "Merging", holdMerge: false });
     expect(db.prepare("SELECT hold_merge FROM issues").get()).toEqual({ hold_merge: 0 });
     db.close();
   });
 
   it("keeps the worker tasks recorded before usage reads, and then records usage reads", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToBeforeWorkerFacts(db);
-    db.exec(`DROP TABLE worker_tasks;
-      CREATE TABLE worker_tasks (
-        id INTEGER PRIMARY KEY,
-        environment_id TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN
-          ('deploy', 'claude-sign-in', 'codex-sign-in', 'test-claude', 'test-codex', 'cleanup')),
-        client_request_id TEXT NOT NULL UNIQUE,
-        message TEXT NOT NULL DEFAULT '',
-        thread_id TEXT,
-        version INTEGER,
-        sha TEXT,
-        status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed')),
-        detail TEXT NOT NULL DEFAULT '{}',
-        created_seq INTEGER NOT NULL DEFAULT 0,
-        done_seq INTEGER,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-      INSERT INTO worker_tasks (id, environment_id, kind, client_request_id, thread_id, status,
+    const path = statePath();
+    // The one migration whose kind list ends with usage, before worktree cleanups joined it.
+    let db = openStoreAt(path, migrationIndex("'usage', 'cleanup'))"));
+    const addUsage = `INSERT INTO worker_tasks (environment_id, kind, client_request_id, status, created_at,
+      updated_at) VALUES ('w1', 'usage', 'r8', 'running', 'c', 'c')`;
+    expect(() => {
+      db.exec(addUsage);
+    }).toThrow(/CHECK/);
+    db.exec(`INSERT INTO worker_tasks (id, environment_id, kind, client_request_id, thread_id, status,
         detail, created_seq, done_seq, created_at, updated_at)
       VALUES (7, 'w1', 'deploy', 'r7', 't7', 'succeeded', '{"instances":"wrote"}', 3, 4, 'a', 'b');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 33)}`);
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     expect(db.prepare("SELECT * FROM worker_tasks").all()).toEqual([
       {
         id: 7,
@@ -1100,24 +650,19 @@ describe("store migrations", () => {
         updated_at: "b",
       },
     ]);
-    db.exec(`INSERT INTO worker_tasks (environment_id, kind, client_request_id, status, created_at,
-      updated_at) VALUES ('w1', 'usage', 'r8', 'running', 'c', 'c')`);
+    db.exec(addUsage);
     db.close();
   });
 
   it("keeps the versions saved before titles, which read with a title made from their message", () => {
-    dir = mkdtempSync(join(tmpdir(), "hephaestus-store-"));
-    const path = join(dir, "state.db");
-    let db = openStore(path);
-    const latest = userVersion(db);
-    backToUntitledVersions(db);
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE config_versions ADD COLUMN title"));
     db.exec(`INSERT INTO config_versions (state, author, message, created_at, document)
       VALUES ('draft', 'improver', 'Tighten the review skill. It missed two failing tests.', 'x', '{}');`);
-    db.exec(`PRAGMA user_version = ${String(latest - 47)}`);
     db.close();
 
     db = openStore(path);
-    expect(userVersion(db)).toBe(latest);
+    expect(userVersion(db)).toBe(latestVersion());
     const version = new ConfigStore(db).get(1);
     expect(version).toMatchObject({
       title: "Tighten the review skill",

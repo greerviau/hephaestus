@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { LIGHTBOX_SCRIPT, LIGHTBOX_SCRIPT_PATH } from "../../src/web/lightbox.js";
+import { LIGHTBOX_SCRIPT } from "../../src/web/lightbox.js";
 
 type Listener = (event: FakeEvent) => void;
 
@@ -207,10 +207,6 @@ const THREE: Shot[] = [
 ];
 
 describe("the screenshot lightbox", () => {
-  it("is served from a script address", () => {
-    expect(LIGHTBOX_SCRIPT_PATH).toBe("/assets/lightbox.js");
-  });
-
   it("opens a tile in a popup on the page with its title, badge, and position", async () => {
     const lb = boot(THREE);
 

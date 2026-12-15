@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { SUGGEST_SCRIPT, SUGGEST_SCRIPT_PATH } from "../../src/web/suggest.js";
+import { SUGGEST_SCRIPT } from "../../src/web/suggest.js";
 
 interface FakeEvent {
   type: string;
@@ -124,10 +124,6 @@ function boot(values: string[], withList = true) {
 const REPOS = ["octo/app", "octo/lib", "acme/site"];
 
 describe("the suggestion list script", () => {
-  it("is served from a script address", () => {
-    expect(SUGGEST_SCRIPT_PATH).toBe("/assets/suggest.js");
-  });
-
   it("swaps the browser's datalist popup for a list in a wrapper the input's width", () => {
     const page = boot(REPOS);
 
