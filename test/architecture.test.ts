@@ -117,6 +117,9 @@ function projectTool(file: string, source: string): boolean {
   );
 }
 
+/** An owner/repo#number label written as a template, with the repo in the first placeholder. */
+const ISSUE_LABEL = /\$\{[^{}]*\b\w*[Rr]epo\w*\b[^{}]*\}#\$\{/g;
+
 /** A repo's name lowercased by hand, as a value or the expression a member chain ends in. */
 const REPO_FOLD =
   /\b(?:\w+\??\.)*\w*(?:repo|Repo)(?:sitory)?(?:_url|_name|Name|Url)?\??\.toLowerCase\(\)/g;
@@ -210,6 +213,42 @@ const RULES: Rule[] = [
         .filter((line) => line.includes("toLowerCase()") && line.includes("}#${"))
         .map((line) => line.trim().slice(0, 80)),
     baseline: {},
+  },
+  {
+    name: "issue label built outside issueLabel",
+    fix: "Name the issue with issueLabel from src/factory/intake.ts.",
+    applies: inSrc,
+    find: (source, file) =>
+      matches(
+        file === "src/factory/intake.ts"
+          ? without(
+              without(source, "export function issueKey(", "\n}\n"),
+              "export function issueLabel(",
+              "\n}\n",
+            )
+          : source,
+        ISSUE_LABEL,
+      ),
+    // Messages written before issueLabel existed; each new label calls it.
+    baseline: {
+      "src/factory/analytics.ts": 1,
+      "src/factory/chat-control-tools.ts": 2,
+      "src/factory/github.ts": 13,
+      "src/factory/intake.ts": 16,
+      "src/factory/lead-runs.ts": 1,
+      "src/factory/pipeline.ts": 2,
+      "src/factory/pr-evidence.ts": 2,
+      "src/factory/pr-tools.ts": 1,
+      "src/factory/suggestions.ts": 5,
+      "src/factory/tasks.ts": 2,
+      "src/request-threads.ts": 2,
+      "src/web/admissions.ts": 1,
+      "src/web/evidence.ts": 1,
+      "src/web/factory.ts": 1,
+      "src/web/script-pages.ts": 1,
+      "src/web/triage.ts": 4,
+      "src/web/work.ts": 1,
+    },
   },
   {
     name: "repo case folded outside sameRepo",
@@ -678,6 +717,33 @@ describe("architecture ratchet", () => {
         expect(measure(rule, new Map([["src/factory/stats.ts", code]])).size, code).toBe(0);
       const owned = "const match = /^to the (owner|lead): ([\\s\\S]*)$/.exec(detail);";
       expect(measure(rule, new Map([["src/factory/tasks.ts", owned]])).size).toBe(0);
+    });
+
+    it("catches an issue label built outside issueLabel", () => {
+      const rule = RULES.find((item) => item.name === "issue label built outside issueLabel");
+      if (rule === undefined) throw new Error("no rule");
+      for (const code of [
+        "parent: `${member.parent.repo}#${String(member.parent.number)}`,",
+        "throw new Error(`${target.repo}#${String(number)} now answers as ${answered}.`);",
+        "const label = (ref: IssueRef): string => `${ref.repo}#${String(ref.number)}`;",
+      ])
+        expect(
+          [...measure(rule, new Map([["src/factory/issue-tools.ts", code]])).keys()],
+          code,
+        ).toEqual(["src/factory/issue-tools.ts"]);
+      for (const code of [
+        "parent: issueLabel(member.parent),",
+        "const key = issueKey({ repo, number });",
+        "const step = `${String(value)}#${String(which)}`;",
+        "const ref = `#${String(number)}`;",
+      ])
+        expect(measure(rule, new Map([["src/factory/issue-tools.ts", code]])).size, code).toBe(0);
+      const owner =
+        "export function issueLabel(ref: { repo: string; number: number }): string {\n  return `${ref.repo}#${String(ref.number)}`;\n}\n";
+      expect(measure(rule, new Map([["src/factory/intake.ts", owner]])).size).toBe(0);
+      expect(
+        measure(rule, new Map([["src/factory/audit.ts", owner]])).get("src/factory/audit.ts"),
+      ).toHaveLength(1);
     });
 
     it("catches a repo's case folded outside its owner", () => {
