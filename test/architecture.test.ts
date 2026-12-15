@@ -121,6 +121,10 @@ function projectTool(file: string, source: string): boolean {
 const REPO_FOLD =
   /\b(?:\w+\??\.)*\w*(?:repo|Repo)(?:sitory)?(?:_url|_name|Name|Url)?\??\.toLowerCase\(\)/g;
 
+/** A scan of the config's projects that matches each name against a repo. */
+const PROJECT_SCAN =
+  /\bprojects\b[^;\n]*\)\s*\.(?:find|findIndex|some|every|filter)\(\s*\(?\s*\[?\s*\w+\s*\]?\s*\)?\s*=>[^;]*?\bsameRepo\(/g;
+
 /** A repo matched against the config's projects by hand, or the refusal of one written out. */
 const PROJECT_LOOKUP =
   /\bprojectKey\(|\bprojectFor\(|\bnew NotAFactoryProjectError\(|is not a factory project\.`|\bprojects\b[^;\n]*\)\s*\.find\(/g;
@@ -212,6 +216,13 @@ const RULES: Rule[] = [
     fix: "Compare repos with sameRepo, or fold one with repoKey, from src/config/document.ts.",
     applies: (file) => inSrc(file) && file !== "src/config/document.ts",
     find: (source) => matches(source, REPO_FOLD),
+    baseline: {},
+  },
+  {
+    name: "project looked up by hand outside projectKey",
+    fix: "Find the project with projectKey or projectFor from src/config/document.ts, or FactoryProjects.",
+    applies: (file) => inSrc(file) && file !== "src/config/document.ts",
+    find: (source) => matches(source, PROJECT_SCAN),
     baseline: {},
   },
   {
@@ -693,6 +704,39 @@ describe("architecture ratchet", () => {
         expect(measure(rule, new Map([["src/factory/audit.ts", code]])).size, code).toBe(0);
       expect(
         measure(rule, new Map([["src/config/document.ts", "return repo.toLowerCase();"]])).size,
+      ).toBe(0);
+    });
+
+    it("catches a project looked up by hand outside projectKey", () => {
+      const rule = RULES.find(
+        (item) => item.name === "project looked up by hand outside projectKey",
+      );
+      if (rule === undefined) throw new Error("no rule");
+      for (const code of [
+        "return Object.keys(this.options.config()?.projects ?? {}).some((key) => sameRepo(key, repo));",
+        "const name = Object.keys(config.projects).find((name) => sameRepo(name, repo));",
+        "const found = Object.entries(document.projects).find(([name]) =>\n  sameRepo(name, repo),\n)?.[1];",
+      ])
+        expect(
+          [...measure(rule, new Map([["src/factory/suggestions.ts", code]])).keys()],
+          code,
+        ).toEqual(["src/factory/suggestions.ts"]);
+      for (const code of [
+        "return projectKey(this.options.config()?.projects, repo) !== undefined;",
+        "Object.entries(base.document.projects).filter(([name]) => name !== repo);",
+        "tasks.filter((task) => sameRepo(task.repo, repo));",
+      ])
+        expect(measure(rule, new Map([["src/factory/suggestions.ts", code]])).size, code).toBe(0);
+      expect(
+        measure(
+          rule,
+          new Map([
+            [
+              "src/config/document.ts",
+              "return Object.keys(projects).find((name) => sameRepo(name, repo));",
+            ],
+          ]),
+        ).size,
       ).toBe(0);
     });
 
