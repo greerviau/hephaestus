@@ -7,6 +7,19 @@ interface ThreadRecord {
   configVersion: number;
   taskId: string | null;
   kind?: string;
+  /**
+   * Whether the launch may not go to T3 now, such as a scheduled job while the factory is
+   * paused. Asked just before T3 is called, after the replay's lookup.
+   */
+  held?: () => boolean;
+}
+
+/** A launch its record's `held` check stopped before T3 was called; a pending launch stays pending. */
+export class LaunchHeldError extends Error {
+  constructor(clientRequestId: string) {
+    super(`The launch ${clientRequestId} is held.`);
+    this.name = "LaunchHeldError";
+  }
 }
 
 /**
@@ -56,6 +69,7 @@ export class FactoryThreads {
         return found;
       }
     }
+    if (record.held?.() === true) throw new LaunchHeldError(options.clientRequestId);
     this.events.recordLaunch(options.clientRequestId, thread);
     let threadId: string;
     try {

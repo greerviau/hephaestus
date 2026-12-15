@@ -19,6 +19,7 @@ import type { Audits } from "./factory/audit.js";
 import type { LeadRuns } from "./factory/lead-runs.js";
 import { USAGE_POLL_MS, type UsageMonitor } from "./factory/usage.js";
 import { hermesRunner } from "./hermes/cli.js";
+import type { FactoryPause } from "./factory/pause.js";
 import { FactoryModel, spawnLogin } from "./hermes/factory-model.js";
 import { hermesModel } from "./hermes/model.js";
 import { PLUGIN_NAME } from "./hermes/plugin.js";
@@ -56,6 +57,7 @@ export interface LoopParts {
   sampler: Pick<MetricsSampler, "tick">;
   /** Absent when Hephaestus has no Hermes. */
   applyShipped?: (() => Promise<unknown>) | undefined;
+  pause: Pick<FactoryPause, "syncMarker">;
   offerStarters: () => void;
   versionCheck: Pick<VersionCheck, "refresh">;
   usage: Pick<UsageMonitor, "poll">;
@@ -98,6 +100,16 @@ export function serviceLoops(parts: LoopParts): Loop[] {
             pass: applyShipped,
           },
         ]),
+    // The gate of the roles' cron jobs reads the marker, which a pause writes at once; this
+    // brings it back if anything else removed or left it.
+    {
+      failure: "Writing the pause marker failed",
+      every: 60_000,
+      now: true,
+      pass: () => {
+        parts.pause.syncMarker();
+      },
+    },
     // An update that ships new starter skills offers them in Settings, on the Versions tab, and a draft that a
     // deploy left behind is offered again on the deployed version.
     {
@@ -279,6 +291,7 @@ export async function serve(paths: Paths, cliPath: string): Promise<number> {
               hermesRoot: paths.hermes,
               sync: () => workers.resyncHermes(),
             }),
+    pause: engine.pipeline.pause,
     offerStarters: () => {
       offerStarterSkills({ db, store });
     },

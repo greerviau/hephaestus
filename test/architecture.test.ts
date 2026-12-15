@@ -505,6 +505,13 @@ const RULES: Rule[] = [
     baseline: {},
   },
   {
+    name: "pause key outside FactoryPause",
+    fix: "Read or change the factory's or a project's pause through FactoryPause in src/factory/pause.ts.",
+    applies: (file) => inSrc(file) && file !== "src/factory/pause.ts",
+    find: (source) => matches(source, /\bfactory_paused(?:_projects)?\b/g),
+    baseline: {},
+  },
+  {
     name: "export with no importer",
     fix: "Remove the export keyword, or delete the code if nothing uses it.",
     applies: inSrc,
@@ -833,6 +840,26 @@ describe("architecture ratchet", () => {
         expect(measure(rule, new Map([["src/factory/stats.ts", code]])).size, code).toBe(0);
       expect(
         measure(rule, new Map([["src/factory/numbers.ts", "function median(v: number[]) {}"]]))
+          .size,
+      ).toBe(0);
+    });
+
+    it("catches a pause key read or written outside FactoryPause", () => {
+      const rule = RULES.find((item) => item.name === "pause key outside FactoryPause");
+      if (rule === undefined) throw new Error("no rule");
+      for (const code of [
+        'const paused = getMeta(db, "factory_paused") === "1";',
+        "setMeta(db, 'factory_paused_projects', JSON.stringify([]));",
+        "db.prepare(\"SELECT value FROM meta WHERE key = 'factory_paused'\").get();",
+      ])
+        expect([...measure(rule, new Map([["src/services.ts", code]])).keys()], code).toEqual([
+          "src/services.ts",
+        ]);
+      expect(
+        measure(rule, new Map([["src/services.ts", "const paused = pause.paused();"]])).size,
+      ).toBe(0);
+      expect(
+        measure(rule, new Map([["src/factory/pause.ts", 'const PAUSED_KEY = "factory_paused";']]))
           .size,
       ).toBe(0);
     });

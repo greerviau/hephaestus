@@ -1,16 +1,16 @@
 import { type Database, transaction } from "../store.js";
-import { projectFor, projectKey, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
+import { projectFor, t3ProjectTitle, type FactoryConfig } from "../config/document.js";
 import { EFFORT, launchModel, providerOfInstance } from "../config/effort.js";
 import { jobBackup, jobProvider, modelFor, type FactoryJob } from "../config/jobs.js";
 import { resolvePolicy, type PolicySettings } from "../config/policy.js";
 import type { BoardHold, Stage } from "../hermes/board.js";
-import { getMeta, setMeta } from "../meta.js";
 import type { LaunchOptions, T3Adapter, ThreadState } from "../t3/adapter.js";
 import { T3ToolError } from "../t3/connection.js";
 import { ENDED_STATUSES, type Busy, type ThreadEvents } from "../t3/events.js";
 import type { FactoryThreads } from "../t3/threads.js";
 import { FACTORY_INSTANCES, type WorkerManager } from "../workers/manager.js";
 import type { UsageMonitor } from "./usage.js";
+import { FactoryPause, pauseParkNote } from "./pause.js";
 import { waitsOnLead } from "./lead-runs.js";
 import { LIMIT_CONTINUED, LimitRecovery, NO_LIMIT, limitKey, type Selection } from "./limits.js";
 import {
@@ -108,6 +108,8 @@ export interface PipelineBoard {
   outsideBlocks(ids: string[]): Promise<Map<string, BoardHold>>;
   /** Takes a deferred task off the lead's ready list until it is handed back. */
   park(id: string, note: string): Promise<void>;
+  /** Parks a task no worker has claimed, leaving a claimed one's run going; false when not parked. */
+  holdWaiting(id: string, note: string): Promise<boolean>;
 }
 
 interface PipelineOptions {
@@ -145,11 +147,10 @@ interface PipelineOptions {
   resumeStallMs?: number;
   /** The shared accounts' usage reserve, which holds new threads on an account running low. */
   usage?: Pick<UsageMonitor, "holdBecause" | "refresh">;
+  /** The pauses; one on the same database by default. */
+  pause?: FactoryPause;
 }
 
-const PAUSED_KEY = "factory_paused";
-/** The repos paused on their own, as a JSON array in the config's spelling. */
-const PAUSED_PROJECTS_KEY = "factory_paused_projects";
 /** Stages whose tasks the pipeline watches. */
 const ACTIVE: readonly Stage[] = [
   "Admitted",
@@ -340,9 +341,14 @@ export class Pipeline {
   /** Tasks whose checks were running at their last read: the task's version then, and the next read's time. */
   private readonly checksPolls = new Map<number, { version: number; at: number }>();
   private readonly limits: LimitRecovery;
+  /** The factory's pause and each project's own, which hold new and resumed threads. */
+  readonly pause: FactoryPause;
 
   constructor(private readonly options: PipelineOptions) {
     this.now = options.now ?? (() => new Date());
+    this.pause =
+      options.pause ??
+      new FactoryPause({ db: options.db, projects: () => options.config()?.document.projects });
     this.limits = new LimitRecovery({
       tasks: options.tasks,
       events: options.events,
@@ -395,48 +401,67 @@ export class Pipeline {
     return next;
   }
 
-  paused(): boolean {
-    return getMeta(this.options.db, PAUSED_KEY) === "1";
-  }
-
-  setPaused(paused: boolean): void {
-    setMeta(this.options.db, PAUSED_KEY, paused ? "1" : "0");
+  /**
+   * Gives a task back to the lead's queue on the board, unless a pause holds it: then the board
+   * task stays where no worker claims it, with the note, and the pause hands it back when it ends.
+   */
+  private async handBackToLead(
+    board: PipelineBoard,
+    task: Task,
+    hermesTaskId: string,
+    note: string,
+  ): Promise<void> {
+    const held = this.pause.pausedBecause(task.repo);
+    if (held === undefined) {
+      await board.handBack(hermesTaskId, note);
+      return;
+    }
+    // A task a worker still has claimed stays unmarked, so the pause parks it once the run ends.
+    if (await board.holdWaiting(hermesTaskId, `${note}\n\n${pauseParkNote(held)}`)) {
+      this.tasks.update(task.id, { pauseParked: true });
+    }
   }
 
   /**
-   * The factory projects paused on their own, in the config's spelling. A project's pause is
-   * apart from the factory's, so resuming the factory leaves it paused.
+   * Parks on the Hermes board each task that waits on the lead while a pause holds it, so the
+   * board's dispatcher starts no lead run for it, and hands each one back once no pause holds it.
+   * A task that stopped waiting on the lead meanwhile, such as an abandoned one, is only unmarked.
    */
-  pausedProjects(): string[] {
-    const projects = this.options.config()?.document.projects;
-    const stored = JSON.parse(
-      getMeta(this.options.db, PAUSED_PROJECTS_KEY) ?? "[]",
-    ) as readonly string[];
-    const keys = stored.flatMap((repo) => projectKey(projects, repo) ?? []);
-    return [...new Set(keys)].sort((a, b) => a.localeCompare(b));
-  }
-
-  /**
-   * Pauses or resumes one factory project and returns the projects paused after it. A repo that
-   * is not a factory project is refused, and nothing changes.
-   */
-  setProjectPaused(repo: string, paused: boolean): string[] {
-    const key = projectKey(this.options.config()?.document.projects, repo);
-    if (key === undefined) throw new Error(`${repo} is not a factory project.`);
-    const others = this.pausedProjects().filter((name) => name !== key);
-    const next = paused ? [...others, key].sort((a, b) => a.localeCompare(b)) : others;
-    setMeta(this.options.db, PAUSED_PROJECTS_KEY, JSON.stringify(next));
-    return next;
-  }
-
-  /** Why no thread may start or continue for a task of `repo` because of a pause, if one holds. */
-  private pausedBecause(repo?: string): string | undefined {
-    if (this.paused()) return "The factory is paused.";
-    if (repo === undefined) return undefined;
-    const key = projectKey(this.options.config()?.document.projects, repo);
-    return key !== undefined && this.pausedProjects().includes(key)
-      ? `The project ${key} is paused.`
-      : undefined;
+  async followPause(): Promise<void> {
+    const board = this.options.board?.();
+    if (board === undefined) return;
+    const paused = this.pause.check();
+    for (const { id } of this.tasks.list(["Admitted", "Escalated"])) {
+      await this.withTask(id, async () => {
+        const task = this.tasks.get(id);
+        if (task.hermesTaskId === null) return;
+        const held = waitsOnLead(task) ? paused(task.repo) : undefined;
+        try {
+          if (held !== undefined && !task.pauseParked) {
+            // A run already claimed goes on, and a later pass parks the task once it waits again.
+            if (await board.holdWaiting(task.hermesTaskId, pauseParkNote(held))) {
+              this.tasks.update(id, { pauseParked: true });
+            }
+          } else if (held === undefined && task.pauseParked) {
+            // Read again, since a pause set during an earlier task's board call holds this one.
+            if (this.pause.pausedBecause(task.repo) !== undefined) return;
+            if (waitsOnLead(task)) {
+              await board.handBack(
+                task.hermesTaskId,
+                "The pause is over, so this task is yours again.",
+              );
+            }
+            this.tasks.update(id, { pauseParked: false });
+          }
+        } catch (error) {
+          // The mark is unchanged, so the next pass tries again.
+          console.error(
+            `Following the pause for task ${String(id)} on the Hermes board failed`,
+            error,
+          );
+        }
+      });
+    }
   }
 
   /**
@@ -608,7 +633,7 @@ export class Pipeline {
   }
 
   private haltedBecause(newStart: boolean, repo?: string): string | undefined {
-    const paused = this.pausedBecause(repo);
+    const paused = this.pause.pausedBecause(repo);
     if (paused !== undefined) return paused;
     const limits = this.options.config()?.document.factory.limits;
     if (limits === undefined) return "No config version is deployed.";
@@ -1101,7 +1126,7 @@ export class Pipeline {
       // of waiting on a lead that never runs on it.
       const board = this.options.board?.();
       if (board !== undefined && task.hermesTaskId !== null) {
-        await board.handBack(task.hermesTaskId, `Escalated to the lead: ${note}`);
+        await this.handBackToLead(board, task, task.hermesTaskId, `Escalated to the lead: ${note}`);
       }
       this.tasks.update(taskId, { escalatedTo: "lead", reason: note, ownerAction: null });
       this.tasks.event(taskId, "escalated:lead", note);
@@ -1239,6 +1264,8 @@ export class Pipeline {
     // Kept before any wait, so the hold keeps its cause after the evidence ages out.
     if (!pending) this.tasks.event(task.id, RATE_LIMITED_EVENT, hold.reason);
     if (this.rateLimitCooling()) return;
+    // Retried after resume: a retry counted now would send the still-parked task to the owner.
+    if (this.pause.pausedBecause(task.repo) !== undefined) return;
     const board = this.options.board?.();
     if (board === undefined || task.hermesTaskId === null) return;
     try {
@@ -1359,7 +1386,7 @@ export class Pipeline {
     // a task the board did not take back stays parked instead of waiting on a lead that never runs.
     const board = this.options.board?.();
     if (board !== undefined && task.hermesTaskId !== null) {
-      await board.handBack(task.hermesTaskId, `The owner answered: ${text}`);
+      await this.handBackToLead(board, task, task.hermesTaskId, `The owner answered: ${text}`);
     }
     return this.changeStage(
       taskId,
@@ -1503,6 +1530,8 @@ export class Pipeline {
             }
           });
         }
+        // After the tasks moved, so one handed back to the lead above is held at once.
+        await this.followPause();
         // Tasks already in progress took their slots above; the queue gets what is left.
         await this.startQueued();
         await this.flagForeignMerges();
@@ -3306,7 +3335,12 @@ export class Pipeline {
     try {
       if (handBack) {
         const reason = next.reason ?? escalationReason(detail);
-        await after.handBack(next.hermesTaskId, `Escalated to the lead: ${reason}`);
+        await this.handBackToLead(
+          after,
+          next,
+          next.hermesTaskId,
+          `Escalated to the lead: ${reason}`,
+        );
       } else {
         await after.setStage(next.hermesTaskId, to, change.thread);
       }
@@ -3360,7 +3394,7 @@ export class Pipeline {
         if (task.stage !== "Queued") return;
         // Again here, since a task can be queued, or linked on GitHub, after the first loop.
         if (await this.deferIfBlocked(task)) return;
-        const projectPause = this.paused() ? undefined : this.pausedBecause(task.repo);
+        const projectPause = this.pause.paused() ? undefined : this.pause.pausedBecause(task.repo);
         if (projectPause !== undefined) {
           this.wait(task, projectPause);
           return;
@@ -3408,7 +3442,7 @@ export class Pipeline {
         const pinned = current.workerEnv !== null && this.everLaunched(current.id);
         // Paused first, then a free task slot on a worker, then that worker's thread slots.
         const worker =
-          this.pausedBecause(current.repo) ??
+          this.pause.pausedBecause(current.repo) ??
           (pinned ? this.pinnedWorker(current, slots) : this.freeWorker(slots));
         const reason =
           typeof worker === "string"
@@ -3511,6 +3545,9 @@ export class Pipeline {
       await this.deferOnBlockers(task, blockers);
       return;
     }
+    // A paused task stays deferred and parked, so no worker can claim it before the pause would
+    // park it; the first pass after resume ends the deferral.
+    if (this.pause.pausedBecause(task.repo) !== undefined) return;
     note = `${note}, so this task is no longer deferred. It was deferred because: ${task.deferReason ?? ""}`;
     const board = this.options.board?.();
     if (board !== undefined && task.hermesTaskId !== null) {

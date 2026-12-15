@@ -123,17 +123,20 @@ function pauseAction(
   pause: boolean,
 ): Promise<unknown> {
   const name = pause ? "pause_factory" : "resume_factory";
-  const result = () => ({ paused: pipeline.paused(), paused_projects: pipeline.pausedProjects() });
+  const result = () => ({
+    paused: pipeline.pause.paused(),
+    paused_projects: pipeline.pause.pausedProjects(),
+  });
   if (args.repo === undefined) {
     return confirmed(
       confirmations,
       name,
       args,
       pause
-        ? "Pause the factory: no factory thread starts or resumes until it is resumed. Running threads finish."
-        : "Resume the factory: tasks start and resume as caps allow. A project paused on its own stays paused.",
+        ? "Pause the factory: no factory thread starts or resumes, and no task planning, scheduled audit, Triage suggestion, self-improvement run, or worker check starts, until it is resumed. Running work finishes."
+        : "Resume the factory: tasks start and resume as caps allow, and task planning, audits, Triage suggestions, self-improvement runs, and worker checks run again. A project paused on its own stays paused.",
       () => {
-        pipeline.setPaused(pause);
+        pipeline.pause.setPaused(pause);
         return Promise.resolve(result());
       },
     );
@@ -145,10 +148,10 @@ function pauseAction(
     name,
     args,
     pause
-      ? `Pause the project ${project}: no factory thread starts or resumes for its tasks until it is resumed. Running threads finish, and other projects keep running.`
-      : `Resume the project ${project}: its tasks start and resume as caps allow.`,
+      ? `Pause the project ${project}: no factory thread starts or resumes for its tasks, and none of its task planning, scheduled audits, or Triage suggestions start, until it is resumed. Running work finishes, and other projects keep running.`
+      : `Resume the project ${project}: its tasks start and resume as caps allow, and its task planning, audits, and Triage suggestions run again.`,
     () => {
-      pipeline.setProjectPaused(project, pause);
+      pipeline.pause.setProjectPaused(project, pause);
       return Promise.resolve(result());
     },
   );
@@ -163,7 +166,7 @@ export const CONTROL_TOOLS = [
   tool({
     name: "pause_factory",
     description:
-      "Pause the factory, or with repo only that project, only when the owner asks for it: no factory thread starts or resumes for its tasks until it is resumed, and running threads finish. A paused project's tasks wait while other projects keep running. The first call only describes the action; confirm it with the person, then call again with the confirmation. get_status shows whether the factory and each project are paused.",
+      "Pause the factory, or with repo only that project, only when the owner asks for it: no factory thread starts or resumes for its tasks, and no task planning, scheduled audit, Triage suggestion, self-improvement run, or worker check starts, until it is resumed, and running work finishes. A paused project's tasks, task planning, audits, and Triage suggestions wait while other projects keep running. The first call only describes the action; confirm it with the person, then call again with the confirmation. get_status shows whether the factory and each project are paused.",
     shape: { repo: repo.optional().describe(PAUSE_REPO), ...CONFIRM },
     roles: COMMUNICATOR,
     readOnly: false,

@@ -11,6 +11,7 @@ import {
   type IssueTreeMember,
 } from "./intake.js";
 import { SCREENER_CALL_LIMIT, type Screener, type Suggestion } from "./screener.js";
+import type { FactoryPause } from "./pause.js";
 
 /** How long one screener run may take before Hephaestus stops it. */
 export const SUGGESTION_TIMEOUT_MS = 5 * 60_000;
@@ -43,6 +44,8 @@ interface SuggestionsOptions {
   config: () => FactoryConfig | undefined;
   /** Runs `hermes` against the factory root; undefined while it has no screener profile. */
   hermes: () => HermesRun | undefined;
+  /** The factory's and each project's pause; a held project's queued runs wait for its resume. */
+  pause?: Pick<FactoryPause, "check">;
   now?: () => Date;
 }
 
@@ -295,7 +298,7 @@ export class Suggestions {
       );
   }
 
-  /** The oldest queued top issue that still waits in a project of the config. */
+  /** The oldest queued top issue that still waits in a project of the config that no pause holds. */
   private next(): IssueRow | undefined {
     const queued = this.options.db
       .prepare(
@@ -303,7 +306,8 @@ export class Suggestions {
          ORDER BY created_at, number`,
       )
       .all() as IssueRow[];
-    return queued.find((row) => this.inProject(row.repo));
+    const paused = this.options.pause?.check() ?? (() => undefined);
+    return queued.find((row) => this.inProject(row.repo) && paused(row.repo) === undefined);
   }
 
   private async loop(): Promise<"empty" | "blocked"> {
@@ -352,6 +356,17 @@ export class Suggestions {
           ? `GitHub's API rate limit was reached, so Hephaestus could not read the issue. ${AFTER_LIMIT}`
           : "Hephaestus could not read the issue from GitHub.",
       );
+      return;
+    }
+    // Asked again after the read, since a pause can land during it; the request then waits for
+    // resume as it was queued, unless a newer one came meanwhile.
+    if (this.options.pause !== undefined && this.options.pause.check()(row.repo) !== undefined) {
+      this.options.db
+        .prepare(
+          `UPDATE issues SET suggest_queued_at = ?, suggest_manual = ?
+           WHERE repo = ? AND number = ? AND suggest_queued_at IS NULL`,
+        )
+        .run(row.suggest_queued_at, row.suggest_manual, row.repo, row.number);
       return;
     }
     const tree = this.treeOf(row);

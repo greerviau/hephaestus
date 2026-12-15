@@ -31,7 +31,7 @@ describe("pausing one project", () => {
     const h = twoProjects();
     const app = admitted(h, "octo/app", "App");
     const lib = admitted(h, "octo/lib", "Lib");
-    h.pipeline.setProjectPaused("octo/app", true);
+    h.pipeline.pause.setProjectPaused("octo/app", true);
 
     await h.pipeline.queue(app, "brief app");
     await h.pipeline.queue(lib, "brief lib");
@@ -42,7 +42,7 @@ describe("pausing one project", () => {
     expect(h.tasks.get(lib)).toMatchObject({ stage: "Implementing", waiting: null });
     expect(h.t3.launches).toHaveLength(1);
 
-    h.pipeline.setProjectPaused("octo/app", false);
+    h.pipeline.pause.setProjectPaused("octo/app", false);
     await h.pipeline.tick();
     expect(h.tasks.get(app)).toMatchObject({ stage: "Implementing", waiting: null });
   });
@@ -51,7 +51,7 @@ describe("pausing one project", () => {
     const h = twoProjects();
     const app = admitted(h, "octo/app", "App");
     await h.pipeline.queue(app, "brief");
-    h.pipeline.setProjectPaused("octo/app", true);
+    h.pipeline.pause.setProjectPaused("octo/app", true);
     h.github.prs.set(5, pr(5, SHA));
     h.finish("t1", implementResult(5, SHA));
 
@@ -59,7 +59,7 @@ describe("pausing one project", () => {
     expect(h.tasks.get(app)).toMatchObject({ waiting: PAUSED });
     expect(h.t3.launches).toHaveLength(1);
 
-    h.pipeline.setProjectPaused("octo/app", false);
+    h.pipeline.pause.setProjectPaused("octo/app", false);
     await h.pipeline.tick();
     expect(h.tasks.get(app).stage).toBe("Reviewing");
     expect(h.t3.launches).toHaveLength(2);
@@ -73,7 +73,7 @@ describe("pausing one project", () => {
     h.github.prs.set(5, pr(5, SHA));
     await h.pipeline.escalateToOwner(id, "check the PR");
     await h.pipeline.sendToLead(id, "go on");
-    h.pipeline.setProjectPaused("octo/app", true);
+    h.pipeline.pause.setProjectPaused("octo/app", true);
     const read = h.github.mergeState.bind(h.github);
     let reads = 0;
     h.github.mergeState = (repo, number) => {
@@ -89,7 +89,7 @@ describe("pausing one project", () => {
     // The pause holds the message before the PR's merge state is read on GitHub.
     expect(reads).toBe(0);
 
-    h.pipeline.setProjectPaused("octo/app", false);
+    h.pipeline.pause.setProjectPaused("octo/app", false);
     await h.pipeline.tick();
     expect(h.t3.sends.map((send) => send.threadId)).toEqual(["t1"]);
     expect(h.t3.sends[0]?.message).toContain("new brief");
@@ -104,14 +104,14 @@ describe("pausing one project", () => {
     h.github.prs.set(5, pr(5, SHA));
     await h.pipeline.escalateToOwner(id, "check the PR");
     await h.pipeline.sendToLead(id, "go on");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.startWork(id, "new brief");
     const read = h.github.mergeState.bind(h.github);
     h.github.mergeState = (repo, number) => {
-      h.pipeline.setProjectPaused("octo/app", true);
+      h.pipeline.pause.setProjectPaused("octo/app", true);
       return read(repo, number);
     };
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     await h.pipeline.tick();
     expect(h.t3.sends).toHaveLength(0);
     expect(h.tasks.get(id)).toMatchObject({ waiting: PAUSED });
@@ -126,14 +126,14 @@ describe("pausing one project", () => {
     h.limit("t1");
     await h.pipeline.tick();
     expect(h.tasks.get(id).waiting).toMatch(/usage limit/);
-    h.pipeline.setProjectPaused("octo/app", true);
+    h.pipeline.pause.setProjectPaused("octo/app", true);
 
     h.setClock(Date.parse("2026-11-25T12:31:00Z"));
     await h.pipeline.tick();
     expect(h.t3.sends).toHaveLength(0);
     expect(h.tasks.get(id)).toMatchObject({ stage: "Implementing", waiting: PAUSED });
 
-    h.pipeline.setProjectPaused("octo/app", false);
+    h.pipeline.pause.setProjectPaused("octo/app", false);
     h.setClock(Date.parse("2026-11-25T12:33:00Z"));
     await h.pipeline.tick();
     expect(h.t3.sends.map((send) => send.threadId)).toEqual(["t1"]);
@@ -145,17 +145,17 @@ describe("pausing one project", () => {
     const h = twoProjects();
     const app = admitted(h, "octo/app", "App");
     const lib = admitted(h, "octo/lib", "Lib");
-    h.pipeline.setPaused(true);
-    h.pipeline.setProjectPaused("octo/app", true);
+    h.pipeline.pause.setPaused(true);
+    h.pipeline.pause.setProjectPaused("octo/app", true);
     await h.pipeline.queue(app, "brief app");
     await h.pipeline.queue(lib, "brief lib");
     expect(h.tasks.get(app).waiting).toBe("The factory is paused.");
     expect(h.tasks.get(lib).waiting).toBe("The factory is paused.");
     expect(h.t3.launches).toHaveLength(0);
 
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     await h.pipeline.tick();
-    expect(h.pipeline.pausedProjects()).toEqual(["octo/app"]);
+    expect(h.pipeline.pause.pausedProjects()).toEqual(["octo/app"]);
     expect(h.tasks.get(app)).toMatchObject({
       stage: "Queued",
       waiting: PAUSED,
@@ -165,9 +165,9 @@ describe("pausing one project", () => {
 
   it("keeps a project's pause across a restart", async () => {
     const h = twoProjects();
-    h.pipeline.setProjectPaused("octo/lib", true);
+    h.pipeline.pause.setProjectPaused("octo/lib", true);
     const restarted = h.restart();
-    expect(restarted.pausedProjects()).toEqual(["octo/lib"]);
+    expect(restarted.pause.pausedProjects()).toEqual(["octo/lib"]);
     const lib = admitted(h, "octo/lib", "Lib");
     await restarted.queue(lib, "brief");
     expect(h.tasks.get(lib).waiting).toBe("The project octo/lib is paused.");
@@ -176,20 +176,22 @@ describe("pausing one project", () => {
 
   it("finds the project whatever the repo's casing, and refuses a repo that is not one", () => {
     const h = twoProjects();
-    expect(h.pipeline.setProjectPaused("OCTO/Lib", true)).toEqual(["octo/lib"]);
-    expect(() => h.pipeline.setProjectPaused("octo/other", true)).toThrow(
+    expect(h.pipeline.pause.setProjectPaused("OCTO/Lib", true)).toEqual(["octo/lib"]);
+    expect(() => h.pipeline.pause.setProjectPaused("octo/other", true)).toThrow(
       "octo/other is not a factory project.",
     );
-    expect(() => h.pipeline.setProjectPaused("octo/other", false)).toThrow(/not a factory project/);
-    expect(h.pipeline.pausedProjects()).toEqual(["octo/lib"]);
-    expect(h.pipeline.paused()).toBe(false);
+    expect(() => h.pipeline.pause.setProjectPaused("octo/other", false)).toThrow(
+      /not a factory project/,
+    );
+    expect(h.pipeline.pause.pausedProjects()).toEqual(["octo/lib"]);
+    expect(h.pipeline.pause.paused()).toBe(false);
   });
 
   it("drops a removed project from the paused ones", () => {
     const h = twoProjects();
-    h.pipeline.setProjectPaused("octo/lib", true);
-    h.pipeline.setProjectPaused("octo/app", true);
+    h.pipeline.pause.setProjectPaused("octo/lib", true);
+    h.pipeline.pause.setProjectPaused("octo/app", true);
     delete h.config.projects["octo/lib"];
-    expect(h.pipeline.pausedProjects()).toEqual(["octo/app"]);
+    expect(h.pipeline.pause.pausedProjects()).toEqual(["octo/app"]);
   });
 });

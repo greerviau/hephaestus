@@ -203,6 +203,17 @@ describe("store migrations", () => {
     db.close();
   });
 
+  it("keeps the tasks recorded before pauses parked board tasks, which read as not parked", () => {
+    const path = statePath();
+    let db = openStoreAt(path, migrationIndex("ALTER TABLE tasks ADD COLUMN pause_parked"));
+    const { id } = new TaskStore(db).create({ repo: "octo/app", issueNumber: null, title: "Old" });
+    db.close();
+    db = openStore(path);
+    expect(userVersion(db)).toBe(latestVersion());
+    expect(new TaskStore(db).get(id).pauseParked).toBe(false);
+    db.close();
+  });
+
   it("keeps the reviews recorded before advisory findings, which read as approvals with none", () => {
     const path = statePath();
     let db = openStoreAt(path, migrationIndex("ALTER TABLE review_results ADD COLUMN advisory"));

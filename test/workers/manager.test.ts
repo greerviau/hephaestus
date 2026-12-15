@@ -14,6 +14,7 @@ import {
 } from "../../src/workers/manager.js";
 import { codingModelsFields, unavailableProviders } from "../../src/web/factory-settings.js";
 import { sampleConfig, saveSettingsOf } from "../config/fixtures.js";
+import { FactoryPause } from "../../src/factory/pause.js";
 import { TaskStore } from "../../src/factory/tasks.js";
 import type { Stage } from "../../src/hermes/board.js";
 
@@ -287,6 +288,7 @@ beforeEach(() => {
       asked.push(title);
       return Promise.resolve(active);
     },
+    pause: new FactoryPause({ db, projects: () => sampleConfig().projects }),
     now,
   });
   manager.setEnabled("env-1", "worker-1", true);
@@ -2958,5 +2960,413 @@ describe("WorkerManager setup thread reuse", () => {
     active = [read];
     clock += 31 * 60_000;
     await expect(manager.deploy("env-1")).resolves.toMatchObject({ kind: "deploy" });
+  });
+});
+
+describe("WorkerManager while the factory is paused", () => {
+  const pause = (): FactoryPause =>
+    new FactoryPause({ db, projects: () => sampleConfig().projects });
+  const jobsSince = (from: number): string[] => t3.launches.slice(from).map((launch) => launch.job);
+  const usageReply = (percent: number): string =>
+    `\`\`\`\nUSAGE claude-usage ${JSON.stringify({ five_hour: { utilization: percent, resets_at: "2026-11-25T15:00:00Z" } })}\n\`\`\``;
+
+  it("starts no usage read until the factory is resumed", async () => {
+    await makeReady();
+    pause().setPaused(true);
+    const from = t3.launches.length;
+    await manager.startUsageRead("env-1");
+    expect(t3.launches).toHaveLength(from);
+
+    pause().setPaused(false);
+    await manager.startUsageRead("env-1");
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+  });
+
+  it("keeps a usage read queued behind a busy setup thread unsent through a pause, and sends it after resume", async () => {
+    await makeReady();
+    // The owner's check runs in Claude's setup thread, so the read waits for it, unsent.
+    await manager.startTests("env-1");
+    await manager.startUsageRead("env-1");
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+    pause().setPaused(true);
+    const from = t3.launches.length;
+
+    // The check ends, which frees the setup thread, and the pause outlasts the read's timeout.
+    passOpenTests();
+    await manager.tick();
+    clock += 20 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+
+    pause().setPaused(false);
+    await manager.tick();
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+    expect(manager.latestTask("env-1", "usage")?.status).toBe("running");
+  });
+
+  it("holds the check of a limited instance until the factory is resumed", async () => {
+    await manager.deployVersion(1);
+    finishThread("t1", deployed(1, SHA));
+    await manager.tick();
+    finishThread("t2", "FACTORY-READY");
+    finishThread("t3", "You've hit your usage limit.");
+    await manager.tick();
+    expect(viewOf("env-1").codex).toBe("limited");
+    clock += 31 * 60_000;
+    pause().setPaused(true);
+    const from = t3.launches.length;
+    await manager.tick();
+    expect(t3.launches).toHaveLength(from);
+
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: check Codex"]);
+  });
+
+  it("holds the periodic redeploy until the factory is resumed", async () => {
+    await makeReady();
+    clock += 7 * 60 * 60_000;
+    pause().setPaused(true);
+    const from = t3.launches.length;
+    await manager.tick();
+    expect(t3.launches).toHaveLength(from);
+
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: deploy config"]);
+  });
+
+  it("sends no usage read when the factory pauses while T3 moves the setup thread to its model", async () => {
+    await makeReady();
+    // Each setup thread is on another model, so the read's send first moves it, and the owner
+    // pauses during that call.
+    for (const launch of t3.launches) {
+      const thread = events.thread(launch.environmentId, launch.threadId);
+      if (thread === undefined) continue;
+      events.setModel(launch.environmentId, launch.threadId, {
+        providerInstanceId: thread.providerInstanceId,
+        model: "an-older-model",
+        effort: thread.effort ?? null,
+      });
+    }
+    const configure = t3.configure.bind(t3);
+    let pauseOnMove = true;
+    t3.configure = async (environmentId, threadId, selection) => {
+      await configure(environmentId, threadId, selection);
+      if (pauseOnMove) pause().setPaused(true);
+    };
+    const from = t3.launches.length;
+
+    await manager.startUsageRead("env-1");
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+    clock += 20 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+
+    pauseOnMove = false;
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+    expect(manager.latestTask("env-1", "usage")?.status).toBe("running");
+  });
+
+  it("starts no new thread for a usage read when the move to its model fails as the factory pauses", async () => {
+    await makeReady();
+    for (const launch of t3.launches) {
+      const thread = events.thread(launch.environmentId, launch.threadId);
+      if (thread === undefined) continue;
+      events.setModel(launch.environmentId, launch.threadId, {
+        providerInstanceId: thread.providerInstanceId,
+        model: "an-older-model",
+        effort: thread.effort ?? null,
+      });
+    }
+    const configure = t3.configure.bind(t3);
+    let failMove = true;
+    t3.configure = (environmentId, threadId, selection) => {
+      if (!failMove) return configure(environmentId, threadId, selection);
+      // The owner pauses while the call is out, and T3 then refuses the move.
+      pause().setPaused(true);
+      return Promise.reject(new Error("T3 could not move the thread"));
+    };
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const from = t3.launches.length;
+
+    await manager.startUsageRead("env-1");
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.latestTask("env-1", "usage")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+
+    failMove = false;
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+    expect(manager.latestTask("env-1", "usage")?.status).toBe("running");
+  });
+
+  it("does not send a usage read again while paused after its send got no reply, and sends it after resume", async () => {
+    await makeReady();
+    t3.hangSend = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await manager.startUsageRead("env-1");
+    const read = manager.latestTask("env-1", "usage");
+    expect(read).toMatchObject({ status: "running", threadId: null });
+    pause().setPaused(true);
+    t3.hangSend = false;
+    const from = t3.launches.length;
+
+    for (let i = 0; i < 4; i += 1) {
+      clock += 3 * 60_000;
+      await manager.tick();
+    }
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.task(read?.id ?? 0)).toMatchObject({ status: "running", threadId: null });
+
+    pause().setPaused(false);
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+    expect(t3.launches.at(-1)?.clientRequestId).toBe(read?.clientRequestId);
+    expect(manager.task(read?.id ?? 0)?.status).toBe("running");
+  });
+
+  it("does not send a usage read again when the factory pauses while T3 is read before the retry", async () => {
+    await makeReady();
+    t3.hangSend = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await manager.startUsageRead("env-1");
+    const read = manager.latestTask("env-1", "usage");
+    t3.hangSend = false;
+    const threadState = t3.threadState.bind(t3);
+    let pauseOnRead = true;
+    t3.threadState = async (environmentId, threadId) => {
+      const state = await threadState(environmentId, threadId);
+      if (pauseOnRead) pause().setPaused(true);
+      return state;
+    };
+    const from = t3.launches.length;
+
+    // Past the grace, the retry first reads the thread, and the owner pauses during that read.
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.task(read?.id ?? 0)).toMatchObject({ status: "running", threadId: null });
+
+    pauseOnRead = false;
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+    expect(t3.launches.at(-1)?.clientRequestId).toBe(read?.clientRequestId);
+  });
+
+  it("does not replay a usage read's lost thread launch while paused, and replays it after resume", async () => {
+    await makeReady();
+    // The setup threads are past their age, so the read starts a new thread, whose launch is lost.
+    clock += 5 * 60 * 60_000;
+    t3.hang = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await manager.startUsageRead("env-1");
+    const read = manager.latestTask("env-1", "usage");
+    expect(read).toMatchObject({ status: "running", threadId: null });
+    expect(events.launch(read?.clientRequestId ?? "")?.status).toBe("pending");
+    pause().setPaused(true);
+    t3.hang = false;
+    const from = t3.launches.length;
+
+    for (let i = 0; i < 4; i += 1) {
+      clock += 3 * 60_000;
+      await manager.tick();
+    }
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.task(read?.id ?? 0)).toMatchObject({ status: "running", threadId: null });
+
+    pause().setPaused(false);
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+    expect(t3.launches.at(-1)?.clientRequestId).toBe(read?.clientRequestId);
+    expect(manager.task(read?.id ?? 0)?.threadId).toBe(t3.launches.at(-1)?.threadId);
+  });
+
+  it("review: holds a replay of a lost launch when the factory pauses during its thread lookup", async () => {
+    await makeReady();
+    // The setup threads are past their age, so the read starts a new thread, whose launch is lost.
+    clock += 5 * 60 * 60_000;
+    t3.hang = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await manager.startUsageRead("env-1");
+    const read = manager.latestTask("env-1", "usage");
+    t3.hang = false;
+    const threadsTitled = t3.threadsTitled.bind(t3);
+    let pauseOnLookup = true;
+    t3.threadsTitled = async (environmentId, title) => {
+      const found = await threadsTitled(environmentId, title);
+      if (pauseOnLookup) pause().setPaused(true);
+      return found;
+    };
+    const from = t3.launches.length;
+
+    // Past the grace, the replay looks for the thread T3 may have started, and the owner pauses
+    // during that lookup.
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.task(read?.id ?? 0)).toMatchObject({ status: "running", threadId: null });
+    expect(events.launch(read?.clientRequestId ?? "")?.status).toBe("pending");
+
+    pauseOnLookup = false;
+    pause().setPaused(false);
+    clock += 3 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: read usage"]);
+    expect(t3.launches.at(-1)?.clientRequestId).toBe(read?.clientRequestId);
+    expect(manager.task(read?.id ?? 0)?.threadId).toBe(t3.launches.at(-1)?.threadId);
+  });
+
+  it("review: holds a scheduled redeploy queued behind a check until resume", async () => {
+    await makeReady();
+    // A usage read holds the setup thread when the timed redeploy falls due.
+    clock += 7 * 60 * 60_000;
+    await manager.startUsageRead("env-1");
+    await manager.tick();
+    expect(manager.latestTask("env-1", "deploy")).toMatchObject({
+      status: "running",
+      threadId: null,
+      detail: { scheduled: true },
+    });
+    pause().setPaused(true);
+    const from = t3.launches.length;
+    const usageRun = `t${String(from)}`;
+
+    // The read ends, and the pause outlasts the deploy's own timeout.
+    finishThread(usageRun, usageReply(5));
+    await manager.tick();
+    clock += 40 * 60_000;
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.latestTask("env-1", "deploy")).toMatchObject({
+      status: "running",
+      threadId: null,
+    });
+
+    pause().setPaused(false);
+    await manager.tick();
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: deploy config"]);
+    expect(manager.latestTask("env-1", "deploy")?.status).toBe("running");
+  });
+
+  it("runs the owner's deploy in place of a timed redeploy a pause holds", async () => {
+    await makeReady();
+    clock += 7 * 60 * 60_000;
+    await manager.startUsageRead("env-1");
+    const usageRun = `t${String(t3.launches.length)}`;
+    await manager.tick();
+    const held = manager.latestTask("env-1", "deploy");
+    expect(held).toMatchObject({ threadId: null, detail: { scheduled: true } });
+    pause().setPaused(true);
+    finishThread(usageRun, usageReply(5));
+    await manager.tick();
+    const from = t3.launches.length;
+
+    const task = await manager.deploy("env-1");
+    expect(task.id).not.toBe(held?.id);
+    expect(task.detail.scheduled).toBeUndefined();
+    expect(jobsSince(from)).toEqual(["Hephaestus: deploy config"]);
+    expect(manager.task(held?.id ?? 0)).toMatchObject({
+      status: "failed",
+      detail: { reason: "a deploy the owner started took its place" },
+    });
+  });
+
+  it("holds the checks that follow a timed redeploy which ends during a pause", async () => {
+    await makeReady();
+    clock += 7 * 60 * 60_000;
+    await manager.tick();
+    const deploy = t3.launches.length;
+    expect(jobsSince(deploy - 1)).toEqual(["Hephaestus: deploy config"]);
+    pause().setPaused(true);
+    const from = t3.launches.length;
+
+    finishThread(`t${String(deploy)}`, deployed(1, SHA));
+    await manager.tick();
+    await manager.tick();
+    expect(jobsSince(from)).toEqual([]);
+    expect(manager.latestTask("env-1", "test-claude")).toMatchObject({
+      status: "running",
+      threadId: null,
+      detail: { scheduled: true },
+    });
+
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from).sort()).toEqual(["Hephaestus: check Claude", "Hephaestus: check Codex"]);
+  });
+
+  it("still rolls out a version the owner deploys while paused", async () => {
+    await makeReady();
+    pause().setPaused(true);
+    events.recordThread({
+      environmentId: "env-1",
+      threadId: "busy",
+      title: "Implement",
+      providerInstanceId: FACTORY_CLAUDE,
+      model: "m",
+      configVersion: 1,
+      taskId: "1",
+      kind: "implement",
+    });
+    const next = store.createVersion({
+      document: sampleConfig(),
+      author: "t",
+      message: "next",
+      parentId: 1,
+    });
+    store.approve(next.id);
+    const from = t3.launches.length;
+    await manager.deployVersion(next.id);
+    // The worker's running thread holds the rollout, which the tick after it ends starts.
+    expect(t3.launches).toHaveLength(from);
+    events.setStatus("env-1", "busy", "completed");
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: deploy config"]);
+  });
+
+  it("starts no worktree cleanup until the factory is resumed", async () => {
+    await makeReady();
+    const tasks = new TaskStore(db, () => new Date(clock));
+    const { id } = tasks.create({ repo: "octo/app", issueNumber: null, title: "a finished task" });
+    db.prepare("UPDATE tasks SET stage = 'Done' WHERE id = ?").run(id);
+    tasks.update(id, { workerEnv: "env-1", branch: `factory/x-task-${String(id)}`, headSha: SHA });
+    pause().setPaused(true);
+    const from = t3.launches.length;
+    await manager.tick();
+    expect(t3.launches).toHaveLength(from);
+
+    pause().setPaused(false);
+    await manager.tick();
+    expect(jobsSince(from)).toEqual(["Hephaestus: remove finished worktrees"]);
   });
 });

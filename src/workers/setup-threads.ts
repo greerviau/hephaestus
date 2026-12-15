@@ -3,7 +3,7 @@ import { effortOf } from "../config/effort.js";
 import type { LaunchOptions, T3Adapter, ThreadItem } from "../t3/adapter.js";
 import { T3ToolError } from "../t3/connection.js";
 import { ENDED_STATUSES, type StoredThread, type ThreadEvents } from "../t3/events.js";
-import type { FactoryThreads } from "../t3/threads.js";
+import { LaunchHeldError, type FactoryThreads } from "../t3/threads.js";
 
 const MINUTE = 60_000;
 /** A setup thread takes no new turn once it is this old, so its context stays small. */
@@ -27,13 +27,18 @@ interface SetupTurn {
   /** The job's own request id, which keys its turn and makes a replay of a lost reply one turn. */
   clientRequestId: string;
   configVersion: number;
+  /**
+   * Whether the job may not be sent now, such as a scheduled job while the factory is paused. It
+   * is asked again just before the message goes, after any call to T3 that comes first.
+   */
+  held?: () => boolean;
 }
 
 /**
  * What a run of a turn came to: the thread it runs in, the setup thread being busy with another
- * turn, or T3 refusing to start a thread for it.
+ * turn, T3 refusing to start a thread for it, or the job held back unsent.
  */
-type TurnOutcome = { threadId: string } | { busy: true } | { refused: string };
+type TurnOutcome = { threadId: string } | { busy: true } | { refused: string } | { held: true };
 
 interface TurnRow {
   client_request_id: string;
@@ -258,12 +263,22 @@ export class SetupThreads {
             message: turn.message,
             clientRequestId,
           },
-          { configVersion: turn.configVersion, taskId: null, kind: "setup" },
+          {
+            configVersion: turn.configVersion,
+            taskId: null,
+            kind: "setup",
+            ...(turn.held === undefined ? {} : { held: turn.held }),
+          },
         );
       } catch (error) {
         if (error instanceof T3ToolError) {
           this.end(clientRequestId, false);
           return { refused: error.message };
+        }
+        // Nothing went to T3, so the turn is dropped; a pending launch is replayed once it may run.
+        if (error instanceof LaunchHeldError) {
+          this.end(clientRequestId, false);
+          return { held: true };
         }
         throw error;
       }
@@ -323,6 +338,11 @@ export class SetupThreads {
         effort,
       });
     }
+    // Nothing was sent, so the turn is dropped and the thread is free; the job runs it again later.
+    if (turn.held?.() === true) {
+      this.end(clientRequestId, false);
+      return { held: true };
+    }
     return this.deliver(turn, threadId);
   }
 
@@ -347,6 +367,13 @@ export class SetupThreads {
       this.confirm(turn.clientRequestId);
       return { threadId };
     }
+    // No run of it started, so a held job drops the turn and is sent anew once it may run. The
+    // thread is on the run T3 just reported ended, not on the lost send's, so it takes turns again.
+    if (turn.held?.() === true) {
+      this.end(turn.clientRequestId, false);
+      this.events.setStatusIf(row.environment_id, threadId, "starting", state.status);
+      return { held: true };
+    }
     return this.deliver(turn, threadId);
   }
 
@@ -362,9 +389,13 @@ export class SetupThreads {
     return { threadId };
   }
 
-  /** Retires the thread a turn was meant for and starts a new thread with the turn. */
-  private replace(turn: SetupTurn): Promise<TurnOutcome> {
+  /**
+   * Retires the thread a turn was meant for and starts a new thread with the turn, unless the
+   * job is held now, as by a pause that landed during the T3 call that failed.
+   */
+  private async replace(turn: SetupTurn): Promise<TurnOutcome> {
     this.end(turn.clientRequestId, true);
+    if (turn.held?.() === true) return { held: true };
     return this.launch(turn);
   }
 

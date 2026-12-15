@@ -3,7 +3,7 @@ import { openStore } from "../../src/store.js";
 import { T3Adapter } from "../../src/t3/adapter.js";
 import { T3Connection } from "../../src/t3/connection.js";
 import { ThreadEvents } from "../../src/t3/events.js";
-import { FactoryThreads } from "../../src/t3/threads.js";
+import { FactoryThreads, LaunchHeldError } from "../../src/t3/threads.js";
 import { FakeFailure, FakeT3, delay } from "./fake-t3.js";
 
 let fake: FakeT3;
@@ -307,6 +307,27 @@ describe("FactoryThreads after a sign-in change", () => {
     });
 
     await expect(threads.launch(launch, record)).rejects.toThrow(/Offline/);
+
+    expect(started).toHaveLength(0);
+    expect(events.launch("task-7-implement-1")?.status).toBe("pending");
+  });
+
+  it("does not replay a pending launch whose held check says no after the lookup, and keeps it pending", async () => {
+    const { started } = sessionScopedT3();
+    events.recordLaunch(launch.clientRequestId, { ...launch, ...record });
+    let held = false;
+    const list = fake.tools.get("t3_thread_list");
+    if (list === undefined) throw new Error("no list tool");
+    // The hold starts while T3 lists the threads, as a pause that lands during the lookup.
+    fake.tools.set("t3_thread_list", async (args) => {
+      const result = await list(args);
+      held = true;
+      return result;
+    });
+
+    await expect(threads.launch(launch, { ...record, held: () => held })).rejects.toThrow(
+      LaunchHeldError,
+    );
 
     expect(started).toHaveLength(0);
     expect(events.launch("task-7-implement-1")?.status).toBe("pending");

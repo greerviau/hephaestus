@@ -806,6 +806,8 @@ const MIGRATIONS: string[] = [
      provider_instance_id TEXT NOT NULL
    );
    ALTER TABLE factory_threads ADD COLUMN sends INTEGER NOT NULL DEFAULT 0;`,
+  // Whether Hephaestus parked a task's board task because a pause holds it, to hand back on resume.
+  "ALTER TABLE tasks ADD COLUMN pause_parked INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const depths = new WeakMap<Database, number>();

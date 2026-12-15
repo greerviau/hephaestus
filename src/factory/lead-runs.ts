@@ -2,6 +2,7 @@ import type { Database } from "../store.js";
 import { ROLE_NAMES } from "../config/document.js";
 import { HermesTimeoutError, type HermesRun } from "../hermes/cli.js";
 import type { Pipeline } from "./pipeline.js";
+import type { FactoryPause } from "./pause.js";
 import { stageKind, type Task, type TaskEvent, type TaskStore } from "./tasks.js";
 
 /**
@@ -66,6 +67,8 @@ export class LeadRuns {
       /** Undefined while Hephaestus cannot start the lead. */
       hermes: () => HermesRun | undefined;
       pipeline: Pick<Pipeline, "escalateToOwner">;
+      /** The factory's and each project's pause; a held task's run waits for its resume. */
+      pause?: Pick<FactoryPause, "check">;
       now?: () => Date;
     },
   ) {
@@ -82,16 +85,20 @@ export class LeadRuns {
       .run(this.now().toISOString(), STOPPED);
   }
 
-  /** Starts a run for each task that waits on the lead, while fewer than LEAD_RUNS are in progress. */
+  /**
+   * Starts a run for each task that waits on the lead and no pause holds, while fewer than
+   * LEAD_RUNS are in progress.
+   */
   tick(): void {
     if (this.running.size >= LEAD_RUNS) return;
     const hermes = this.options.hermes();
     if (hermes === undefined) return;
+    const paused = this.options.pause?.check() ?? (() => undefined);
     const waiting = this.options.tasks
       .list(["Admitted", "Escalated"])
       // A task with a board task is the Hermes board's to run.
       .filter((task) => waitsOnLead(task) && task.hermesTaskId === null)
-      .filter((task) => !this.running.has(task.id))
+      .filter((task) => !this.running.has(task.id) && paused(task.repo) === undefined)
       // The lead decides on escalated tasks first, since each holds a thread slot meanwhile.
       .sort(
         (a, b) => Number(b.stage === "Escalated") - Number(a.stage === "Escalated") || a.id - b.id,

@@ -10,6 +10,7 @@ import type { HermesRun } from "./cli.js";
 import { gatewayUnitFile } from "./gateway.js";
 import { installModelPlugin, pluginDigest } from "./plugin.js";
 import { FactoryProfiles, shippedInstructionsChanged } from "./profiles.js";
+import type { FactoryPause } from "../factory/pause.js";
 
 import { ROLE_NAMES, type RoleName } from "../config/document.js";
 import { LEAD_RUNS } from "../factory/lead-runs.js";
@@ -61,6 +62,8 @@ interface SyncOptions {
   gatewayUnitPath: string;
   /** Where the factory profiles reach Hephaestus's MCP server. */
   mcpUrl: string;
+  /** The factory's pause, whose marker the roles' cron jobs read once the root exists. */
+  pause?: Pick<FactoryPause, "syncMarker">;
 }
 
 /**
@@ -71,6 +74,7 @@ interface SyncOptions {
 export async function syncFactoryHermes(options: SyncOptions): Promise<void> {
   const { paths, run } = options;
   mkdirSync(paths.hermes, { recursive: true, mode: 0o700 });
+  options.pause?.syncMarker();
   const hermes = { root: paths.hermes, run };
 
   // Tasks move only through Hephaestus: no model-driven triage, and no Hermes

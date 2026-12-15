@@ -12,6 +12,7 @@ import {
 import type { ConfigStore } from "../config/store.js";
 import { getMeta, setMeta } from "../meta.js";
 import type { T3Adapter } from "../t3/adapter.js";
+import type { FactoryPause } from "../factory/pause.js";
 import { TaskStore } from "../factory/tasks.js";
 import { parseUsageRead, type WorkerUsage } from "../factory/usage.js";
 import { utcMinute } from "../time.js";
@@ -248,6 +249,8 @@ interface WorkerManagerOptions {
   activeThreads?: (environmentId: string, title: string) => Promise<string[]>;
   /** T3's provider list on a worker, when T3 offers it to Hephaestus; undefined when it does not. */
   instances?: (environmentId: string) => Promise<InstanceReport[] | undefined>;
+  /** The factory's pause, which holds the jobs Hephaestus starts on its own schedule. */
+  pause?: Pick<FactoryPause, "paused">;
   now?: () => Date;
 }
 
@@ -298,6 +301,16 @@ const TIMEOUTS: Record<TaskKind, number> = {
   cleanup: 15 * MINUTE,
   worktrees: 15 * MINUTE,
 };
+/**
+ * Jobs only Hephaestus's own schedule starts, which a pause holds even after they were queued.
+ * Other kinds are held the same way when their detail says `scheduled`, such as a timed redeploy.
+ */
+const SCHEDULED_JOBS: ReadonlySet<TaskKind> = new Set(["usage", "worktrees"]);
+
+/** Whether Hephaestus's own schedule queued this job, rather than the owner. */
+function scheduledJob(kind: TaskKind, detail: Record<string, unknown>): boolean {
+  return SCHEDULED_JOBS.has(kind) || detail.scheduled === true;
+}
 /** A launch whose reply never came is replayed, with the same request id, after this. */
 const LAUNCH_GRACE_MS = 2 * MINUTE;
 /** How long after a check hit a usage limit it runs again, when T3 does not say when the limit resets. */
@@ -780,7 +793,7 @@ export class WorkerManager {
     return this.serialized(async () => {
       const desired = this.desired();
       if (desired === undefined) throw new Error("Deploy a version from Config first.");
-      const running = this.latestTask(environmentId, "deploy");
+      const running = this.replaceHeldDeploy(this.latestTask(environmentId, "deploy"));
       if (running?.status === "running") return running;
       if (this.deployThreadRunning(environmentId)) {
         throw new Error(
@@ -811,6 +824,7 @@ export class WorkerManager {
   private async startDeploy(
     environmentId: string,
     desired: DesiredDeploy,
+    scheduled = false,
   ): Promise<WorkerTask | undefined> {
     // Only these titles, so an owner's own thread that names Hephaestus holds nothing back.
     const titles = [DEPLOY_THREAD_TITLE, ...Object.values(SETUP_THREAD_TITLES)];
@@ -830,30 +844,55 @@ export class WorkerManager {
       "deploy",
       deployMessage(desired.version, desired.sha, desired.url, desired.tag),
       { version: desired.version, sha: desired.sha },
-      repair.length === 0 ? {} : { repair },
+      { ...(repair.length === 0 ? {} : { repair }), ...(scheduled ? { scheduled: true } : {}) },
     );
+  }
+
+  /**
+   * Ends a timed redeploy a pause holds unsent, so a deploy the owner starts runs in its place
+   * instead of waiting for resume behind it; any other deploy is given back as it is.
+   */
+  private replaceHeldDeploy(task: WorkerTask | undefined): WorkerTask | undefined {
+    if (
+      task?.status !== "running" ||
+      task.threadId !== null ||
+      task.detail.scheduled !== true ||
+      !this.paused() ||
+      this.setup.turnOf(task.clientRequestId) !== undefined ||
+      this.options.events.launch(task.clientRequestId) !== undefined
+    ) {
+      return task;
+    }
+    this.fail(task, "a deploy the owner started took its place");
+    return this.task(task.id);
   }
 
   /**
    * Deploys the desired version to each enabled worker that does not run it,
    * once its factory threads have finished. A failed deploy is retried after
-   * a pause, and a worker is deployed again every few hours.
+   * a wait, and a worker is deployed again every few hours, except while the
+   * factory is paused.
    */
   private reconcile(): Promise<void> {
     return this.serialized(() => this.reconcileNow(false));
   }
 
   private async reconcileNow(now: boolean): Promise<void> {
+    const paused = !now && this.paused();
     for (const { environmentId } of this.workers()) {
       // The target and the worker are read again for each launch.
       const desired = this.desired();
       const worker = this.worker(environmentId);
       if (desired === undefined || worker === undefined || !worker.enabled) continue;
-      const last = this.latestTask(environmentId, "deploy");
-      if (last?.status === "running" || this.deployThreadRunning(environmentId)) continue;
-      if (this.runningFactoryThreads(environmentId) > 0) continue;
       const current =
         worker.deployedVersion === desired.version && worker.deployedSha === desired.sha;
+      const queued = this.latestTask(environmentId, "deploy");
+      // A version the owner deploys is not held, so it takes a held timed redeploy's place.
+      const last = now || !current ? this.replaceHeldDeploy(queued) : queued;
+      if (last?.status === "running" || this.deployThreadRunning(environmentId)) continue;
+      if (this.runningFactoryThreads(environmentId) > 0) continue;
+      // A version the owner deployed still rolls out; only the timed redeploys and repairs wait.
+      if (current && paused) continue;
       const age = last === undefined ? Infinity : this.now().getTime() - Date.parse(last.updatedAt);
       if (
         current &&
@@ -864,8 +903,9 @@ export class WorkerManager {
       ) {
         continue;
       }
-      if (!now && last?.status === "failed" && age < DEPLOY_RETRY_MS) continue;
-      await this.startDeploy(environmentId, desired);
+      // A held redeploy just replaced is no failed deploy to wait out.
+      if (!now && last?.status === "failed" && last === queued && age < DEPLOY_RETRY_MS) continue;
+      await this.startDeploy(environmentId, desired, current && !now);
     }
   }
 
@@ -881,17 +921,20 @@ export class WorkerManager {
    * Starts a test turn on both factory instances. One no coding job uses is tested too, so the
    * Models page can tell which providers the workers can run.
    */
-  async startTests(environmentId: string): Promise<void> {
-    await this.startOnce(environmentId, "test-claude", testTurnMessage());
-    await this.startOnce(environmentId, "test-codex", testTurnMessage());
+  async startTests(environmentId: string, scheduled = false): Promise<void> {
+    const detail = scheduled ? { scheduled: true } : {};
+    await this.startOnce(environmentId, "test-claude", testTurnMessage(), detail);
+    await this.startOnce(environmentId, "test-codex", testTurnMessage(), detail);
   }
 
   /**
    * Starts a thread that reads the usage of the worker's own Claude and Codex sign-ins, when the
    * last read is older than WORKER_USAGE_MS or came before a deploy or sign-in that finished
-   * since. A worker not deployed, or with a deploy, sign-in, or read under way, waits.
+   * since. A worker not deployed, or with a deploy, sign-in, or read under way, waits, and so
+   * does every worker while the factory is paused.
    */
   async startUsageRead(environmentId: string): Promise<void> {
+    if (this.paused()) return;
     const worker = this.worker(environmentId);
     if (worker?.enabled !== true || worker.deployedVersion === null) return;
     const busy = (["deploy", "claude-sign-in", "codex-sign-in", "usage"] as const).some(
@@ -939,10 +982,11 @@ export class WorkerManager {
     environmentId: string,
     kind: TaskKind,
     message: string,
+    detail: Record<string, unknown> = {},
   ): Promise<WorkerTask> {
     const running = this.latestTask(environmentId, kind);
     if (running?.status === "running") return running;
-    return this.start(environmentId, kind, message, {});
+    return this.start(environmentId, kind, message, {}, detail);
   }
 
   private async start(
@@ -972,7 +1016,8 @@ export class WorkerManager {
         at,
         at,
       ).lastInsertRowid;
-    await this.launch(id);
+    // Checked as the job would be sent, so one queued as a pause began waits for resume.
+    if (!(this.paused() && scheduledJob(kind, detail))) await this.launch(id);
     const task = this.task(id);
     if (task === undefined) throw new Error(`Worker task ${String(id)} vanished.`);
     return task;
@@ -1027,6 +1072,8 @@ export class WorkerManager {
           message: row.message,
           clientRequestId,
           configVersion,
+          // Asked again as the message goes, since a pause can land while T3 moves the thread.
+          held: () => this.paused() && scheduledJob(kind, this.task(id)?.detail ?? {}),
         });
       } catch (error) {
         console.error(`Running ${kind} on ${environmentId} got no reply from T3`, error);
@@ -1276,8 +1323,14 @@ export class WorkerManager {
     }
     await this.reconcile();
     await this.checkInstances();
+    // Both start threads on Hephaestus's own schedule, which a pause holds until resume.
+    if (this.paused()) return;
     await this.recheckLimited();
     await this.removeWorktrees();
+  }
+
+  private paused(): boolean {
+    return this.options.pause?.paused() === true;
   }
 
   /**
@@ -1390,7 +1443,8 @@ export class WorkerManager {
       this.latestTask(task.environmentId, signIn, "succeeded"),
     ];
     if (!certifies(task, after)) {
-      await this.startOnce(task.environmentId, task.kind, testTurnMessage());
+      const scheduled = task.detail.scheduled === true ? { scheduled: true } : {};
+      await this.startOnce(task.environmentId, task.kind, testTurnMessage(), scheduled);
     }
   }
 
@@ -1423,29 +1477,41 @@ export class WorkerManager {
         const task = this.latestTask(environmentId, kind);
         if (task?.status !== "failed" || task.detail.limited !== true) continue;
         if (at < limitRecheckAt(task)) continue;
-        await this.startOnce(environmentId, kind, testTurnMessage());
+        await this.startOnce(environmentId, kind, testTurnMessage(), { scheduled: true });
       }
     }
   }
 
   private async advance(task: WorkerTask): Promise<void> {
-    const age = this.now().getTime() - Date.parse(task.createdAt);
     if (task.threadId === null) {
       const turn = this.setup.turnOf(task.clientRequestId);
       const launch = this.options.events.launch(task.clientRequestId);
       if (turn?.sent === true && turn.threadId !== null) {
         this.update(task.id, { threadId: turn.threadId });
       } else if (turn === undefined && launch === undefined) {
+        // A job Hephaestus queued on its own schedule stays unsent through a pause, and its wait
+        // for the setup thread counts again from resume, so resuming does not fail it.
+        if (this.paused() && scheduledJob(task.kind, task.detail)) {
+          this.update(task.id, { detail: { ...task.detail, waitFrom: this.now().toISOString() } });
+          return;
+        }
+        const waitFrom =
+          typeof task.detail.waitFrom === "string" ? task.detail.waitFrom : undefined;
+        const waited = this.now().getTime() - Date.parse(waitFrom ?? task.createdAt);
         // Nothing was sent: the job waits for its setup thread to finish another turn. A check
         // that never ran says nothing about the sign-in, so it waits, as the turn ahead of it ends.
         const check = task.kind === "test-claude" || task.kind === "test-codex";
-        if (!check && age > TIMEOUTS[task.kind]) {
+        if (!check && waited > TIMEOUTS[task.kind]) {
           this.fail(task, "its setup thread stayed busy with other jobs; try again");
         } else await this.launch(task.id);
       } else if (turn === undefined && launch?.status === "launched" && launch.threadId !== null) {
         this.update(task.id, { threadId: launch.threadId });
       } else if (turn === undefined && launch?.status === "failed") {
         this.fail(task, "T3 would not start the thread");
+      } else if (this.paused() && scheduledJob(task.kind, task.detail)) {
+        // A send or launch whose reply was lost is not tried again while paused; the touch keeps
+        // its tries and its grace counting from resume.
+        this.update(task.id, { detail: { ...task.detail, waitFrom: this.now().toISOString() } });
       } else if (this.now().getTime() - Date.parse(task.updatedAt) > LAUNCH_GRACE_MS) {
         const attempts = typeof task.detail.attempts === "number" ? task.detail.attempts : 1;
         if (attempts >= LAUNCH_ATTEMPTS) {
@@ -1522,7 +1588,8 @@ export class WorkerManager {
         // A provider session started before the deploy may not see the instances it wrote.
         this.setup.retireInstances(task.environmentId, [FACTORY_CLAUDE, FACTORY_CODEX]);
         // A deploy can add or repair the instances, so their sign-in is checked again.
-        await this.startTests(task.environmentId);
+        // The checks after a timed redeploy are part of it, so a pause holds them too.
+        await this.startTests(task.environmentId, task.detail.scheduled === true);
         return;
       }
       case "claude-sign-in":

@@ -96,7 +96,7 @@ async function queuedRestart(h: Harness): Promise<number> {
   h.github.prs.set(5, pr(5, SHA));
   await h.pipeline.escalateToOwner(id, "check the PR");
   await h.pipeline.sendToLead(id, "go on");
-  h.pipeline.setPaused(true);
+  h.pipeline.pause.setPaused(true);
   await h.pipeline.startWork(id, "new brief");
   return id;
 }
@@ -744,7 +744,7 @@ describe("Pipeline", () => {
       const id = admitted(h);
       await h.pipeline.escalateToOwner(id, "needs a decision");
       await h.pipeline.sendToLead(id, "go on");
-      h.pipeline.setPaused(true);
+      h.pipeline.pause.setPaused(true);
       await h.pipeline[restart](id, "Try the other parser.");
       expect(h.tasks.get(id)).toMatchObject({ stage: "Queued", restarts: 1 });
 
@@ -899,12 +899,12 @@ describe("Pipeline", () => {
     await h.pipeline.queue(id, "brief");
     h.limit("t1");
     await h.pipeline.tick();
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     h.setClock(Date.parse("2026-11-25T12:31:00Z"));
     await h.pipeline.tick();
     expect(h.t3.sends).toHaveLength(0);
     expect(h.tasks.get(id).waiting).toBe("The factory is paused.");
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     // A held send is tried again a minute later.
     await h.pipeline.tick();
     expect(h.t3.sends).toHaveLength(0);
@@ -1541,12 +1541,12 @@ describe("Pipeline", () => {
       config.factory.limits.threadsPerWorker = 1;
     });
     const first = admitted(h);
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.queue(first, "brief");
     expect(h.t3.launches).toHaveLength(0);
     expect(h.tasks.get(first).waiting).toBe("The factory is paused.");
 
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     await h.pipeline.tick();
     expect(h.t3.launches).toHaveLength(1);
 
@@ -2651,14 +2651,14 @@ describe("Pipeline", () => {
     h.github.prs.set(5, pr(5, SHA));
     await h.pipeline.escalateToOwner(id, "check the PR");
     await h.pipeline.sendToLead(id, "go on");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     await h.pipeline.startWork(id, "new brief");
     expect(h.tasks.get(id).pendingMessage).not.toBeNull();
 
     h.github.prs.set(5, pr(5, SHA, { state: "MERGED", mergeSha: MERGE }));
     h.github.ownMerges.add(MERGE);
     const sends = h.t3.sends.length;
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     await h.pipeline.tick();
     await h.pipeline.tick();
     expect(h.t3.sends).toHaveLength(sends);
@@ -2705,7 +2705,7 @@ describe("Pipeline", () => {
     const h = harness();
     const id = await queuedRestart(h);
     h.tasks.transition(id, "Escalated", "to the lead: again", { escalatedTo: "lead" });
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     // Another task's launch holds the launch queue until released.
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => {
@@ -2738,7 +2738,7 @@ describe("Pipeline", () => {
   it("says why a queued message waits when the PR cannot be read, and sends nothing", async () => {
     const h = harness();
     const id = await queuedRestart(h);
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     h.github.mergeState = () => Promise.reject(new Error("HTTP 503"));
     const sends = h.t3.sends.length;
     await h.pipeline.tick();
@@ -2749,10 +2749,10 @@ describe("Pipeline", () => {
   it("holds a queued message when a pause lands during the merge read", async () => {
     const h = harness();
     const id = await queuedRestart(h);
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     const state = h.github.mergeState.bind(h.github);
     h.github.mergeState = (repo, number) => {
-      h.pipeline.setPaused(true);
+      h.pipeline.pause.setPaused(true);
       return state(repo, number);
     };
     const sends = h.t3.sends.length;
@@ -2775,7 +2775,7 @@ describe("Pipeline", () => {
   it("does not send a queued message to a worker that stopped being ready during the read", async () => {
     const h = harness();
     const id = await queuedRestart(h);
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     const state = h.github.mergeState.bind(h.github);
     h.github.mergeState = (repo, number) => {
       // The owner turns the worker off while the PR is read.
@@ -3384,7 +3384,7 @@ describe("Pipeline usage-limit waits", () => {
       h.t3.threadState = (environmentId: string, threadId: string) => {
         reads += 1;
         // The second read is the one right before the send.
-        if (reads === 2 && change === "pause") h.pipeline.setPaused(true);
+        if (reads === 2 && change === "pause") h.pipeline.pause.setPaused(true);
         if (reads === 2 && change === "snooze") {
           h.t3.states.set(threadId, {
             status: "failed",
@@ -3544,13 +3544,13 @@ describe("Pipeline backup models", () => {
     const h = withBackup();
     const id = admitted(h);
     await h.pipeline.queue(id, "brief");
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     h.limit("t1", undefined, "r1");
     await h.pipeline.tick();
     expect(h.t3.configures).toHaveLength(0);
     expect(h.tasks.get(id).limitUntil).not.toBeNull();
 
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     await h.pipeline.tick();
     expect(h.t3.configures).toHaveLength(1);
     expect(h.t3.sends).toHaveLength(1);
@@ -3855,7 +3855,7 @@ describe("Pipeline backup models, edge cases", () => {
     const configure = h.t3.configure.bind(h.t3);
     h.t3.configure = async (...args) => {
       await configure(...args);
-      h.pipeline.setPaused(true);
+      h.pipeline.pause.setPaused(true);
     };
     await h.pipeline.tick();
     expect(h.t3.configures).toHaveLength(1);
@@ -3864,7 +3864,7 @@ describe("Pipeline backup models, edge cases", () => {
       /^The thread moved to gpt-6.2-sol after the usage limit/,
     );
 
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     await h.pipeline.tick();
     expect(h.t3.configures).toHaveLength(1);
     expect(h.t3.sends).toHaveLength(1);
@@ -4271,14 +4271,14 @@ describe("Pipeline lost replies and races", () => {
     h.t3.sendLostReplies = 1;
     await expect(h.pipeline.startWork(id, "Use the v2 API.")).rejects.toThrow(/lost/);
     // T3 took the message, so the thread runs; a pause holds the retry of the send.
-    h.pipeline.setPaused(true);
+    h.pipeline.pause.setPaused(true);
     h.github.prs.set(5, pr(5, SHA, { state: "MERGED", mergeSha: MERGE }));
     h.github.ownMerges.add(MERGE);
     h.setClock(Date.parse("2026-11-25T12:06:00Z"));
     await h.pipeline.tick();
     expect(h.tasks.get(id).stage).toBe("Implementing");
 
-    h.pipeline.setPaused(false);
+    h.pipeline.pause.setPaused(false);
     h.finish("t1", implementResult(5, SHA));
     await h.pipeline.tick();
     await h.pipeline.tick();

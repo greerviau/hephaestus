@@ -48,7 +48,7 @@ function shellHolds(factory: Pick<FactoryPages, "usage">): ShellHold[] | undefin
 /** Reads what the sidebar shows for a request; the server calls it once per page. */
 export function shellSource(factory: FactoryPages): ShellSource {
   return (request, url): Shell => {
-    const paused = read("the pause switch", () => factory.pipeline.paused());
+    const paused = read("the pause switch", () => factory.pipeline.pause.paused());
     const running = read("running threads", () => factory.pipeline.runningThreads());
     const projects = factoryProjects(factory);
     const project = chosen(cookie(request, PROJECT_COOKIE), projects);

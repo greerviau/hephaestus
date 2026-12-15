@@ -195,7 +195,9 @@ describe("layout", () => {
     expect(html).toContain('<span class="st t-run"><span class="dot"></span>Running</span>');
     expect(html).toContain('<button type="button" popovertarget="pause-dialog">Pause</button>');
     expect(html).toContain('<div class="dlg" id="pause-dialog" popover role="dialog"');
-    expect(html).toContain("The 2 running threads finish.");
+    expect(html).toContain(
+      "<p>No task thread starts or resumes, and no task planning, scheduled audit, Triage suggestion, self-improvement run, or worker check starts, until you resume. The 2 running threads finish.</p>",
+    );
     expect(html).toContain('<button type="submit" class="primary">Pause factory</button>');
   });
 

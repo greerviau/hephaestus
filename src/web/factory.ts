@@ -100,10 +100,7 @@ export interface FactoryPages {
   scripts?: Pick<ScriptProposals, "find" | "waiting" | "evidence" | "issue" | "approve" | "reject">;
   pipeline: Pick<
     Pipeline,
-    | "paused"
-    | "setPaused"
-    | "pausedProjects"
-    | "setProjectPaused"
+    | "pause"
     | "approveMerge"
     | "setHoldMerge"
     | "sendToLead"
@@ -873,7 +870,7 @@ export function factoryActionRoutes(factory: FactoryPages): Route[] {
           context,
           "/",
           () => {
-            pipeline.setPaused(pause);
+            pipeline.pause.setPaused(pause);
             return Promise.resolve();
           },
           pause ? "paused" : "resumed",
@@ -890,7 +887,7 @@ export function factoryActionRoutes(factory: FactoryPages): Route[] {
           context,
           "/projects",
           (fields) => {
-            pipeline.setProjectPaused(text(fields, "repo"), pause);
+            pipeline.pause.setProjectPaused(text(fields, "repo"), pause);
             return Promise.resolve();
           },
           pause ? "project-paused" : "project-resumed",

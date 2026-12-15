@@ -182,6 +182,27 @@ describe("FactoryBoard", () => {
     );
   });
 
+  it("holds only a waiting task, and reports a claimed one as not held", async () => {
+    const { hermes, board: b } = board();
+    hermes.answer(
+      (args) => args.includes("t_1"),
+      JSON.stringify({ ok: true, status: "scheduled" }),
+    );
+    hermes.answer((args) => args.includes("t_2"), JSON.stringify({ ok: true, status: "running" }));
+    hermes.answer(
+      (args) => args.includes("t_9"),
+      JSON.stringify({ refused: "Task t_9 is not on board factory." }),
+    );
+
+    await expect(b.holdWaiting("t_1", "Paused")).resolves.toBe(true);
+    await expect(b.holdWaiting("t_2", "Paused")).resolves.toBe(false);
+    await expect(b.holdWaiting("t_9", "Paused")).rejects.toThrow(/Holding task t_9 failed/);
+    expect(hermes.lines().slice(0, 2)).toEqual([
+      "hephaestus park --board=factory --waiting -- t_1 Paused",
+      "hephaestus park --board=factory --waiting -- t_2 Paused",
+    ]);
+  });
+
   it("records Done only after the task completes, and archives for Abandoned", async () => {
     const { hermes, board: b } = board();
     let status = "blocked";

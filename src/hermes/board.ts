@@ -284,6 +284,15 @@ export class FactoryBoard {
     }
   }
 
+  /**
+   * Parks a task as `scheduled` only while no worker has claimed it, in one transaction, and notes
+   * why. A claimed task keeps its run; false says the task is not parked.
+   */
+  async holdWaiting(id: string, note: string): Promise<boolean> {
+    const result = await this.plugin(`Holding task ${id}`, ["park", "--waiting", "--", id, note]);
+    return result.status === "scheduled";
+  }
+
   private async schedule(id: string, current: string, reason: string): Promise<void> {
     if (current === "triage") await this.moveTask(id, "scheduled");
     else if (current !== "scheduled") await this.kanban("schedule", "--", id, reason);

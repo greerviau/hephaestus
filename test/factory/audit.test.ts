@@ -1098,6 +1098,7 @@ describe("Audits", () => {
         config: () => h.config,
         projects: new FactoryProjects(() => h.config.projects),
         hermes: () => hermes,
+        pause: h.pipeline.pause,
         timeZone: () => "UTC",
         now: () => clock.now,
         syncEveryMs: 5,
@@ -1393,6 +1394,95 @@ Quote the lines.`,
     await audit.tick();
     expect(hermes).toHaveBeenCalledTimes(4);
     expect(launches).toBeLessThan(6);
+  });
+
+  describe("while paused", () => {
+    const projects = (config: Harness["config"]): void => {
+      config.projects["octo/lib"] = { policy: { preset: "standard", overrides: {} } };
+      setAudits(config, "octo/app", [{ enabled: true }]);
+      setAudits(config, "octo/lib", [{ enabled: true }]);
+    };
+
+    it("skips a scheduled run while the factory is paused, starting no session, and runs on the next time after resume", async () => {
+      const h = harness(projects);
+      const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const { audits: audit, runs } = audits(h, hermes, clock);
+      await audit.tick();
+      h.pipeline.pause.setPaused(true);
+
+      clock.now = new Date("2026-12-07T03:00:30Z");
+      await audit.tick();
+      expect(hermes).not.toHaveBeenCalled();
+      for (const repo of ["octo/app", "octo/lib"]) {
+        expect(runs.latest(repo, ["Design drift"]).get("Design drift")).toMatchObject({
+          outcome: "skipped",
+          error: "The factory is paused.",
+          filed: [],
+        });
+        expect(audit.status(repo).get("Design drift")?.nextRunAt).toBe("2026-12-14T03:00:00.000Z");
+      }
+
+      // Resuming starts nothing for the skipped time; the next time runs as usual.
+      h.pipeline.pause.setPaused(false);
+      clock.now = new Date("2026-12-07T03:01:30Z");
+      await audit.tick();
+      expect(hermes).not.toHaveBeenCalled();
+      clock.now = new Date("2026-12-14T03:00:30Z");
+      await audit.tick();
+      expect(hermes.mock.calls.map((call) => headline(call[0]))).toEqual([
+        named("Design drift", "octo/app"),
+        named("Design drift", "octo/lib"),
+      ]);
+    });
+
+    it("skips only the paused project's audits, and still runs another project's", async () => {
+      const h = harness(projects);
+      const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const { audits: audit, runs } = audits(h, hermes, clock);
+      await audit.tick();
+      h.pipeline.pause.setProjectPaused("octo/app", true);
+
+      clock.now = new Date("2026-12-07T03:00:30Z");
+      await audit.tick();
+      expect(hermes.mock.calls.map((call) => headline(call[0]))).toEqual([
+        named("Design drift", "octo/lib"),
+      ]);
+      expect(runs.latest("octo/app", ["Design drift"]).get("Design drift")).toMatchObject({
+        outcome: "skipped",
+        error: "The project octo/app is paused.",
+      });
+
+      h.pipeline.pause.setProjectPaused("octo/app", false);
+      clock.now = new Date("2026-12-14T03:00:30Z");
+      await audit.tick();
+      expect(hermes.mock.calls.slice(1).map((call) => headline(call[0]))).toEqual([
+        named("Design drift", "octo/app"),
+        named("Design drift", "octo/lib"),
+      ]);
+    });
+
+    it("keeps a Run now request queued while paused and runs it on the first pass after resume", async () => {
+      const h = harness(projects);
+      const hermes = vi.fn<HermesRun>(() => Promise.resolve(""));
+      const clock = { now: new Date("2026-12-06T12:00:00Z") };
+      const { audits: audit } = audits(h, hermes, clock);
+      await audit.tick();
+      h.pipeline.pause.setPaused(true);
+      expect(audit.request("octo/app", "Design drift")).toBe("queued");
+
+      await audit.tick();
+      expect(hermes).not.toHaveBeenCalled();
+      expect(audit.status("octo/app").get("Design drift")).toMatchObject({ queued: true });
+
+      h.pipeline.pause.setPaused(false);
+      await audit.tick();
+      expect(hermes.mock.calls.map((call) => headline(call[0]))).toEqual([
+        named("Design drift", "octo/app"),
+      ]);
+      expect(audit.status("octo/app").get("Design drift")).toMatchObject({ queued: false });
+    });
   });
 
   describe("Run now", () => {

@@ -8,6 +8,7 @@ import {
   type FactoryConfig,
 } from "../config/document.js";
 import { NotAFactoryProjectError } from "./projects.js";
+import { pauseParkNote, type FactoryPause } from "./pause.js";
 import { resolvePolicy } from "../config/policy.js";
 import { projectAudits, type AuditAdmission } from "../config/audit.js";
 import type { CreatedTask, FactoryBoard } from "../hermes/board.js";
@@ -267,7 +268,7 @@ interface TreeNode {
 }
 
 /** What admission does on the Hermes board; absent when the factory Hermes root is not set up. */
-type Board = Pick<FactoryBoard, "createTasks" | "park">;
+type Board = Pick<FactoryBoard, "createTasks" | "park" | "holdWaiting">;
 
 /** An admitted task that needs its board task, and the notes that task carries. */
 interface Boarding {
@@ -277,6 +278,8 @@ interface Boarding {
   note: string | undefined;
   /** Why the task is deferred; its board task is created parked with this note. */
   park: string | undefined;
+  /** Whether `park` is a pause's, which the pipeline ends when the pause does. */
+  pauseParked?: boolean;
 }
 
 interface IntakeOptions {
@@ -298,6 +301,8 @@ interface IntakeOptions {
   /** The config in force: the deployed version. */
   config: () => FactoryConfig | undefined;
   board?: () => Board | undefined;
+  /** The factory's and each project's pause; a held task's board task is created parked. */
+  pause?: Pick<FactoryPause, "check">;
   /** Abandons a task through the pipeline, so it cannot race a launch for the same task. */
   abandon?: (taskId: number, reason: string) => Promise<unknown>;
   now?: () => Date;
@@ -1873,9 +1878,15 @@ export class Intake {
    * makes a repeat of a call whose reply was lost find the same board task. Says whether they have
    * them now. A deferred task's board task that the key finds still with the lead is parked then.
    */
-  private async createBoardTasks(boarding: readonly Boarding[]): Promise<boolean> {
+  private async createBoardTasks(requested: readonly Boarding[]): Promise<boolean> {
     const board = this.options.board?.();
-    if (board === undefined || boarding.length === 0) return true;
+    if (board === undefined || requested.length === 0) return true;
+    // A held task is parked from the start, so the board's dispatcher never gives it to the lead.
+    const paused = this.options.pause?.check() ?? (() => undefined);
+    const boarding = requested.map((each) => {
+      const held = each.park === undefined ? paused(each.issue.repo) : undefined;
+      return held === undefined ? each : { ...each, park: pauseParkNote(held), pauseParked: true };
+    });
     let created: CreatedTask[];
     try {
       created = await board.createTasks(
@@ -1892,18 +1903,36 @@ export class Intake {
       return false;
     }
     transaction(this.db, () => {
-      boarding.forEach(({ taskId }, index) => {
-        const hermesTaskId = created[index]?.id;
-        if (hermesTaskId !== undefined) this.options.tasks.update(taskId, { hermesTaskId });
+      boarding.forEach(({ taskId, pauseParked }, index) => {
+        const made = created[index];
+        if (made !== undefined) {
+          this.options.tasks.update(taskId, {
+            hermesTaskId: made.id,
+            pauseParked: pauseParked === true && made.status === "scheduled",
+          });
+        }
       });
     });
-    for (const [index, { taskId, park }] of boarding.entries()) {
+    // Asked again after the board call, so a pause that landed during it parks the new tasks too.
+    const pausedNow = this.options.pause?.check() ?? (() => undefined);
+    for (const [index, { taskId, issue, park, pauseParked }] of boarding.entries()) {
       const made = created[index];
-      if (park === undefined || made === undefined || made.status === "scheduled") continue;
+      if (made === undefined || made.status === "scheduled") continue;
+      const reason = park === undefined ? pausedNow(issue.repo) : undefined;
+      const held =
+        pauseParked === true ? park : reason === undefined ? undefined : pauseParkNote(reason);
       try {
-        await board.park(made.id, park);
+        if (held !== undefined) {
+          // A pause parks only a task no worker claimed; a claimed run goes on, and the
+          // pipeline parks the task once it waits again.
+          if (await board.holdWaiting(made.id, held)) {
+            this.options.tasks.update(taskId, { pauseParked: true });
+          }
+        } else if (park !== undefined) {
+          await board.park(made.id, park);
+        }
       } catch (error) {
-        console.error(`Parking the Hermes task of deferred task ${String(taskId)} failed`, error);
+        console.error(`Parking the Hermes task of task ${String(taskId)} failed`, error);
       }
     }
     return true;

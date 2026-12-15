@@ -643,6 +643,8 @@ export interface FakeBoardState {
   readFails: boolean;
   /** Makes hand-backs fail, as for a task Hermes cannot move. */
   handBackFails: boolean;
+  /** The tasks a Hermes worker has claimed and is running now. */
+  claimed: Set<string>;
 }
 export function harness(configure: (config: FactoryConfig) => void = () => undefined): Harness {
   let clock = Date.parse("2026-11-25T12:00:00Z");
@@ -682,6 +684,7 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
     reads: 0,
     readFails: false,
     handBackFails: false,
+    claimed: new Set(),
   };
   const recordingBoard: PipelineBoard = {
     setStage: (id, stage, threadId) => {
@@ -711,6 +714,12 @@ export function harness(configure: (config: FactoryConfig) => void = () => undef
     park: (id, note) => {
       board.push(`${id} park: ${note}`);
       return Promise.resolve();
+    },
+    holdWaiting: (id, note) => {
+      // A task a worker claimed, or one Hermes or the lead blocked, is not waiting, so it stays.
+      if (hermes.claimed.has(id) || hermes.parked.has(id)) return Promise.resolve(false);
+      board.push(`${id} park: ${note}`);
+      return Promise.resolve(true);
     },
   };
   const usage: Harness["usage"] = { holds: new Map(), refreshes: 0 };
@@ -829,12 +838,18 @@ export async function only<T>(items: Promise<readonly T[]>): Promise<T> {
  * fails the whole batch, as a failed Hermes process does.
  */
 export function intakeBoard(create: (task: NewTask) => Promise<string> | string): {
-  board: () => Pick<FactoryBoard, "createTasks" | "park">;
+  board: () => Pick<FactoryBoard, "createTasks" | "park" | "holdWaiting">;
   batches: NewTask[][];
   parked: string[];
+  /** The tasks parked for a pause, which only a task no worker claimed is. */
+  held: string[];
+  /** Board tasks a worker claimed, which a pause leaves running. */
+  claimed: Set<string>;
 } {
   const batches: NewTask[][] = [];
   const parked: string[] = [];
+  const held: string[] = [];
+  const claimed = new Set<string>();
   const board = {
     createTasks: async (tasks: readonly NewTask[]) => {
       batches.push([...tasks]);
@@ -851,6 +866,11 @@ export function intakeBoard(create: (task: NewTask) => Promise<string> | string)
       parked.push(`${id} ${note}`);
       return Promise.resolve();
     },
+    holdWaiting: (id: string, note: string) => {
+      if (claimed.has(id)) return Promise.resolve(false);
+      held.push(`${id} ${note}`);
+      return Promise.resolve(true);
+    },
   };
-  return { board: () => board, batches, parked };
+  return { board: () => board, batches, parked, held, claimed };
 }

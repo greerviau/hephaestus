@@ -86,6 +86,25 @@ const CHAT_DISPLAY = [
   ["long_running_notifications", "generic"],
 ] as const;
 const CRON_PREFIX = "hephaestus-";
+/** The script, in each role's Hermes scripts folder, that every one of its cron jobs runs first. */
+const PAUSE_GATE = "hephaestus-pause-gate.py";
+
+/** The file that exists while the factory is paused, under the factory Hermes root. */
+export function pauseMarker(root: string): string {
+  return join(root, "hephaestus-paused");
+}
+
+/**
+ * Hermes runs a job's script as the job falls due and skips the agent when the script's last
+ * output line is JSON with wakeAgent false; any other output, empty included, wakes it.
+ */
+function pauseGate(marker: string): string {
+  return [
+    "import json, os",
+    `print(json.dumps({"wakeAgent": not os.path.exists(${JSON.stringify(marker)})}))`,
+    "",
+  ].join("\n");
+}
 /** The shipped role instructions the last sync applied, as {@link shippedDigest} names them. */
 const SHIPPED_KEY = "hermes_shipped_instructions";
 
@@ -250,6 +269,17 @@ export class FactoryProfiles {
     return dir;
   }
 
+  /** Writes the script the role's cron jobs run first, which skips a run while the factory is paused. */
+  private writePauseGate(role: RoleName): void {
+    const dir = join(this.hermes.root, "profiles", role, "scripts");
+    const path = join(dir, PAUSE_GATE);
+    this.assertInsideRoot(path);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const temporary = `${path}.hephaestus-tmp`;
+    writeFileSync(temporary, pauseGate(pauseMarker(this.hermes.root)), { mode: 0o644 });
+    renameSync(temporary, path);
+  }
+
   private writeSoul(profileDir: string, soul: string): void {
     const path = join(profileDir, "SOUL.md");
     this.assertInsideRoot(path);
@@ -314,6 +344,7 @@ export class FactoryProfiles {
       ).map((row) => [row.name, row.job_id]),
     );
     const listed = listedJobs(await run(["-p", role, "cron", "list"]));
+    if (jobs.some((entry) => entry.enabled !== false)) this.writePauseGate(role);
     const record = this.db.prepare(
       `INSERT INTO hermes_cron_jobs (role, name, job_id) VALUES (?, ?, ?)
        ON CONFLICT (role, name) DO UPDATE SET job_id = excluded.job_id`,
@@ -329,6 +360,7 @@ export class FactoryProfiles {
           "cron",
           "create",
           `--name=${label}`,
+          `--script=${PAUSE_GATE}`,
           "--",
           job.schedule,
           job.prompt,
@@ -345,6 +377,7 @@ export class FactoryProfiles {
           `--schedule=${job.schedule}`,
           `--prompt=${job.prompt}`,
           `--name=${label}`,
+          `--script=${PAUSE_GATE}`,
           "--",
           id,
         ]);
