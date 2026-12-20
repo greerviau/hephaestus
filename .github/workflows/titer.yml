@@ -26,6 +26,16 @@ jobs:
       # npm 10 cannot install this lockfile's optional peer dependencies.
       - run: npm install -g npm@11.6.2
       - run: npm ci
-      # Report-only: the gate's result shows in the job summary and never fails the job.
-      - uses: greerviau/titer@d352417595177ccd9ee6020bc5cebf1a0522b811 # v0.2.0
+      # Report-only: a failing gate shows in the job summary and does not fail the job.
+      - id: titer
+        uses: greerviau/titer@d352417595177ccd9ee6020bc5cebf1a0522b811 # v0.2.0
         continue-on-error: true
+      # Only a report with a pass or fail gate shows that the check ran. The step's exit code
+      # cannot tell: npx also exits 1 when it fails to start titer.
+      - env:
+          REPORT: ${{ steps.titer.outputs.report }}
+        run: |
+          if ! jq -e '.gate.exit_code | . == 0 or . == 1' "$REPORT" > /dev/null; then
+            echo "::error::titer could not run the check. The job summary and the titer step's log say why."
+            exit 1
+          fi

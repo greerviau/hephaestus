@@ -21,7 +21,9 @@ Its exit code is the gate's result:
 - 1: the gate fails: no changed test fails on base and the tests catch none of the mutants, so the change is unproven.
 - 2: the check could not run, for example because a changed test fails on head or `titer.toml` is invalid.
 
-The `titer` workflow runs it on every pull request and writes the report to the job summary. It is report-only: the job passes whatever the gate's result.
+The `titer` workflow runs it on every pull request and writes the report to the job summary. It is report-only: the job passes whether the gate passes or fails. It fails only when the check could not run.
+
+Dependabot opens a PR when titer has a new release, one for the `package.json` pin and one for the Action. On the `package.json` PR, the `titer skill` workflow regenerates the repo skill for the new version. GitHub holds the checks on that commit until someone selects "Approve workflows to run" on the PR.
 
 ## Architecture ratchet
 
