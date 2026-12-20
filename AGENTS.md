@@ -30,7 +30,7 @@ The repo needs Node 22.13 or later and npm 11 or later, as `package.json` requir
 
 ### titer
 
-While you develop a change, run `npx titer check --json` and read the report: it shows whether the change's tests fail on the base code and catch mutants of the changed lines. The repo skill in `.agents/skills/titer/` says how to read it. Never weaken a test to make the check pass: do not delete or skip a test, remove an assertion, loosen a matcher, or update a snapshot without a reason in the PR, and do not change `titer.toml` to pass. A reviewer reads the titer report, from the PR's `titer` job summary or a local run, as evidence of what the tests cover, and asks for changes when a test was weakened. CI runs it report-only, so a failing gate does not fail the job.
+While you develop a change, run `npx titer check --json` and read the report: it shows whether the change's tests fail on the base code and catch mutants of the changed lines. The repo skill in `.agents/skills/titer/` says how to read it. Never weaken a test to make the check pass: do not delete or skip a test, remove an assertion, loosen a matcher, or update a snapshot without a reason in the PR, and do not change `titer.toml` to pass. A reviewer reads the titer report, from the PR's `titer` job summary or a local run, as evidence of what the tests cover, and asks for changes when a test was weakened. CI runs it report-only, so a failing gate does not fail the job. A check that could not run does fail it.
 
 ## Design rules
 

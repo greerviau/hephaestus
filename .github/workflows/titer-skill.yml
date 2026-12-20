@@ -1,0 +1,74 @@
+name: titer skill
+
+# Dependabot bumps the titer pin but cannot run titer init --update, so this
+# workflow regenerates the repo skill for the new version on its PR.
+on: pull_request
+
+permissions: {}
+
+jobs:
+  # Runs the new release before anyone has reviewed it, so this job cannot write.
+  generate:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.skill.outputs.version }}
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - if: contains(steps.meta.outputs.dependency-names, 'titer') && steps.meta.outputs.package-ecosystem != 'github_actions'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          persist-credentials: false
+      - if: contains(steps.meta.outputs.dependency-names, 'titer') && steps.meta.outputs.package-ecosystem != 'github_actions'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: skill
+        if: contains(steps.meta.outputs.dependency-names, 'titer') && steps.meta.outputs.package-ecosystem != 'github_actions'
+        env:
+          VERSION: ${{ steps.meta.outputs.new-version }}
+        run: |
+          test -n "$VERSION"
+          npx -y "@greerviau/titer@$VERSION" init --update
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - if: contains(steps.meta.outputs.dependency-names, 'titer') && steps.meta.outputs.package-ecosystem != 'github_actions'
+        uses: actions/upload-artifact@v4
+        with:
+          name: titer-skill
+          path: .agents/skills/titer/SKILL.md
+          include-hidden-files: true
+          if-no-files-found: error
+
+  commit:
+    needs: generate
+    if: needs.generate.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: titer-skill
+          path: ${{ runner.temp }}/titer-skill
+      - env:
+          VERSION: ${{ needs.generate.outputs.version }}
+        run: |
+          # titer writes the same skill to both folders.
+          for dir in .agents/skills/titer .claude/skills/titer; do
+            cp "$RUNNER_TEMP/titer-skill/SKILL.md" "$dir/SKILL.md"
+            git add -- "$dir/SKILL.md"
+          done
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Without the marker, Dependabot stops rebasing a PR that has another commit.
+          git commit -m "build: refresh the titer skill for $VERSION [dependabot skip]"
+          git push
